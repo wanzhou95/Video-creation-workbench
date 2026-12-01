@@ -165,13 +165,17 @@
       await api('/api/health');
       const list = await api('/api/projects');
       if (!list.length) return null;
-      PID = q.get('p') || list[0].id;
+      // ?pid= 参数优先；否则等用户选（PID = null）
+      PID = q.get('p') || q.get('pid') || null;
+      if (!PID) {
+        // 没有选项目 → 返回 projects 列表，让 showPage 拦截触发选择器
+        return { meta: null, docs: {}, assets: list, no_project_selected: true };
+      }
       META = await api('/api/projects/' + encodeURIComponent(PID));
       const got = await Promise.all(DOC_NAMES.map(n =>
         api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent(n)}?ep=${META.episode}`)
           .catch(() => ({ content: '' }))));
       const docs = {}; DOC_NAMES.forEach((n, i) => { docs[n] = got[i].content || ''; });
-      // 同时拉三类资产（实景 + 商品图 + 其他），一个 assets 字段返回
       const [realImgs, productImgs] = await Promise.all([
         api(`/api/projects/${encodeURIComponent(PID)}/assets?category=%E5%AE%9E%E6%99%AF`).catch(() => []),
         api(`/api/projects/${encodeURIComponent(PID)}/assets?category=%E5%95%86%E5%93%81%E5%9B%BE`).catch(() => []),
@@ -189,6 +193,12 @@
     const data = await fetchAll();
     if (!data) return;
     LIVE = !data.demo;
+    if (data.no_project_selected) {
+      // 没选项目 → 设 window.__REAL__.pid = null，showPage 会拦截
+      window.__REAL__ = { pid: null, meta: null, docs: {}, assets: data.assets || [], live: LIVE };
+      PROJ.minsu = PROJ.manju = PROJ.product = {};
+      return;
+    }
     // 三 tab 共用同一后端项目的真实文档
     PROJ.minsu = adapt(data.meta, data.docs, 'minsu');
     PROJ.manju = adapt(data.meta, data.docs, 'manju');
@@ -197,11 +207,70 @@
     if (typeof render === 'function') render();
     enhance();
     enhanceHome();
-    // 项目刚加载时：如果 form 是空的，默认按民宿（不触发漫剧强校验）
-    if (LIVE && !data.meta.form && confirm) {
-      // 提示用户选项目类型；给默认值避免阻塞
+    _enhanceSig = '';
+  }
+  /* ---------------- 项目选择器（工作室 tab 前置） ---------------- */
+  let _pendingStudioPage = null;   // 用户想进的工作室 tab，选完项目后跳转
+  /** 打开项目选择模态框 — 列出已有项目 + 新建入口。选完后自动进目标工作室。 */
+  async function _openProjectPicker(studioPage) {
+    _pendingStudioPage = studioPage;
+    let box = document.getElementById('gateModal');
+    if (!box) {
+      box = document.createElement('div'); box.id = 'gateModal';
+      document.body.appendChild(box);
     }
-    _enhanceSig = '';  // 清幂等 guard → DOM 已变，下次 enhance 需要重新跑
+    box.classList.add('on');
+    box.innerHTML = '<div class="box"><h3>📁 选择或创建项目</h3><div class="sub">正在加载项目列表…</div></div>';
+    try {
+      const list = await api('/api/projects');
+      const studioName = { minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室' }[studioPage] || '工作室';
+      const rows = list.map(p => {
+        const fmt = p.form ? ` · ${p.form}` : '';
+        return `<div style="padding:10px;border:1px solid rgba(79,241,193,.15);border-radius:8px;margin:6px 0;cursor:pointer" data-pick="${p.id}">
+          <div style="font-weight:600">${esc(p.title || p.id)}${fmt}</div>
+          <div class="muted" style="font-size:12px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.target_seconds || 20}s</div>
+        </div>`;
+      }).join('');
+      box.innerHTML = `<div class="box"><h3>📁 选择项目 → ${studioName}</h3>
+        <div class="sub" style="margin:6px 0">已有 ${list.length} 个项目，选一个进入；或新建</div>
+        ${rows || '<div class="muted" style="padding:10px">还没有任何项目</div>'}
+        <div class="btn-row" style="margin-top:12px">
+          <button class="btn btn-primary btn-sm" id="pickerNewBtn">＋ 新建项目</button>
+          <button class="btn btn-ghost btn-sm" onclick="closeGate()">取消</button>
+        </div></div>`;
+      // 点选项目
+      box.querySelectorAll('[data-pick]').forEach(el => el.onclick = async () => {
+        await _pickProject(el.dataset.pick);
+        box.classList.remove('on');
+      });
+      // 新建项目
+      const newBtn = box.querySelector('#pickerNewBtn');
+      if (newBtn) newBtn.onclick = async () => {
+        const pid = prompt('新项目 ID（英文+下划线，如 minsu_test_2）：', 'new_project');
+        if (!pid) return;
+        const title = prompt('项目标题：', '新项目') || pid;
+        try {
+          await api('/api/projects', { method: 'POST', body: JSON.stringify({ id: pid, title }) });
+          await _pickProject(pid);
+          box.classList.remove('on');
+        } catch (e) { notify('创建失败：' + e.message); }
+      };
+    } catch (e) {
+      box.innerHTML = '<div class="box"><h3>📁 选择项目</h3><div class="errbox">加载失败：' + esc(e.message) + '</div></div>';
+    }
+  }
+  /** 选了项目 → 重载数据 → 自动进目标工作室。 */
+  async function _pickProject(pid) {
+    const q = new URLSearchParams(location.search);
+    q.set('pid', pid);
+    history.replaceState(null, '', location.pathname + '?' + q.toString());
+    PID = pid;
+    window.__REAL__ = { pid: null };   // 先清，让 reload 重填
+    await reload();
+    if (_pendingStudioPage) {
+      const page = _pendingStudioPage; _pendingStudioPage = null;
+      showPage(page);
+    }
   }
 
   /* ---------------- 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
@@ -1164,25 +1233,32 @@
     // 3. 原型全局函数猴子补丁（不改 index.html 源码，运行时覆盖 window.showPage / render / paintStudio）
     window.P_STEPS = ['商品图+卖点', 'product-analyze', '剧本', '视觉设定', '分镜', '提示词', '生产剪辑'];
 
-    // --- patch showPage：titles + meta ---
+    // --- patch showPage：titles + meta + 工作室 tab 项目选择拦截 ---
     const _origShowPage = window.showPage;
+    const STUDIO_PAGES = { minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室' };
     if (_origShowPage && !window.__productPatched) {
       window.showPage = function (id) {
+        // 拦截工作室 tab — 没选项目就弹选择器
+        if (STUDIO_PAGES[id] && (typeof window.__REAL__ === 'undefined' || !window.__REAL__.pid)) {
+          _openProjectPicker(id);
+          return;
+        }
+        // 选了项目但当前 PID 和要进的 tab 不匹配（比如选了民宿项目但点漫剧工作室）— 也允许（一个项目可以多 form）
         // 先 patch 完原型 showPage 里的 titles 字典（它是每次调用内 new 的，只能覆盖整个函数）
         const titles = { home: '', minsu: '民宿宣传工作室', manju: '漫剧工作室', product: '商品短剧工作室',
                          canvas: '画布', assets: '视觉设定库', history: '历史' };
         const meta = {
-          minsu: ['厦门海景民宿 · EP001', '9:16 · 22s'],
-          manju: ['雨夜 · EP001', '9:16 · 20s'],
-          product: ['商品短剧 · EP001', '9:16 · 20s'],
+          minsu: ['民宿工作室 · EP001', '9:16 · 22s'],
+          manju: ['漫剧工作室 · EP001', '9:16 · 20s'],
+          product: ['商品短剧工作室 · EP001', '9:16 · 20s'],
           canvas: ['项目画布', '文档是数据库'],
           assets: ['视觉设定库', 'CHAR/REF/LOCK'],
           history: ['历史', '—'],
         };
         state.page = id;
         state.step = state.step || {};
-        state.step[id] = state.step[id] || 1;    // 确保每个 tab 都有初始 step
-        _enhanceSig = '';                         // tab 切换 → 清幂等 guard → enhance 重新跑
+        state.step[id] = state.step[id] || 1;
+        _enhanceSig = '';
         $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + id));
         $$('.nav-item,.tabbar .tab').forEach(n => n.classList.toggle('active', n.dataset.nav === id));
         $('#tbTitle').textContent = titles[id] || '';
