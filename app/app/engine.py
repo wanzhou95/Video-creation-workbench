@@ -19,7 +19,7 @@ from pathlib import Path
 from .checker import run_check
 from .config import settings
 from .llm import LLMClient, Reply
-from .project import Project
+from .project import Project, sync_scene_registry
 from .skills import ORDER, STAGES, Stage  # noqa: F401 —— ORDER 在此转出，供 CLI/测试引用
 
 # 三件工具的 OpenAI function-calling 描述；read_file/write_file 的白名单强制在 _Toolkit 里执行
@@ -80,8 +80,8 @@ STORYBOARD_SYNTAX_WITH_PHOTO = """# 开工前（只做一次）
 - 本项目 `输入/实景/` 已上传真实照片：{photos}。
 - 先用 read_file 读 `输入/场景登记.md`，拿到每张照片的 REF-SCENE-* 编号、「文件」路径、地点名与锚点。
 - 实景镜头的「输入参考图」**必须绑定登记里的 REF-SCENE-***，格式（逐字照抄）：
-  `REF-SCENE-01（顺序：1）· 输入/实景/balcony_01.jpg《三层海景阳台（东向）》（用途：起始帧；控制：白色矮墙、海平线高度）`
-  文件路径与《地点名》都用登记里的原话；「控制」填该条登记的锚点关键词。
+  `REF-SCENE-01（顺序：1）· 输入/实景/{example_photo}《<场景登记里的地点名>》（用途：起始帧；控制：<场景登记里的锚点关键词>）`
+  文件路径、《地点名》、「控制」段全从场景登记.md 里抄，**禁止写假名字**（如 balcony_01.jpg / 房间_01.jpg 都算假名字，会被校验硬报错）。
 - 只有登记里没有任何可用照片的场景才写 `无（待补参考图：<场景名>实景照片）`，
   这一行里**绝对不能出现任何 REF- / PLAN- 编号**（一出现就报「必须使用完整 REF 语法」）。
 - 外部挂图才用：`PLAN-1（顺序：1）· SHOT-EP001-01《晨光醒来》（用途：起始帧；控制：构图）`（PLAN- 后只能是 IMG-*/SHOT-*）
@@ -96,7 +96,10 @@ STORYBOARD_SYNTAX_WITH_PHOTO = """# 开工前（只做一次）
 def _storyboard_syntax(photos: list[str]) -> str:
     """按实景目录有无照片选择参考图硬规则：有照片走 REF-SCENE 绑定分支，无照片维持「待补参考图」分支。"""
     if photos:
-        return STORYBOARD_SYNTAX_WITH_PHOTO.format(photos="、".join(photos))
+        return STORYBOARD_SYNTAX_WITH_PHOTO.format(
+            photos="、".join(photos),
+            example_photo=photos[0],   # 示例用真实文件名，杜绝 LLM 写假名字
+        )
     return STORYBOARD_SYNTAX_NO_PHOTO
 
 
@@ -244,6 +247,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     早停条件（都不再烧 token）：单阶段墙钟超时 / 同样的校验错误连续两轮无进展 / 轮数用尽。
     """
     stage = STAGES[stage_id]
+    # 每个阶段启动前都把实景目录 hash 文件名回填到场景登记.md —— 引擎运行看到的永远是最新场景
+    sync_scene_registry(project)
     kit = _Toolkit(project, ep, stage, duration_range=duration_range)
     # 分镜阶段：按实景目录当前照片选参考图语法分支；其余阶段 photos 不参与
     messages = build_messages(stage, brief, kit.input_listing(), marketing,
