@@ -122,8 +122,8 @@
     return { chars, props, locks };
   }
 
-  /** 把真实文档解析结果并进原型的 PROJ.{minsu/manju} 数据结构。
-   *  applied='minsu' → 民宿（商业宣传片）；'manju' → 漫剧。两个 tab 共用同一后端项目的真实文档。
+  /** 把真实文档解析结果并进原型的 PROJ.{minsu/manju/product} 数据结构。
+   *  applied='minsu' → 民宿；'manju' → 漫剧；'product' → 商品短剧。三 tab 共用同一后端项目的真实文档。
    */
   function adapt(meta, docs, applied) {
     const base = (typeof PROJ !== 'undefined' && PROJ[applied]) ? PROJ[applied] : {};
@@ -131,25 +131,32 @@
     const sc = parseScript(docs['剧本.md']);
     const shots = parseShots(docs['分镜.md']);
     const lk = parseLook(docs['视觉设定.md']);
-    const title = applied === 'manju' ? (meta.title + ' · EP001') : meta.title;
-    const genre = applied === 'manju' ? (docs['卖点'] ? '漫剧 · ' + docs['卖点'].split('\n')[0] : '漫剧') : '商业宣传片';
+    const isManju = applied === 'manju';
+    const isProduct = applied === 'product';
+    const title = (isManju || isProduct) ? (meta.title + ' · EP001') : meta.title;
+    const genre = isProduct
+      ? (docs['卖点'] ? '商品短剧 · ' + docs['卖点'].split('\n')[0] : '商品短剧')
+      : isManju
+        ? (docs['卖点'] ? '漫剧 · ' + docs['卖点'].split('\n')[0] : '漫剧')
+        : '商业宣传片';
+    const productBrief = docs['项目开发/product-brief.md'] || '';
     return Object.assign({}, base, {
       key: applied,
       meta: { title, name: title, aspect: meta.aspect, dur: Math.round(meta.seconds || 22), genre },
-      brief: docs['卖点'] || docs['项目开发/creative-brief.md'] || base.brief || '',
+      brief: productBrief || docs['卖点'] || docs['项目开发/creative-brief.md'] || base.brief || '',
       refs: refs.length ? refs : [],
       shots: shots.length ? shots : [],
       motions: [],
       chars: lk.chars, props: lk.props, locks: lk.locks,
       script: sc.scenes.length ? sc : { title: 'EP001', scenes: [] },
       applied,
-      form: meta.form || ''   // '二维动态漫' / '国漫二次元' / '实拍' 等
+      form: meta.form || ''   // '实拍' / '二维动态漫' / '商品短剧' 等
     });
   }
 
   /* ---------------- 载入 ---------------- */
-  // 漫剧阶段文档列表（额外拉）
-  const COMIC_DOCS = ['图片提示词.md', '视频提示词.md', '剪辑单.md', '项目开发/creative-brief.md', '项目开发/source-analysis/triage.md'];
+  // 漫剧 + 商品短剧阶段文档列表（额外拉）
+  const COMIC_DOCS = ['图片提示词.md', '视频提示词.md', '剪辑单.md', '项目开发/creative-brief.md', '项目开发/source-analysis/triage.md', '项目开发/product-brief.md'];
   const DOC_NAMES = ['卖点', '场景登记', '剧本.md', '视觉设定.md', '分镜.md', ...COMIC_DOCS];
 
   /** 从后端拉项目元数据 + 全部文档；失败则降级为 demo 快照（静态预览模式）。 */
@@ -172,14 +179,15 @@
     }
   }
 
-  /** 重新拉数据 → 同时写进 PROJ.minsu + PROJ.manju → 触发原型 render() → 再挂一遍接线。 */
+  /** 重新拉数据 → 同时写进 PROJ.minsu + PROJ.manju + PROJ.product → 触发原型 render() → 再挂一遍接线。 */
   async function reload() {
     const data = await fetchAll();
     if (!data) return;
     LIVE = !data.demo;
-    // 两个 tab 共用同一后端项目的真实文档
+    // 三 tab 共用同一后端项目的真实文档
     PROJ.minsu = adapt(data.meta, data.docs, 'minsu');
     PROJ.manju = adapt(data.meta, data.docs, 'manju');
+    PROJ.product = adapt(data.meta, data.docs, 'product');
     window.__REAL__ = { pid: PID, meta: data.meta, live: LIVE, form: data.meta.form || '' };
     if (typeof render === 'function') render();
     enhance();
@@ -566,6 +574,14 @@
           renderCostBoard();
         }
       }
+      // 商品短剧 tab（复用漫剧 tab 接线逻辑 + 生产面板商品模式）
+      if (typeof state !== 'undefined' && state.page === 'product') {
+        const root = document.getElementById('productBody');
+        if (root && LIVE) {
+          renderProducePanel();
+          renderCostBoard();
+        }
+      }
     } finally { enhancing = false; }
   }
 
@@ -704,10 +720,13 @@
    *  原型原生只在 startProd 闸门弹窗里渲染 outputs，CLI 生产的前端"视而不见"——这里补全。 */
   async function renderProducePanel() {
     await sleep(60);
-    const curStep = typeof state !== 'undefined' && state.step && (state.step.minsu || state.step.manju);
+    const curStep = typeof state !== 'undefined' && state.step
+      ? (state.step.product || state.step.manju || state.step.minsu) : 1;
     if (curStep && curStep < 7) return;
     const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
-    const page = document.getElementById(curPage === 'manju' ? 'page-manju' : 'page-minsu');
+    const page = document.getElementById(
+      curPage === 'product' ? 'page-product' : curPage === 'manju' ? 'page-manju' : 'page-minsu'
+    );
     if (!page) return;
     const boxes = page.querySelectorAll('.panel-box');
     let prodRoot = null;
@@ -761,14 +780,23 @@
       }
 
       // 漫剧 tab 专用提示（民宿 tab 不显示）
-      const tabNote = curPage === 'manju'
-        ? `<div style="margin-top:12px;padding:10px;border-left:3px solid rgba(79,241,193,.6);background:rgba(79,241,193,.06);border-radius:6px">
+      // 漫剧 / 商品短剧 tab 专用提示
+      let tabNote = '';
+      if (curPage === 'manju') {
+        tabNote = `<div style="margin-top:12px;padding:10px;border-left:3px solid rgba(79,241,193,.6);background:rgba(79,241,193,.06);border-radius:6px">
             <b>🎭 漫剧模式</b> · 7 阶段引擎：novel-analyze → develop → write → assets → storyboard → image-prompts → video-prompts<br>
             <span class="muted">一致性强校验已开启（每镜 REF/GROUP 连戏锁 + LOCK→IMG 跨文档 + MOTION-SHOT 数 = SHOT 数）</span>
-          </div>` : '';
+          </div>`;
+      } else if (curPage === 'product') {
+        tabNote = `<div style="margin-top:12px;padding:10px;border-left:3px solid rgba(255,170,80,.7);background:rgba(255,170,80,.06);border-radius:6px">
+            <b>🛒 商品短剧模式</b> · 8 阶段引擎：<b>product-analyze</b>（商品图+卖点→剧情brief）→ develop → write → assets → storyboard → image-prompts → video-prompts → 生产剪辑<br>
+            <span class="muted">前置校验已开启（商品图 ≥1 张 + 卖点非空）。请在 输入/商品图/ 上传商品图，在 输入/卖点 写核心卖点</span>
+          </div>`;
+      }
 
-      // ---- 视频面板（原有逻辑 + 漫剧/民宿共用） ----
-      const shots = PROJ[curPage === 'manju' ? 'manju' : 'minsu']?.shots || PROJ.minsu.shots || [];
+      // ---- 视频面板（三 tab 共用） ----
+      const tabKey = curPage === 'product' ? 'product' : curPage === 'manju' ? 'manju' : 'minsu';
+      const shots = PROJ[tabKey]?.shots || PROJ.minsu.shots || [];
       const qRows = shots.map(s => {
         const j = shotStatus[s.id];
         const status = !j ? '待生产' : (j.status === 'succeeded' || j.status === 'collected' ? '已出片 ✓'
@@ -810,7 +838,8 @@
           <div class="row" style="justify-content:space-between"><b>🎬 ${META.episode} 成片</b><span class="muted">${(episodeVideo.size/1024/1024).toFixed(1)} MB</span></div>
           <video controls src="${episodeVideo.url}" style="width:100%;max-width:420px;border-radius:8px;margin-top:8px"></video></div>` : '';
 
-      prodRoot.innerHTML = `<h2>🎬 生产剪辑${curPage === 'manju' ? ' · 漫剧' : ''}</h2>
+      const tabTitle = curPage === 'product' ? ' · 商品短剧' : curPage === 'manju' ? ' · 漫剧' : '';
+      prodRoot.innerHTML = `<h2>🎬 生产剪辑${tabTitle}</h2>
         ${tabNote}
         <div class="sub">后端真实产物 · 共 ${shots.length} 镜 · 已出片 ${outs.filter(o=>o.kind==='shot').length} 镜</div>
         <div style="margin-top:10px">${qRows || '<div class="muted">分镜为空</div>'}</div>
@@ -986,6 +1015,98 @@
       ${models ? `<div style="margin-top:6px;color:#7a8393">模型分组：</div><table style="width:100%;max-width:480px;font-size:12px">${models}</table>` : ''}
       <div class="sub" style="margin-top:6px">数据来源：media.db 流水（CLI 和前端生产都在）</div>`;
   }
+
+  /* ---------------- 三 tab 初始化：动态插 DOM（不改原型 HTML） ---------------- */
+  // 原型只有 minsu + manju；商品短剧 product 在 adapter.js 里动态插 nav-item + page DOM
+  (function injectProductTab() {
+    // 1. nav-item 插在漫剧工作室后面
+    const manjuNav = document.querySelector('.nav-item[data-nav="manju"]');
+    if (manjuNav && !document.querySelector('.nav-item[data-nav="product"]')) {
+      const el = document.createElement('div');
+      el.className = 'nav-item';
+      el.setAttribute('data-nav', 'product');
+      el.innerHTML = `<span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 2h12l1 4H5z"/><path d="M5 6l1.2 14.4a2 2 0 0 0 2 1.6h7.6a2 2 0 0 0 2-1.6L19 6"/><path d="M9 10.5l1.8 1.8 3.2-3.2"/></svg></span><span class="lbl">商品短剧工作室</span><span class="badge new">New</span>`;
+      manjuNav.parentNode.insertBefore(el, manjuNav.nextSibling);
+    }
+    // 2. page-product section 插在 page-manju 后面
+    const manjuPage = document.getElementById('page-manju');
+    if (manjuPage && !document.getElementById('page-product')) {
+      const sec = document.createElement('section');
+      sec.className = 'page';
+      sec.id = 'page-product';
+      sec.innerHTML = '<div id="productBody"></div>';
+      manjuPage.parentNode.insertBefore(sec, manjuPage.nextSibling);
+    }
+    // 3. 原型全局函数猴子补丁（不改 index.html 源码，运行时覆盖 window.showPage / render / paintStudio）
+    window.P_STEPS = ['商品图+卖点', 'product-analyze', '剧本', '视觉设定', '分镜', '提示词', '生产剪辑'];
+
+    // --- patch showPage：titles + meta ---
+    const _origShowPage = window.showPage;
+    if (_origShowPage && !window.__productPatched) {
+      window.showPage = function (id) {
+        // 先 patch 完原型 showPage 里的 titles 字典（它是每次调用内 new 的，只能覆盖整个函数）
+        const titles = { home: '', minsu: '民宿宣传工作室', manju: '漫剧工作室', product: '商品短剧工作室',
+                         canvas: '画布', assets: '视觉设定库', history: '历史' };
+        const meta = {
+          minsu: ['厦门海景民宿 · EP001', '9:16 · 22s'],
+          manju: ['雨夜 · EP001', '9:16 · 20s'],
+          product: ['商品短剧 · EP001', '9:16 · 20s'],
+          canvas: ['项目画布', '文档是数据库'],
+          assets: ['视觉设定库', 'CHAR/REF/LOCK'],
+          history: ['历史', '—'],
+        };
+        state.page = id;
+        state.step = state.step || {};
+        state.step[id] = state.step[id] || 1;    // 确保每个 tab 都有初始 step
+        $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + id));
+        $$('.nav-item,.tabbar .tab').forEach(n => n.classList.toggle('active', n.dataset.nav === id));
+        $('#tbTitle').textContent = titles[id] || '';
+        if (meta[id]) { $('#tbProj').style.display = 'flex'; $('#tbProjName').textContent = meta[id][0]; $('#tbProjMeta').textContent = meta[id][1]; }
+        else $('#tbProj').style.display = 'none';
+        $('#content').scrollTop = 0;
+        render();
+      };
+      window.__productPatched = true;
+    }
+
+    // --- patch render：加 product page case ---
+    const _origRender = window.render;
+    if (_origRender && !window.__renderPatched) {
+      window.render = function () {
+        updateCost();
+        if (state.page === 'home') paintHistory();
+        if (state.page === 'minsu') paintStudio('minsu');
+        if (state.page === 'manju') paintStudio('manju');
+        if (state.page === 'product') paintStudio('product');
+        if (state.page === 'canvas') paintCanvas();
+        if (state.page === 'assets') paintAssets();
+        if (state.page === 'history') paintHistory(true);
+      };
+      window.__renderPatched = true;
+    }
+
+    // --- patch paintStudio：完全覆盖，三分支算 steps ---
+    const _origPaintStudio = window.paintStudio;
+    if (_origPaintStudio && !window.__paintStudioPatched) {
+      window.paintStudio = function (k) {
+        const step = state.step[k] || 1;
+        const p = PROJ[k];
+        const steps = k === 'minsu' ? M_STEPS : k === 'manju' ? J_STEPS : P_STEPS;
+        let h = studioHead(k, steps, step);
+        if (step === 1) h += k === 'minsu' ? s1Minsu(p) : s1Manju(p);    // 商品短剧 step 1 复用漫剧（商品图+卖点 ≈ 原著/点子）
+        if (step === 2) h += k === 'minsu' ? s2Minsu(p) : s2Manju(p);
+        if (step === 3) h += s3Script(p);
+        if (step === 4) h += s4Look(p);
+        if (step === 5) h += s5Board(p);
+        if (step === 6) h += s6Motion(p);
+        if (step === 7) h += s7Prod(p);
+        $('#' + k + 'Body').innerHTML = h;
+        if (step === 5) paintInspector();
+        if (step === 7) paintTimeline();
+      };
+      window.__paintStudioPatched = true;
+    }
+  })();
 
   // 暴露给原型的 onclick（拼接/批量按钮动态注入，onclick 字符串引用 window.*）
   window.concatEpisode = concatEpisode;
