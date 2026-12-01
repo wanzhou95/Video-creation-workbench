@@ -171,8 +171,13 @@
         api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent(n)}?ep=${META.episode}`)
           .catch(() => ({ content: '' }))));
       const docs = {}; DOC_NAMES.forEach((n, i) => { docs[n] = got[i].content || ''; });
-      ASSETS = await api(`/api/projects/${encodeURIComponent(PID)}/assets`).catch(() => []);
-      return { meta: META, docs };
+      // 同时拉三类资产（实景 + 商品图 + 其他），一个 assets 字段返回
+      const [realImgs, productImgs] = await Promise.all([
+        api(`/api/projects/${encodeURIComponent(PID)}/assets?category=%E5%AE%9E%E6%99%AF`).catch(() => []),
+        api(`/api/projects/${encodeURIComponent(PID)}/assets?category=%E5%95%86%E5%93%81%E5%9B%BE`).catch(() => []),
+      ]);
+      const assets = [...realImgs, ...productImgs];
+      return { meta: META, docs, assets };
     } catch (e) {
       const d = window.__DEMO__;
       return d ? { meta: d.meta, docs: d.docs, demo: true } : null;
@@ -188,7 +193,7 @@
     PROJ.minsu = adapt(data.meta, data.docs, 'minsu');
     PROJ.manju = adapt(data.meta, data.docs, 'manju');
     PROJ.product = adapt(data.meta, data.docs, 'product');
-    window.__REAL__ = { pid: PID, meta: data.meta, live: LIVE, form: data.meta.form || '' };
+    window.__REAL__ = { pid: PID, meta: data.meta, docs: data.docs, assets: data.assets || [], live: LIVE, form: data.meta.form || '' };
     if (typeof render === 'function') render();
     enhance();
     enhanceHome();
@@ -196,6 +201,7 @@
     if (LIVE && !data.meta.form && confirm) {
       // 提示用户选项目类型；给默认值避免阻塞
     }
+    _enhanceSig = '';  // 清幂等 guard → DOM 已变，下次 enhance 需要重新跑
   }
 
   /* ---------------- 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
@@ -462,14 +468,18 @@
               { method: 'POST', body: fd, headers: {} }
             );
             notify(`已上传 ${r.length} 张商品图`);
-            await reload(); bindProductStep1(root);  // 刷新缩略图
+            await reload();
+            // 清 fetched flag → 让 enhance 重新渲染 gallery
+            const g = root.querySelector('.product-gallery');
+            if (g) delete g.dataset.fetched;
+            bindProductStep1(root);
           } catch (e) { notify('上传失败：' + e.message); }
         };
         inp.click();
       };
     }
 
-    // 显示已有商品图缩略图
+    // 显示已有商品图缩略图（只拉一次，后续 reload() 才刷新）
     let gallery = root.querySelector('.product-gallery');
     if (!gallery) {
       gallery = document.createElement('div');
@@ -477,31 +487,35 @@
       gallery.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin:10px 0';
       drop.after(gallery);
     }
-    gallery.innerHTML = '';
-    const assets = window.__REAL__ && window.__REAL__.assets
+    if (gallery.dataset.fetched) return;  // 已经拉过了，别重复触发 DOM 变化
+    gallery.dataset.fetched = '1';
+
+    // 优先用 window.__REAL__.assets（reload() 拉的），兜底才 api 单拉
+    let list = (window.__REAL__ && window.__REAL__.assets)
       ? window.__REAL__.assets.filter(a => a.category === '商品图') : [];
-    // 兜底：直接 fetch 商品图目录
-    if (assets.length === 0) {
-      api(`/api/projects/${encodeURIComponent(PID)}/assets?category=%E5%95%86%E5%93%81%E5%9B%BE`).then(list => {
-        if (!list || list.length === 0) {
-          gallery.innerHTML = '<div class="muted" style="font-size:12px">还没上传商品图</div>';
-          return;
-        }
-        list.forEach(a => {
-          const img = document.createElement('img');
-          img.src = `/api/projects/${encodeURIComponent(PID)}/assets/${encodeURIComponent(a.name)}?category=%E5%95%86%E5%93%81%E5%9B%BE`;
-          img.style.cssText = 'width:80px;height:80px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,.1)';
-          gallery.appendChild(img);
-        });
-      });
-    } else {
-      assets.forEach(a => {
-        const img = document.createElement('img');
-        img.src = a.url;
-        img.style.cssText = 'width:80px;height:80px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,.1)';
-        gallery.appendChild(img);
-      });
+    if (list.length === 0) {
+      api(`/api/projects/${encodeURIComponent(PID)}/assets?category=%E5%95%86%E5%93%81%E5%9B%BE`).then(l => {
+        list = l || [];
+        gallery.innerHTML = '';
+        _renderProductGallery(gallery, list);
+      }).catch(() => {});
+      return;
     }
+    gallery.innerHTML = '';
+    _renderProductGallery(gallery, list);
+  }
+
+  function _renderProductGallery(gallery, list) {
+    if (!list.length) {
+      gallery.innerHTML = '<div class="muted" style="font-size:12px">还没上传商品图（点上面的虚线框上传）</div>';
+      return;
+    }
+    list.forEach(a => {
+      const img = document.createElement('img');
+      img.src = a.url || `/api/projects/${encodeURIComponent(PID)}/assets/${encodeURIComponent(a.name)}?category=%E5%95%86%E5%93%81%E5%9B%BE`;
+      img.style.cssText = 'width:80px;height:80px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,.1)';
+      gallery.appendChild(img);
+    });
   }
 
   /* ---------------- 第 2 步：地点名 / 实景图 ---------------- */
@@ -646,9 +660,19 @@
 
   /* ---------------- 统一挂载 ---------------- */
   let enhancing = false;
+  let _enhanceSig = '';   // 幂等 guard：同一 curPage+curStep+当前 DOM 签名 就跳过
   /** 每次原型重渲染后把所有接线重挂一遍（防重复入由 data.wired / 已有 #genBtn 兜住）。 */
   function enhance() {
     if (enhancing) return;
+    // 幂等 guard：避免 MutationObserver → innerHTML → Observer → enhance 死循环抖动
+    const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
+    const curStep = (typeof state !== 'undefined' && state.step)
+      ? (state.step[curPage] || state.step.minsu || 1) : 1;
+    const root = document.getElementById(curPage + 'Body') || document.getElementById('minsuBody');
+    const sig = root ? root.innerHTML.slice(0, 120) + `|${curPage}|${curStep}` : '';
+    if (sig === _enhanceSig) return;
+    _enhanceSig = sig;
+
     enhancing = true;
     try {
       ensureStyle();
@@ -1158,6 +1182,7 @@
         state.page = id;
         state.step = state.step || {};
         state.step[id] = state.step[id] || 1;    // 确保每个 tab 都有初始 step
+        _enhanceSig = '';                         // tab 切换 → 清幂等 guard → enhance 重新跑
         $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + id));
         $$('.nav-item,.tabbar .tab').forEach(n => n.classList.toggle('active', n.dataset.nav === id));
         $('#tbTitle').textContent = titles[id] || '';
