@@ -134,6 +134,46 @@ def cmd_jobs(a: argparse.Namespace):
               f"  {r['cost']} 元  [{r['status']}]  job={r.get('provider_job_id') or '—'}")
 
 
+def cmd_batch(a: argparse.Namespace):
+    """批量生产未出片的镜头（CLI 版）：顺序跑整集 only-missing 镜头，--confirm 才真提交计费。"""
+    project = Project(settings.projects_root / a.project)
+    model = (settings.minimax_video_model or "").strip()
+    price = price_for(model)
+    plans = parse_shots(project.ep_dir(a.ep))
+    existing = {j["shot"]: j for j in list_jobs(a.project)
+                if j["ep"] == a.ep and j["status"] in ("succeeded", "collected")}
+    to_run = []
+    for p in plans:
+        if p.ref_pending:
+            continue
+        if not a.all and p.shot in existing:
+            continue
+        to_run.append(p)
+    if not to_run:
+        print("没有待生产的镜头。")
+        return
+    total_cost = round(sum(price * p.duration for p in to_run), 2)
+    print(f"批量生产 {len(to_run)} 镜 · 预估 {total_cost} 元（¥{price}/s × 各镜秒数）")
+    print(f"  模型: {model} @ {settings.produce_resolution}")
+    for p in to_run:
+        print(f"  - {p.shot}  {p.duration}s  ¥{round(price * p.duration, 2)}"
+              f"  ref={p.ref_path or '（文生）'}")
+    if not a.confirm:
+        print("\n[预览模式] 未发起任何计费调用；加 --confirm 执行。")
+        return
+    lock = threading.Lock()    # CLI 单进程无所谓锁
+    ok = fail = 0
+    for p in to_run:
+        try:
+            r = run_shot(project, ep=a.ep, shot=p.shot, resolution=a.resolution)
+            ok += 1
+            print(f"  ✓ {p.shot}  [{r['status']}]  {r.get('output_path') or ''}")
+        except MediaError as e:
+            fail += 1
+            print(f"  ✗ {p.shot}  {e}")
+    print(f"\n[批量完成] {ok} 成功 / {fail} 失败 · 总费 {total_cost} 元")
+
+
 def cmd_collect(a: argparse.Namespace):
     """断电续跑：凭远端任务号查询/下载，不重新提交。"""
     try:
@@ -196,6 +236,12 @@ def main():
 
     p = sub.add_parser("jobs"); p.set_defaults(fn=cmd_jobs)
     p.add_argument("--project", help="只看某项目（缺省全部）")
+
+    p = sub.add_parser("batch"); p.set_defaults(fn=cmd_batch)
+    p.add_argument("--project", required=True); p.add_argument("--ep", default="EP001")
+    p.add_argument("--resolution", help="480P 试片 / 768P 定稿（默认取 PRODUCE_RESOLUTION）")
+    p.add_argument("--all", action="store_true", help="强制重抽全部镜头（缺省只跑未出片的）")
+    p.add_argument("--confirm", action="store_true", help="确认计费并提交（缺省仅预览）")
 
     p = sub.add_parser("collect"); p.set_defaults(fn=cmd_collect)
     p.add_argument("--job", required=True, help="run_id（jobs 列表里的第一列）")

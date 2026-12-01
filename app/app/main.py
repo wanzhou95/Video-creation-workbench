@@ -372,6 +372,94 @@ def produce_run(pid: str, body: ProduceIn, ep: str = "EP001"):
     return JOBS[jid]
 
 
+@app.post("/api/projects/{pid}/produce/run-batch", status_code=202)
+def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
+                      only_missing: bool = True):
+    """花钱闸门 · 批量生产：一次 confirm 后顺序跑整集未出片的镜头。
+    only_missing=true（默认）只生产 status!=succeeded 的镜头；false 强制重抽全部。
+    返回 batch job + 将要生产的 shots 清单 + 预估总额（只读预览里已算过，这里复算一次避免前后不一致）。"""
+    if not confirm:
+        raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+    p = _project(pid)
+    if not (settings.minimax_configured and settings.minimax_video_model):
+        raise HTTPException(400, "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置")
+    _prune_jobs()
+
+    try:
+        plans = parse_shots(p.ep_dir(ep))
+    except MediaError as e:
+        raise HTTPException(400, str(e))
+    model = (settings.minimax_video_model or "").strip()
+    price = price_for(model)
+
+    # 已成功的镜头 → 跳过（only_missing=true 时）
+    from .media import list_jobs as _lj
+    existing_jobs = {}
+    for j in _lj(p.root.name):
+        if j["ep"] == ep and j["status"] in ("succeeded", "collected"):
+            existing_jobs[j["shot"]] = j
+
+    to_run = []
+    total_cost = 0.0
+    for plan in plans:
+        if plan.ref_pending:
+            continue   # 待补参考图的跳过（之前单镜已拦）
+        if only_missing and plan.shot in existing_jobs:
+            continue
+        cost = round(price * plan.duration, 2)
+        to_run.append({"shot": plan.shot, "duration": plan.duration, "cost": cost})
+        total_cost += cost
+
+    if not to_run:
+        raise HTTPException(400, "没有待生产的镜头")
+
+    batch_jid = "B-" + uuid.uuid4().hex[:10]
+    JOBS[batch_jid] = {
+        "id": batch_jid, "kind": "batch_produce", "stage": "produce", "episode": ep,
+        "status": "running", "started": time.time(), "pid": pid,
+        "shots": [s["shot"] for s in to_run], "total": len(to_run), "done": 0,
+        "total_cost": round(total_cost, 2), "model": model, "price": price,
+        "resolution": settings.produce_resolution.strip().upper(),
+    }
+    threading.Thread(target=_batch_produce_job,
+                     args=(batch_jid, pid, ep, [s["shot"] for s in to_run]),
+                     daemon=True).start()
+    return JOBS[batch_jid]
+
+
+def _batch_produce_job(batch_jid: str, pid: str, ep: str, shots: list[str]) -> None:
+    """批量后台线程：顺序生产，每完成一个镜头更新 batch job 的 done 计数。"""
+    job = JOBS[batch_jid]
+    lock = _LOCKS.setdefault(pid + ":" + ep, threading.Lock())
+    if not lock.acquire(blocking=False):
+        job["status"] = "blocked"
+        job["error"] = "同一项目已有生产任务在跑，稍后再试"
+        job["finished"] = time.time()
+        return
+    try:
+        for i, shot in enumerate(shots):
+            sub_jid = uuid.uuid4().hex[:12]
+            JOBS[sub_jid] = {"id": sub_jid, "kind": "produce", "stage": "produce", "episode": ep,
+                             "status": "running", "started": time.time(), "pid": pid, "shot": shot,
+                             "batch_id": batch_jid}
+            try:
+                p = Project(settings.projects_root / pid)
+                res = run_shot(p, ep=ep, shot=shot)
+                JOBS[sub_jid]["status"] = res["status"]
+                JOBS[sub_jid]["output_path"] = res.get("output_path")
+            except MediaError as e:
+                JOBS[sub_jid]["status"] = "failed"
+                JOBS[sub_jid]["error"] = str(e)
+            finally:
+                JOBS[sub_jid]["finished"] = time.time()
+                job["done"] = i + 1
+                # 简化：batch job 里只记 done/total，不存 shots_status（轮询看 done 即可）
+        job["status"] = "done"
+        job["finished"] = time.time()
+    finally:
+        lock.release()
+
+
 @app.get("/api/projects/{pid}/edit/preview")
 def edit_pre(pid: str, ep: str = "EP001"):
     """拼接预览（只读）：分镜顺序 × 镜头 mp4 现状 + 缺镜清单 + ffmpeg 可用性。"""

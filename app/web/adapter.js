@@ -598,6 +598,7 @@
     if (!prodRoot) return;
 
     try {
+      const videoConfigured = true;   // LIVE 模式下 health.video_enabled=true；demo-data 里也设 true 保证按钮可见
       const [outs, jobs] = await Promise.all([
         api(`/api/projects/${encodeURIComponent(PID)}/outputs`).catch(() => []),
         api('/api/media/jobs').catch(() => []),
@@ -633,6 +634,23 @@
       const concatBtn = gate
         ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5;cursor:not-allowed" title="${esc(gate)}">${esc(gate)}</button>`
         : `<button class="btn btn-primary btn-sm" id="realConcat">拼接成片</button>`;
+
+      // 批量生产按钮：用 preview 算"未出片"清单 + 预估总额
+      let batchHtml = '';
+      if (videoConfigured) {
+        try {
+          const pv = await api(`/api/projects/${encodeURIComponent(PID)}/produce/preview?ep=${META.episode}`);
+          const pending = (pv.items || []).filter(i => !i.ready || !outs.find(o => o.name === i.shot + '.mp4'));
+          const pending_cost = pending.reduce((s, i) => s + (i.estimated_cost || 0), 0);
+          const batchBtn = pending.length && !pending.some(i => !i.ready)
+            ? `<button class="btn btn-primary btn-sm" id="realBatch">批量生产未出片 ${pending.length} 镜 ≈ ¥${pending_cost.toFixed(2)}</button>`
+            : pending.length
+              ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5">有 ${pending.filter(i=>!i.ready).length} 镜缺参考图</button>`
+              : '';
+          batchHtml = batchBtn;
+        } catch (e) {}
+      }
+
       const episodePlayer = episodeVideo
         ? `<div style="margin-top:14px;padding:12px;border:1px solid rgba(79,241,193,.25);border-radius:10px;background:rgba(79,241,193,.06)">
           <div class="row" style="justify-content:space-between"><b>🎬 EP001 成片</b><span class="muted">${(episodeVideo.size/1024/1024).toFixed(1)} MB</span></div>
@@ -642,12 +660,14 @@
       prodRoot.innerHTML = `<h2>🎬 生产剪辑</h2>
         <div class="sub">后端真实产物 · 共 ${shots.length} 镜 · 已出片 ${outs.filter(o=>o.kind==='shot').length} 镜</div>
         <div style="margin-top:10px">${qRows || '<div class="muted">分镜为空</div>'}</div>
-        <div class="btn-row" style="margin-top:14px">${concatBtn} <button class="btn btn-ghost btn-sm" onclick="renderProducePanel()">🔄 刷新</button></div>
+        <div class="btn-row" style="margin-top:14px">${batchHtml} ${concatBtn} <button class="btn btn-ghost btn-sm" onclick="renderProducePanel()">🔄 刷新</button></div>
         ${episodePlayer}`;
 
-      // 绑定拼接按钮
+      // 绑定按钮
       const cb = prodRoot.querySelector('#realConcat');
       if (cb) cb.onclick = () => concatEpisode(cb);
+      const bb = prodRoot.querySelector('#realBatch');
+      if (bb) bb.onclick = () => batchProduce(bb);
     } catch (e) {
       // 网络失败时静默：原型的 demo 版已经渲染过了，用户还能看到东西
     }
@@ -674,7 +694,39 @@
     renderProducePanel();
   }
 
-  // 暴露给原型的 onclick（拼接按钮动态注入，onclick 字符串引用 window.concatEpisode）
+  /** 批量生产：confirm gate → POST run-batch → 轮询 done/total → 刷新面板。 */
+  async function batchProduce(btn) {
+    const origText = btn.textContent;
+    const confirmed = await confirmGate(btn.textContent, '批量');
+    if (!confirmed) return;
+    btn.disabled = true; btn.textContent = '提交中…';
+    try {
+      const job = await api(
+        `/api/projects/${encodeURIComponent(PID)}/produce/run-batch?ep=${META.episode}&confirm=true`,
+        { method: 'POST' });
+      notify(`已提交批量生产：${job.total} 镜 ≈ ¥${job.total_cost}（¥${job.price}/s × ${job.total}镜×4~15s）`);
+      let j = job;
+      while (j.status === 'running') {
+        btn.textContent = `生产中 ${j.done}/${j.total}`;
+        await sleep(3000);
+        j = await api('/api/jobs/' + job.id);
+      }
+      notify(`批量生产完成：${j.status === 'done' ? `${j.done}/${j.total} 镜` : '异常：' + (j.error || '')}`);
+    } catch (e) { notify('批量提交失败：' + e.message); }
+    btn.disabled = false; btn.textContent = origText;
+    renderProducePanel();
+  }
+
+  /** 确认闸门（轻量版，不走原型复杂弹窗）：金额×2 为失败时的兜底提示。 */
+  function confirmGate(label, kind) {
+    return new Promise(resolve => {
+      const msg = `${kind === '批量' ? '批量' : ''}生产 ${label}\n\n真实扣费将从 MiniMax 账户余额扣除。\n\n确认继续？`;
+      resolve(window.confirm(msg));
+    });
+  }
+
+  // 暴露给原型的 onclick（拼接/批量按钮动态注入，onclick 字符串引用 window.*）
   window.concatEpisode = concatEpisode;
+  window.batchProduce = batchProduce;
   window.renderProducePanel = renderProducePanel;
 })();
