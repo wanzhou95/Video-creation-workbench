@@ -10,8 +10,10 @@
       "status": "unset"
     },
     "production_profile": {
-      "choices": {},
-      "status": "unset"
+      "choices": {
+        "form": "实拍"
+      },
+      "status": "accepted"
     },
     "rhythm_profile": {
       "status": "unset"
@@ -31,10 +33,11 @@
       "spoken_characters_per_second": null
     },
     "prompt_language": "en",
-    "target_seconds_per_episode": 22.0
+    "target_seconds_per_episode": 22
   },
   "language": "zh-CN",
   "project_id": "SD-75404D19163F",
   "schema_version": "1.0.0",
-  "title": "新项目"
+  "title": "新项目",
+  "note": ""
 }

@@ -57,12 +57,17 @@ def main():
     import threading; threading.Thread(target=_open, daemon=True).start()
 
     import uvicorn
+    # 前端和后端代码都纳入热重载（排除 data/ 与数据库文件，避免写库触发重启）
     uvicorn.run(
         "app.main:app",
         host=HOST,
         port=PORT,
         reload=True,
-        reload_dirs=[os.path.join(APP_DIR, "web")],
+        reload_dirs=[APP_DIR],
+        reload_excludes=[
+            os.path.join(APP_DIR, "data"), os.path.join(APP_DIR, "data", "*"),
+            "*.db", "*.db-journal", "*.log", "__pycache__", "*.pyc",
+        ],
         log_level="info",
     )
 

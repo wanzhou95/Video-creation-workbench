@@ -112,6 +112,34 @@ class Project:
             json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
 
+    def note(self) -> str:
+        """项目备注（short-drama.json 顶层 note）。"""
+        cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        return str(cfg.get("note") or "")
+
+    def update_basic(self, *, title: str | None = None, aspect: str | None = None,
+                     target_seconds: int | None = None, note: str | None = None,
+                     form: str | None = None) -> None:
+        """改项目基础信息：标题 / 画幅 / 目标时长 / 备注 / form。只动 short-drama.json。"""
+        cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        if title is not None:
+            cfg["title"] = title
+        fmt = cfg.setdefault("format", {})
+        if aspect is not None:
+            fmt["aspect_ratio"] = aspect
+        if target_seconds is not None:
+            fmt["target_seconds_per_episode"] = target_seconds
+        if note is not None:
+            cfg["note"] = note
+        if form is not None:
+            authority = cfg.setdefault("creator_authority", {})
+            prod = authority.setdefault("production_profile", {})
+            prod["status"] = "accepted"
+            prod.setdefault("choices", {})["form"] = form
+        self.config_path.write_text(
+            json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
 
 def list_projects() -> list[Project]:
     root = settings.projects_root

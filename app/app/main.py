@@ -38,6 +38,15 @@ LEGACY = APP_DIR.parent / "index.html"                     # 仓库根的原型�
 EP_DOCS = ("剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
 INPUT_DOCS = {"卖点": "输入/卖点.md", "场景登记": "输入/场景登记.md"}
 
+# 项目 form 合法值（决定项目归属哪个工作室）
+ALLOWED_FORMS = (
+    "实拍", "二维动态漫", "风格化三维", "水墨笔触", "Q版表达", "Q 版表达", "国漫二次元",
+    "live_action", "motion_comic", "2d_dynamic_comic", "ink_wash", "chibi", "guoman", "anime", "2d_anime",
+    "商品短剧", "商品广告", "电商短剧", "ad_short", "product_drama",
+)
+_COMIC_KEYS = ("二维动态漫", "国漫二次元", "Q版", "Q 版", "动态漫", "motion_comic", "2d_dynamic_comic", "guoman", "comic", "anime")
+_PRODUCT_KEYS = ("商品短剧", "商品广告", "电商短剧", "ad_short", "product_drama")
+
 # 实景照片上传限制：格式白名单 + 单张大小上限（边界防护，防呆不防库）
 ALLOWED_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -140,11 +149,23 @@ async def basic_auth(request, call_next):
 
 
 class ProjectIn(BaseModel):
-    """新建项目入参：id 即目录名（projects/<id>/），aspect 与目标时长写进 short-drama.json。"""
+    """新建项目入参：id 即目录名（projects/<id>/），aspect 与目标时长写进 short-drama.json。
+    form 决定项目归属的工作室（实拍→民宿 / 漫剧类→漫剧 / 商品类→商品短剧）。"""
     id: str
     title: str
     aspect: str = "9:16"
     target_seconds: int | None = 22
+    form: str = ""
+    note: str = ""
+
+
+class ProjectPatch(BaseModel):
+    """项目基础信息修改：只传要改的字段，其余保持不变。"""
+    title: str | None = None
+    aspect: str | None = None
+    target_seconds: int | None = None
+    form: str | None = None
+    note: str | None = None
 
 
 class DocIn(BaseModel):
@@ -195,6 +216,8 @@ def _meta(p: Project) -> dict:
         "title": cfg.get("title", p.root.name),
         "aspect": fmt.get("aspect_ratio", "9:16"),
         "seconds": fmt.get("target_seconds_per_episode"),
+        "note": cfg.get("note", "") or "",
+        "form": p.form(),
         "prompt_language": fmt.get("prompt_language", "en"),
         "episode": ep,
         "docs": docs,
@@ -301,10 +324,23 @@ def create_project(body: ProjectIn):
         p = Project.init(root, title=body.title, aspect=body.aspect, target_seconds=body.target_seconds)
         p.scaffold_episode("EP001", title=body.title)
         (p.input_dir() / "实景").mkdir(exist_ok=True)
+        if body.form or body.note:
+            p.update_basic(form=body.form or None, note=body.note or None)
     except FileExistsError:
         raise HTTPException(409, "项目已存在")
     except Exception as e:  # noqa: BLE001 —— init 失败原因（多为目录权限/名称非法）原样透出
         raise HTTPException(500, str(e))
+    return _meta(p)
+
+
+@app.patch("/api/projects/{pid}")
+def patch_project(pid: str, body: ProjectPatch):
+    """改项目基础信息：标题 / 画幅 / 目标时长 / 备注 / 工作室类型(form)。"""
+    p = _project(pid)
+    if body.form is not None and body.form not in ALLOWED_FORMS:
+        raise HTTPException(400, f"未知 form: {body.form}")
+    p.update_basic(title=body.title, aspect=body.aspect, target_seconds=body.target_seconds,
+                   note=body.note, form=body.form)
     return _meta(p)
 
 
@@ -321,16 +357,11 @@ def set_project_form(pid: str, form: str):
     """设置项目 form（二维动态漫 / 国漫二次元 / 实拍 / 水墨笔触 / Q版表达 等）。
     漫剧 form 会自动触发 checker.py 的一致性强校验。"""
     p = _project(pid)
-    ALLOWED = (
-        "实拍", "二维动态漫", "风格化三维", "水墨笔触", "Q版表达", "Q 版表达", "国漫二次元",
-        "live_action", "motion_comic", "2d_dynamic_comic", "ink_wash", "chibi", "guoman", "anime", "2d_anime",
-        "商品短剧", "商品广告", "电商短剧", "ad_short", "product_drama",
-    )
-    if form not in ALLOWED:
-        raise HTTPException(400, f"未知 form: {form}（合法值: {', '.join(ALLOWED)}）")
+    if form not in ALLOWED_FORMS:
+        raise HTTPException(400, f"未知 form: {form}（合法值: {', '.join(ALLOWED_FORMS)}）")
     p.set_form(form)
-    is_comic = any(cf in form for cf in ("二维动态漫", "国漫二次元", "Q版", "动态漫", "motion_comic", "2d_dynamic_comic", "guoman", "comic"))
-    is_product = any(pf in form for pf in ("商品短剧", "商品广告", "电商短剧", "ad_short", "product_drama"))
+    is_comic = any(cf in form for cf in _COMIC_KEYS)
+    is_product = any(pf in form for pf in _PRODUCT_KEYS)
     return {"pid": pid, "form": form, "is_comic": is_comic, "is_product": is_product}
 
 

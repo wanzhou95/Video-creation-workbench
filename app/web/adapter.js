@@ -229,11 +229,15 @@
     modal.classList.add('on');
 
     try {
-      const list = await api('/api/projects');
+      const all = (await api('/api/projects')) || [];
+      // 一个项目对应一个工作室：只列属于当前工作室的项目
+      const list = all.filter(p => studioOfForm(p.form) === studioPage);
       const cards = list.length
         ? list.map(p => _projectCardHTML(p, p.id === rememberedPid)).join('')
-        : '<div class="panel-box" style="text-align:center;color:#888">还没有任何项目 — 点下面按钮新建一个</div>';
-      const lastBtn = rememberedPid
+        : `<div class="panel-box" style="text-align:center;color:#888">这个工作室还没有项目 — 点下面「＋ 新建项目」<br>
+             <span class="muted" style="font-size:11.5px">（已属于其它工作室的项目不在此列出）</span></div>`;
+      const lastOk = rememberedPid && list.some(p => p.id === rememberedPid);
+      const lastBtn = lastOk
         ? `<button class="btn btn-primary btn-sm" id="pickerLastBtn">⚡ 直接进入上次的 ${esc(rememberedPid)}</button>`
         : '';
 
@@ -242,23 +246,10 @@
           <span style="font-size:20px">📁</span>
           <div>
             <div style="font-weight:600;font-size:16px">选择项目 → <span style="color:#6ef0c2">${studioName}</span></div>
-            <div class="muted" style="font-size:12px">每个工作室独立记忆选过的项目</div>
+            <div class="muted" style="font-size:12px">只显示属于该工作室的项目（${list.length} 个）</div>
           </div>
         </div>
         <div id="pickerList">${cards}</div>
-        <div id="pickerNewForm" style="display:none" class="panel-box" style="margin-top:10px">
-          <h3>＋ 新建项目 <span class="r">POST /api/projects</span></h3>
-          <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px">
-            <input id="fNewPid" placeholder="项目 ID（英文+下划线，如 minsu_test_2）"
-                   style="background:#0d0f12;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px;color:#eee;font-size:13px;outline:none">
-            <input id="fNewTitle" placeholder="项目标题"
-                   style="background:#0d0f12;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px;color:#eee;font-size:13px;outline:none">
-            <div style="display:flex;gap:10px">
-              <button class="btn btn-primary btn-sm" id="pickerNewSubmit">创建</button>
-              <button class="btn btn-ghost btn-sm" id="pickerNewCancel">取消</button>
-            </div>
-          </div>
-        </div>
         <div class="btn-row" style="margin-top:10px">
           ${lastBtn}
           <button class="btn btn-ghost btn-sm" id="pickerToggleNew">＋ 新建项目</button>
@@ -270,20 +261,10 @@
       const lastBtnEl = modal.querySelector('#pickerLastBtn');
       if (lastBtnEl) lastBtnEl.onclick = () => _pickProject(rememberedPid, studioPage);
 
-      const form = modal.querySelector('#pickerNewForm');
-      const toggle = modal.querySelector('#pickerToggleNew');
-      if (toggle && form) {
-        toggle.onclick = () => { form.style.display = (form.style.display === 'none') ? 'block' : 'none'; form.querySelector('#fNewPid')?.focus(); };
-        form.querySelector('#pickerNewCancel').onclick = () => form.style.display = 'none';
-        form.querySelector('#pickerNewSubmit').onclick = async () => {
-          const pid = form.querySelector('#fNewPid').value.trim();
-          const title = form.querySelector('#fNewTitle').value.trim() || pid;
-          if (!pid) { notify('请输入项目 ID'); return; }
-          try { await api('/api/projects', { method: 'POST', body: JSON.stringify({ id: pid, title }) });
-            closeGate(); await _pickProject(pid, studioPage); }
-          catch (e) { notify('创建失败：' + e.message); }
-        };
-      }
+      // 「＋ 新建项目」→ 打开统一项目表单（预填当前工作室类型）
+      modal.querySelector('#pickerToggleNew').onclick = () => {
+        _openProjectForm(null, studioPage);
+      };
     } catch (e) {
       modal.innerHTML = `<div class="box"><h3>📁 加载失败</h3><div class="muted" style="margin-top:6px">${esc(e.message)}</div>
         <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="closeGate()">关闭</button></div></div>`;
@@ -300,7 +281,8 @@
         <div style="width:36px;height:36px;background:rgba(110,240,194,.12);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:16px">📽️</div>
         <div style="flex:1;min-width:0">
           <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${lastTag}</div>
-          <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.target_seconds || 20}s · EP${esc(p.episode || '001')}</div>
+          <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · EP${esc(p.episode || '001')}</div>
+          ${p.note ? `<div class="muted" style="font-size:11px;margin-top:3px;opacity:.85">📝 ${esc(p.note)}</div>` : ''}
         </div>
         <div style="color:#6ef0c2;font-size:12px;opacity:.6">→</div>
       </div></div>`;
@@ -322,18 +304,37 @@
     if (_pendingStudioPage) { const page = _pendingStudioPage; _pendingStudioPage = null; showPage(page, { _skipPick: true }); }
   }
 
+  /* ---------------- 项目 ↔ 工作室 映射 ---------------- */
+  /** form → 工作室 tab。未设置 form 默认民宿（实拍）。 */
+  function studioOfForm(form) {
+    const f = String(form || '');
+    if (/商品短剧|商品广告|电商短剧|ad_short|product_drama/.test(f)) return 'product';
+    if (/二维动态漫|国漫二次元|Q版|Q 版|动态漫|motion_comic|2d_dynamic_comic|guoman|comic|anime/.test(f)) return 'manju';
+    return 'minsu';
+  }
+  const STUDIO_LABEL = { minsu: '🏠 民宿工作室', manju: '🎭 漫剧工作室', product: '🛒 商品短剧工作室' };
+  /** 工作室类型下拉选项（三档，值写进项目 form）。 */
+  const FORM_OPTIONS = [
+    { label: '🏠 民宿 / 实拍宣传片', form: '实拍' },
+    { label: '🎭 漫剧（二维动态漫）', form: '二维动态漫' },
+    { label: '🛒 商品短剧', form: '商品短剧' },
+  ];
+  /** 统一输入框样式。 */
+  const FIELD_CSS = 'background:#0d0f12;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px;color:#eee;font-size:13px;outline:none;width:100%;box-sizing:border-box';
+
+  /* ---------------- 项目列表页 ---------------- */
   /** 独立项目列表页（#projectsBody）：真实 /api/projects + 每个项目三工作室入口。 */
   async function _paintProjects() {
     const root = document.getElementById('projectsBody');
     if (!root) return;
     root.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
         <h2 style="font-size:18px;font-weight:700">项目列表</h2>
-        <div class="muted" style="font-size:12px">选一个项目，进入对应工作室</div>
+        <div class="muted" style="font-size:12px">一个项目对应一个工作室</div>
         <div style="flex:1"></div>
         <button class="btn btn-primary btn-sm" id="newProjBtn">＋ 新建项目</button>
       </div>
       <div id="projectsList"><div class="muted" style="font-size:13px">加载中…</div></div>`;
-    root.querySelector('#newProjBtn').onclick = () => _openNewProjectForm();
+    root.querySelector('#newProjBtn').onclick = () => _openProjectForm(null);
 
     const wrap = root.querySelector('#projectsList');
     let list = [];
@@ -345,7 +346,9 @@
       return;
     }
     wrap.innerHTML = list.map(p => {
+      const studio = studioOfForm(p.form);
       const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
+      const noteHtml = p.note ? `<div class="muted" style="font-size:11.5px;margin-top:5px;padding:6px 8px;background:rgba(255,255,255,.03);border-left:2px solid rgba(110,240,194,.3);border-radius:4px;white-space:pre-wrap">📝 ${esc(p.note)}</div>` : '';
       return `<div class="panel-box" style="margin-bottom:10px">
         <div style="display:flex;align-items:center;gap:12px">
           <div style="width:40px;height:40px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px">📽️</div>
@@ -354,10 +357,10 @@
             <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · EP${esc(p.episode || '001')} · ${p.shot_count || 0} 镜</div>
           </div>
         </div>
+        ${noteHtml}
         <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="minsu">🏠 民宿工作室</button>
-          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="manju">🎭 漫剧工作室</button>
-          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="product">🛒 商品短剧工作室</button>
+          <button class="btn btn-primary btn-sm" data-pid="${esc(p.id)}" data-studio="${studio}">进入 ${STUDIO_LABEL[studio]}</button>
+          <button class="btn btn-ghost btn-sm" data-edit="${esc(p.id)}">✎ 编辑信息</button>
         </div></div>`;
     }).join('');
 
@@ -369,39 +372,82 @@
       PID = pid; window.__REAL__ = { pid: null };
       reload().then(() => showPage(studio, { _skipPick: true }));
     });
+    wrap.querySelectorAll('[data-edit]').forEach(btn => btn.onclick = () => {
+      const p = list.find(x => x.id === btn.dataset.edit);
+      if (p) _openProjectForm(p);
+    });
   }
 
-  /** 新建项目弹窗（复用原型 #gateModal + .panel-box 样式）。 */
-  function _openNewProjectForm() {
+  /** 新建 / 编辑项目弹窗（复用原型 #gateModal + .panel-box 样式）。
+   *  @param proj  null=新建，否则=编辑该项目
+   *  @param presetStudio 新建时预选的工作室 tab（minsu/manju/product） */
+  function _openProjectForm(proj, presetStudio) {
     const modal = document.getElementById('gateModal');
     if (!modal) return;
     modal.classList.add('on');
-    const inp = 'background:#0d0f12;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px;color:#eee;font-size:13px;outline:none';
+    const isEdit = !!proj;
+    const presetForm = presetStudio === 'product' ? '商品短剧' : presetStudio === 'manju' ? '二维动态漫' : '实拍';
+    const curForm = proj && proj.form ? proj.form : presetForm;
+    const formSel = FORM_OPTIONS.map(o =>
+      `<option value="${esc(o.form)}"${o.form === curForm ? ' selected' : ''}>${esc(o.label)}</option>`).join('');
+    const aspectOpts = ['9:16', '16:9', '1:1', '4:3', '3:4'].map(a =>
+      `<option value="${a}"${a === (proj && proj.aspect || '9:16') ? ' selected' : ''}>${a}</option>`).join('');
+
     modal.innerHTML = `<div class="box">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
-        <span style="font-size:20px">＋</span>
-        <div style="font-weight:600;font-size:16px">新建项目</div>
+        <span style="font-size:20px">${isEdit ? '✎' : '＋'}</span>
+        <div style="font-weight:600;font-size:16px">${isEdit ? '编辑项目信息' : '新建项目'}</div>
       </div>
       <div style="display:flex;flex-direction:column;gap:9px">
-        <input id="npPid" placeholder="项目 ID（英文+下划线，如 minsu_test_2）" style="${inp}">
-        <input id="npTitle" placeholder="项目标题（如 厦门海景民宿·20s宣传）" style="${inp}">
+        ${isEdit ? `<div class="muted" style="font-size:11.5px">项目 ID：<b style="color:#9fe8d2">${esc(proj.id)}</b>（不可改）</div>`
+                 : `<input id="pfPid" placeholder="项目 ID（英文+下划线，如 minsu_test_2）" style="${FIELD_CSS}">`}
+        <input id="pfTitle" placeholder="项目标题" value="${esc(proj ? proj.title || '' : '')}" style="${FIELD_CSS}">
+        <div>
+          <div class="muted" style="font-size:11.5px;margin-bottom:4px">工作室类型（决定进入哪个工作室与阶段管线）</div>
+          <select id="pfForm" style="${FIELD_CSS}">${formSel}</select>
+        </div>
+        <div style="display:flex;gap:8px">
+          <div style="flex:1">
+            <div class="muted" style="font-size:11.5px;margin-bottom:4px">画幅</div>
+            <select id="pfAspect" style="${FIELD_CSS}">${aspectOpts}</select>
+          </div>
+          <div style="flex:1">
+            <div class="muted" style="font-size:11.5px;margin-bottom:4px">目标时长（秒）</div>
+            <input id="pfSeconds" type="number" min="5" max="300" value="${proj && (proj.seconds || proj.target_seconds) || 22}" style="${FIELD_CSS}">
+          </div>
+        </div>
+        <div>
+          <div class="muted" style="font-size:11.5px;margin-bottom:4px">备注</div>
+          <textarea id="pfNote" rows="3" placeholder="项目背景、客户要求、注意事项…" style="${FIELD_CSS};resize:vertical">${esc(proj ? proj.note || '' : '')}</textarea>
+        </div>
         <div class="btn-row" style="margin-top:4px">
-          <button class="btn btn-primary btn-sm" id="npOk">创建</button>
+          <button class="btn btn-primary btn-sm" id="pfOk">${isEdit ? '保存' : '创建'}</button>
           <button class="btn btn-ghost btn-sm" onclick="closeGate()">取消</button>
         </div>
       </div></div>`;
-    const pidEl = modal.querySelector('#npPid');
-    const titleEl = modal.querySelector('#npTitle');
-    pidEl.focus();
-    modal.querySelector('#npOk').onclick = async () => {
-      const pid = pidEl.value.trim();
-      const title = titleEl.value.trim() || pid;
-      if (!/^[A-Za-z0-9_\-]+$/.test(pid)) { notify('项目 ID 只能用英文/数字/下划线/短横线'); return; }
+
+    const q = id => modal.querySelector('#' + id);
+    (isEdit ? q('pfTitle') : q('pfPid')).focus();
+    q('pfOk').onclick = async () => {
+      const body = {
+        title: q('pfTitle').value.trim(),
+        aspect: q('pfAspect').value,
+        target_seconds: parseInt(q('pfSeconds').value, 10) || 22,
+        form: q('pfForm').value,
+        note: q('pfNote').value.trim(),
+      };
       try {
-        await api('/api/projects', { method: 'POST', body: JSON.stringify({ id: pid, title }) });
+        if (isEdit) {
+          await api('/api/projects/' + encodeURIComponent(proj.id), { method: 'PATCH', body: JSON.stringify(body) });
+        } else {
+          const pid = q('pfPid').value.trim();
+          if (!/^[A-Za-z0-9_\-]+$/.test(pid)) { notify('项目 ID 只能用英文/数字/下划线/短横线'); return; }
+          if (!body.title) body.title = pid;
+          await api('/api/projects', { method: 'POST', body: JSON.stringify(Object.assign({ id: pid }, body)) });
+        }
         closeGate();
         showPage('projects');
-      } catch (e) { notify('创建失败：' + e.message); }
+      } catch (e) { notify((isEdit ? '保存失败：' : '创建失败：') + e.message); }
     };
   }
 
