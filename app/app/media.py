@@ -36,6 +36,9 @@ PRICE_PER_SECOND = {"MiniMax-H3-Lite": 0.16, "MiniMax-H3": 0.50, "MiniMax-H3-Hig
 _SHOT_HEAD = re.compile(r"^(SHOT-[\w-]+)\s*·\s*(.+)$")
 _REF_BIND = re.compile(r"REF-[A-Z0-9][A-Z0-9-]*（顺序：\d+）·\s*(输入/实景/[^\s（《]+)")
 _REF_PENDING_MARK = "待补参考图"
+# 从输入参考图行末的「（...）」里抽出 控制 / 不得控制 段（adapter 的 reference_bindings 会拼进 prompt）
+_CONTROL_PATTERN = re.compile(r"控制：(.+?)(?:；不得控制：|）)")
+_AVOID_PATTERN = re.compile(r"不得控制：(.+?)）")
 
 
 def _field(body: str, key: str) -> str:
@@ -70,6 +73,8 @@ class ShotPlan:
     first_frame_prompt: str            # ### 首帧提示词（英文，用于出图；M1-1.8 图像步用）
     ref_path: str | None = None        # 绑定的实景照片（项目相对路径）；None = 非实景镜或未绑定
     ref_pending: bool = False          # True = 分镜写的是「待补参考图」（实景镜缺照片）
+    control_text: str = ""             # 分镜输入参考图里的「控制：...」段
+    avoid_text: str = ""               # 分镜输入参考图里的「不得控制：...」段
 
     @property
     def video_prompt(self) -> str:
@@ -102,6 +107,8 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
         first_frame = "\n".join(
             ln.lstrip("> ").strip() for ln in (prompt_m.group(1).splitlines() if prompt_m else [])
         ).strip()
+        control_m = _CONTROL_PATTERN.search(ref_line)
+        avoid_m = _AVOID_PATTERN.search(ref_line)
         plans.append(ShotPlan(
             shot=m.group(1).strip(),
             title=m.group(2).strip(),
@@ -113,6 +120,8 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
             first_frame_prompt=first_frame,
             ref_path=ref_hit.group(1) if ref_hit else None,
             ref_pending=_REF_PENDING_MARK in ref_line,   # 写了「待补参考图」= 实景镜缺照片，禁止生产
+            control_text=control_m.group(1).strip() if control_m else "",
+            avoid_text=avoid_m.group(1).strip() if avoid_m else "",
         ))
     return plans
 
@@ -150,6 +159,7 @@ def init_db() -> None:
 
 
 def _record_job(**kw) -> None:
+    kw.setdefault("updated_at", kw.get("created_at", time.time()))
     cols = ", ".join(kw)
     ph = ", ".join("?" for _ in kw)
     with _DB_LOCK, _db() as conn:
@@ -193,6 +203,15 @@ def _ref_candidates(plan: ShotPlan) -> list[str]:
     return []   # 非实景镜：文生视频（ratio 显式 9:16）
 
 
+def _split_items(text: str) -> list[str]:
+    """把分镜里顿号/逗号/分号混合分隔的自然语言段落切成 adapter 要求的 list[str]。"""
+    if not text:
+        return []
+    parts = [p.strip() for p in re.split(r"[、，,;；]", text) if p.strip()]
+    # adapter 要求 may_control / must_not_control 都至少 1 项；如果切完只有一整段，直接返回
+    return parts or [text.strip()]
+
+
 def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str, resolution: str) -> dict:
     """组装 vendor minimax-h3 适配器的 stdin 任务单（契约见 adapter-contract.md §运行输入）。
 
@@ -205,6 +224,7 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str, r
     cfg = json.loads(project.config_path.read_text(encoding="utf-8"))
     job: dict = {
         "schema_version": "1.0",
+        "project_root": str(project.root),     # adapter 必校验：绝对路径目录存在
         "job_id": f"{plan.shot}-video",
         "modality": "video",
         "adapter": "minimax-h3",
@@ -222,8 +242,12 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str, r
     }
     if refs:
         job["references"] = refs
-        job["reference_bindings"] = [{"slot_id": "REF-1", "order": 1, "path": refs[0],
-                                      "label": "实景首帧", "role": "first_frame"}]
+        job["reference_bindings"] = [{
+            "slot_id": "REF-1", "order": 1, "path": refs[0],
+            "label": plan.title or "实景首帧", "role": "first_frame",
+            "may_control": _split_items(plan.control_text) or ["首帧构图、光线与场景基调"],
+            "must_not_control": _split_items(plan.avoid_text) or ["人物替换、场景重绘"],
+        }]
     return job
 
 
