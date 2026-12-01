@@ -212,14 +212,16 @@
   /* ---------------- 项目选择器（工作室 tab 前置） ---------------- */
   let _pendingStudioPage = null;
 
-  /** 打开项目选择模态框 — 用原型已有的 #gateModal + .modal/.box/.panel-box 样式。 */
-  async function _openProjectPicker(studioPage) {
+  /** 打开项目选择模态框 — 用原型已有的 #gateModal + .modal/.box/.panel-box 样式。
+   *  @param studioPage  目标工作室 tab（minsu/manju/product）
+   *  @param rememberedPid 上次在这个 tab 选的项目 PID（可选，标记为「上次」）
+   */
+  async function _openProjectPicker(studioPage, rememberedPid) {
     _pendingStudioPage = studioPage;
     const modal = document.getElementById('gateModal');
     if (!modal) { console.error('gateModal not found'); return; }
     const studioName = { minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室' }[studioPage] || '工作室';
 
-    // loading 态
     modal.innerHTML = `<div class="box" style="text-align:center;padding:40px 20px">
       <div style="color:#6ef0c2;font-weight:600;font-size:16px">📁 选择项目 → ${studioName}</div>
       <div class="muted" style="margin-top:8px">正在加载项目列表…</div></div>`;
@@ -228,15 +230,18 @@
     try {
       const list = await api('/api/projects');
       const cards = list.length
-        ? list.map(p => _projectCardHTML(p)).join('')
+        ? list.map(p => _projectCardHTML(p, p.id === rememberedPid)).join('')
         : '<div class="panel-box" style="text-align:center;color:#888">还没有任何项目 — 点下面按钮新建一个</div>';
+      const lastBtn = rememberedPid
+        ? `<button class="btn btn-primary btn-sm" id="pickerLastBtn">⚡ 直接进入上次的 ${esc(rememberedPid)}</button>`
+        : '';
 
       modal.innerHTML = `<div class="box">
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
           <span style="font-size:20px">📁</span>
           <div>
             <div style="font-weight:600;font-size:16px">选择项目 → <span style="color:#6ef0c2">${studioName}</span></div>
-            <div class="muted" style="font-size:12px">已有 ${list.length} 个项目，选一个进入；或新建</div>
+            <div class="muted" style="font-size:12px">每个工作室独立记忆选过的项目</div>
           </div>
         </div>
         <div id="pickerList">${cards}</div>
@@ -254,78 +259,131 @@
           </div>
         </div>
         <div class="btn-row" style="margin-top:10px">
+          ${lastBtn}
           <button class="btn btn-ghost btn-sm" id="pickerToggleNew">＋ 新建项目</button>
           <button class="btn btn-ghost btn-sm" onclick="closeGate()">关闭</button>
         </div></div>`;
 
-      // 点选项目
-      modal.querySelectorAll('[data-pick]').forEach(el => el.onclick = () => _pickProject(el.dataset.pid));
+      modal.querySelectorAll('[data-pick]').forEach(el => el.onclick = () => _pickProject(el.dataset.pid, studioPage));
 
-      // 新建表单 toggle
+      const lastBtnEl = modal.querySelector('#pickerLastBtn');
+      if (lastBtnEl) lastBtnEl.onclick = () => _pickProject(rememberedPid, studioPage);
+
       const form = modal.querySelector('#pickerNewForm');
       const toggle = modal.querySelector('#pickerToggleNew');
       if (toggle && form) {
-        toggle.onclick = () => {
-          form.style.display = (form.style.display === 'none') ? 'block' : 'none';
-          form.querySelector('#fNewPid')?.focus();
-        };
+        toggle.onclick = () => { form.style.display = (form.style.display === 'none') ? 'block' : 'none'; form.querySelector('#fNewPid')?.focus(); };
         form.querySelector('#pickerNewCancel').onclick = () => form.style.display = 'none';
         form.querySelector('#pickerNewSubmit').onclick = async () => {
           const pid = form.querySelector('#fNewPid').value.trim();
           const title = form.querySelector('#fNewTitle').value.trim() || pid;
           if (!pid) { notify('请输入项目 ID'); return; }
-          try {
-            await api('/api/projects', { method: 'POST', body: JSON.stringify({ id: pid, title }) });
-            closeGate();
-            await _pickProject(pid);
-          } catch (e) { notify('创建失败：' + e.message); }
+          try { await api('/api/projects', { method: 'POST', body: JSON.stringify({ id: pid, title }) });
+            closeGate(); await _pickProject(pid, studioPage); }
+          catch (e) { notify('创建失败：' + e.message); }
         };
       }
     } catch (e) {
-      modal.innerHTML = `<div class="box">
-        <h3>📁 加载失败</h3>
-        <div class="muted" style="margin-top:6px">${esc(e.message)}</div>
+      modal.innerHTML = `<div class="box"><h3>📁 加载失败</h3><div class="muted" style="margin-top:6px">${esc(e.message)}</div>
         <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="closeGate()">关闭</button></div></div>`;
     }
   }
 
-  /** 单张项目卡片 HTML（用原型 .panel-box 样式 + hover 高亮）。 */
-  function _projectCardHTML(p) {
-    const formTag = p.form
-      ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>`
-      : '';
-    return `<div class="panel-box" data-pick="${esc(p.id)}" style="cursor:pointer;transition:.15s;border:1px solid rgba(255,255,255,.05)">
+  /** 单张项目卡片 HTML（用原型 .panel-box 样式）。 */
+  function _projectCardHTML(p, isLast) {
+    const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
+    const lastTag = isLast ? `<span style="background:rgba(255,208,138,.12);color:#ffd08a;padding:2px 8px;border-radius:4px;font-size:11px">上次</span>` : '';
+    const border = isLast ? 'border:1px solid rgba(110,240,194,.35)' : 'border:1px solid rgba(255,255,255,.05)';
+    return `<div class="panel-box" data-pick="${esc(p.id)}" style="cursor:pointer;transition:.15s;${border}">
       <div style="display:flex;align-items:center;gap:10px">
         <div style="width:36px;height:36px;background:rgba(110,240,194,.12);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:16px">📽️</div>
         <div style="flex:1;min-width:0">
-          <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">
-            ${esc(p.title || p.id)} ${formTag}
-          </div>
-          <div class="muted" style="font-size:11px;margin-top:3px">
-            ${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.target_seconds || 20}s · EP${esc(p.episode || '001')}
-          </div>
+          <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${lastTag}</div>
+          <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.target_seconds || 20}s · EP${esc(p.episode || '001')}</div>
         </div>
         <div style="color:#6ef0c2;font-size:12px;opacity:.6">→</div>
       </div></div>`;
   }
 
-  /** 选了项目 → 改 URL → reload → 自动进目标工作室。 */
-  async function _pickProject(pid) {
+  /** 选了项目 → 存 state.projects[tab] → 改 URL → reload → 自动进目标工作室。 */
+  async function _pickProject(pid, studioPage) {
     closeGate();
+    if (!studioPage) studioPage = _pendingStudioPage;
+    // 存这个 tab 的独立记忆
+    if (studioPage && state.projects) state.projects[studioPage] = pid;
     const q = new URLSearchParams(location.search);
-    q.set('pid', pid);
+    q.set('pid', pid); q.set('studio', studioPage || '');
     history.replaceState(null, '', location.pathname + '?' + q.toString());
     PID = pid;
-    window.__REAL__ = { pid: null };   // 先清，让 reload 重填
+    window.__REAL__ = { pid: null };
     await reload();
-    if (_pendingStudioPage) {
-      const page = _pendingStudioPage; _pendingStudioPage = null;
-      showPage(page);
-    }
+    if (_pendingStudioPage) { const page = _pendingStudioPage; _pendingStudioPage = null; showPage(page, { _skipPick: true }); }
   }
 
-  /* ---------------- 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
-  /** 首页 bento 卡片区下方加：管理员登录条（设了密码才显示）+ 新建项目按钮。 */
+  /** home 独立项目列表页 — 列出 /api/projects 所有项目 + 每个三工作室入口按钮 + 新建。 */
+  function _paintProjectList() {
+    const home = document.getElementById('page-home');
+    if (!home) return;
+    // 等后端数据
+    const list = (window.__REAL__ && window.__REAL__.assets && Array.isArray(window.__REAL__.assets) && window.__REAL__.assets.length > 0
+      && window.__REAL__.assets[0] && window.__REAL__.assets[0].id)  // 这是 projects 列表（fetchAll no_project_selected 时存在这里）
+      ? window.__REAL__.assets
+      : null;
+    // 如果 __REAL__.assets 不是 projects，单独拉
+    if (!list || !list[0]?.id) {
+      api('/api/projects').then(l => _renderProjectList(home, l || [])).catch(() => _renderProjectList(home, []));
+      return;
+    }
+    _renderProjectList(home, list);
+  }
+  function _renderProjectList(home, list) {
+    const title = `<div style="display:flex;align-items:center;gap:12px;margin-bottom:20px">
+      <span style="font-size:24px">🎬</span>
+      <div>
+        <div style="font-size:20px;font-weight:700">项目列表</div>
+        <div class="muted" style="font-size:12px">选择一个项目进入对应的工作室开始创作</div>
+      </div>
+      <div style="flex:1"></div>
+      <button class="btn btn-primary btn-sm" onclick="_openProjectPicker('minsu')">＋ 新建项目</button>
+    </div>`;
+
+    if (!list.length) {
+      home.innerHTML = title + `<div class="panel-box" style="text-align:center;padding:40px">
+        <div style="font-size:40px">📭</div>
+        <div class="muted" style="margin-top:10px">还没有任何项目 — 点右上角「＋ 新建项目」开始</div></div>`;
+      return;
+    }
+
+    const cards = list.map(p => {
+      const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
+      return `<div class="panel-box" style="margin-bottom:10px">
+        <div style="display:flex;align-items:center;gap:12px">
+          <div style="width:44px;height:44px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px">📽️</div>
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:600;font-size:15px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag}</div>
+            <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.target_seconds || 20}s · EP${esc(p.episode || '001')}</div>
+          </div>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="minsu">🏠 进入民宿工作室</button>
+          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="manju">🎭 进入漫剧工作室</button>
+          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="product">🛒 进入商品短剧工作室</button>
+        </div></div>`;
+    }).join('');
+
+    home.innerHTML = title + cards;
+    home.querySelectorAll('[data-pid]').forEach(btn => btn.onclick = () => {
+      const pid = btn.dataset.pid, studio = btn.dataset.studio;
+      if (state.projects) state.projects[studio] = pid;
+      const q = new URLSearchParams(location.search);
+      q.set('pid', pid); q.set('studio', studio);
+      history.replaceState(null, '', location.pathname + '?' + q.toString());
+      PID = pid; window.__REAL__ = { pid: null };
+      reload().then(() => showPage(studio, { _skipPick: true }));
+    });
+  }
+
+  /** 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
   async function enhanceHome() {
     // 登录条
     let sess = { authed: true, reason: 'no_password_set' };
@@ -1284,24 +1342,34 @@
     // 3. 原型全局函数猴子补丁（不改 index.html 源码，运行时覆盖 window.showPage / render / paintStudio）
     window.P_STEPS = ['商品图+卖点', 'product-analyze', '剧本', '视觉设定', '分镜', '提示词', '生产剪辑'];
 
-    // --- patch showPage：titles + meta + 工作室 tab 项目选择拦截 ---
+    // --- patch showPage：titles + meta + 工作室 tab 项目选择（每次都弹） ---
     const _origShowPage = window.showPage;
     const STUDIO_PAGES = { minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室' };
     if (_origShowPage && !window.__productPatched) {
-      window.showPage = function (id) {
-        // 拦截工作室 tab — 没选项目就弹选择器
-        if (STUDIO_PAGES[id] && (typeof window.__REAL__ === 'undefined' || !window.__REAL__.pid)) {
-          _openProjectPicker(id);
+      // 三 tab 各自独立记忆选过的项目
+      state.projects = state.projects || { minsu: null, manju: null, product: null };
+
+      window.showPage = function (id, _opts) {
+        // 拦截工作室 tab — 每次都弹选择器（显示上次记忆的项目 + 允许切换）
+        if (STUDIO_PAGES[id]) {
+          // 已经在这个工作室 → 弹选择器让用户换项目（不是重复渲染）
+          if (state.page === id && !_opts) {
+            _openProjectPicker(id);
+            return;
+          }
+          // 记忆的项目 PID
+          const rememberedPid = state.projects[id] || null;
+          _openProjectPicker(id, rememberedPid);
           return;
         }
-        // 选了项目但当前 PID 和要进的 tab 不匹配（比如选了民宿项目但点漫剧工作室）— 也允许（一个项目可以多 form）
-        // 先 patch 完原型 showPage 里的 titles 字典（它是每次调用内 new 的，只能覆盖整个函数）
-        const titles = { home: '', minsu: '民宿宣传工作室', manju: '漫剧工作室', product: '商品短剧工作室',
+        // home/canvas/assets/history — 正常走（home 现在是项目列表页）
+        const titles = { home: '项目列表', minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室',
                          canvas: '画布', assets: '视觉设定库', history: '历史' };
         const meta = {
-          minsu: ['民宿工作室 · EP001', '9:16 · 22s'],
-          manju: ['漫剧工作室 · EP001', '9:16 · 20s'],
-          product: ['商品短剧工作室 · EP001', '9:16 · 20s'],
+          home: ['选择一个项目开始创作', '—'],
+          minsu: ['民宿工作室', '9:16 · 22s'],
+          manju: ['漫剧工作室', '9:16 · 20s'],
+          product: ['商品短剧工作室', '9:16 · 20s'],
           canvas: ['项目画布', '文档是数据库'],
           assets: ['视觉设定库', 'CHAR/REF/LOCK'],
           history: ['历史', '—'],
@@ -1326,7 +1394,7 @@
     if (_origRender && !window.__renderPatched) {
       window.render = function () {
         updateCost();
-        if (state.page === 'home') paintHistory();
+        if (state.page === 'home') _paintProjectList();   // 独立项目列表页（不是 paintHistory）
         if (state.page === 'minsu') paintStudio('minsu');
         if (state.page === 'manju') paintStudio('manju');
         if (state.page === 'product') paintStudio('product');
