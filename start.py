@@ -1,0 +1,70 @@
+"""一键启动 AI 视频与漫剧平台。
+直接运行: python start.py
+"""
+import os, sys, webbrowser, socket, time
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+APP_DIR = os.path.join(ROOT, "app")
+
+def check_port(port):
+    s = socket.socket()
+    try:
+        s.connect(("127.0.0.1", port))
+        return True  # 已占用
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+def main():
+    # 切换工作目录（关键！uvicorn app.main:app 需要从 app/ 目录跑）
+    os.chdir(APP_DIR)
+    sys.path.insert(0, APP_DIR)
+
+    PORT = 8000
+    HOST = "0.0.0.0"
+    URL = f"http://127.0.0.1:{PORT}/"
+
+    if check_port(PORT):
+        print(f"[!] 端口 {PORT} 已被占用，服务可能已经在跑了 → {URL}")
+        webbrowser.open(URL)
+        return
+
+    # 预检查 .env 和关键依赖
+    env_path = os.path.join(APP_DIR, ".env")
+    if not os.path.exists(env_path):
+        print(f"[X] 缺少 app/.env — 请复制 .env.example 填好密钥后再启动")
+        sys.exit(1)
+
+    missing = []
+    for mod in ("fastapi", "uvicorn", "requests"):
+        try: __import__(mod)
+        except ImportError: missing.append(mod)
+    if missing:
+        print(f"[X] 缺少依赖: {missing} — 运行 pip install fastapi uvicorn requests pillow")
+        sys.exit(1)
+
+    print(f"[>] 启动服务 → {URL}")
+    print(f"[>] 工作目录: {APP_DIR}")
+    print("[>] 按 Ctrl+C 停止\n")
+
+    # 延迟 1.5s 自动打开浏览器（后台线程，不阻塞）
+    def _open():
+        time.sleep(1.5)
+        if not check_port(PORT):
+            time.sleep(2)
+        webbrowser.open(URL)
+    import threading; threading.Thread(target=_open, daemon=True).start()
+
+    import uvicorn
+    uvicorn.run(
+        "app.main:app",
+        host=HOST,
+        port=PORT,
+        reload=True,
+        reload_dirs=[os.path.join(APP_DIR, "web")],
+        log_level="info",
+    )
+
+if __name__ == "__main__":
+    main()

@@ -1125,6 +1125,8 @@
       el.setAttribute('data-nav', 'product');
       el.innerHTML = `<span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 2h12l1 4H5z"/><path d="M5 6l1.2 14.4a2 2 0 0 0 2 1.6h7.6a2 2 0 0 0 2-1.6L19 6"/><path d="M9 10.5l1.8 1.8 3.2-3.2"/></svg></span><span class="lbl">商品短剧工作室</span><span class="badge new">New</span>`;
       manjuNav.parentNode.insertBefore(el, manjuNav.nextSibling);
+      // 关键：原型的 $$('[data-nav]').forEach 绑定已跑完，新 nav-item 手动绑
+      el.addEventListener('click', () => showPage('product'));
     }
     // 2. page-product section 插在 page-manju 后面
     const manjuPage = document.getElementById('page-manju');
