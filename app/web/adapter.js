@@ -304,20 +304,37 @@
     });
   }
 
-  /* ---------------- 第 3/4/5 步：生成按钮 ---------------- */
-  /** 步骤号 → [阶段 id, 目标文档, 展示名]：第 3/4/5 步分别对应 write/assets/storyboard。 */
-  const STEP_STAGE = { 3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'] };
+  /* ---------------- 第 1/2/3/4/5 步：生成按钮 ---------------- */
+  /** 每个 tab 各自的 step→stage 映射：product 多了 product-analyze(step1) + develop(step2)。 */
+  const STEP_STAGE = {
+    minsu: { 3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'] },
+    manju: { 1: ['novel-analyze', '项目开发/source-analysis/triage.md', '原著分析'], 2: ['develop', '项目开发/creative-brief.md', '分集'],
+             3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'] },
+    product: { 1: ['product-analyze', '项目开发/product-brief.md', '商品剧情分析'], 2: ['develop', '项目开发/creative-brief.md', '分集'],
+               3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'] },
+  };
+
+  /** 当前 tab + step → conf。 */
+  function curStageConf() {
+    const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
+    const step = (typeof state !== 'undefined' && state.step)
+      ? (state.step[curPage] || state.step.minsu || 1) : 1;
+    return (STEP_STAGE[curPage] || STEP_STAGE.minsu)[step];
+  }
 
   /** 在当前步骤的标题栏插入「生成/重新生成」按钮；已有产物时按钮文案换成「重新生成」。 */
   function addGenButton(root) {
-    const step = typeof state !== 'undefined' ? state.step.minsu : 0;
-    const conf = STEP_STAGE[step];
+    const conf = curStageConf();
     if (!conf) return;
     const head = root.querySelector('.studio-head .sact');
     if (!head || head.querySelector('#genBtn')) return;
     const [stage, doc, label] = conf;
-    const exists = doc === '剧本.md' ? (PROJ.minsu.shots && PROJ.minsu.shots.length >= 0 && !!PROJ.minsu.script.scenes.length)
-      : doc === '分镜.md' ? PROJ.minsu.shots.length > 0 : PROJ.minsu.locks.length > 0;
+    const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
+    const p = PROJ[curPage] || PROJ.minsu;
+    // 存在性检查：看 target 文档内容是否非空
+    const docContent = (typeof window.__REAL__ !== 'undefined' && window.__REAL__.docs)
+      ? (window.__REAL__.docs[doc] || '') : '';
+    const exists = docContent.length > 10;
     const btn = document.createElement('button');
     btn.id = 'genBtn';
     btn.className = 'btn btn-primary btn-sm';
@@ -329,7 +346,9 @@
   /** 提交阶段任务：先 SSE 实时推进度，轮询作兜底。 */
   async function runStage(stage, label, btn) {
     if (!LIVE) return notify('演示模式：启动本地服务后才能生成');
-    const body = document.querySelector('#minsuBody .ws') || document.getElementById('minsuBody');
+    const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
+    const body = document.querySelector('#' + curPage + 'Body .ws') || document.getElementById(curPage + 'Body')
+      || document.getElementById('minsuBody');
     let err = document.getElementById('genErr');
     if (!err && body) { err = document.createElement('pre'); err.id = 'genErr'; body.prepend(err); }
     if (err) err.style.display = 'none';
@@ -389,10 +408,12 @@
     }
   }
 
-  /* ---------------- 第 1 步：卖点保存 ---------------- */
-  /** 卖点 textarea 失焦即保存到 输入/卖点.md；同一控件只绑一次（data.wired 防重复）。 */
+  /* ---------------- 卖点保存（民宿 + 商品短剧共用 textarea） ---------------- */
+  /** 卖点 textarea 失焦即保存到 输入/卖点（商品短剧的 step1 和民宿 step1 都用这个）。 */
   function bindBrief(root) {
-    if (typeof state === 'undefined' || state.step.minsu !== 1) return;
+    const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
+    const curStep = (typeof state !== 'undefined' && state.step) ? (state.step[curPage] || 1) : 1;
+    if (curStep !== 1) return;
     const ta = root.querySelector('textarea.input');
     if (!ta || ta.dataset.wired) return;
     ta.dataset.wired = '1';
@@ -405,9 +426,82 @@
         await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('卖点')}`, {
           method: 'PUT', body: JSON.stringify({ content: ta.value })
         });
-        notify('卖点已保存到 输入/卖点.md');
+        notify('卖点已保存');
       } catch (e) { notify('保存失败：' + e.message); }
     });
+  }
+
+  /* ---------------- 商品短剧 step1 专属：商品图上传 ---------------- */
+  function bindProductStep1(root) {
+    const curStep = (typeof state !== 'undefined' && state.step) ? (state.step.product || 1) : 1;
+    if (curStep !== 1) return;
+
+    // 商品图上传按钮（独立于原型，自己插一个）
+    let drop = root.querySelector('.product-upload');
+    if (!drop) {
+      drop = document.createElement('div');
+      drop.className = 'product-upload';
+      drop.style.cssText = 'border:2px dashed rgba(255,170,80,.4);border-radius:8px;padding:18px;margin:10px 0;cursor:pointer;text-align:center;color:#ffa850';
+      drop.innerHTML = '📷 点击上传商品图（jpg/png/webp，可多选）<div class="muted" style="margin-top:6px">建议上传：正面图 + 侧面/细节图 + 使用场景图</div>';
+      // 找到 root 里第一个 .ws-main 或直接 prepend 到 root
+      const target = root.querySelector('.ws-main') || root;
+      target.prepend(drop);
+    }
+    if (!drop.dataset.wired) {
+      drop.dataset.wired = '1';
+      drop.onclick = () => {
+        const inp = document.createElement('input');
+        inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
+        inp.onchange = async () => {
+          if (!inp.files.length) return;
+          const fd = new FormData();
+          for (const f of inp.files) fd.append('files', f);
+          try {
+            const r = await api(
+              `/api/projects/${encodeURIComponent(PID)}/assets?category=%E5%95%86%E5%93%81%E5%9B%BE`,
+              { method: 'POST', body: fd, headers: {} }
+            );
+            notify(`已上传 ${r.length} 张商品图`);
+            await reload(); bindProductStep1(root);  // 刷新缩略图
+          } catch (e) { notify('上传失败：' + e.message); }
+        };
+        inp.click();
+      };
+    }
+
+    // 显示已有商品图缩略图
+    let gallery = root.querySelector('.product-gallery');
+    if (!gallery) {
+      gallery = document.createElement('div');
+      gallery.className = 'product-gallery';
+      gallery.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin:10px 0';
+      drop.after(gallery);
+    }
+    gallery.innerHTML = '';
+    const assets = window.__REAL__ && window.__REAL__.assets
+      ? window.__REAL__.assets.filter(a => a.category === '商品图') : [];
+    // 兜底：直接 fetch 商品图目录
+    if (assets.length === 0) {
+      api(`/api/projects/${encodeURIComponent(PID)}/assets?category=%E5%95%86%E5%93%81%E5%9B%BE`).then(list => {
+        if (!list || list.length === 0) {
+          gallery.innerHTML = '<div class="muted" style="font-size:12px">还没上传商品图</div>';
+          return;
+        }
+        list.forEach(a => {
+          const img = document.createElement('img');
+          img.src = `/api/projects/${encodeURIComponent(PID)}/assets/${encodeURIComponent(a.name)}?category=%E5%95%86%E5%93%81%E5%9B%BE`;
+          img.style.cssText = 'width:80px;height:80px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,.1)';
+          gallery.appendChild(img);
+        });
+      });
+    } else {
+      assets.forEach(a => {
+        const img = document.createElement('img');
+        img.src = a.url;
+        img.style.cssText = 'width:80px;height:80px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,.1)';
+        gallery.appendChild(img);
+      });
+    }
   }
 
   /* ---------------- 第 2 步：地点名 / 实景图 ---------------- */
@@ -574,10 +668,14 @@
           renderCostBoard();
         }
       }
-      // 商品短剧 tab（复用漫剧 tab 接线逻辑 + 生产面板商品模式）
+      // 商品短剧 tab（完整接线）
       if (typeof state !== 'undefined' && state.page === 'product') {
         const root = document.getElementById('productBody');
         if (root && LIVE) {
+          markNotWired(root);
+          addGenButton(root);
+          bindBrief(root);
+          bindProductStep1(root);
           renderProducePanel();
           renderCostBoard();
         }
