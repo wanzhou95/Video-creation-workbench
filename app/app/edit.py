@@ -1,15 +1,17 @@
-"""剪辑（M0-0.6）：把已生产的镜头 mp4 按分镜顺序拼成一集成片。
-
-M0 只做「拼一刀」：concat demuxer + 流复制（零转码、零画质损失、秒级完成），
-产物落在 剧集/<EP>/制作成果/成片/<EP>.mp4。剪多余首尾（剪辑单.md）、字幕烧录、
-响度统一是 vendor edit_tool.py 的完整职责（M1-1.10 再接）。
-前置校验：所有镜头必须已出片，且编码/宽高一致（流复制拼接不允许混合参数）。
+"""剪辑（M0-0.6 + M1-1.10）：
+  - edit_preview: 只读预览（分镜顺序 × 镜头 mp4 现状）
+  - edit_render: 优先 vendor edit_tool.py 的剪辑单.md 分支（字幕烧录 / loudnorm 响度 / 剪多余首尾），
+                 没有剪辑单.md 时 fallback 到 M0-0.6 的 concat 流复制（零转码零损失）。
+vendor 路径：parse_cut_list → render(burn_subtitles=True, delivery.loudness_lufs=-16, frame_size=9:16 等)
+产物统一落在 剧集/<EP>/制作成果/成片/<EP>.mp4。
 """
 from __future__ import annotations
 
 import json
 import shutil
 import subprocess
+import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -17,8 +19,9 @@ from .config import settings
 from .media import MediaError, parse_shots
 from .project import Project
 
-_FF_TIMEOUT = 600     # 流复制拼接秒级可完；超时视为异常
+_FF_TIMEOUT = 600
 _PROBE_TIMEOUT = 60
+_VENDOR_EDIT = settings.skills_root / "short-drama-edit" / "scripts" / "edit_tool.py"
 
 
 def _exe(name: str) -> str:
@@ -96,10 +99,69 @@ def edit_preview(project: Project, ep: str = "EP001") -> dict:
 
 
 def edit_render(project: Project, ep: str = "EP001") -> dict:
-    """拼集成片：齐全性 → 参数一致性 → concat 流复制 → 时长复核 → 原子落盘。"""
+    """拼集成片：有剪辑单.md → vendor edit_tool.py（字幕烧录 + loudnorm + 剪首尾）；
+    没有剪辑单.md → concat 流复制 fallback（零转码零损失）。"""
     pv = edit_preview(project, ep)
     if pv["missing"]:
         raise MediaError(f"还有 {len(pv['missing'])} 镜未出片：{'、'.join(pv['missing'])}（先生产齐再拼接）")
+
+    ep_dir = project.ep_dir(ep)
+    cuts_md = ep_dir / "剪辑单.md"
+
+    # vendor 路径：有剪辑单 且 vendor 模块可 import
+    if cuts_md.exists() and _VENDOR_EDIT.exists():
+        return _vendor_render(project, ep, cuts_md)
+    # fallback：M0-0.6 concat 流复制
+    return _concat_render(project, ep, pv)
+
+
+def _vendor_render(project: Project, ep: str, cuts_md: Path) -> dict:
+    """薄适配 vendor edit_tool.py：
+    1) parse_cut_list(剪辑单.md) → (Delivery, list[Cut], unused)
+    2) edit_tool.render(episode=剧集目录, project_root, cuts, delivery, burn_subtitles=True)
+    vendor 自带 ffmpeg 字幕烧录 + loudnorm + 剪多余首尾 + 参数一致性校验。
+    """
+    sys.path.insert(0, str(_VENDOR_EDIT.parent))
+    try:
+        import edit_tool  # type: ignore
+    except Exception as e:  # noqa: BLE001
+        raise MediaError(f"vendor edit_tool.py 导入失败：{e}（请先 clone drama-skills）")
+
+    delivery, cuts, unused = edit_tool.parse_cut_list(cuts_md)
+    # 补默认：民宿 9:16 / 目标 LUFS -16 / 烧字幕
+    if not delivery.burn_subtitles:
+        delivery.burn_subtitles = True
+    if delivery.loudness_lufs is None:
+        delivery.loudness_lufs = -16.0
+    cfg = json.loads(project.config_path.read_text(encoding="utf-8"))
+    fmt = cfg.get("format", {})
+    aspect = fmt.get("aspect_ratio", "9:16")
+    if delivery.frame_size is None:
+        delivery.frame_size = aspect
+
+    ep_dir = project.ep_dir(ep)
+    result = edit_tool.render(
+        episode=ep_dir,
+        project_root=project.root,
+        cuts=cuts,
+        delivery=delivery,
+        burn_subtitles=delivery.burn_subtitles,
+        renderer="ffmpeg",
+    )
+    output_path = Path(result.get("output") or ep_dir / "制作成果" / "成片" / f"{ep}.mp4")
+    if not output_path.is_file():
+        raise MediaError(f"vendor render 完成但没找到成片：{output_path}")
+
+    # 复核时长
+    info = _probe(output_path)
+    return {"output": str(output_path), "seconds": round(info["duration"], 2),
+            "size": output_path.stat().st_size, "mode": "vendor",
+            "delivery": {"loudness_lufs": delivery.loudness_lufs, "burn_subtitles": delivery.burn_subtitles},
+            "cuts_count": len(cuts), "unused_notes": unused}
+
+
+def _concat_render(project: Project, ep: str, pv: dict) -> dict:
+    """fallback：concat 流复制（剪辑单.md 没写时走这里）。"""
     clips = pv["clips"]
     params = {(c["video"]["codec"], c["video"]["width"], c["video"]["height"]) for c in clips}
     if len(params) > 1:
@@ -110,7 +172,6 @@ def edit_render(project: Project, ep: str = "EP001") -> dict:
     tmp = settings.app_data_dir / "tmp" / f"concat-{uuid.uuid4().hex[:8]}"
     tmp.mkdir(parents=True, exist_ok=True)
     try:
-        # concat 清单：绝对路径需 -safe 0；单引号包裹（路径不含单引号，项目目录已受控）
         lst = tmp / "list.txt"
         lines = []
         for c in clips:
@@ -127,7 +188,6 @@ def edit_render(project: Project, ep: str = "EP001") -> dict:
         if r.returncode != 0:
             raise MediaError(f"ffmpeg 拼接失败: {r.stderr.strip()[-300:]}")
 
-        # 复核：成片时长应与各镜之和一致（浮点/封装误差容许 0.5s），不一致宁可报错也不交残片
         expect = sum(c["actual_seconds"] for c in clips)
         total = _probe(staging)["duration"]
         if abs(total - expect) > 0.5:
@@ -139,4 +199,5 @@ def edit_render(project: Project, ep: str = "EP001") -> dict:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return {"output": str(final), "seconds": round(total, 2),
-            "size": final.stat().st_size, "clips": [c["shot"] for c in clips]}
+            "size": final.stat().st_size, "mode": "concat",
+            "clips": [c["shot"] for c in clips]}
