@@ -27,7 +27,7 @@ from .edit import edit_preview, edit_render
 from .engine import run_stage
 from .skills import STAGES
 from .media import (MediaError, collect_shot, get_job, init_db, list_jobs,
-                    parse_shots, price_for, run_shot)
+                    parse_shots, price_for, run_image, run_shot, run_voice)
 from .project import Project, list_projects
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
@@ -712,6 +712,74 @@ def _batch_produce_job(batch_jid: str, pid: str, ep: str, shots: list[str]) -> N
         job["finished"] = time.time()
     finally:
         lock.release()
+
+
+# --- M2.6 Speech TTS ---
+
+class VoiceIn(BaseModel):
+    text: str
+    voice_id: str = "male-qn-qingse"
+    shot: str | None = None
+
+
+@app.post("/api/projects/{pid}/produce/voice", status_code=202)
+def produce_voice(pid: str, body: VoiceIn, ep: str = "EP001"):
+    """单镜/单句配音（同步 HTTP → 落库）。Speech 按字符计费，不强制 confirm 闸门。"""
+    if not settings.minimax_speech_configured:
+        raise HTTPException(400, "MINIMAX_SPEECH_URL 未配置")
+    jid = uuid.uuid4().hex[:12]
+    JOBS[jid] = {"id": jid, "kind": "voice", "stage": "voice", "episode": ep,
+                 "status": "running", "started": time.time(), "pid": pid}
+
+    def _run():
+        try:
+            res = run_voice(body.text, pid=pid, ep=ep, voice_id=body.voice_id, shot=body.shot)
+            JOBS[jid]["status"] = res["status"]
+            JOBS[jid]["output_path"] = res.get("output_path")
+            JOBS[jid]["seconds"] = res.get("seconds")
+        except MediaError as e:
+            JOBS[jid]["status"] = "failed"
+            JOBS[jid]["error"] = str(e)
+        finally:
+            JOBS[jid]["finished"] = time.time()
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"jid": jid}
+
+
+# --- M2.3 Image 出图 ---
+
+class ImageIn(BaseModel):
+    prompt: str
+    aspect_ratio: str = "9:16"
+    image_model: str | None = None
+    shot: str | None = None
+    anchor_label: str | None = None
+
+
+@app.post("/api/projects/{pid}/produce/image", status_code=202)
+def produce_image(pid: str, body: ImageIn, ep: str = "EP001"):
+    """单张出图（同步 HTTP → 下载落库）。Image 按张计费。"""
+    if not settings.minimax_image_configured:
+        raise HTTPException(400, "MINIMAX_IMAGE_URL 未配置")
+    jid = uuid.uuid4().hex[:12]
+    JOBS[jid] = {"id": jid, "kind": "image", "stage": "image", "episode": ep,
+                 "status": "running", "started": time.time(), "pid": pid}
+
+    def _run():
+        try:
+            res = run_image(body.prompt, pid=pid, ep=ep, aspect_ratio=body.aspect_ratio,
+                            image_model=body.image_model, shot=body.shot, anchor_label=body.anchor_label)
+            JOBS[jid]["status"] = res["status"]
+            JOBS[jid]["output_path"] = res.get("output_path")
+        except MediaError as e:
+            JOBS[jid]["status"] = "failed"
+            JOBS[jid]["error"] = str(e)
+        finally:
+            JOBS[jid]["finished"] = time.time()
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"jid": jid}
 
 
 @app.get("/api/projects/{pid}/edit/preview")

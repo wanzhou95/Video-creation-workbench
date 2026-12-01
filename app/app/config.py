@@ -21,6 +21,9 @@ class Settings:
 
     # 文本 LLM（阶段引擎用；主力 DeepSeek-V4.1-Flash，兜底 glm-4.7-flash，见开发计划 §9）
     llm_api_key: str = _env("LLM_API_KEY")
+
+    # MiniMax 共用一把 key（视频 + Speech + Image）
+    minimax_api_key: str = _env("MINIMAX_API_KEY")
     llm_base_url: str = _env("LLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4")
     llm_model: str = _env("LLM_MODEL", "glm-4-flash")
     # 兜底模型（可选）：主力限流/报错时自动切换一次

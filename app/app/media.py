@@ -369,3 +369,156 @@ def collect_shot(jid: str) -> dict:
     shutil.rmtree(job["output_root"], ignore_errors=True)
     _update_job(jid, status="collected", output_path=str(target))
     return get_job(jid)
+
+
+# ================================================================
+# Speech TTS（M2.6）— 同步接口，直接 hex → mp3，无需轮询
+# endpoint: MINIMAX_SPEECH_URL (api.minimax.cn/v1/t2a_v2)
+# ================================================================
+
+def run_voice(text: str, *, pid: str, ep: str = "EP001", voice_id: str = "male-qn-qingse",
+              shot: str | None = None) -> dict:
+    """单镜/单句配音（同步 HTTP，不存 handle_path / provider_job_id 因为接口无）。
+
+    落库仍走 media_jobs 表（cost=0，MiniMax Speech 按字符计费，单价表未登记 — 留给未来）。
+    output_path 统一落在 剧集/<EP>/制作成果/语音/<shot 或 "tts">.mp3
+    """
+    import requests
+    if not settings.minimax_speech_configured:
+        raise MediaError("MINIMAX_SPEECH_URL 未配置")
+    if not text.strip():
+        raise MediaError("text 不能为空")
+    out_name = f"{shot or 'tts'}.mp3"
+    out_dir = settings.projects_root / pid / "剧集" / ep / "制作成果" / "语音"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / out_name
+    run_id = uuid.uuid4().hex[:12]
+
+    _record_job(
+        id=run_id, pid=pid, ep=ep, shot=shot or "tts",
+        provider="minimax-speech", model=settings.minimax_speech_model,
+        seconds=0, price=0, cost=0, status="pending",
+        output_path=str(out_path), created_at=time.time(),
+    )
+
+    payload = {
+        "model": settings.minimax_speech_model,
+        "text": text,
+        "stream": False,
+        "voice_setting": {"voice_id": voice_id, "speed": 1, "vol": 1, "pitch": 0},
+        "audio_setting": {"sample_rate": 32000, "bitrate": 128000, "format": "mp3", "channel": 1},
+        "output_format": "hex",
+    }
+    try:
+        r = requests.post(
+            settings.minimax_speech_url, json=payload,
+            headers={"Authorization": f"Bearer {settings.minimax_api_key}",
+                     "Content-Type": "application/json"},
+            timeout=60,
+        )
+        data = r.json()
+    except Exception as e:  # noqa: BLE001
+        _update_job(run_id, status="failed", error=str(e)[:300])
+        raise MediaError(f"Speech 请求异常: {e}", submitted=False)
+    br = data.get("base_resp", {})
+    if br.get("status_code") != 0:
+        _update_job(run_id, status="failed", error=json.dumps(br, ensure_ascii=False)[:300])
+        raise MediaError(f"Speech 失败: {br.get('status_msg')}")
+    audio_hex = ((data.get("data") or {}).get("audio") or "")
+    if not audio_hex:
+        _update_job(run_id, status="failed", error="返回空 audio")
+        raise MediaError("Speech 返回空 audio 数据")
+    try:
+        audio_bytes = bytes.fromhex(audio_hex)
+    except ValueError:
+        _update_job(run_id, status="failed", error="hex 解码失败")
+        raise MediaError("Speech hex 解码失败")
+    out_path.write_bytes(audio_bytes)
+    extra = data.get("extra_info", {}) or {}
+    _update_job(run_id, status="succeeded",
+                provider_job_id=data.get("trace_id", "")[:64],
+                seconds=round((extra.get("audio_length") or 0) / 1000, 2),
+                price=0, cost=0,
+                output_path=str(out_path))
+    return get_job(run_id)
+
+
+# ================================================================
+# Image 出图（M2.3）— 同步接口，直接返回 url，需下载
+# endpoint: MINIMAX_IMAGE_URL (api.minimax.cn/v1/image_generation)
+# ================================================================
+
+def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "9:16",
+              image_model: str | None = None, shot: str | None = None,
+              anchor_label: str | None = None) -> dict:
+    """单张出图（同步 HTTP 返回 url）。
+
+    落库仍走 media_jobs（provider="minimax-image", cost=0 — MiniMax Image 按张计费，未登记单价）。
+    output_path 落在 剧集/<EP>/制作成果/图片/<shot 或 anchor_label>.jpeg
+    anchor_label 用于命名锚点角色/场景（如 IMG-CHAR-01）；shot 用于命名某镜首帧图。
+    """
+    import requests
+    if not settings.minimax_image_configured:
+        raise MediaError("MINIMAX_IMAGE_URL 未配置")
+    if not prompt.strip():
+        raise MediaError("prompt 不能为空")
+    model = (image_model or settings.minimax_image_model).strip()
+    out_name = f"{shot or anchor_label or 'image'}.jpeg"
+    out_dir = settings.projects_root / pid / "剧集" / ep / "制作成果" / "图片"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / out_name
+    run_id = uuid.uuid4().hex[:12]
+
+    _record_job(
+        id=run_id, pid=pid, ep=ep, shot=shot or anchor_label or "image",
+        provider="minimax-image", model=model,
+        seconds=0, price=0, cost=0, status="pending",
+        output_path=str(out_path), created_at=time.time(),
+    )
+
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "aspect_ratio": aspect_ratio,
+        "response_format": "url",
+        "n": 1,
+    }
+    try:
+        r = requests.post(
+            settings.minimax_image_url, json=payload,
+            headers={"Authorization": f"Bearer {settings.minimax_api_key}",
+                     "Content-Type": "application/json"},
+            timeout=120,
+        )
+        data = r.json()
+    except Exception as e:  # noqa: BLE001
+        _update_job(run_id, status="failed", error=str(e)[:300])
+        raise MediaError(f"Image 请求异常: {e}", submitted=False)
+    br = data.get("base_resp", {})
+    if br.get("status_code") != 0:
+        _update_job(run_id, status="failed", error=json.dumps(br, ensure_ascii=False)[:300])
+        raise MediaError(f"Image 失败: {br.get('status_msg')}")
+    # 响应结构: { data: { image_urls: [...] }, base_resp: { status_code: 0 } }
+    img_url = None
+    d = data.get("data") or {}
+    if isinstance(d, dict):
+        urls = d.get("image_urls") or d.get("urls") or d.get("images") or []
+        if isinstance(urls, list) and urls and isinstance(urls[0], str):
+            img_url = urls[0]
+    if not img_url:
+        _update_job(run_id, status="failed", error=f"响应里没找到图片 url: {json.dumps(data, ensure_ascii=False)[:200]}")
+        raise MediaError("Image 响应里没找到图片 url")
+
+    # 下载
+    try:
+        rd = requests.get(img_url, timeout=60, stream=True)
+        rd.raise_for_status()
+        out_path.write_bytes(rd.content)
+    except Exception as e:  # noqa: BLE001
+        _update_job(run_id, status="failed", error=f"下载失败: {e}")
+        raise MediaError(f"Image 下载失败: {e}")
+
+    _update_job(run_id, status="succeeded",
+                provider_job_id=str(data.get("id", ""))[:64],
+                output_path=str(out_path))
+    return get_job(run_id)
