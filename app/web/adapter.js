@@ -703,13 +703,12 @@
   /** 覆盖原型的 demo 版 renderProducePanel：拉真实 /outputs（CLI / 前端生产都在）+ /media/jobs 状态。
    *  原型原生只在 startProd 闸门弹窗里渲染 outputs，CLI 生产的前端"视而不见"——这里补全。 */
   async function renderProducePanel() {
-    // 原型的 render() 会先刷一遍 demo 假数据（"待生成"状态），等它渲染完面板后我们再替换
     await sleep(60);
-    const curStep = typeof state !== 'undefined' && state.step && state.step.minsu;
-    if (curStep && curStep < 7) return;   // 只有在"生产剪辑"步才渲染
-    const page = document.getElementById('page-minsu');
+    const curStep = typeof state !== 'undefined' && state.step && (state.step.minsu || state.step.manju);
+    if (curStep && curStep < 7) return;
+    const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
+    const page = document.getElementById(curPage === 'manju' ? 'page-manju' : 'page-minsu');
     if (!page) return;
-    // 找到生产面板里的"队列" panel-box：原型 <h3>队列 <span class="r">任务 ID …</span></h3>
     const boxes = page.querySelectorAll('.panel-box');
     let prodRoot = null;
     for (const b of boxes) {
@@ -719,19 +718,57 @@
     if (!prodRoot) return;
 
     try {
-      const videoConfigured = true;   // LIVE 模式下 health.video_enabled=true；demo-data 里也设 true 保证按钮可见
+      const health = await api('/api/health').catch(() => ({
+        speech: { minimax: { enabled: false } }, image: { minimax: { enabled: false } }
+      }));
+      const speechOn = !!health?.speech?.minimax?.enabled;
+      const imageOn = !!health?.image?.minimax?.enabled;
+
       const [outs, jobs] = await Promise.all([
         api(`/api/projects/${encodeURIComponent(PID)}/outputs`).catch(() => []),
         api('/api/media/jobs').catch(() => []),
       ]);
-      // 建立 shot → jobs 最新状态映射
       const shotStatus = {};
-      jobs.filter(j => j.pid === PID).forEach(j => {
-        shotStatus[j.shot] = j;
-      });
+      jobs.filter(j => j.pid === PID).forEach(j => { shotStatus[j.shot] = j; });
 
-      // 清空旧内容，重建
-      const shots = PROJ.minsu.shots || [];
+      // 出图锚点按钮：读视觉设定.md 里的 IMG-* 角色锚点
+      let imageBtns = '';
+      if (imageOn) {
+        const visualDoc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('视觉设定.md')}?ep=${META.episode}`).catch(() => null);
+        const imgDoc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('图片提示词.md')}?ep=${META.episode}`).catch(() => null);
+        const combined = (visualDoc?.content || '') + '\n' + (imgDoc?.content || '');
+        const imgMatches = combined.match(/^## (IMG-[A-Z0-9][A-Z0-9-]*)\s*·\s*([^\n]+)/gm) || [];
+        if (imgMatches.length) {
+          imageBtns = `<div style="margin-top:10px"><b>🎨 出图锚点角色</b>（${imgMatches.length} 个）
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${imgMatches.slice(0, 8).map(head => {
+              const m = /^## (IMG-[A-Z0-9][A-Z0-9-]*)\s*·\s*([^\n]+)/.exec(head);
+              if (!m) return '';
+              return `<button class="btn btn-ghost btn-sm imgAnchorBtn" data-label="${m[1]}" data-title="${esc(m[2])}">${esc(m[1])}</button>`;
+            }).join('')}</div><div class="sub muted">点击锚点角色按钮 → 从图片提示词里抽 prompt → 调 MiniMax image 出 9:16 图</div></div>`;
+        } else {
+          imageBtns = `<div style="margin-top:10px" class="muted">🎨 MiniMax image 已就绪（image-01-live），先跑完 image-prompts 阶段生成 IMG-* 条目再出图</div>`;
+        }
+      }
+
+      // 配音按钮：用剧本.md 第一句台词做 demo
+      let voiceBtn = '';
+      if (speechOn) {
+        const scriptDoc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('剧本.md')}?ep=${META.episode}`).catch(() => null);
+        const firstLine = (scriptDoc?.content || '').match(/- (?:台词|旁白)\s*[：:]\s*(.+)/);
+        voiceBtn = `<div style="margin-top:10px"><b>🔊 一键配音</b>
+          <div class="sub" style="margin:4px 0 6px">${firstLine ? `剧本首句：「${esc(firstLine[1].slice(0, 40))}」` : '从剧本.md 里抽台词一键转语音'}</div>
+          <button class="btn btn-primary btn-sm" id="oneVoice">🔊 用首句台词试配一条</button></div>`;
+      }
+
+      // 漫剧 tab 专用提示（民宿 tab 不显示）
+      const tabNote = curPage === 'manju'
+        ? `<div style="margin-top:12px;padding:10px;border-left:3px solid rgba(79,241,193,.6);background:rgba(79,241,193,.06);border-radius:6px">
+            <b>🎭 漫剧模式</b> · 7 阶段引擎：novel-analyze → develop → write → assets → storyboard → image-prompts → video-prompts<br>
+            <span class="muted">一致性强校验已开启（每镜 REF/GROUP 连戏锁 + LOCK→IMG 跨文档 + MOTION-SHOT 数 = SHOT 数）</span>
+          </div>` : '';
+
+      // ---- 视频面板（原有逻辑 + 漫剧/民宿共用） ----
+      const shots = PROJ[curPage === 'manju' ? 'manju' : 'minsu']?.shots || PROJ.minsu.shots || [];
       const qRows = shots.map(s => {
         const j = shotStatus[s.id];
         const status = !j ? '待生产' : (j.status === 'succeeded' || j.status === 'collected' ? '已出片 ✓'
@@ -746,7 +783,6 @@
             ${videoTag}</div><div class="qs">${qs}</div></div>`;
       }).join('');
 
-      // 成片视频 + 拼接按钮
       const episodeVideo = outs.find(o => o.kind === 'episode');
       const concatPreview = await api(`/api/projects/${encodeURIComponent(PID)}/edit/preview?ep=${META.episode}`).catch(() => null);
       const gate = !concatPreview ? '' : !concatPreview.ffmpeg_available ? 'ffmpeg 未找到'
@@ -756,42 +792,102 @@
         ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5;cursor:not-allowed" title="${esc(gate)}">${esc(gate)}</button>`
         : `<button class="btn btn-primary btn-sm" id="realConcat">拼接成片</button>`;
 
-      // 批量生产按钮：用 preview 算"未出片"清单 + 预估总额
       let batchHtml = '';
-      if (videoConfigured) {
-        try {
-          const pv = await api(`/api/projects/${encodeURIComponent(PID)}/produce/preview?ep=${META.episode}`);
-          const pending = (pv.items || []).filter(i => !i.ready || !outs.find(o => o.name === i.shot + '.mp4'));
-          const pending_cost = pending.reduce((s, i) => s + (i.estimated_cost || 0), 0);
-          const batchBtn = pending.length && !pending.some(i => !i.ready)
-            ? `<button class="btn btn-primary btn-sm" id="realBatch">批量生产未出片 ${pending.length} 镜 ≈ ¥${pending_cost.toFixed(2)}</button>`
-            : pending.length
-              ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5">有 ${pending.filter(i=>!i.ready).length} 镜缺参考图</button>`
-              : '';
-          batchHtml = batchBtn;
-        } catch (e) {}
-      }
+      try {
+        const pv = await api(`/api/projects/${encodeURIComponent(PID)}/produce/preview?ep=${META.episode}`);
+        const pending = (pv.items || []).filter(i => !i.ready || !outs.find(o => o.name === i.shot + '.mp4'));
+        const pending_cost = pending.reduce((s, i) => s + (i.estimated_cost || 0), 0);
+        const batchBtn = pending.length && !pending.some(i => !i.ready)
+          ? `<button class="btn btn-primary btn-sm" id="realBatch">批量生产未出片 ${pending.length} 镜 ≈ ¥${pending_cost.toFixed(2)}</button>`
+          : pending.length
+            ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5">有 ${pending.filter(i=>!i.ready).length} 镜缺参考图</button>`
+            : '';
+        batchHtml = batchBtn;
+      } catch (e) {}
 
       const episodePlayer = episodeVideo
         ? `<div style="margin-top:14px;padding:12px;border:1px solid rgba(79,241,193,.25);border-radius:10px;background:rgba(79,241,193,.06)">
-          <div class="row" style="justify-content:space-between"><b>🎬 EP001 成片</b><span class="muted">${(episodeVideo.size/1024/1024).toFixed(1)} MB</span></div>
+          <div class="row" style="justify-content:space-between"><b>🎬 ${META.episode} 成片</b><span class="muted">${(episodeVideo.size/1024/1024).toFixed(1)} MB</span></div>
           <video controls src="${episodeVideo.url}" style="width:100%;max-width:420px;border-radius:8px;margin-top:8px"></video></div>` : '';
 
-      // 替换面板内容：先清 prodRoot，写真实内容
-      prodRoot.innerHTML = `<h2>🎬 生产剪辑</h2>
+      prodRoot.innerHTML = `<h2>🎬 生产剪辑${curPage === 'manju' ? ' · 漫剧' : ''}</h2>
+        ${tabNote}
         <div class="sub">后端真实产物 · 共 ${shots.length} 镜 · 已出片 ${outs.filter(o=>o.kind==='shot').length} 镜</div>
         <div style="margin-top:10px">${qRows || '<div class="muted">分镜为空</div>'}</div>
         <div class="btn-row" style="margin-top:14px">${batchHtml} ${concatBtn} <button class="btn btn-ghost btn-sm" onclick="renderProducePanel()">🔄 刷新</button></div>
-        ${episodePlayer}`;
+        ${episodePlayer}
+        ${imageOn ? imageBtns : ''}
+        ${voiceBtn}`;
 
-      // 绑定按钮
       const cb = prodRoot.querySelector('#realConcat');
       if (cb) cb.onclick = () => concatEpisode(cb);
       const bb = prodRoot.querySelector('#realBatch');
       if (bb) bb.onclick = () => batchProduce(bb);
-    } catch (e) {
-      // 网络失败时静默：原型的 demo 版已经渲染过了，用户还能看到东西
-    }
+
+      // 图片锚点按钮绑定
+      prodRoot.querySelectorAll('.imgAnchorBtn').forEach(btn => {
+        btn.onclick = () => runImageAnchor(btn.dataset.label, btn.dataset.title);
+      });
+      const vb = prodRoot.querySelector('#oneVoice');
+      if (vb) vb.onclick = () => runDemoVoice(vb);
+    } catch (e) { }
+  }
+
+  /** 一键出图锚点角色：从图片提示词.md 抽 prompt → POST /produce/image → 轮询 → 刷新面板 */
+  async function runImageAnchor(label, title) {
+    const btn = document.querySelector(`.imgAnchorBtn[data-label="${CSS.escape(label)}"]`);
+    if (btn) { btn.disabled = true; btn.textContent = '出图中…'; }
+    try {
+      const doc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('图片提示词.md')}?ep=${META.episode}`).catch(() => null);
+      let prompt = title;
+      if (doc?.content) {
+        const re = new RegExp(`## ${label}[\\\\s\\\\S]*?### 可复制提示词\\\\s*\\\\n([\\\\s\\\\S]*?)(?=###|##|$)`);
+        const m = doc.content.match(re);
+        if (m) prompt = m[1].trim().replace(/^>/gm, '').trim() || title;
+      }
+      const job = await api(`/api/projects/${encodeURIComponent(PID)}/produce/image?ep=${META.episode}`, {
+        method: 'POST', body: JSON.stringify({ prompt, aspect_ratio: '9:16', anchor_label: label })
+      });
+      notify(`已提交出图 ${label}（9:16 · image-01-live）`);
+      let j = job;
+      while (j.status === 'running') {
+        await sleep(2000);
+        j = await api('/api/jobs/' + job.jid);
+      }
+      if (j.status === 'succeeded') {
+        notify(`✅ ${label} 出图完成 → ${j.output_path?.split(/[\\\\/]/).pop()}`);
+      } else {
+        notify('❌ 出图失败：' + (j.error || ''));
+      }
+    } catch (e) { notify('出图提交失败：' + e.message); }
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+    renderProducePanel();
+  }
+
+  /** 一键配音：用剧本.md 第一句台词 → POST /produce/voice → 轮询 → 刷新 */
+  async function runDemoVoice(btn) {
+    btn.disabled = true; btn.textContent = '配音中…';
+    try {
+      const doc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('剧本.md')}?ep=${META.episode}`).catch(() => null);
+      const firstLine = (doc?.content || '').match(/- (?:台词|旁白)\s*[：:]\s*(.+)/);
+      const text = (firstLine?.[1] || '这是一段测试语音。').slice(0, 60);
+      const job = await api(`/api/projects/${encodeURIComponent(PID)}/produce/voice?ep=${META.episode}`, {
+        method: 'POST', body: JSON.stringify({ text, voice_id: 'male-qn-qingse' })
+      });
+      notify(`已提交配音（${text.length} 字 · speech-2.8-hd）`);
+      let j = job;
+      while (j.status === 'running') {
+        await sleep(1500);
+        j = await api('/api/jobs/' + job.jid);
+      }
+      if (j.status === 'succeeded') {
+        notify(`✅ 配音完成 · ${j.seconds}s → ${j.output_path?.split(/[\\\\/]/).pop()}`);
+      } else {
+        notify('❌ 配音失败：' + (j.error || ''));
+      }
+    } catch (e) { notify('配音提交失败：' + e.message); }
+    btn.disabled = false; btn.textContent = '🔊 用首句台词试配一条';
+    renderProducePanel();
   }
 
   /** 拼接成片：后台线程 + 轮询 + 刷新面板。免费（ffmpeg 本地跑）。 */
