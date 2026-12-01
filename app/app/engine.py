@@ -241,10 +241,12 @@ def _history_args(tc) -> dict:
 def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMClient | None = None,
               *, marketing: bool = False, max_turns: int | None = None, max_fix_rounds: int = 2,
               duration_range: tuple[int, int] | None = None,
-              max_seconds: float | None = None) -> StageResult:
+              max_seconds: float | None = None,
+              on_turn=None) -> StageResult:
     """跑一个阶段直到「目标文档写入 + 校验通过」，或触发早停转「待人工」。
 
-    早停条件（都不再烧 token）：单阶段墙钟超时 / 同样的校验错误连续两轮无进展 / 轮数用尽。
+    on_turn(turn, action, chunk, usage) 每轮结束被调用一次（可选），用于 SSE 推给前端或落日志。
+    chunk 是「本轮做了什么」的简短描述（≤200 字），不是完整回复——避免 SSE 爆流量。
     """
     stage = STAGES[stage_id]
     # 每个阶段启动前都把实景目录 hash 文件名回填到场景登记.md —— 引擎运行看到的永远是最新场景
@@ -272,6 +274,12 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
 
     for turn in range(1, turns + 1):
         res.turns = turn
+        # 每轮开头推一条 SSE：轮次 + 总 token 累计（供前端画进度条）
+        if on_turn:
+            try:
+                on_turn(turn, "start", f"第 {turn} 轮 · prompt={res.usage.get('prompt', 0)} · completion={res.usage.get('completion', 0)}", res.usage.copy())
+            except Exception:  # noqa: BLE001 —— emit 失败不阻塞引擎
+                pass
         if time.monotonic() > deadline:
             res.log.append(f"超过单阶段时限 {int(budget)}s，早停转「待人工」（已产生费用不再继续）")
             return res

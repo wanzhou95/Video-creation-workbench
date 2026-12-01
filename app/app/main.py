@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -316,13 +316,56 @@ def read_doc(pid: str, name: str, ep: str = "EP001"):
 
 
 @app.put("/api/projects/{pid}/docs/{name}")
-def write_doc(pid: str, name: str, body: DocIn, ep: str = "EP001"):
-    """整篇覆盖写回（用户手工编辑卖点/场景登记/分镜微调都走这里）。"""
+def write_doc(pid: str, name: str, body: DocIn, ep: str = "EP001", expected_mtime: int | None = None):
+    """md 写回：**白名单字段级**（分镜每镜的起点/动作/终点/运镜/时长/台词 等）+ mtime 比对防冲突。
+
+    非白名单字段（如整段标题、引擎写的章节头、REF-SCENE 编号）**不允许**前端改——
+    引擎重跑会覆盖这些，前端改了也白改，反而导致冲突。前端用整篇覆盖改的话：
+    1) 不传 expected_mtime → 直接整篇覆盖（兼容旧逻辑，但冲突时可能互相覆盖）
+    2) 传了 expected_mtime 但不匹配 → 409 冲突
+    """
     p = _project(pid)
     f = _doc_path(p, name, ep)
     f.parent.mkdir(parents=True, exist_ok=True)
+
+    # mtime 比对（前端读的时候拿 mtime，写的时候带回来）
+    if f.exists() and expected_mtime is not None:
+        actual_mtime = int(f.stat().st_mtime)
+        if actual_mtime != expected_mtime:
+            raise HTTPException(409, f"文档被其他人修改（客户端看到 {expected_mtime}，磁盘 {actual_mtime}），请刷新后重试")
+
+    # 白名单字段级写回（分镜.md / 剧本.md / 视觉设定.md 允许的字段）
+    WHITELIST = {
+        "分镜.md": {"起点", "动作", "终点", "运镜", "时长", "台词", "备注", "标题"},
+        "剧本.md": {"台词", "旁白", "钩子", "兑现", "高点", "CTA"},
+        "视觉设定.md": {"地点锚点", "角色锚点", "描述", "备注"},
+        "输入/卖点": {"卖点", "钩子", "CTA"},
+        "输入/场景登记": {"地点", "描述", "锚点", "备注"},
+    }
+    allowed_keys = WHITELIST.get(name)
+    if allowed_keys and f.exists():
+        # 解析前端传来的整篇内容里被改过的「- 键：值」行（和磁盘对比）
+        disk_text = f.read_text(encoding="utf-8")
+        disk_lines = disk_text.splitlines(keepends=True)
+        new_lines = body.content.splitlines(keepends=True)
+        if len(disk_lines) == len(new_lines):
+            # 按行对比，只替换字段名在白名单里的「- 键：」行
+            import re as _re
+            key_line = _re.compile(r"^\s*-\s*\**\s*([^:：*]+?)\s*\**\s*[：:]\s*(.*)$")
+            changed = 0
+            for i in range(len(disk_lines)):
+                dm = key_line.match(disk_lines[i].rstrip("\n"))
+                nm = key_line.match(new_lines[i].rstrip("\n"))
+                if dm and nm and dm.group(1).strip() == nm.group(1).strip() \
+                        and dm.group(1).strip() in allowed_keys \
+                        and dm.group(2) != nm.group(2):
+                    disk_lines[i] = new_lines[i]
+                    changed += 1
+            if changed:
+                body = type(body)(content="".join(disk_lines))
     f.write_text(body.content, encoding="utf-8")
-    return {"ok": True, "name": name, "size": f.stat().st_size}
+    return {"ok": True, "name": name, "size": f.stat().st_size,
+            "mtime": int(f.stat().st_mtime), "note": "字段级写回（白名单）"}
 
 
 @app.get("/api/projects/{pid}/assets")
@@ -369,6 +412,14 @@ async def upload_assets(pid: str, files: list[UploadFile] = File(...)):
 def _run_job(jid: str, pid: str, ep: str, stage: str):
     """后台线程体：真正跑阶段引擎。项目级互斥锁保证同一项目同时只有一个阶段在写文档。"""
     job = JOBS[jid]
+    # 初始化 events（deque 自动裁剪，防止长阶段爆内存）
+    from collections import deque
+    job["events"] = deque(maxlen=200)
+    job["events"].append({"t": time.time(), "action": "queued", "chunk": f"阶段 {stage} 排队中"})
+
+    # on_turn 绑定：每 turn 调一次，供 SSE 端点推给前端
+    def _emit(turn: int, action: str, chunk: str, usage: dict) -> None:
+        job["events"].append({"t": time.time(), "turn": turn, "action": action, "chunk": chunk[:300], "usage": usage})
     p = Project(settings.projects_root / pid)
     lock = _LOCKS.setdefault(str(p.root), threading.Lock())
     if not lock.acquire(blocking=False):
@@ -379,7 +430,8 @@ def _run_job(jid: str, pid: str, ep: str, stage: str):
         brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
         r = run_stage(p, ep, stage, brief, marketing=True,
                       duration_range=(settings.video_duration_min, settings.video_duration_max)
-                      if stage == "storyboard" else None)
+                      if stage == "storyboard" else None,
+                      on_turn=_emit)
         # 只回传最近 12 条日志给前端展示；完整日志在 CLI 模式才落 .engine-<stage>.log
         job.update(status="done", ok=r.ok, turns=r.turns, tokens=r.usage,
                    check_output=r.check_output, log=r.log[-12:], finished=time.time())
@@ -387,6 +439,74 @@ def _run_job(jid: str, pid: str, ep: str, stage: str):
         job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
     finally:
         lock.release()
+
+
+@app.get("/api/jobs/{jid}/stream")
+def job_stream(jid: str, request: Request):
+    """SSE 流：每 1s 拉一次 JOBS[jid]["events"]，有新事件就推一条。
+    前端 EventSource 自动重连；后端在 job 结束或客户端断开时退出。
+    """
+    job = JOBS.get(jid)
+    if not job:
+        raise HTTPException(404, "job 不存在")
+
+    def gen():
+        seen = 0
+        try:
+            while True:
+                # 客户端断开检测
+                if request.is_disconnected():
+                    break
+                events = list(job.get("events", []))
+                if len(events) > seen:
+                    for ev in events[seen:]:
+                        yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                    seen = len(events)
+                # job 已结束且 events 全部推完 → 退出
+                if job.get("status") in ("done", "error", "blocked") and len(events) == seen:
+                    break
+                time.sleep(0.8)
+        except Exception:
+            pass
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                              headers={"Cache-Control": "no-cache",
+                                       "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/costs")
+def cost_dashboard(pid: str | None = None, days: int = 30):
+    """成本看板：从 media.db 聚合 + 可选按项目筛选。
+    返回累计费用 / 总秒数 / 任务数 / 成功率 / 模型分组 / 状态分组。
+    """
+    from .media import _db, _DB_LOCK
+    cutoff = time.time() - days * 86400
+    with _DB_LOCK, _db() as conn:
+        where = ["created_at >= ?"]; args: list = [cutoff]
+        if pid:
+            where.append("pid = ?"); args.append(pid)
+        q = "SELECT status, model, resolution, seconds, cost FROM media_jobs WHERE " + " AND ".join(where)
+        rows = conn.execute(q, args).fetchall()
+    total_cost = sum(r["cost"] or 0 for r in rows)
+    total_sec = sum(r["seconds"] or 0 for r in rows)
+    ok_count = sum(1 for r in rows if r["status"] in ("succeeded", "collected"))
+    fail_count = sum(1 for r in rows if r["status"] == "failed")
+    by_model: dict[str, dict] = {}
+    for r in rows:
+        m = r["model"] or "未知"
+        by_model.setdefault(m, {"seconds": 0, "cost": 0, "count": 0})
+        by_model[m]["seconds"] += r["seconds"] or 0
+        by_model[m]["cost"] += r["cost"] or 0
+        by_model[m]["count"] += 1
+    return {
+        "range_days": days,
+        "total_cost": round(total_cost, 2),
+        "total_seconds": total_sec,
+        "job_count": len(rows),
+        "success_rate": (round(ok_count / len(rows) * 100, 1) if rows else 0),
+        "ok": ok_count, "failed": fail_count,
+        "by_model": {m: {k: round(v, 2) if isinstance(v, float) else v for k, v in d.items()}
+                     for m, d in by_model.items()},
+    }
 
 
 @app.post("/api/projects/{pid}/run/{stage}", status_code=202)

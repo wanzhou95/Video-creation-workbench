@@ -305,7 +305,7 @@
     head.insertBefore(btn, head.firstChild);
   }
 
-  /** 提交阶段任务并轮询到结束：成功刷新页面数据；校验失败把门禁原文显示在页面错误条里。 */
+  /** 提交阶段任务：先 SSE 实时推进度，轮询作兜底。 */
   async function runStage(stage, label, btn) {
     if (!LIVE) return notify('演示模式：启动本地服务后才能生成');
     const body = document.querySelector('#minsuBody .ws') || document.getElementById('minsuBody');
@@ -316,17 +316,43 @@
     const old = btn.textContent;
     btn.disabled = true;
     const t0 = Date.now();
+    let stream = null, eventCount = 0, turnsSeen = 0;
+    // 进度条：直接在 btn 右边挂一个小 span 显示实时轮数+token
+    let live = document.getElementById('genLive');
+    if (!live) {
+      live = document.createElement('span'); live.id = 'genLive';
+      live.style.cssText = 'margin-left:8px;font-size:12px;color:#7a8393';
+      btn.parentElement.appendChild(live);
+    } else live.textContent = '';
+
     try {
       const job = await api(`/api/projects/${encodeURIComponent(PID)}/run/${stage}?ep=${META.episode}`, { method: 'POST' });
+      // 建 SSE：EventSource 自动重连，失败不影响主流程
+      try {
+        stream = new EventSource(`/api/jobs/${job.id}/stream`);
+        stream.onmessage = (ev) => {
+          eventCount++;
+          try {
+            const e = JSON.parse(ev.data);
+            if (e.action === 'start' && e.turn) {
+              turnsSeen = Math.max(turnsSeen, e.turn);
+              const u = e.usage || {};
+              live.textContent = `T${e.turn} · prompt=${u.prompt || 0} · comp=${u.completion || 0}`;
+            }
+          } catch (_) {}
+        };
+      } catch (_) { /* EventSource 不可用就走纯轮询 */ }
+
       let j = job;
       while (j.status === 'running') {
-        btn.textContent = `生成中 ${Math.round((Date.now() - t0) / 1000)}s`;
+        btn.textContent = `${turnsSeen ? 'T' + turnsSeen : '生成中'} ${Math.round((Date.now() - t0) / 1000)}s`;
         await sleep(2000);
         j = await api('/api/jobs/' + job.id);
       }
+      if (stream) { try { stream.close(); } catch (_) {} }
       if (j.status === 'done' && j.ok) {
         await reload();
-        notify(`《${label}》已生成 · ${j.turns} 轮`);
+        notify(`《${label}》已生成 · ${j.turns} 轮 · ${(Date.now() - t0) / 1000 | 0}s`);
       } else if (j.status === 'done') {
         if (err) { err.style.display = 'block'; err.textContent = j.check_output || '校验未通过'; }
         notify('校验未通过，错误已显示在页面上');
@@ -337,6 +363,8 @@
       notify('提交失败：' + e.message);
     } finally {
       btn.disabled = false; btn.textContent = old;
+      live.textContent = '';
+      if (stream) try { stream.close(); } catch (_) {}
     }
   }
 
@@ -518,6 +546,7 @@
       bindScenes(root);
       fixInspectorBounds();
       renderProducePanel();   // 每次 DOM 更新都刷生产面板（用户换步、生产完刷新都能即时反映）
+      renderCostBoard();       // 成本看板 tab（可折叠，默认收起）
     } finally { enhancing = false; }
   }
 
@@ -796,6 +825,51 @@
       const msg = `${kind === '批量' ? '批量' : ''}生产 ${label}\n\n真实扣费将从 MiniMax 账户余额扣除。\n\n确认继续？`;
       resolve(window.confirm(msg));
     });
+  }
+
+  /** 成本看板 tab：工作台底部悬浮，默认折叠。拉 /api/costs 聚合渲染。 */
+  async function renderCostBoard() {
+    const page = document.getElementById('page-minsu');
+    if (!page) return;
+    let board = document.getElementById('costBoard');
+    if (!board) {
+      board = document.createElement('div');
+      board.id = 'costBoard';
+      board.style.cssText = 'margin-top:18px;border-top:1px solid rgba(79,241,193,.2);padding-top:10px';
+      page.appendChild(board);
+      // 折叠头
+      board.innerHTML = `<div class="row" style="justify-content:space-between;cursor:pointer" id="costToggle">
+        <b>💰 成本看板</b><span class="muted">点击展开/收起</span></div>
+        <div id="costBody" style="display:none;margin-top:8px"></div>`;
+      board.querySelector('#costToggle').onclick = () => {
+        const body = board.querySelector('#costBody');
+        body.style.display = body.style.display === 'none' ? 'block' : 'none';
+        if (body.style.display === 'block') _renderCostData(body);
+      };
+    }
+  }
+  async function _renderCostData(body) {
+    let all = null, mine = null;
+    try {
+      all = await api('/api/costs');
+      mine = await api('/api/costs?pid=' + encodeURIComponent(PID));
+    } catch (e) { body.innerHTML = `<div class="muted">加载失败：${e.message}</div>`; return; }
+    const row = (label, val, cls = '') => `<tr><td style="padding:3px 0;color:#7a8393">${label}</td><td style="padding:3px 0;text-align:right" class="${cls}">${val}</td></tr>`;
+    let models = '';
+    if (all.by_model) for (const [m, d] of Object.entries(all.by_model)) {
+      models += row(`${m} · ${d.count} 镜`, `¥${d.cost} / ${d.seconds}s`);
+    }
+    body.innerHTML = `
+      <table style="width:100%;max-width:480px;font-size:13px">
+        ${row('近 30 天累计', `¥${all.total_cost}`, 'cwarn')}
+        ${row('总秒数', all.total_seconds + 's')}
+        ${row('任务数', all.job_count)}
+        ${row('成功率', all.success_rate + '%')}
+        <tr><td colspan="2" style="height:8px"></td></tr>
+        ${row(`当前项目 ${PID}`, `¥${mine.total_cost}`)}
+      </table>
+      ${models ? `<div style="margin-top:6px;color:#7a8393">模型分组：</div><table style="width:100%;max-width:480px;font-size:12px">${models}</table>` : ''}
+      <div class="sub" style="margin-top:6px">数据来源：media.db 流水（CLI 和前端生产都在）</div>`;
   }
 
   // 暴露给原型的 onclick（拼接/批量按钮动态注入，onclick 字符串引用 window.*）
