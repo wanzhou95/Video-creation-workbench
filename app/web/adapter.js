@@ -1352,15 +1352,14 @@
       window.showPage = function (id, _opts) {
         // 拦截工作室 tab — 每次都弹选择器（显示上次记忆的项目 + 允许切换）
         if (STUDIO_PAGES[id]) {
-          // 已经在这个工作室 → 弹选择器让用户换项目（不是重复渲染）
-          if (state.page === id && !_opts) {
-            _openProjectPicker(id);
+          // 外部传 _skipPick=true → 跳过选择器（选完项目后自动进工作室）
+          const skipPick = _opts && _opts._skipPick;
+          if (skipPick) {
+            // 跳过弹选择器 — 正常走 showPage 后半段
+          } else {
+            _openProjectPicker(id, state.projects[id] || null);
             return;
           }
-          // 记忆的项目 PID
-          const rememberedPid = state.projects[id] || null;
-          _openProjectPicker(id, rememberedPid);
-          return;
         }
         // home/canvas/assets/history — 正常走（home 现在是项目列表页）
         const titles = { home: '项目列表', minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室',
