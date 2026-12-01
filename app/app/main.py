@@ -230,6 +230,20 @@ def health():
             },
             "wan3": {"model": None, "adapter": None, "note": "produce 未内置，走挂图计划"},
         },
+        "speech": {
+            "minimax": {
+                "model": settings.minimax_speech_model or None,
+                "base_url": settings.minimax_speech_url or None,
+                "enabled": settings.minimax_speech_configured,
+            },
+        },
+        "image": {
+            "minimax": {
+                "model": settings.minimax_image_model or None,
+                "base_url": settings.minimax_image_url or None,
+                "enabled": settings.minimax_image_configured,
+            },
+        },
     }
 
 
