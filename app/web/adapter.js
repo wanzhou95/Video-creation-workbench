@@ -309,6 +309,7 @@
   /** 选了项目 → 存 state.projects[tab] → 改 URL → reload → 自动进目标工作室。 */
   async function _pickProject(pid, studioPage) {
     closeGate();
+    if (!pid || pid === 'undefined') { notify('未选择项目'); return; }
     if (!studioPage) studioPage = _pendingStudioPage;
     // 存这个 tab 的独立记忆
     if (studioPage && state.projects) state.projects[studioPage] = pid;
@@ -321,57 +322,87 @@
     if (_pendingStudioPage) { const page = _pendingStudioPage; _pendingStudioPage = null; showPage(page, { _skipPick: true }); }
   }
 
-  /** 在 home 页面**追加**项目列表（原型 hero + 创作卡片保留在上面）。 */
-  function _appendProjectList() {
-    const home = document.getElementById('page-home');
-    if (!home) return;
-    // 避免重复追加
-    if (home.querySelector('#projectListSection')) return;
+  /** 独立项目列表页（#projectsBody）：真实 /api/projects + 每个项目三工作室入口。 */
+  async function _paintProjects() {
+    const root = document.getElementById('projectsBody');
+    if (!root) return;
+    root.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
+        <h2 style="font-size:18px;font-weight:700">项目列表</h2>
+        <div class="muted" style="font-size:12px">选一个项目，进入对应工作室</div>
+        <div style="flex:1"></div>
+        <button class="btn btn-primary btn-sm" id="newProjBtn">＋ 新建项目</button>
+      </div>
+      <div id="projectsList"><div class="muted" style="font-size:13px">加载中…</div></div>`;
+    root.querySelector('#newProjBtn').onclick = () => _openNewProjectForm();
 
-    // 拉项目列表
-    api('/api/projects').then(list => {
-      list = list || [];
-      const title = `<div id="projectListSection" style="margin-top:24px;border-top:1px solid rgba(255,255,255,.06);padding-top:18px">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
-          <span style="font-size:18px">📁</span>
-          <div style="font-size:15px;font-weight:600">我的项目 <span class="muted" style="font-size:12px;font-weight:400">· 点击卡片下的按钮直接进对应工作室</span></div>
-          <div style="flex:1"></div>
-          <button class="btn btn-primary btn-sm" onclick="_openProjectPicker('minsu')">＋ 新建项目</button>
-        </div>`;
+    const wrap = root.querySelector('#projectsList');
+    let list = [];
+    try { list = (await api('/api/projects')) || []; }
+    catch (e) { wrap.innerHTML = `<div class="muted" style="font-size:13px">加载失败：${esc(e.message)}</div>`; return; }
 
-      if (!list.length) {
-        home.insertAdjacentHTML('beforeend', title + `<div class="panel-box muted" style="text-align:center">还没有任何项目 — 点右上角新建</div></div>`);
-        return;
-      }
-
-      const cards = list.map(p => {
-        const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
-        return `<div class="panel-box" style="margin-bottom:10px">
-          <div style="display:flex;align-items:center;gap:12px">
-            <div style="width:40px;height:40px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px">📽️</div>
-            <div style="flex:1;min-width:0">
-              <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag}</div>
-              <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.target_seconds || 20}s · EP${esc(p.episode || '001')}</div>
-            </div>
+    if (!list.length) {
+      wrap.innerHTML = `<div class="panel-box muted" style="text-align:center;padding:30px">还没有任何项目 — 点右上角「＋ 新建项目」</div>`;
+      return;
+    }
+    wrap.innerHTML = list.map(p => {
+      const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
+      return `<div class="panel-box" style="margin-bottom:10px">
+        <div style="display:flex;align-items:center;gap:12px">
+          <div style="width:40px;height:40px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px">📽️</div>
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag}</div>
+            <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · EP${esc(p.episode || '001')} · ${p.shot_count || 0} 镜</div>
           </div>
-          <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="minsu">🏠 民宿工作室</button>
-            <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="manju">🎭 漫剧工作室</button>
-            <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="product">🛒 商品短剧工作室</button>
-          </div></div>`;
-      }).join('');
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="minsu">🏠 民宿工作室</button>
+          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="manju">🎭 漫剧工作室</button>
+          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="product">🛒 商品短剧工作室</button>
+        </div></div>`;
+    }).join('');
 
-      home.insertAdjacentHTML('beforeend', title + cards + '</div>');
+    wrap.querySelectorAll('[data-pid]').forEach(btn => btn.onclick = () => {
+      const pid = btn.dataset.pid, studio = btn.dataset.studio;
+      if (state.projects) state.projects[studio] = pid;
+      const qs = new URLSearchParams(location.search); qs.set('pid', pid); qs.set('studio', studio);
+      history.replaceState(null, '', location.pathname + '?' + qs.toString());
+      PID = pid; window.__REAL__ = { pid: null };
+      reload().then(() => showPage(studio, { _skipPick: true }));
+    });
+  }
 
-      home.querySelectorAll('#projectListSection [data-pid]').forEach(btn => btn.onclick = () => {
-        const pid = btn.dataset.pid, studio = btn.dataset.studio;
-        if (state.projects) state.projects[studio] = pid;
-        const qs = new URLSearchParams(location.search); qs.set('pid', pid); qs.set('studio', studio);
-        history.replaceState(null, '', location.pathname + '?' + qs.toString());
-        PID = pid; window.__REAL__ = { pid: null };
-        reload().then(() => showPage(studio, { _skipPick: true }));
-      });
-    }).catch(() => {});
+  /** 新建项目弹窗（复用原型 #gateModal + .panel-box 样式）。 */
+  function _openNewProjectForm() {
+    const modal = document.getElementById('gateModal');
+    if (!modal) return;
+    modal.classList.add('on');
+    const inp = 'background:#0d0f12;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px;color:#eee;font-size:13px;outline:none';
+    modal.innerHTML = `<div class="box">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+        <span style="font-size:20px">＋</span>
+        <div style="font-weight:600;font-size:16px">新建项目</div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:9px">
+        <input id="npPid" placeholder="项目 ID（英文+下划线，如 minsu_test_2）" style="${inp}">
+        <input id="npTitle" placeholder="项目标题（如 厦门海景民宿·20s宣传）" style="${inp}">
+        <div class="btn-row" style="margin-top:4px">
+          <button class="btn btn-primary btn-sm" id="npOk">创建</button>
+          <button class="btn btn-ghost btn-sm" onclick="closeGate()">取消</button>
+        </div>
+      </div></div>`;
+    const pidEl = modal.querySelector('#npPid');
+    const titleEl = modal.querySelector('#npTitle');
+    pidEl.focus();
+    modal.querySelector('#npOk').onclick = async () => {
+      const pid = pidEl.value.trim();
+      const title = titleEl.value.trim() || pid;
+      if (!/^[A-Za-z0-9_\-]+$/.test(pid)) { notify('项目 ID 只能用英文/数字/下划线/短横线'); return; }
+      try {
+        await api('/api/projects', { method: 'POST', body: JSON.stringify({ id: pid, title }) });
+        closeGate();
+        showPage('projects');
+      } catch (e) { notify('创建失败：' + e.message); }
+    };
   }
 
   /** 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
@@ -1310,6 +1341,24 @@
   /* ---------------- 三 tab 初始化：动态插 DOM（不改原型 HTML） ---------------- */
   // 原型只有 minsu + manju；商品短剧 product 在 adapter.js 里动态插 nav-item + page DOM
   (function injectProductTab() {
+    // 0. 项目列表 nav-item 插在「创作」后面 + page-projects 插在 page-home 后面
+    const homeNav = document.querySelector('.nav-item[data-nav="home"]');
+    if (homeNav && !document.querySelector('.nav-item[data-nav="projects"]')) {
+      const el = document.createElement('div');
+      el.className = 'nav-item';
+      el.setAttribute('data-nav', 'projects');
+      el.innerHTML = `<span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2h6A2.5 2.5 0 0 1 20 9.5v7A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/></svg></span><span class="lbl">项目列表</span>`;
+      homeNav.parentNode.insertBefore(el, homeNav.nextSibling);
+      el.addEventListener('click', () => showPage('projects'));
+    }
+    const homePage = document.getElementById('page-home');
+    if (homePage && !document.getElementById('page-projects')) {
+      const sec = document.createElement('section');
+      sec.className = 'page';
+      sec.id = 'page-projects';
+      sec.innerHTML = '<div id="projectsBody"></div>';
+      homePage.parentNode.insertBefore(sec, homePage.nextSibling);
+    }
     // 1. nav-item 插在漫剧工作室后面
     const manjuNav = document.querySelector('.nav-item[data-nav="manju"]');
     if (manjuNav && !document.querySelector('.nav-item[data-nav="product"]')) {
@@ -1369,11 +1418,12 @@
             _openProjectPicker(id, rememberedPid); return;
           }
         }
-        // home/canvas/assets/history — 正常走（home 保留原型创作页，下方追加项目列表）
-        const titles = { home: '', minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室',
+        // home/canvas/assets/history/projects — 正常走
+        const titles = { home: '', projects: '项目列表', minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室',
                          canvas: '画布', assets: '视觉设定库', history: '历史' };
         const meta = {
           home: ['创作', '—'],
+          projects: ['项目列表', '选择一个项目进入工作室'],
           minsu: ['民宿工作室', '9:16 · 22s'],
           manju: ['漫剧工作室', '9:16 · 20s'],
           product: ['商品短剧工作室', '9:16 · 20s'],
@@ -1385,6 +1435,13 @@
         state.step = state.step || {};
         state.step[id] = state.step[id] || 1;
         _enhanceSig = '';
+        // 进入项目列表页 → 清掉 URL 里的 pid/studio，避免 ?pid=undefined 之类脏参数
+        if (id === 'projects') {
+          const qs = new URLSearchParams(location.search);
+          qs.delete('pid'); qs.delete('p'); qs.delete('studio');
+          const s = qs.toString();
+          history.replaceState(null, '', location.pathname + (s ? '?' + s : ''));
+        }
         $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + id));
         $$('.nav-item,.tabbar .tab').forEach(n => n.classList.toggle('active', n.dataset.nav === id));
         $('#tbTitle').textContent = titles[id] || '';
@@ -1401,11 +1458,8 @@
     if (_origRender && !window.__renderPatched) {
       window.render = function () {
         updateCost();
-        // home: 先跑原型 paintHome（hero + 创作卡片），再在下方追加项目列表
-        if (state.page === 'home') {
-          if (typeof window.paintHome === 'function') window.paintHome();
-          _appendProjectList();
-        }
+        if (state.page === 'home') paintHistory();                    // 原型创作页：保留原样
+        if (state.page === 'projects') _paintProjects();              // 独立项目列表页
         if (state.page === 'minsu') paintStudio('minsu');
         if (state.page === 'manju') paintStudio('manju');
         if (state.page === 'product') paintStudio('product');
@@ -1414,6 +1468,16 @@
         if (state.page === 'history') paintHistory(true);
       };
       window.__renderPatched = true;
+    }
+
+    // --- patch studioHead：工作室左上「←」从回「创作」改为回「项目列表」 ---
+    const _origStudioHead = window.studioHead;
+    if (typeof _origStudioHead === 'function' && !window.__studioHeadPatched) {
+      window.studioHead = function (k, steps, step) {
+        return _origStudioHead(k, steps, step)
+          .replace(`onclick="showPage('home')"`, `onclick="showPage('projects')"`);
+      };
+      window.__studioHeadPatched = true;
     }
 
     // --- patch paintStudio：完全覆盖，三分支算 steps ---
