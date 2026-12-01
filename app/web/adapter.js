@@ -1351,15 +1351,32 @@
       state.projects = state.projects || { minsu: null, manju: null, product: null };
 
       window.showPage = function (id, _opts) {
-        // 拦截工作室 tab — 每次都弹选择器（显示上次记忆的项目 + 允许切换）
+        // 拦截工作室 tab — 有记忆就直接进；没记忆才弹选择器；显式 forcePick 也弹
         if (STUDIO_PAGES[id]) {
-          // 外部传 _skipPick=true → 跳过选择器（选完项目后自动进工作室）
           const skipPick = _opts && _opts._skipPick;
+          const forcePick = _opts && _opts.forcePick;
+          const rememberedPid = state.projects[id] || null;
+          const urlHasPid = !!((new URLSearchParams(location.search)).get('pid'));
+
           if (skipPick) {
-            // 跳过弹选择器 — 正常走 showPage 后半段
-          } else {
-            _openProjectPicker(id, state.projects[id] || null);
+            // 选完项目后自动进 — 跳过拦截，直接走后面
+          } else if (forcePick) {
+            // 显式换项目按钮 — 弹选择器
+            _openProjectPicker(id, rememberedPid); return;
+          } else if (urlHasPid) {
+            // URL 已经带 ?pid=（比如 home 卡片入口按钮点进来的）— 直接进，确保 state.projects 同步
+            state.projects[id] = rememberedPid || (new URLSearchParams(location.search)).get('pid');
+          } else if (rememberedPid) {
+            // 有记忆 — 直接用记忆的项目进，不弹选择器
+            const pid = rememberedPid;
+            PID = pid; window.__REAL__ = { pid: null };
+            const qs = new URLSearchParams(location.search); qs.set('pid', pid);
+            history.replaceState(null, '', location.pathname + '?' + qs.toString());
+            reload().then(() => showPage(id, { _skipPick: true }));
             return;
+          } else {
+            // 没记忆没 URL pid — 弹选择器
+            _openProjectPicker(id, rememberedPid); return;
           }
         }
         // home/canvas/assets/history — 正常走（home 现在是项目列表页）
@@ -1421,6 +1438,17 @@
         if (step === 6) h += s6Motion(p);
         if (step === 7) h += s7Prod(p);
         $('#' + k + 'Body').innerHTML = h;
+        // 给 .sact 追加「📁 换项目」按钮（显式换项目才弹选择器）
+        const act = document.querySelector('#' + k + 'Body .sact');
+        if (act && !act.querySelector('#changeProjBtn')) {
+          const b = document.createElement('button');
+          b.id = 'changeProjBtn';
+          b.className = 'btn btn-ghost btn-sm';
+          b.style.cssText = 'margin-left:auto;font-size:11px;padding:4px 8px;background:rgba(255,255,255,.04)';
+          b.textContent = '📁 换项目';
+          b.onclick = () => showPage(k, { forcePick: true });
+          act.appendChild(b);
+        }
         if (step === 5) paintInspector();
         if (step === 7) paintTimeline();
       };
