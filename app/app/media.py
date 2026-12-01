@@ -39,9 +39,14 @@ _REF_PENDING_MARK = "待补参考图"
 
 
 def _field(body: str, key: str) -> str:
-    """取「- 键：值」行的值；缺失返回空串。"""
-    m = re.search(rf"^- {key}[：:]\s*(.*)$", body, re.M)
-    return m.group(1).strip() if m else ""
+    """取「- 键：值」/「- **键**：值」/「- __键__：值」行的值；缺失返回空串。"""
+    # Markdown 允许 **加粗** / *斜体* / __加粗__ / _斜体_；四种包裹都能吃。
+    bare = re.escape(key)
+    pattern = re.compile(
+        rf"^- (?:\*\*|\*|__|_)?{bare}(?:\*\*|\*|__|_)?[：:]\s*(.*)$", re.M
+    )
+    m = pattern.search(body)
+    return (m.group(1) or "").strip() if m else ""
 
 
 class MediaError(RuntimeError):

@@ -40,10 +40,12 @@ PLAN_SLOT_ID_PATTERN = r"PLAN-[A-Z0-9][A-Z0-9-]{0,79}"
 # 用途 is optional in the pattern on purpose: a declaration written before this
 # field existed still parses, so the creator gets "REF 缺少用途" instead of the
 # generic syntax error that gives no hint about what to add.
+# 图片 REF 槽位：「不得控制」可选——分镜阶段 LLM 只写「用途 + 控制」即可，
+# 严格版（控制字段含所有正反例、不得控制必填）由视觉设定 / 图片提示词阶段保证。
 REF_RE = re.compile(
     r"(" + REF_SLOT_ID_PATTERN + r")（顺序：([1-9]\d*)）· "
     r"([^；\n]+?\.(?i:png|jpe?g|webp))《([^》\n]+)》"
-    r"（(?:用途：([^；）\n]+)；)?控制：([^；）]+)；不得控制：([^）]+)）"
+    r"（(?:用途：([^；）\n]+)；)?控制：([^；）]+)(?:；不得控制：([^）]+))?）"
 )
 # The same slot grammar, but the locator is a document entry instead of a file.
 # A creator who generates in an external tool never has the file inside the
