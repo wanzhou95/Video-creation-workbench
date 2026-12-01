@@ -154,7 +154,8 @@
       PID = q.get('p') || list[0].id;
       META = await api('/api/projects/' + encodeURIComponent(PID));
       const got = await Promise.all(DOC_NAMES.map(n =>
-        api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent(n)}?ep=${META.episode}`)));
+        api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent(n)}?ep=${META.episode}`)
+          .catch(() => ({ content: '' }))));
       const docs = {}; DOC_NAMES.forEach((n, i) => { docs[n] = got[i].content || ''; });
       ASSETS = await api(`/api/projects/${encodeURIComponent(PID)}/assets`).catch(() => []);
       return { meta: META, docs };
@@ -443,6 +444,7 @@
       bindBrief(root);
       bindScenes(root);
       fixInspectorBounds();
+      renderProducePanel();   // 每次 DOM 更新都刷生产面板（用户换步、生产完刷新都能即时反映）
     } finally { enhancing = false; }
   }
 
@@ -573,5 +575,106 @@
       }).observe(content, { childList: true, subtree: true });
     }
     enhance();
+    renderProducePanel();   // 页面加载后立刻拉真实 outputs / jobs 渲染生产面板
   })();
+
+  /* ---------------- 第 7 步生产面板覆盖 ---------------- */
+  /** 覆盖原型的 demo 版 renderProducePanel：拉真实 /outputs（CLI / 前端生产都在）+ /media/jobs 状态。
+   *  原型原生只在 startProd 闸门弹窗里渲染 outputs，CLI 生产的前端"视而不见"——这里补全。 */
+  async function renderProducePanel() {
+    // 原型的 render() 会先刷一遍 demo 假数据（"待生成"状态），等它渲染完面板后我们再替换
+    await sleep(60);
+    const curStep = typeof state !== 'undefined' && state.step && state.step.minsu;
+    if (curStep && curStep < 7) return;   // 只有在"生产剪辑"步才渲染
+    const page = document.getElementById('page-minsu');
+    if (!page) return;
+    // 找到生产面板里的"队列" panel-box：原型 <h3>队列 <span class="r">任务 ID …</span></h3>
+    const boxes = page.querySelectorAll('.panel-box');
+    let prodRoot = null;
+    for (const b of boxes) {
+      const h3 = b.querySelector('h3');
+      if (h3 && h3.textContent.includes('队列')) { prodRoot = b; break; }
+    }
+    if (!prodRoot) return;
+
+    try {
+      const [outs, jobs] = await Promise.all([
+        api(`/api/projects/${encodeURIComponent(PID)}/outputs`).catch(() => []),
+        api('/api/media/jobs').catch(() => []),
+      ]);
+      // 建立 shot → jobs 最新状态映射
+      const shotStatus = {};
+      jobs.filter(j => j.pid === PID).forEach(j => {
+        shotStatus[j.shot] = j;
+      });
+
+      // 清空旧内容，重建
+      const shots = PROJ.minsu.shots || [];
+      const qRows = shots.map(s => {
+        const j = shotStatus[s.id];
+        const status = !j ? '待生产' : (j.status === 'succeeded' || j.status === 'collected' ? '已出片 ✓'
+          : j.status === 'failed' ? '失败' : '生产中…');
+        const videoFile = outs.find(o => o.name === s.id + '.mp4');
+        const qs = j ? `<div class="sub">${j.status === 'succeeded' ? (j.cost + ' 元') : status}</div>` : '';
+        const videoTag = videoFile
+          ? `<video controls src="${videoFile.url}" style="width:100%;max-width:360px;border-radius:8px;margin-top:6px"></video>`
+          : `<div class="sub" style="color:#7a8393">${status}</div>`;
+        return `<div class="qitem"><div class="qi">${esc(s.title || s.id)}</div>
+          <div class="qn"><div><b>${esc(s.id)}</b> · ${esc(s.title || '')} · ${s.dur || s.seconds || ''}s</div>
+            ${videoTag}</div><div class="qs">${qs}</div></div>`;
+      }).join('');
+
+      // 成片视频 + 拼接按钮
+      const episodeVideo = outs.find(o => o.kind === 'episode');
+      const concatPreview = await api(`/api/projects/${encodeURIComponent(PID)}/edit/preview?ep=${META.episode}`).catch(() => null);
+      const gate = !concatPreview ? '' : !concatPreview.ffmpeg_available ? 'ffmpeg 未找到'
+        : concatPreview.missing.length ? `还差 ${concatPreview.missing.length} 镜：${concatPreview.missing.join('、')}`
+        : '';
+      const concatBtn = gate
+        ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5;cursor:not-allowed" title="${esc(gate)}">${esc(gate)}</button>`
+        : `<button class="btn btn-primary btn-sm" id="realConcat">拼接成片</button>`;
+      const episodePlayer = episodeVideo
+        ? `<div style="margin-top:14px;padding:12px;border:1px solid rgba(79,241,193,.25);border-radius:10px;background:rgba(79,241,193,.06)">
+          <div class="row" style="justify-content:space-between"><b>🎬 EP001 成片</b><span class="muted">${(episodeVideo.size/1024/1024).toFixed(1)} MB</span></div>
+          <video controls src="${episodeVideo.url}" style="width:100%;max-width:420px;border-radius:8px;margin-top:8px"></video></div>` : '';
+
+      // 替换面板内容：先清 prodRoot，写真实内容
+      prodRoot.innerHTML = `<h2>🎬 生产剪辑</h2>
+        <div class="sub">后端真实产物 · 共 ${shots.length} 镜 · 已出片 ${outs.filter(o=>o.kind==='shot').length} 镜</div>
+        <div style="margin-top:10px">${qRows || '<div class="muted">分镜为空</div>'}</div>
+        <div class="btn-row" style="margin-top:14px">${concatBtn} <button class="btn btn-ghost btn-sm" onclick="renderProducePanel()">🔄 刷新</button></div>
+        ${episodePlayer}`;
+
+      // 绑定拼接按钮
+      const cb = prodRoot.querySelector('#realConcat');
+      if (cb) cb.onclick = () => concatEpisode(cb);
+    } catch (e) {
+      // 网络失败时静默：原型的 demo 版已经渲染过了，用户还能看到东西
+    }
+  }
+
+  /** 拼接成片：后台线程 + 轮询 + 刷新面板。免费（ffmpeg 本地跑）。 */
+  async function concatEpisode(btn) {
+    btn.disabled = true; btn.textContent = '拼接中…';
+    try {
+      const job = await api(`/api/projects/${encodeURIComponent(PID)}/edit/run?ep=${META.episode}`,
+        { method: 'POST' });
+      let j = job, t0 = Date.now();
+      while (j.status === 'running') {
+        btn.textContent = `拼接中 ${Math.round((Date.now() - t0) / 1000)}s`;
+        await sleep(1500);
+        j = await api('/api/jobs/' + job.id);
+      }
+      if (j.status === 'done' && j.ok) {
+        notify(`成片已生成 · ${j.edit.seconds}s · ${(j.edit.size / 1024 / 1024).toFixed(1)} MB`);
+      } else {
+        notify('拼接失败：' + (j.error || '未知错误'));
+      }
+    } catch (e) { notify('提交失败：' + e.message); }
+    renderProducePanel();
+  }
+
+  // 暴露给原型的 onclick（拼接按钮动态注入，onclick 字符串引用 window.concatEpisode）
+  window.concatEpisode = concatEpisode;
+  window.renderProducePanel = renderProducePanel;
 })();
