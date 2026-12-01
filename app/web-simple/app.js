@@ -284,7 +284,7 @@ async function openProject(pid, stepId) {
 
   const stepper = STEPS.map((s, i) => {
     const st = docStatus(s.doc);
-    const cls = ['step', st === 'done' ? 'done' : '', i === idx ? 'on' : '', (!s.doc && s.id === 'produce') ? 'lock' : ''].join(' ');
+    const cls = ['step', st === 'done' ? 'done' : '', i === idx ? 'on' : ''].join(' ');
     return `<button class="${cls}" data-step="${s.id}"><span class="num">${st === 'done' ? '✓' : i + 1}</span>${esc(s.label)}</button>`;
   }).join('');
 
@@ -319,7 +319,7 @@ async function renderStep(idx) {
   if (step.id === 'brief') return renderBrief(doc);
   if (step.id === 'scenes') return renderScenes(doc);
   if (step.id === 'prompts') return renderPromptsLocked();
-  if (step.id === 'produce') return renderProduceLocked();
+  if (step.id === 'produce') return renderProduce();
   return renderStageDoc(step, doc, status);
 }
 
@@ -419,13 +419,7 @@ async function startRun(step) {
 
   try {
     const job = await api(`/api/projects/${state.project.id}/run/${step.stage}?ep=${state.project.episode}`, { method: 'POST' });
-    const t0 = Date.now();
-    let j = job;
-    while (j.status === 'running') {
-      await sleep(2000);
-      $('#runText').textContent = `运行中 ${Math.round((Date.now() - t0) / 1000)}s · 阶段已跑 ${step.stage}`;
-      j = await api('/api/jobs/' + job.id);
-    }
+    const j = await pollJob(job.id, s => { $('#runText').textContent = `运行中 ${s}s · 阶段已跑 ${step.stage}`; });
     if (j.status === 'done' && j.ok) {
       toast(`《${step.doc}》已生成 · ${j.turns} 轮`);
     } else if (j.status === 'done') {
@@ -445,6 +439,18 @@ async function startRun(step) {
     bar.remove();
   }
 }
+
+/** 轮询一个后台任务直到结束，onTick 收到已运行秒数。 */
+async function pollJob(jid, onTick) {
+  const t0 = Date.now();
+  let j = await api('/api/jobs/' + jid);
+  while (j.status === 'running') {
+    await sleep(2000);
+    if (onTick) onTick(Math.round((Date.now() - t0) / 1000));
+    j = await api('/api/jobs/' + jid);
+  }
+  return j;
+}
 function panel() { return $('#panel'); }
 
 /* 6 视频提示词 */
@@ -456,18 +462,76 @@ function renderPromptsLocked() {
       <p style="margin-top:10px">界面位置已经留好；等 M1 把这一阶段接进引擎就能点「生成」。</p></div>`);
 }
 
-/* 7 生产（锁定，不触发计费） */
-function renderProduceLocked() {
-  $('#panel').innerHTML = panelShell('生产 / 出片', '视频模型未接入，本页不会发起任何调用', '',
-    `<div class="locked"><span class="badge-lock">按你的要求：先不测视频</span>
-      <h3>花钱前的最后一道闸门</h3>
-      <p>接入后会是这样：先列清单（镜头数 / 秒数 / 单价 / 参考图），你确认后才真正调用；任务 ID 落盘，中断可续跑，不重复扣费。</p></div>
-     <table class="cost"><thead><tr><th>模型</th><th>单价</th><th>22s 成片预估</th><th>用途</th></tr></thead><tbody>
-      <tr><td>MiniMax H3</td><td>0.09 元/秒</td><td>≈ 2 元（重抽约 8–12 元）</td><td>默认，民宿试片</td></tr>
-      <tr><td>Seedance</td><td>0.24 元/秒起</td><td>≈ 5.3 元起</td><td>漫剧重头戏</td></tr>
-      <tr><td>Wan 3.0</td><td>待核价</td><td>—</td><td>备选对照</td></tr>
-     </tbody></table>
-     <div class="actions"><button class="btn ghost" disabled>开始生产（未接入）</button><span class="muted">接入后这里才是唯一会产生费用的按钮</span></div>`);
+/* 7 生产（花钱闸门：预览 → 逐镜确认 → 提交 H3 → 轮询 → 成片播放） */
+async function renderProduce() {
+  const panel = $('#panel');
+  if (!state.online) {
+    panel.innerHTML = panelShell('生产 / 出片', '静态预览不可用', '',
+      '<div class="locked"><h3>静态预览</h3><p>启动本地服务后，这里会展示花钱闸门预览与逐镜确认按钮。</p></div>');
+    return;
+  }
+  panel.innerHTML = panelShell('生产 / 出片', '先预览再确认；提交 = 计费', '', '<div class="muted">加载闸门预览…</div>');
+  let pv, outs;
+  try {
+    pv = await api(`/api/projects/${state.project.id}/produce/preview?ep=${state.project.episode}`);
+    outs = await api(`/api/projects/${state.project.id}/outputs`).catch(() => []);
+  } catch (e) {
+    panel.innerHTML = panelShell('生产 / 出片', '', '',
+      `<div class="locked"><h3>预览失败</h3><p>${esc(e.message)}</p></div>`);
+    return;
+  }
+  const head = !pv.video_configured
+    ? `<div class="locked"><span class="badge-lock">未配置</span><h3>MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置</h3><p>配置后才能生产。</p></div>`
+    : '';
+  const rows = pv.shots.map(s => {
+    const why = s.ref_pending ? '实景镜缺照片（待补参考图）'
+      : (s.ref_file && !s.ref_exists) ? '绑定的照片文件不存在'
+      : (!s.seconds ? '时长非法' : '');
+    const badge = s.ready ? '<span class="pill ok">可生产</span>'
+      : `<span class="pill warn">${esc(why || '不可生产')}</span>`;
+    const cost = (pv.price_per_second * s.seconds).toFixed(2);
+    return `<div class="row" style="justify-content:space-between;align-items:center;border-bottom:1px solid var(--line,#2a2f3a);padding:10px 0">
+      <div><b>${esc(s.shot)}</b> · ${esc(s.title)}　<span class="pill">${s.seconds}s</span>
+        ${s.ref_file ? `<span class="pill">${esc(s.ref_file.split('/').pop())}</span>` : '<span class="pill">文生视频</span>'}</div>
+      <div class="row">${badge}<span class="muted">≈ ${cost} 元</span>
+        <button class="btn sm" data-shot="${esc(s.shot)}" ${s.ready ? '' : 'disabled'}>确认生产</button></div>
+    </div>`;
+  }).join('');
+  const videos = (outs || []).map(o => `
+    <div style="margin-top:14px"><div class="row" style="justify-content:space-between">
+      <b>${esc(o.name)}</b><span class="muted">${(o.size / 1024 / 1024).toFixed(1)} MB · ${fmtTime(o.mtime)}</span></div>
+      <video controls src="${o.url}" style="width:100%;max-width:420px;border-radius:10px;margin-top:6px"></video></div>`).join('');
+
+  panel.innerHTML = panelShell('生产 / 出片', '提交 = 计费；先单镜试片，满意再批量', '',
+    `${head}
+     <div class="row" style="margin-bottom:12px">
+       <span class="pill">模型 ${esc(pv.model || '—')}</span><span class="pill">${esc(pv.resolution)}</span>
+       <span class="pill">${pv.price_per_second} 元/秒</span>
+       <span class="pill">${pv.shot_count} 镜 / ${pv.total_seconds}s</span>
+       <span class="pill ${pv.ready ? 'ok' : 'warn'}">整集预估 ≈ ${pv.estimated_cost} 元</span>
+       <span class="pill">单镜 0.64–0.80 元</span></div>
+     <p class="muted" style="margin:0 0 6px">${esc(pv.price_note)}</p>
+     ${rows || '<div class="muted">分镜为空</div>'}
+     ${videos || ''}`);
+  panel.querySelectorAll('[data-shot]').forEach(b => b.onclick = () => confirmShot(b.dataset.shot, b));
+}
+
+/** 确认生产一镜：提交（计费）→ 轮询 → 刷新面板展示成片。 */
+async function confirmShot(shot, btn) {
+  btn.disabled = true; btn.textContent = '提交中…';
+  try {
+    const job = await api(`/api/projects/${state.project.id}/produce/run?ep=${state.project.episode}`,
+      { method: 'POST', body: JSON.stringify({ shot, confirm: true }) });
+    const j = await pollJob(job.id, s => { btn.textContent = `生产中 ${s}s`; });
+    if (j.status === 'done' && j.ok) {
+      toast(`${shot} 已出片 · ${j.media_job.cost} 元`);
+    } else {
+      toast('生产失败：' + (j.error || '未知错误') + (j.submitted ? '（已计费，可 collect 找回）' : ''));
+    }
+  } catch (e) {
+    toast('提交失败：' + e.message);
+  }
+  await renderProduce();
 }
 
 /* ---------- 其它页 ---------- */

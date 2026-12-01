@@ -458,8 +458,67 @@
       MODELS.h3.note = '官方 768P 0.50 元/秒 · Lite 480P 0.16 · 秘塔中转 0.09';
     }
     // 仍未接线的全局动作
-    window.startProd = () => alert('视频生成尚未接入（M0-0.5 未开启）。这一步不会产生任何费用。');
     window.dockCmd = () => notify('「一句话改稿」还没接，先用上面的生成按钮');
+
+    /* 生产步（花钱闸门）：预览清单 → 逐镜确认 → 提交 H3 → 轮询 → 成片链接 */
+    window.startProd = async function () {
+      if (!LIVE) return notify('演示模式：启动本地服务后才能生产');
+      const box = document.getElementById('gateModal');
+      if (!box) return;
+      box.classList.add('on');
+      box.innerHTML = '<div class="box"><h3>🎬 生产 · 花钱闸门</h3><div class="sub">正在加载闸门预览…</div></div>';
+      try {
+        const pv = await api(`/api/projects/${encodeURIComponent(PID)}/produce/preview?ep=${META.episode}`);
+        if (!pv.video_configured) {
+          box.innerHTML = '<div class="box"><h3>🎬 生产 · 花钱闸门</h3>' +
+            '<div class="errbox">MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置，无法生产</div>' +
+            '<div class="btn-row"><button class="btn btn-primary btn-sm" onclick="closeGate()">知道了</button></div></div>';
+          return;
+        }
+        const rows = pv.shots.map(s => {
+          const why = s.ref_pending ? '缺实景照片（待补参考图）'
+            : (s.ref_file && !s.ref_exists) ? '绑定的照片文件不存在'
+            : (!s.seconds ? '时长非法' : '');
+          return '<div class="sub" style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">' +
+            '<span>' + esc(s.shot) + ' · ' + esc(s.title) + ' · ' + s.seconds + 's' +
+            (s.ref_file ? ' · ' + esc(s.ref_file.split('/').pop()) : ' · 文生视频') + '</span>' +
+            '<span>' + (s.ready
+              ? '≈ ' + (pv.price_per_second * s.seconds).toFixed(2) + ' 元 <button class="btn btn-primary btn-sm" data-prod="' + esc(s.shot) + '">确认生产</button>'
+              : '⚠ ' + esc(why)) + '</span></div>';
+        }).join('');
+        const outs = await api(`/api/projects/${encodeURIComponent(PID)}/outputs`).catch(() => []);
+        const vids = outs.map(o => '<div class="sub">🎞 <a href="' + o.url + '" target="_blank">' + esc(o.name) + '</a>（' +
+          (o.size / 1048576).toFixed(1) + ' MB）</div>').join('');
+        box.innerHTML = '<div class="box"><h3>🎬 生产 · 花钱闸门</h3>' +
+          '<div class="sub">模型 ' + esc(pv.model || '—') + ' · ' + esc(pv.resolution) + ' · ' + pv.price_per_second + ' 元/秒 · ' +
+          pv.shot_count + ' 镜 / ' + pv.total_seconds + 's · 整集 ≈ ' + pv.estimated_cost + ' 元</div>' +
+          '<div class="sub" style="margin:6px 0">' + esc(pv.price_note) + '</div>' + rows + vids +
+          '<div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="closeGate()">关闭</button></div></div>';
+        box.querySelectorAll('[data-prod]').forEach(b => b.onclick = () => produceShot(b.dataset.prod, b));
+      } catch (e) {
+        box.innerHTML = '<div class="box"><h3>🎬 生产</h3><div class="errbox">预览失败：' + esc(e.message) + '</div>' +
+          '<div class="btn-row"><button class="btn btn-primary btn-sm" onclick="closeGate()">知道了</button></div></div>';
+      }
+    };
+
+    /** 确认生产一镜（提交即计费）：轮询到出片后刷新闸门清单。 */
+    async function produceShot(shot, btn) {
+      const t0 = Date.now();
+      btn.disabled = true; btn.textContent = '提交中…';
+      try {
+        const job = await api(`/api/projects/${encodeURIComponent(PID)}/produce/run?ep=${META.episode}`,
+          { method: 'POST', body: JSON.stringify({ shot, confirm: true }) });
+        let j = job;
+        while (j.status === 'running') {
+          btn.textContent = '生产中 ' + Math.round((Date.now() - t0) / 1000) + 's';
+          await sleep(3000);
+          j = await api('/api/jobs/' + job.id);
+        }
+        if (j.status === 'done' && j.ok) notify(`${shot} 已出片 · ${j.media_job.cost} 元`);
+        else notify('生产失败：' + (j.error || '未知错误') + (j.submitted ? '（已计费，可 collect 找回）' : ''));
+      } catch (e) { notify('提交失败：' + e.message); }
+      window.startProd();   // 刷新闸门清单与成片链接
+    }
 
     window.openGate = async function () {
       const box = document.getElementById('gateModal');

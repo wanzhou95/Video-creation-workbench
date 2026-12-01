@@ -23,6 +23,8 @@ from pydantic import BaseModel
 from .checker import run_check
 from .config import settings
 from .engine import ORDER, run_stage
+from .media import (MediaError, collect_shot, get_job, init_db, list_jobs,
+                    parse_shots, price_for, run_shot)
 from .project import Project, list_projects
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
@@ -44,6 +46,7 @@ JOB_TTL = 1800        # 已结束任务保留 30 分钟，过期清理
 JOB_MAX = 200         # 内存任务条数上限，超限先淘汰最早的
 
 app = FastAPI(title="AI 视频与漫剧平台", version="0.2.0")
+init_db()   # 媒体任务库（= 任务表 + 成本流水），首次启动建表
 
 
 def _prune_jobs() -> None:
@@ -84,6 +87,12 @@ class ProjectIn(BaseModel):
 class DocIn(BaseModel):
     """文档写回入参：整篇内容覆盖写。字段级白名单写回（起点/终点/运镜/台词 + mtime 比对）是 M1-1.4 计划。"""
     content: str
+
+
+class ProduceIn(BaseModel):
+    """生产入参：confirm 必须显式为 true——这是花钱闸门的最后一道闩（缺省 false 直接 400）。"""
+    shot: str
+    confirm: bool = False
 
 
 def _project(pid: str) -> Project:
@@ -141,7 +150,8 @@ def health():
         "skills_root_exists": settings.skills_root.exists(),
         "projects_root": str(settings.projects_root),
         "stages": list(ORDER),
-        "video_enabled": False,          # M0-0.5 未接；界面据此把生产步锁住
+        "video_enabled": bool(settings.minimax_configured and settings.minimax_video_model),
+        # 媒体适配层已接（M0-0.5 代码就绪）：True 只代表「可生产」，真正发起计费仍要过 /produce 闸门
         "video": {
             "minimax": {
                 "model": settings.minimax_video_model or None,
@@ -311,6 +321,127 @@ def check_project(pid: str, ep: str = "EP001"):
     r = run_check(ep_dir, p.root, partial=True,
                   duration_range=(settings.video_duration_min, settings.video_duration_max))
     return {"ok": r.ok, "output": r.output, "errors": r.errors}
+
+
+@app.get("/api/projects/{pid}/produce/preview")
+def produce_preview(pid: str, ep: str = "EP001"):
+    """花钱闸门 · 预览：逐镜清单 + 汇总（镜数/秒数/模型/单价/总额/缺图）。只读，不发起任何计费调用。"""
+    p = _project(pid)
+    try:
+        plans = parse_shots(p.ep_dir(ep))
+    except MediaError as e:
+        raise HTTPException(400, str(e))
+    model = (settings.minimax_video_model or "").strip()
+    price = price_for(model)
+    items = [{
+        "shot": pl.shot, "title": pl.title, "seconds": pl.duration,
+        "ref_file": pl.ref_path, "ref_pending": pl.ref_pending,
+        "ref_exists": bool(pl.ref_path) and (p.root / pl.ref_path).is_file(),
+        "ready": (not pl.ref_pending) and (not pl.ref_path or (p.root / pl.ref_path).is_file()) and pl.duration > 0,
+    } for pl in plans]
+    total_seconds = sum(i["seconds"] for i in items)
+    return {
+        "model": model or None,
+        "resolution": settings.produce_resolution,
+        "price_per_second": price,
+        "price_note": "单价以平台实时报价为准（官方 768P 0.50 元/秒 · Lite 480P 0.16；未登记模型按 0 显示）",
+        "shot_count": len(items),
+        "total_seconds": total_seconds,
+        "estimated_cost": round(price * total_seconds, 2),
+        "shots": items,
+        "ready": bool(items) and all(i["ready"] for i in items),
+        "video_configured": bool(settings.minimax_configured and model),
+    }
+
+
+@app.post("/api/projects/{pid}/produce/run", status_code=202)
+def produce_run(pid: str, body: ProduceIn, ep: str = "EP001"):
+    """花钱闸门 · 确认生产单镜：confirm=false 直接 400；过闸后后台线程提交 H3 任务并轮询下载。"""
+    if not body.confirm:
+        raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+    p = _project(pid)
+    if not (settings.minimax_configured and settings.minimax_video_model):
+        raise HTTPException(400, "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置")
+    _prune_jobs()
+    jid = uuid.uuid4().hex[:12]
+    JOBS[jid] = {"id": jid, "kind": "produce", "stage": "produce", "episode": ep,
+                 "status": "running", "started": time.time(), "pid": pid, "shot": body.shot}
+    threading.Thread(target=_produce_job, args=(jid, pid, ep, body.shot, None), daemon=True).start()
+    return JOBS[jid]
+
+
+@app.get("/api/media/jobs")
+def media_jobs(pid: str | None = None):
+    """媒体任务列表（= 成本流水）：模型/秒数/单价/金额/状态/远端任务号。"""
+    return list_jobs(pid)
+
+
+@app.post("/api/media/jobs/{jid}/collect", status_code=202)
+def media_collect(jid: str):
+    """断点续跑：凭远端任务号只查询/下载既有结果，绝不重新提交（不重复扣费）。"""
+    if not get_job(jid):
+        raise HTTPException(404, "任务不存在")
+    _prune_jobs()
+    jid2 = uuid.uuid4().hex[:12]
+    JOBS[jid2] = {"id": jid2, "kind": "collect", "stage": "collect", "status": "running",
+                  "started": time.time(), "media_job_id": jid}
+    threading.Thread(target=_collect_job, args=(jid2, jid), daemon=True).start()
+    return JOBS[jid2]
+
+
+@app.get("/api/projects/{pid}/outputs")
+def list_outputs(pid: str):
+    """已产出的成片清单（剧集/<ep>/制作成果/视频/）。"""
+    p = _project(pid)
+    d = p.ep_dir(_meta(p)["episode"]) / "制作成果" / "视频"
+    if not d.exists():
+        return []
+    return [{"name": f.name, "size": f.stat().st_size,
+             "url": f"/api/projects/{pid}/outputs/{f.name}",
+             "mtime": int(f.stat().st_mtime)} for f in sorted(d.iterdir()) if f.is_file()]
+
+
+@app.get("/api/projects/{pid}/outputs/{name}")
+def get_output(pid: str, name: str):
+    """取一个成片 mp4（前端播放 / 下载）。"""
+    p = _project(pid)
+    f = p.ep_dir(_meta(p)["episode"]) / "制作成果" / "视频" / name
+    if not f.is_file():
+        raise HTTPException(404, "成片不存在")
+    return FileResponse(f, media_type="video/mp4")
+
+
+def _produce_job(jid: str, pid: str, ep: str, shot: str, resolution: str | None):
+    """后台线程体：跑 media.run_shot。项目级互斥锁与阶段引擎共用（同一项目串行）。"""
+    job = JOBS[jid]
+    p = Project(settings.projects_root / pid)
+    lock = _LOCKS.setdefault(str(p.root), threading.Lock())
+    if not lock.acquire(blocking=False):
+        job.update(status="error", error="该项目已有任务在运行，请稍后再试", finished=time.time())
+        return
+    try:
+        r = run_shot(p, ep=ep, shot=shot, resolution=resolution)
+        job.update(status="done", ok=r["status"] in ("succeeded", "collected"),
+                   media_job=r, finished=time.time())
+    except MediaError as e:
+        job.update(status="error", error=str(e), submitted=e.submitted, finished=time.time())
+    except Exception as e:  # noqa: BLE001 —— 线程内异常必须落到 job，否则前端轮询永远 running
+        job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
+    finally:
+        lock.release()
+
+
+def _collect_job(jid: str, media_jid: str):
+    """后台线程体：collect 找回已计费任务的结果（查询 + 下载，不重投）。"""
+    job = JOBS[jid]
+    try:
+        r = collect_shot(media_jid)
+        job.update(status="done", ok=r["status"] in ("succeeded", "collected"),
+                   media_job=r, finished=time.time())
+    except MediaError as e:
+        job.update(status="error", error=str(e), finished=time.time())
+    except Exception as e:  # noqa: BLE001
+        job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
 
 
 @app.get("/legacy")

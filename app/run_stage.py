@@ -4,6 +4,10 @@
   python run_stage.py init  --project minsu_test --title "厦门海景民宿" --aspect 9:16 --seconds 22
   python run_stage.py run   --project minsu_test --ep EP001 --stage all --marketing --brief 输入/卖点.md
   python run_stage.py mock  --project minsu_test --ep EP001   # 用假 LLM 验证引擎管线，不调模型、不花钱
+  python run_stage.py shot  --project minsu_test --shot SHOT-EP001-01          # 生产预览（不花钱）
+  python run_stage.py shot  --project minsu_test --shot SHOT-EP001-01 --confirm # 确认后生产单镜（计费）
+  python run_stage.py jobs  [--project minsu_test]                              # 媒体任务 / 成本流水
+  python run_stage.py collect --job <run_id>                                    # 断电续跑，不重投
 
 每阶段结束打印：是否通过、轮数、token、校验原文。日志写到 剧集/<EP>/.engine-<stage>.log。
 """
@@ -18,6 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.config import settings  # noqa: E402
 from app.engine import ORDER, run_stage  # noqa: E402
+from app.media import (MediaError, collect_shot, get_job, list_jobs,  # noqa: E402
+                       parse_shots, price_for, run_shot)
 from app.project import Project  # noqa: E402
 
 
@@ -88,6 +94,52 @@ def cmd_mock(a: argparse.Namespace):
             sys.exit(1)
 
 
+def cmd_shot(a: argparse.Namespace):
+    """生产单镜：无 --confirm 只打印任务单与费用预览（不花钱）；--confirm 才真正提交计费。"""
+    project = Project(settings.projects_root / a.project)
+    plan = next((p for p in parse_shots(project.ep_dir(a.ep)) if p.shot == a.shot), None)
+    if plan is None:
+        sys.exit(f"分镜里没有 {a.shot}")
+    model = (settings.minimax_video_model or "").strip()
+    price = price_for(model)
+    print(f"镜头: {plan.shot} · {plan.title}")
+    print(f"时长: {plan.duration}s   画幅: {json.loads(project.config_path.read_text(encoding='utf-8'))['format']['aspect_ratio']}")
+    print(f"参考图: {plan.ref_path or '（无，文生视频）'}{'   ⚠ 待补参考图' if plan.ref_pending else ''}")
+    print(f"模型: {model or '未配置'} @ {a.resolution or settings.produce_resolution}   单价: {price} 元/秒")
+    print(f"预估: {round(price * plan.duration, 2)} 元（重抽另计）")
+    print(f"视频提示词: {plan.video_prompt[:120]}{'…' if len(plan.video_prompt) > 120 else ''}")
+    if not a.confirm:
+        print("\n[预览模式] 未发起任何计费调用；确认无误后加 --confirm 生产。")
+        return
+    try:
+        r = run_shot(project, ep=a.ep, shot=a.shot, resolution=a.resolution)
+    except MediaError as e:
+        print(f"\n[失败] {e}" + ("（远端任务已提交，钱已花：python run_stage.py collect --job <run_id> 找回）"
+                                if e.submitted else ""))
+        sys.exit(1)
+    print(f"\n[完成] {r['status']}  输出: {r['output_path']}  远端任务号: {r.get('provider_job_id') or '—'}")
+
+
+def cmd_jobs(a: argparse.Namespace):
+    """媒体任务列表（= 成本流水）。"""
+    rows = list_jobs(a.project)
+    if not rows:
+        print("（无任务）")
+        return
+    for r in rows:
+        print(f"{r['id']}  {r['shot']}  {r['model']} {r['resolution']} {r['seconds']}s"
+              f"  {r['cost']} 元  [{r['status']}]  job={r.get('provider_job_id') or '—'}")
+
+
+def cmd_collect(a: argparse.Namespace):
+    """断电续跑：凭远端任务号查询/下载，不重新提交。"""
+    try:
+        r = collect_shot(a.job)
+    except MediaError as e:
+        sys.exit(f"[失败] {e}")
+    print(f"[完成] {r['status']}  输出: {r['output_path']}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -107,6 +159,18 @@ def main():
 
     p = sub.add_parser("mock"); p.set_defaults(fn=cmd_mock)
     p.add_argument("--project", required=True); p.add_argument("--ep", default="EP001")
+
+    p = sub.add_parser("shot"); p.set_defaults(fn=cmd_shot)
+    p.add_argument("--project", required=True); p.add_argument("--ep", default="EP001")
+    p.add_argument("--shot", required=True, help="镜头号，如 SHOT-EP001-01")
+    p.add_argument("--resolution", help="480P 试片 / 768P 定稿（默认取 PRODUCE_RESOLUTION）")
+    p.add_argument("--confirm", action="store_true", help="确认计费并提交（缺省仅预览）")
+
+    p = sub.add_parser("jobs"); p.set_defaults(fn=cmd_jobs)
+    p.add_argument("--project", help="只看某项目（缺省全部）")
+
+    p = sub.add_parser("collect"); p.set_defaults(fn=cmd_collect)
+    p.add_argument("--job", required=True, help="run_id（jobs 列表里的第一列）")
 
     a = ap.parse_args()
     a.fn(a)

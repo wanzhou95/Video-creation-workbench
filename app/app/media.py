@@ -1,0 +1,342 @@
+"""媒体适配层（M0-0.5 起）：分镜条目 → vendor 确认任务单 → 子进程调 minimax-h3 适配器。
+
+职责与计费纪律：
+- 提交 / 轮询 / 下载全部由 vendor 的 provider_adapters.py（minimax-h3）完成：它在远端任务号
+  生成后、开始轮询前原子写入 handle_path（{"provider_job_id": ...}），断电可用
+  collect_provider_job_id 只查询下载、绝不重新提交——计费只发生在提交那一刻。
+- 本模块只做：分镜解析 → job 组装 → SQLite 任务落库（= 成本流水）→ 子进程调用 → 产物归位。
+- 真正发请求必须显式 confirm（闸门在 main.py 的 /produce/run 与 CLI 的 --confirm）。
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import settings
+from .project import Project
+
+_ADAPTER = settings.skills_root / "short-drama-produce" / "scripts" / "provider_adapters.py"
+_DB_PATH = settings.app_data_dir / "media.db"
+_DB_LOCK = threading.Lock()          # SQLite 跨线程写保护
+_ADAPTER_TIMEOUT = 2100              # 子进程上限须大于适配器自身轮询上限（默认 1800s）
+
+# 单价表（元/秒），来源《开发计划.md》D4：官方 768P 0.50 · Lite 480P 0.16（秘塔中转 0.09 需改 base_url，不计入）
+PRICE_PER_SECOND = {"MiniMax-H3-Lite": 0.16, "MiniMax-H3": 0.50, "MiniMax-H3-Highspeed": 0.50}
+
+# 分镜解析：按 "^## " 切块后，块首行即 "SHOT-xxx · 标题"；「- 字段：值」行 / ### 首帧提示词 下的 > 引用行
+_SHOT_HEAD = re.compile(r"^(SHOT-[\w-]+)\s*·\s*(.+)$")
+_REF_BIND = re.compile(r"REF-[A-Z0-9][A-Z0-9-]*（顺序：\d+）·\s*(输入/实景/[^\s（《]+)")
+_REF_PENDING_MARK = "待补参考图"
+
+
+def _field(body: str, key: str) -> str:
+    """取「- 键：值」行的值；缺失返回空串。"""
+    m = re.search(rf"^- {key}[：:]\s*(.*)$", body, re.M)
+    return m.group(1).strip() if m else ""
+
+
+class MediaError(RuntimeError):
+    """媒体任务失败；submitted 标记远端请求是否已发出（已发出 = 已计费，走 collect 找回）。"""
+
+    def __init__(self, message: str, *, submitted: bool = False):
+        super().__init__(message)
+        self.submitted = submitted
+
+
+@dataclass
+class ShotPlan:
+    """一镜的生产计划（解析自 分镜.md）。"""
+    shot: str
+    title: str
+    duration: int                      # 整数秒（软门禁已保证 4–15）
+    move: str                          # 运镜
+    start: str                         # 起点画面
+    action: str                        # 动作推进
+    end: str                           # 终点画面
+    first_frame_prompt: str            # ### 首帧提示词（英文，用于出图；M1-1.8 图像步用）
+    ref_path: str | None = None        # 绑定的实景照片（项目相对路径）；None = 非实景镜或未绑定
+    ref_pending: bool = False          # True = 分镜写的是「待补参考图」（实景镜缺照片）
+
+    @property
+    def video_prompt(self) -> str:
+        """视频生成 prompt：锚定首帧后描述运动。中文运动段落，H3 支持中文提示词。"""
+        parts = []
+        if self.move:
+            parts.append(f"镜头运动：{self.move.rstrip('。')}")
+        parts.extend(p.rstrip("。") for p in (self.start, self.action, self.end) if p)
+        return "。".join(parts) + "。"
+
+
+def parse_shots(ep_dir: Path) -> list[ShotPlan]:
+    """把 分镜.md 解析成 ShotPlan 列表（不含「整集汇总」等非 SHOT 段）。"""
+    board = ep_dir / "分镜.md"
+    if not board.exists():
+        raise MediaError("分镜.md 不存在，请先跑过分镜阶段")
+    text = board.read_text(encoding="utf-8")
+    plans: list[ShotPlan] = []
+    parts = re.split(r"^## ", text, flags=re.M)
+    for block in parts[1:]:
+        m = _SHOT_HEAD.match(block.split("\n", 1)[0])
+        if not m:
+            continue
+        body = block.split("\n", 1)[1] if "\n" in block else ""
+        ref_line = _field(body, "输入参考图")
+        ref_hit = _REF_BIND.search(ref_line)
+        duration_m = re.search(r"([\d.]+)", _field(body, "时长"))
+        duration = int(float(duration_m.group(1))) if duration_m else 0
+        prompt_m = re.search(r"### 首帧提示词\s*\n+((?:>.*(?:\n|$))+)", block)
+        first_frame = "\n".join(
+            ln.lstrip("> ").strip() for ln in (prompt_m.group(1).splitlines() if prompt_m else [])
+        ).strip()
+        plans.append(ShotPlan(
+            shot=m.group(1).strip(),
+            title=m.group(2).strip(),
+            duration=duration,
+            move=_field(body, "运镜"),
+            start=_field(body, "起点"),
+            action=_field(body, "动作"),
+            end=_field(body, "终点"),
+            first_frame_prompt=first_frame,
+            ref_path=ref_hit.group(1) if ref_hit else None,
+            ref_pending=_REF_PENDING_MARK in ref_line,   # 写了「待补参考图」= 实景镜缺照片，禁止生产
+        ))
+    return plans
+
+
+def price_for(model: str) -> float:
+    """模型 → 单价（元/秒）；未登记的模型按 0 计并在预览里如实显示「单价未知」。"""
+    return PRICE_PER_SECOND.get((model or "").strip(), 0.0)
+
+
+# ---- SQLite 任务库（= 任务表 + 成本流水）----
+
+_DDL = """
+CREATE TABLE IF NOT EXISTS media_jobs (
+  id TEXT PRIMARY KEY,          -- run_id
+  pid TEXT NOT NULL, ep TEXT NOT NULL, shot TEXT NOT NULL,
+  provider TEXT NOT NULL, model TEXT, resolution TEXT, seconds INTEGER, price REAL, cost REAL,
+  status TEXT NOT NULL,         -- pending / succeeded / failed / collected
+  provider_job_id TEXT,         -- 远端任务号（断电由此 collect 找回，不重投）
+  handle_path TEXT, output_path TEXT, error TEXT,
+  created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+"""
+
+
+def _db() -> sqlite3.Connection:
+    settings.app_data_dir.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(_DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    with _DB_LOCK, _db() as conn:
+        conn.execute(_DDL)
+
+
+def _record_job(**kw) -> None:
+    cols = ", ".join(kw)
+    ph = ", ".join("?" for _ in kw)
+    with _DB_LOCK, _db() as conn:
+        conn.execute(_DDL)
+        conn.execute(f"INSERT INTO media_jobs ({cols}) VALUES ({ph})", tuple(kw.values()))
+
+
+def _update_job(jid: str, **kw) -> None:
+    kw["updated_at"] = time.time()
+    sets = ", ".join(f"{k}=?" for k in kw)
+    with _DB_LOCK, _db() as conn:
+        conn.execute(f"UPDATE media_jobs SET {sets} WHERE id=?", (*kw.values(), jid))
+
+
+def list_jobs(pid: str | None = None) -> list[dict]:
+    with _DB_LOCK, _db() as conn:
+        if pid:
+            rows = conn.execute("SELECT * FROM media_jobs WHERE pid=? ORDER BY created_at DESC", (pid,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM media_jobs ORDER BY created_at DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_job(jid: str) -> dict | None:
+    with _DB_LOCK, _db() as conn:
+        row = conn.execute("SELECT * FROM media_jobs WHERE id=?", (jid,)).fetchone()
+    return dict(row) if row else None
+
+
+# ---- job 组装与运行 ----
+
+def _ref_candidates(plan: ShotPlan) -> list[str]:
+    """该镜的实景参考文件（项目相对路径）；实景镜必须已绑定真实照片。"""
+    if plan.ref_pending:
+        raise MediaError(
+            f"{plan.shot} 的输入参考图仍是「待补参考图」：请把实景照片放进 输入/实景/ 并重新生成分镜，"
+            "让该镜绑定 REF-SCENE-* 后再生产"
+        )
+    if plan.ref_path:
+        return [plan.ref_path]
+    return []   # 非实景镜：文生视频（ratio 显式 9:16）
+
+
+def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str, resolution: str) -> dict:
+    """组装 vendor minimax-h3 适配器的 stdin 任务单（契约见 adapter-contract.md §运行输入）。
+
+    handle_path 指向 data/tmp/<run_id>/handle.json：适配器拿到远端任务号后、轮询前原子写入，
+    进程中断可凭此 collect 找回结果，不重复计费。
+    """
+    tmp = settings.app_data_dir / "tmp" / run_id
+    tmp.mkdir(parents=True, exist_ok=True)
+    refs = _ref_candidates(plan)
+    cfg = json.loads(project.config_path.read_text(encoding="utf-8"))
+    job: dict = {
+        "schema_version": "1.0",
+        "job_id": f"{plan.shot}-video",
+        "modality": "video",
+        "adapter": "minimax-h3",
+        "source": f"剧集/{ep}/分镜.md",
+        "source_entry": plan.shot,
+        "outputs": [f"{plan.shot}.mp4"],
+        "parameters": {
+            "duration": plan.duration,
+            "ratio": cfg.get("format", {}).get("aspect_ratio", "9:16"),
+            "resolution": resolution,      # 调用方已归一化（480P / 768P）
+        },
+        "prompt": plan.video_prompt,
+        "output_root": str(tmp),
+        "handle_path": str(tmp / "handle.json"),
+    }
+    if refs:
+        job["references"] = refs
+        job["reference_bindings"] = [{"slot_id": "REF-1", "order": 1, "path": refs[0],
+                                      "label": "实景首帧", "role": "first_frame"}]
+    return job
+
+
+def run_shot(project: Project, *, ep: str, shot: str, resolution: str | None = None) -> dict:
+    """生产一镜（调用前必须过闸门：界面确认按钮 / CLI --confirm）。
+
+    返回落库后的任务行；失败抛 MediaError（submitted=True 时钱已花，用 collect 找回）。
+    """
+    if not _ADAPTER.exists():
+        raise MediaError(f"vendor 适配器缺失: {_ADAPTER}")
+    model = (settings.minimax_video_model or "").strip()
+    if not (settings.minimax_configured and model):
+        raise MediaError("MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置，无法生产")
+
+    plan = next((p for p in parse_shots(project.ep_dir(ep)) if p.shot == shot), None)
+    if plan is None:
+        raise MediaError(f"分镜里没有 {shot}")
+    if not plan.duration:
+        raise MediaError(f"{shot} 时长缺失或非法")
+    if plan.ref_path:
+        if not (project.root / plan.ref_path).is_file():
+            raise MediaError(f"{shot} 绑定的实景照片不存在: {plan.ref_path}")
+
+    res = (resolution or settings.produce_resolution).strip().upper()
+    run_id = uuid.uuid4().hex[:12]
+    job = build_video_job(project, plan, ep=ep, run_id=run_id, resolution=res)
+    price = price_for(model)
+    _record_job(id=run_id, pid=project.root.name, ep=ep, shot=shot,
+                provider="minimax-h3", model=model, resolution=res, seconds=plan.duration,
+                price=price, cost=round(price * plan.duration, 2),
+                status="pending", handle_path=job["handle_path"],
+                output_path=str(project.ep_dir(ep) / "制作成果" / "视频" / f"{shot}.mp4"),
+                created_at=time.time())
+
+    proc = subprocess.run(
+        [sys.executable, str(_ADAPTER), "minimax-h3"],
+        input=json.dumps(job, ensure_ascii=False), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=_ADAPTER_TIMEOUT,
+        cwd=str(project.root), env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+    )
+    out = proc.stdout.strip()
+    try:
+        payload = json.loads(out) if out else {}
+    except json.JSONDecodeError:
+        payload = {}
+
+    if proc.returncode != 0 or "error" in payload:
+        err = payload.get("error") or {"code": "adapter_crash", "detail": (proc.stderr or out)[-300:]}
+        submitted = bool(payload.get("error", {}).get("submitted", True)) if isinstance(err, dict) else True
+        handle = _read_handle(job["handle_path"])
+        if handle:
+            _update_job(run_id, status="pending", provider_job_id=handle, error=json.dumps(err, ensure_ascii=False))
+        else:
+            _update_job(run_id, status="failed", error=json.dumps(err, ensure_ascii=False))
+        raise MediaError(f"适配器失败: {err.get('code')} {err.get('detail', '')}".strip(), submitted=submitted)
+
+    src = Path(payload["outputs"][0]["source"])          # 适配器已验签名/大小
+    target = Path(_job_output(run_id))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(target))                   # 临时目录 → 制作成果/视频/
+    shutil.rmtree(job["output_root"], ignore_errors=True)
+    _update_job(run_id, status="succeeded", provider_job_id=payload.get("provider_job_id"), output_path=str(target))
+    return get_job(run_id)
+
+
+def _read_handle(handle_path: str) -> str | None:
+    """提交后断电也能找回的远端任务号（适配器在轮询前原子写入）。"""
+    try:
+        return json.loads(Path(handle_path).read_text(encoding="utf-8")).get("provider_job_id")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+
+
+def _job_output(jid: str) -> str:
+    row = get_job(jid)
+    if not row or not row.get("output_path"):
+        raise MediaError(f"任务 {jid} 不存在或缺少输出路径")
+    return row["output_path"]
+
+
+def collect_shot(jid: str) -> dict:
+    """断点续跑：只查询/下载既有远端任务，严禁重新提交（重投 = 重复扣费）。"""
+    row = get_job(jid)
+    if not row:
+        raise MediaError(f"任务不存在: {jid}")
+    if row["status"] == "succeeded":
+        return row
+    if not row.get("provider_job_id"):
+        raise MediaError("该任务从未拿到远端任务号，无法 collect（若未提交成功则没有产生费用）")
+    plan_shot, ep, pid = row["shot"], row["ep"], row["pid"]
+    project = Project(settings.projects_root / pid)
+    plan = next((p for p in parse_shots(project.ep_dir(ep)) if p.shot == plan_shot), None)
+    if plan is None:
+        raise MediaError(f"分镜里已找不到 {plan_shot}，无法组装 collect 任务")
+    run_id = uuid.uuid4().hex[:12]
+    job = build_video_job(project, plan, ep=ep, run_id=run_id, resolution=row["resolution"])
+    job["collect_provider_job_id"] = row["provider_job_id"]
+    job["handle_path"] = str(settings.app_data_dir / "tmp" / run_id / "handle.json")
+    Path(job["handle_path"]).parent.mkdir(parents=True, exist_ok=True)
+
+    proc = subprocess.run(
+        [sys.executable, str(_ADAPTER), "minimax-h3"],
+        input=json.dumps(job, ensure_ascii=False), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=_ADAPTER_TIMEOUT, cwd=str(project.root),
+        env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+    )
+    try:
+        payload = json.loads(proc.stdout.strip() or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    if proc.returncode != 0 or "error" in payload:
+        err = payload.get("error") or {"code": "collect_failed", "detail": (proc.stderr or proc.stdout)[-300:]}
+        _update_job(jid, status="failed", error=json.dumps(err, ensure_ascii=False))
+        raise MediaError(f"collect 失败: {err.get('code')} {err.get('detail', '')}".strip(), submitted=False)
+    src = Path(payload["outputs"][0]["source"])
+    target = Path(row["output_path"])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(target))
+    shutil.rmtree(job["output_root"], ignore_errors=True)
+    _update_job(jid, status="collected", output_path=str(target))
+    return get_job(jid)
