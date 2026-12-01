@@ -57,7 +57,8 @@ def main():
     import threading; threading.Thread(target=_open, daemon=True).start()
 
     import uvicorn
-    # 前端和后端代码都纳入热重载（排除 data/ 与数据库文件，避免写库触发重启）
+    # 前端和后端代码都纳入热重载；排除 data/ 与数据库/缓存（相对 CWD=app/ 的 glob 模式，
+    # uvicorn 用 pathlib.glob 解析，绝对路径在 Windows 上会报 Non-relative patterns are unsupported）
     uvicorn.run(
         "app.main:app",
         host=HOST,
@@ -65,8 +66,8 @@ def main():
         reload=True,
         reload_dirs=[APP_DIR],
         reload_excludes=[
-            os.path.join(APP_DIR, "data"), os.path.join(APP_DIR, "data", "*"),
-            "*.db", "*.db-journal", "*.log", "__pycache__", "*.pyc",
+            "data/*", "*.db", "*.db-journal", "*.log", "*.pyc",
+            "**/__pycache__/*", "__pycache__/*",
         ],
         log_level="info",
     )
