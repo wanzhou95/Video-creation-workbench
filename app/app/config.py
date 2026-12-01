@@ -1,0 +1,53 @@
+"""应用配置：全部来自环境变量 / .env（密钥只在服务端）。"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+APP_DIR = Path(__file__).resolve().parent.parent          # .../app
+REPO_DIR = APP_DIR.parent                                 # .../aivideo
+load_dotenv(APP_DIR / ".env")
+
+
+def _env(name: str, default: str = "") -> str:
+    value = os.environ.get(name, "")
+    return value if value.strip() else default
+
+
+class Settings:
+    """全部配置集中在这一处：实例化时读一次环境变量，改 .env 后需重启进程生效。"""
+
+    # 文本 LLM（阶段引擎用；主力 DeepSeek-V4.1-Flash，兜底 glm-4.7-flash，见开发计划 §9）
+    llm_api_key: str = _env("LLM_API_KEY")
+    llm_base_url: str = _env("LLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4")
+    llm_model: str = _env("LLM_MODEL", "glm-4-flash")
+    # 兜底模型（可选）：主力限流/报错时自动切换一次
+    llm_fallback_api_key: str = _env("LLM_FALLBACK_API_KEY")
+    llm_fallback_base_url: str = _env("LLM_FALLBACK_BASE_URL")
+    llm_fallback_model: str = _env("LLM_FALLBACK_MODEL")
+
+    # 路径
+    projects_root: Path = Path(_env("PROJECTS_ROOT") or (REPO_DIR / "projects"))
+    skills_root: Path = REPO_DIR / "vendor" / "drama-skills" / "skills"   # 内置技能库（M0-0.2 核实：可脱离 Agent 独立运行）
+
+    # 其它
+    admin_password: str = _env("ADMIN_PASSWORD")
+    max_turns_per_stage: int = int(_env("MAX_TURNS_PER_STAGE", "30"))
+    max_stage_seconds: int = int(_env("MAX_STAGE_SECONDS", "600"))   # 单阶段墙钟上限，超时早停
+
+    # 单镜时长规则（视频模型只收整数秒；H3 支持 4–15s，2K/1080p 上限 15s）
+    video_duration_min: int = int(_env("VIDEO_DURATION_MIN", "4"))
+    video_duration_max: int = int(_env("VIDEO_DURATION_MAX", "15"))
+
+    # 视频模型（produce 适配器读取同名环境变量；这里只用于 health 自检展示）
+    minimax_video_model: str = _env("MINIMAX_VIDEO_MODEL")
+    minimax_video_resolutions: str = _env("MINIMAX_VIDEO_RESOLUTIONS")
+    minimax_video_base_url: str = _env("MINIMAX_VIDEO_BASE_URL")
+    minimax_configured: bool = bool(_env("MINIMAX_API_KEY"))
+    seedance_model: str = _env("SEEDANCE_MODEL")
+    seedance_configured: bool = bool(_env("ARK_API_KEY"))
+
+
+settings = Settings()

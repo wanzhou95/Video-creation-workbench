@@ -1,0 +1,345 @@
+"""内置阶段引擎：SKILL.md 作系统提示 + 受限工具循环 + 校验脚本（方案 §15.2）。
+
+一个阶段的运行：
+  系统提示 = 技能 SKILL.md + 指定 references + 运行环境说明
+  用户消息 = 业务简报（卖点/画幅/时长/出镜档…）+ 本阶段任务 + 可读输入清单
+  工具     = read_file（白名单）/ write_file（只能写本阶段目标文档）/ run_check
+  结束条件 = 目标文档已写 且 校验 ERROR = 0；失败把 ERROR 原文回喂重试，仍失败转「待人工」
+
+引擎本身不调用任何媒体 API，只产出/校验 md——计费调用统一在媒体适配层（M1-1.8）。
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .checker import run_check
+from .config import settings
+from .llm import LLMClient, Reply
+from .project import Project
+from .skills import ORDER, STAGES, Stage  # noqa: F401 —— ORDER 在此转出，供 CLI/测试引用
+
+# 三件工具的 OpenAI function-calling 描述；read_file/write_file 的白名单强制在 _Toolkit 里执行
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "read_file",
+        "description": "读取文本文件（UTF-8）。path 相对项目根目录；以 references/ 开头表示本技能的参考文档目录。",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
+    {"type": "function", "function": {
+        "name": "write_file",
+        "description": "写入本阶段目标文档。mode=overwrite 覆盖写入；mode=append 追加（长文档请分多次写，每次一段完整内容）。",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "目标文档路径，相对项目根目录"},
+            "content": {"type": "string"},
+            "mode": {"type": "string", "enum": ["overwrite", "append"]}},
+            "required": ["path", "content"]}}},
+    {"type": "function", "function": {
+        "name": "run_check",
+        "description": "运行跨文档校验脚本，返回脚本原文输出。ERROR 行必须修到 0。",
+        "parameters": {"type": "object", "properties": {}}}},
+]
+
+# 商业宣传片（民宿/实体门店）分支的固定简报：随 marketing=True 注入 write/assets/storyboard 三个阶段
+MARKETING_BRIEF = """本集类型：商业宣传片（非叙事短剧，民宿/实体门店宣传）
+- 片长 20–30s，按项目画幅（short-drama.json 的 aspect_ratio），7 镜以内
+- 结构：钩子（问题/欲望）→ 场景兑现（必须用【场景登记】里的实景地点）→ 情绪高点 → CTA
+- 台词总量 ≤ 60 字，旁白用 [VO]，按约 4.5 字/秒折算，留 0.3s 呼吸
+- 场景只能从【输入/场景登记.md】登记的地点里选，地点名必须用登记里的原话，不得新增虚构地点
+- 出镜方式三档之一（见简报）：A 空镜（无人物对白，只有画面+字幕/音乐）/ B 旁白（空镜 + [VO]）/ C 主理人出镜口播
+- 不出现品牌名以外的精确价格、电话、地址数字（除非简报明确给出）"""
+
+# 分镜阶段不开放 run_check：校验交给引擎统一做（省掉模型每镜自检一次的轮次），见 build_messages
+STORYBOARD_TOOLS = [t for t in TOOLS if t["function"]["name"] != "run_check"]
+
+# 分镜「输入参考图」硬规则——无实景照片分支（当前默认；0.4 实测踩坑后固化下来的版本）
+STORYBOARD_SYNTAX_NO_PHOTO = """# 开工前（只做一次）
+先用 read_file 读 `references/format-spec.md`（只读这一份，一次即可，不要反复读；stage-contract 不需要读）。
+这份是字段与语法规范；下面的要点是硬约束。
+
+# 输入参考图语法（逐字照抄，校验会硬报错）
+- 本项目 `输入/实景/` 目前没有真实照片：每一镜统一写 `无（待补参考图：<场景名>实景照片）`。
+  这一行里**绝对不能出现任何 REF- / PLAN- 编号**（一出现就报「必须使用完整 REF 语法」）。
+- 有真实照片时才用：`REF-SCENE-01（顺序：1）· 输入/实景/balcony_01.jpg《三层海景阳台（东向）》（用途：起始帧；控制：白色矮墙、海平线高度）`
+- 外部挂图才用：`PLAN-1（顺序：1）· SHOT-EP001-01《晨光醒来》（用途：起始帧；控制：构图）`（PLAN- 后只能是 IMG-*/SHOT-*）
+- 字段用中点 `·` 分隔，槽位之间只用全角分号 `；`；不要用 `/` 当分隔符。
+- 分镜必须覆盖《剧本.md》的**每一个场次**；不拍的场次写进「未拍场次」并给理由。
+- **每镜时长必须是 4–15 的整数秒**（写 `4s` / `5s`，不要 `3.5s` / `4.5s`）；各镜相加尽量贴近项目 target_seconds。
+- 写入方式：**一次性 write_file 写完 5 镜正文**；确实过长时再 append，且每次 append 写 2–3 镜，**不要一镜一次**。
+  **不要在中途 overwrite 整份文档**，否则前面的镜头会被覆盖丢失。
+"""
+
+# 分镜「输入参考图」硬规则——已有实景照片分支：真实照片存在时禁止再写「待补参考图」
+STORYBOARD_SYNTAX_WITH_PHOTO = """# 开工前（只做一次）
+先用 read_file 读 `references/format-spec.md`（只读这一份，一次即可，不要反复读；stage-contract 不需要读）。
+这份是字段与语法规范；下面的要点是硬约束。
+
+# 输入参考图语法（逐字照抄，校验会硬报错）
+- 本项目 `输入/实景/` 已上传真实照片：{photos}。
+- 先用 read_file 读 `输入/场景登记.md`，拿到每张照片的 REF-SCENE-* 编号、「文件」路径、地点名与锚点。
+- 实景镜头的「输入参考图」**必须绑定登记里的 REF-SCENE-***，格式（逐字照抄）：
+  `REF-SCENE-01（顺序：1）· 输入/实景/balcony_01.jpg《三层海景阳台（东向）》（用途：起始帧；控制：白色矮墙、海平线高度）`
+  文件路径与《地点名》都用登记里的原话；「控制」填该条登记的锚点关键词。
+- 只有登记里没有任何可用照片的场景才写 `无（待补参考图：<场景名>实景照片）`，
+  这一行里**绝对不能出现任何 REF- / PLAN- 编号**（一出现就报「必须使用完整 REF 语法」）。
+- 外部挂图才用：`PLAN-1（顺序：1）· SHOT-EP001-01《晨光醒来》（用途：起始帧；控制：构图）`（PLAN- 后只能是 IMG-*/SHOT-*）
+- 字段用中点 `·` 分隔，槽位之间只用全角分号 `；`；不要用 `/` 当分隔符。
+- 分镜必须覆盖《剧本.md》的**每一个场次**；不拍的场次写进「未拍场次」并给理由。
+- **每镜时长必须是 4–15 的整数秒**（写 `4s` / `5s`，不要 `3.5s` / `4.5s`）；各镜相加尽量贴近项目 target_seconds。
+- 写入方式：**一次性 write_file 写完正文**；确实过长时再 append，且每次 append 写 2–3 镜，**不要一镜一次**。
+  **不要在中途 overwrite 整份文档**，否则前面的镜头会被覆盖丢失。
+"""
+
+
+def _storyboard_syntax(photos: list[str]) -> str:
+    """按实景目录有无照片选择参考图硬规则：有照片走 REF-SCENE 绑定分支，无照片维持「待补参考图」分支。"""
+    if photos:
+        return STORYBOARD_SYNTAX_WITH_PHOTO.format(photos="、".join(photos))
+    return STORYBOARD_SYNTAX_NO_PHOTO
+
+
+def _scene_photos(project: Project) -> list[str]:
+    """实景目录里已上传的照片文件名——决定分镜参考图规则走哪个分支。"""
+    d = project.input_dir() / "实景"
+    if not d.exists():
+        return []
+    return sorted(p.name for p in d.iterdir() if p.is_file())
+
+
+@dataclass
+class StageResult:
+    """一次阶段运行的完整结果：ok=校验通过；否则转「待人工」。"""
+    stage: str
+    ok: bool
+    turns: int
+    target: str
+    check_output: str = ""
+    log: list[str] = field(default_factory=list)
+    usage: dict = field(default_factory=dict)
+    final_text: str = ""
+
+
+class _Toolkit:
+    """把工具调用落到文件系统 / 校验脚本上，并强制白名单（读：输入类文档；写：仅本阶段目标文档）。"""
+
+    def __init__(self, project: Project, ep: str, stage: Stage, duration_range: tuple[int, int] | None = None):
+        self.project, self.ep, self.stage = project, ep, stage
+        self.duration_range = duration_range
+        self.ep_dir = project.ep_dir(ep)
+        self.target = (self.ep_dir / stage.target).resolve()
+        self.refs_dir = stage.skill.references_dir.resolve()
+        self.wrote = False
+
+    def _resolve_read(self, path: str) -> Path:
+        """读取白名单：技能 references/、目标文档自身、同集其它文档、输入/、项目文档/、short-drama.json。"""
+        if path.startswith("references/"):
+            p = (self.refs_dir / path[len("references/"):]).resolve()
+            if self.refs_dir not in p.parents:
+                raise PermissionError("路径越界")
+            return p
+        p = self.project.resolve(path)
+        if p == self.target:
+            return p
+        if self.ep_dir == p.parent:          # 同集的其它文档（剧本/视觉设定…）
+            return p
+        if (self.project.input_dir().resolve() in p.parents) or ((self.project.root / "项目文档").resolve() in p.parents) \
+                or p == self.project.config_path:
+            return p
+        raise PermissionError(f"不在读取白名单内: {path}")
+
+    def read_file(self, path: str) -> str:
+        """read_file 工具实现：目录返回成员清单，缺失文件明确回「不存在」。"""
+        p = self._resolve_read(path)
+        if not p.exists():
+            return f"[不存在] {path}"
+        if p.is_dir():
+            return "[目录] " + ", ".join(sorted(x.name for x in p.iterdir()))
+        return p.read_text(encoding="utf-8", errors="replace")
+
+    def write_file(self, path: str, content: str, mode: str = "overwrite") -> str:
+        """write_file 工具实现：只允许写本阶段目标文档；append 追加、overwrite 覆盖。"""
+        p = (self.project.root / path).resolve() if not Path(path).is_absolute() else Path(path).resolve()
+        if p != self.target and (self.ep_dir / path).resolve() != self.target:
+            return f"[拒绝] 本阶段只能写 {self.stage.target}，收到: {path}"
+        self.target.parent.mkdir(parents=True, exist_ok=True)
+        if mode == "append" and self.target.exists():
+            with self.target.open("a", encoding="utf-8") as f:
+                f.write(content if content.endswith("\n") else content + "\n")
+        else:
+            self.target.write_text(content if content.endswith("\n") else content + "\n", encoding="utf-8")
+        self.wrote = True
+        return f"[已写入 {mode}] {self.target.name}，当前 {self.target.stat().st_size} 字节，{len(self.target.read_text(encoding='utf-8').splitlines())} 行"
+
+    def check(self):
+        """run_check 工具实现 / 引擎自动校验：--partial 由阶段决定。"""
+        return run_check(self.ep_dir, self.project.root, partial=self.stage.partial_check,
+                         duration_range=self.duration_range)
+
+    def input_listing(self) -> str:
+        """把本阶段 inputs 白名单展开成「可读文件清单」，嵌进用户消息让模型知道有什么可读。"""
+        lines = []
+        for pattern in self.stage.inputs:
+            if "*" in pattern:
+                for p in sorted(self.project.root.glob(pattern)):
+                    if p.is_file():
+                        lines.append(f"- {p.relative_to(self.project.root).as_posix()}  ({p.stat().st_size} 字节)")
+            elif (self.project.root / pattern).exists():
+                lines.append(f"- {pattern}")
+        return "\n".join(dict.fromkeys(lines)) or "（无）"
+
+
+# 三个阶段的任务卡：告诉模型「本阶段写什么、按什么规则写」
+_STAGE_TASKS = {
+    "write": "任务：根据简报与输入材料，写出本集《剧本.md》（完整一集）。写完运行 run_check 自检。",
+    "assets": "任务：根据《剧本.md》与输入材料，写出《视觉设定.md》：人物（含造型/声线）、场景（含机位朝向）、道具状态，并为跨镜不能变的外观写连戏锁（LOCK-*）与锁定词。写完运行 run_check 自检。",
+    "storyboard": "任务：根据《剧本.md》与《视觉设定.md》，写出《分镜.md》：逐镜 SHOT-*（时长/景别/运镜/起点/终点/声音）、出场设定、输入参考图槽位、首帧提示词（按 short-drama.json 的 prompt_language 写）。实景镜头的输入参考图按下方「输入参考图语法」写。写完停下即可，系统会自动校验。",
+}
+
+
+def build_messages(stage: Stage, brief: str, listing: str, marketing: bool,
+                   photos: list[str] | None = None) -> list[dict]:
+    """拼一个阶段的初始对话：系统提示（SKILL.md + references）+ 用户消息（简报/清单/任务/硬规则）。
+
+    photos 只在 storyboard 阶段用：非 None 时按实景目录实际照片选择参考图语法分支。
+    """
+    task = _STAGE_TASKS[stage.id]
+    head = (MARKETING_BRIEF + "\n\n") if marketing else ""
+    if stage.id == "storyboard":
+        syntax = (_storyboard_syntax(photos or []) + "\n")
+        tail = ("要求：一次写不完整份文档时，用 write_file mode=overwrite 写第一段、再用 mode=append 续写；"
+                "**本阶段没有 run_check 工具**，写完停下即可，系统会自动校验并把问题回给你。\n")
+    else:
+        syntax = ""
+        tail = ("要求：一次写不完整份文档时，用 write_file mode=overwrite 写第一段、再用 mode=append 续写；"
+                "最后必须 run_check，ERROR 清零后再结束。")
+    user = (
+        f"{head}# 业务简报\n{brief.strip()}\n\n"
+        f"# 可读取的输入文件（用 read_file 读取，先读完再动笔）\n{listing}\n\n"
+        f"{syntax}"
+        f"# 本阶段\n{task}\n"
+        f"目标文件：剧集/<EP>/{stage.target}（本阶段只能写这一份）\n"
+        f"{tail}"
+    )
+    return [{"role": "system", "content": stage.skill.system_prompt()}, {"role": "user", "content": user}]
+
+
+def _history_args(tc) -> dict:
+    """写文件的历史只留指针：正文已落盘，若每轮重发全文，上下文会随轮次滚雪球。"""
+    args = dict(tc.arguments)
+    if tc.name == "write_file":
+        content = args.get("content")
+        if isinstance(content, str) and len(content) > 240:
+            args["content"] = f"[{len(content)} 字符已写入 {args.get('path', '')}，正文见文件，不要重复重写]"
+    return args
+
+
+def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMClient | None = None,
+              *, marketing: bool = False, max_turns: int | None = None, max_fix_rounds: int = 2,
+              duration_range: tuple[int, int] | None = None,
+              max_seconds: float | None = None) -> StageResult:
+    """跑一个阶段直到「目标文档写入 + 校验通过」，或触发早停转「待人工」。
+
+    早停条件（都不再烧 token）：单阶段墙钟超时 / 同样的校验错误连续两轮无进展 / 轮数用尽。
+    """
+    stage = STAGES[stage_id]
+    kit = _Toolkit(project, ep, stage, duration_range=duration_range)
+    # 分镜阶段：按实景目录当前照片选参考图语法分支；其余阶段 photos 不参与
+    messages = build_messages(stage, brief, kit.input_listing(), marketing,
+                              photos=_scene_photos(project) if stage_id == "storyboard" else None)
+    res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
+    if client is None:
+        from .config import settings as s
+        client = LLMClient(s.llm_api_key, s.llm_base_url, s.llm_model,
+                           fallback_api_key=s.llm_fallback_api_key,
+                           fallback_base_url=s.llm_fallback_base_url,
+                           fallback_model=s.llm_fallback_model)
+    turns = max_turns or settings.max_turns_per_stage
+    budget = float(max_seconds or settings.max_stage_seconds)
+    deadline = time.monotonic() + budget
+    fix_rounds = 0
+    last_error_sig: str | None = None
+    same_error_hits = 0
+    # 本阶段没有 run_check 工具（storyboard）时，修正提示不能让模型去调它
+    has_check_tool = stage_id != "storyboard"
+    stop_hint = "重新写入后停下，系统会自动校验" if not has_check_tool else "重新写入，并再次 run_check"
+
+    for turn in range(1, turns + 1):
+        res.turns = turn
+        if time.monotonic() > deadline:
+            res.log.append(f"超过单阶段时限 {int(budget)}s，早停转「待人工」（已产生费用不再继续）")
+            return res
+        reply: Reply = client.chat(messages, STORYBOARD_TOOLS if stage_id == "storyboard" else TOOLS)
+        print(f"[{stage_id}] 第 {turn} 轮：工具调用 {len(reply.tool_calls)} 个"
+              f"{'（已切换到兜底模型）' if getattr(client, 'used_fallback', False) else ''} "
+              f"tokens={reply.usage.get('prompt', 0)}/{reply.usage.get('completion', 0)}", flush=True)
+        res.usage["prompt"] = res.usage.get("prompt", 0) + reply.usage.get("prompt", 0)
+        res.usage["completion"] = res.usage.get("completion", 0) + reply.usage.get("completion", 0)
+        # 本轮 assistant 消息进历史：正文 + 工具调用（写文件参数替换成指针，控制上下文膨胀）
+        msgs: list[dict] = [{"role": "assistant", "content": reply.text or None}]
+        if reply.tool_calls:
+            msgs[0]["tool_calls"] = [{"id": tc.id, "type": "function",
+                                     "function": {"name": tc.name, "arguments": json.dumps(_history_args(tc), ensure_ascii=False)}}
+                                    for tc in reply.tool_calls]
+        messages.extend(msgs)
+        for tc in reply.tool_calls:
+            try:
+                if tc.name == "read_file":
+                    out = kit.read_file(tc.arguments["path"])
+                elif tc.name == "write_file":
+                    out = kit.write_file(tc.arguments["path"], tc.arguments["content"], tc.arguments.get("mode", "overwrite"))
+                elif tc.name == "run_check":
+                    c = kit.check()
+                    out = (f"exit={'0' if c.ok else '1'}\n" + (c.output or "(无输出)"))
+                    res.check_output = c.output
+                else:
+                    out = f"[未知工具] {tc.name}"
+            except PermissionError as e:
+                out = f"[拒绝] {e}"
+            except Exception as e:  # noqa: BLE001 —— 工具错误要回喂给模型，不能让流程崩
+                out = f"[工具出错] {type(e).__name__}: {e}"
+            res.log.append(f"T{turn} {tc.name}({list(tc.arguments)[:2]}) -> {out[:120]!r}")
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": out})
+        if reply.tool_calls:
+            continue
+
+        # 模型停止调用工具：判断是否达标
+        if not kit.wrote:
+            messages.append({"role": "user", "content":
+                             "目标文档还没有写入。请现在用 write_file 写出完整文档" +
+                             ("，然后 run_check。" if has_check_tool else "。写完停下即可，系统会自动校验。")})
+            continue
+        c = kit.check()
+        res.check_output = c.output
+        if c.ok:
+            res.ok = True
+            res.final_text = reply.text
+            return res
+        if fix_rounds < max_fix_rounds:
+            # 同样的 ERROR 反复出现 = 没有进展，早停，别继续烧 token
+            sig = (c.output or "").strip()[:2000]
+            if sig == last_error_sig:
+                same_error_hits += 1
+            else:
+                last_error_sig, same_error_hits = sig, 1
+            if same_error_hits >= 2:
+                res.log.append("同样的校验错误连续出现，判定无进展，早停转「待人工」")
+                res.final_text = reply.text
+                return res
+            fix_rounds += 1
+            messages.append({"role": "user", "content": f"校验未通过，请只修正以下问题后{stop_hint}：\n{c.output}"})
+            continue
+        res.final_text = reply.text
+        res.log.append(f"转「待人工」：校验连续 {max_fix_rounds} 轮未通过")
+        return res
+
+    # 轮数刚好用尽但最后一次已通过：按通过收尾，不要误判「待人工」
+    c = kit.check()
+    res.check_output = c.output
+    if kit.wrote and c.ok:
+        res.ok = True
+        return res
+
+    res.log.append("达到最大轮数，转「待人工」")
+    return res

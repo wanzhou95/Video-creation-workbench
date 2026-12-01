@@ -1,0 +1,517 @@
+/* 真实数据 + 真实操作适配层。
+   原则：不改原型 HTML，只在外部接线——
+   1) 读：把项目 md 解析成原型的数据结构
+   2) 写：卖点 / 地点名 / 实景图 保存回项目
+   3) 跑：第 3/4/5 步的生成按钮接真实引擎
+   4) 没接线的按钮统一灰掉并标「未接入」 */
+(function () {
+  const q = new URLSearchParams(location.search);
+  let PID = null, META = null, LIVE = false, ASSETS = [];
+
+  /* ---------------- 基础 ---------------- */
+  /** 统一 fetch 封装：非 2xx 时把后端 detail 抽出来当错误消息抛出。 */
+  async function api(path, opts) {
+    const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts));
+    if (!res.ok) {
+      let msg = res.status + ' ' + res.statusText;
+      try { const j = await res.json(); if (j.detail) msg = j.detail; } catch (e) {}
+      throw new Error(msg);
+    }
+    return res.status === 204 ? null : res.json();
+  }
+  /** 从「- 键：值」行里抽字段值；blocksOf 把 md 按 ## 切块。 */
+  const field = (block, key) => {
+    const m = block.match(new RegExp('^- ' + key + '[：:]\\s*(.*)$', 'm'));
+    return m ? m[1].trim() : '';
+  };
+  const blocksOf = md => String(md || '').split(/^## /m).slice(1);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  /** 原型里若定义了 toast 就复用，否则退化为 console.log。 */
+  const notify = m => (typeof toast === 'function' ? toast(m) : console.log(m));
+
+  /** 按地点名猜封面插图类型（beach/street/balcony/room），仅用于原型占位图。 */
+  function guessKind(place) {
+    if (/沙滩|海边/.test(place)) return 'beach';
+    if (/街|巷|路/.test(place)) return 'street';
+    if (/阳台|露台|天台/.test(place)) return 'balcony';
+    return 'room';
+  }
+
+  /* ---------------- 解析 ---------------- */
+  /** 场景登记.md → 原型的 refs 数组（REF-SCENE-* 条目：地点/文件/锚点/衍生）。 */
+  function parseRefs(md) {
+    const out = [];
+    for (const b of blocksOf(md)) {
+      const head = b.split('\n')[0].trim();
+      const m = head.match(/^(REF-SCENE-\d+)\s*·\s*(.+)$/);
+      if (!m) continue;
+      out.push({
+        id: m[1], place: m[2].trim(), kind: guessKind(m[2]),
+        file: field(b, '文件'), desc: field(b, '描述'), anchor: field(b, '锚点'),
+        derived: (field(b, '衍生').match(/REF-SCENE-\d+-[A-Za-z0-9]+/g) || [])
+      });
+    }
+    return out;
+  }
+
+  /** 剧本.md → { title, scenes[] }；每场抽出台词/旁白 [VO]/画面文字 [画面文字]。 */
+  function parseScript(md) {
+    const title = (String(md || '').match(/^#\s+(.+)$/m) || [, 'EP001'])[1].trim();
+    const scenes = [];
+    for (const b of blocksOf(md)) {
+      const head = b.split('\n')[0].trim();
+      const m = head.match(/^(EP\d+-SC\d+)\s+(?:内|外)?\s*·\s*(.+?)\s*·\s*(.+)$/);
+      if (!m) continue;
+      const lines = [];
+      for (const raw of b.split('\n').slice(1)) {
+        const t = raw.trim();
+        if (!t || t.startsWith('#')) continue;
+        if (/^\[(VO|OS)\]/i.test(t)) lines.push({ t: 'os', v: t.replace(/^\[(VO|OS)\]\s*/i, '') });
+        else if (/^\[画面文字\]/.test(t)) lines.push({ t: 'sub', v: t.replace(/^\[画面文字\]\s*/, '') });
+        else lines.push({ t: 'act', v: t });
+      }
+      scenes.push({ id: m[1], head: m[2].trim(), time: m[3].trim(), lines });
+    }
+    return { title, scenes };
+  }
+
+  /** 分镜.md → 原型的 shots 数组：时长/景别/运镜/起点/终点/台词/首帧 REF-*。 */
+  function parseShots(md) {
+    const shots = [];
+    for (const b of blocksOf(md)) {
+      const head = b.split('\n')[0].trim();
+      const m = head.match(/^(SHOT-[\w-]+)\s*·\s*(.+)$/);
+      if (!m) continue;
+      const sizeFull = field(b, '景别/机位');
+      const size = (sizeFull.split(/[，,、/;；]/)[0] || '中景').replace(/机位.*$/, '').trim() || '中景';
+      const scene = (field(b, '来源').match(/EP\d+-SC\d+/) || [''])[0];
+      const line = field(b, '声音').replace(/^\[(VO|OS)\]\s*/i, '').replace(/（约[^）]*）/g, '').trim();
+      const first = (field(b, '输入参考图').match(/REF-[A-Z0-9][A-Z0-9-]{0,79}/) || [''])[0];
+      shots.push({
+        id: m[1], dur: parseFloat((field(b, '时长').match(/[\d.]+/) || [0])[0]) || 3,
+        size, move: field(b, '运镜'), start: field(b, '起点'), end: field(b, '终点'),
+        line, first, lock: '', scene
+      });
+    }
+    return shots;
+  }
+
+  /** 视觉设定.md → 人物 / 道具 / 连戏锁三组（LOCK-* 与锁定词）。 */
+  function parseLook(md) {
+    const chars = [], props = [], locks = [];
+    for (const b of blocksOf(md)) {
+      const head = b.split('\n')[0].trim();
+      let m = head.match(/^人物\s*·\s*(.+)$/);
+      if (m) {
+        chars.push({
+          id: 'CHAR-' + chars.length, name: m[1].trim(), role: '人物',
+          desc: field(b, '外观特征'), voice: field(b, '角色声线'),
+          lock: (field(b, '连戏锁').match(/LOCK-[A-Z0-9-]+/) || [''])[0]
+        });
+        continue;
+      }
+      m = head.match(/^道具\s*·\s*(.+)$/);
+      if (m) { props.push({ id: 'PROP-' + props.length, name: m[1].trim(), state: field(b, '外观特征') }); continue; }
+      const lockLine = field(b, '连戏锁');
+      if (lockLine) {
+        const id = (lockLine.match(/LOCK-[A-Z0-9-]+/) || [''])[0];
+        const word = (lockLine.match(/锁定词[：:]\s*(.+)$/) || [, ''])[1];
+        if (id) locks.push({ id, word, usedBy: (lockLine.match(/（镜头：[^）]*）/) || [''])[0] });
+      }
+    }
+    return { chars, props, locks };
+  }
+
+  /** 把真实文档解析结果并进原型的 PROJ.minsu 数据结构；真实条目为空时保留原型假数据兜底。 */
+  function adapt(meta, docs) {
+    const base = (typeof PROJ !== 'undefined' && PROJ.minsu) ? PROJ.minsu : {};
+    const refs = parseRefs(docs['场景登记']);
+    const sc = parseScript(docs['剧本.md']);
+    const shots = parseShots(docs['分镜.md']);
+    const lk = parseLook(docs['视觉设定.md']);
+    return Object.assign({}, base, {
+      key: 'minsu',
+      meta: { title: '民宿宣传工作室', name: meta.title, aspect: meta.aspect, dur: Math.round(meta.seconds || 22), genre: '商业宣传片' },
+      brief: docs['卖点'] || base.brief || '',
+      refs: refs.length ? refs : [],
+      shots: shots.length ? shots : [],
+      motions: [],
+      chars: lk.chars, props: lk.props, locks: lk.locks,
+      script: sc.scenes.length ? sc : { title: 'EP001', scenes: [] },
+      applied: 'minsu'
+    });
+  }
+
+  /* ---------------- 载入 ---------------- */
+  const DOC_NAMES = ['卖点', '场景登记', '剧本.md', '视觉设定.md', '分镜.md', '视频提示词.md'];
+
+  /** 从后端拉项目元数据 + 全部文档；失败则降级为 demo 快照（静态预览模式）。 */
+  async function fetchAll() {
+    try {
+      await api('/api/health');
+      const list = await api('/api/projects');
+      if (!list.length) return null;
+      PID = q.get('p') || list[0].id;
+      META = await api('/api/projects/' + encodeURIComponent(PID));
+      const got = await Promise.all(DOC_NAMES.map(n =>
+        api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent(n)}?ep=${META.episode}`)));
+      const docs = {}; DOC_NAMES.forEach((n, i) => { docs[n] = got[i].content || ''; });
+      ASSETS = await api(`/api/projects/${encodeURIComponent(PID)}/assets`).catch(() => []);
+      return { meta: META, docs };
+    } catch (e) {
+      const d = window.__DEMO__;
+      return d ? { meta: d.meta, docs: d.docs, demo: true } : null;
+    }
+  }
+
+  /** 重新拉数据 → 写进 PROJ.minsu → 触发原型 render() → 再挂一遍接线。 */
+  async function reload() {
+    const data = await fetchAll();
+    if (!data) return;
+    LIVE = !data.demo;
+    PROJ.minsu = adapt(data.meta, data.docs);
+    window.__REAL__ = { pid: PID, meta: data.meta, live: LIVE };
+    if (typeof render === 'function') render();
+    enhance();
+  }
+
+  /* ---------------- 样式 ---------------- */
+  /** 注入接线专用样式（徽标 / 未接线灰化 / 错误条），只在首次注入。 */
+  function ensureStyle() {
+    if (document.getElementById('wire-style')) return;
+    const s = document.createElement('style');
+    s.id = 'wire-style';
+    s.textContent = `
+      .wired-badge{display:inline-block;margin-left:6px;font-size:10px;line-height:16px;padding:0 6px;
+        border-radius:9px;background:rgba(255,255,255,.08);color:#9aa3b2;vertical-align:middle}
+      .not-wired{opacity:.45 !important;cursor:not-allowed !important}
+      #genErr{white-space:pre-wrap;margin:10px 0 0;padding:10px 12px;border-radius:8px;font-size:12px;
+        background:rgba(226,105,95,.10);border:1px solid rgba(226,105,95,.35);color:#f0b6b0;display:none}
+      #genBtn{white-space:nowrap}
+    `;
+    document.head.appendChild(s);
+  }
+
+  /* ---------------- 未接线按钮 ---------------- */
+  const MOCK_LABELS = ['生成衍生机位', '对齐视觉设定', '先 480p 试构图', '断点续跑 audit',
+    '导出挂图工作单', '载入示例原著', '复制'];
+
+  /** 把还没连后端的按钮统一灰化并加 title 提示，避免用户点了没反应。 */
+  function markNotWired(root) {
+    root.querySelectorAll('button,.chip').forEach(el => {
+      const t = (el.textContent || '').trim();
+      if (!t) return;
+      if (MOCK_LABELS.some(x => t.includes(x))) {
+        el.classList.add('not-wired');
+        el.disabled = true;
+        el.title = '未接入：这一步还没连到后端';
+      }
+    });
+  }
+
+  /* ---------------- 第 3/4/5 步：生成按钮 ---------------- */
+  /** 步骤号 → [阶段 id, 目标文档, 展示名]：第 3/4/5 步分别对应 write/assets/storyboard。 */
+  const STEP_STAGE = { 3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'] };
+
+  /** 在当前步骤的标题栏插入「生成/重新生成」按钮；已有产物时按钮文案换成「重新生成」。 */
+  function addGenButton(root) {
+    const step = typeof state !== 'undefined' ? state.step.minsu : 0;
+    const conf = STEP_STAGE[step];
+    if (!conf) return;
+    const head = root.querySelector('.studio-head .sact');
+    if (!head || head.querySelector('#genBtn')) return;
+    const [stage, doc, label] = conf;
+    const exists = doc === '剧本.md' ? (PROJ.minsu.shots && PROJ.minsu.shots.length >= 0 && !!PROJ.minsu.script.scenes.length)
+      : doc === '分镜.md' ? PROJ.minsu.shots.length > 0 : PROJ.minsu.locks.length > 0;
+    const btn = document.createElement('button');
+    btn.id = 'genBtn';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.textContent = (exists ? '重新生成' : '生成') + label;
+    btn.onclick = () => runStage(stage, label, btn);
+    head.insertBefore(btn, head.firstChild);
+  }
+
+  /** 提交阶段任务并轮询到结束：成功刷新页面数据；校验失败把门禁原文显示在页面错误条里。 */
+  async function runStage(stage, label, btn) {
+    if (!LIVE) return notify('演示模式：启动本地服务后才能生成');
+    const body = document.querySelector('#minsuBody .ws') || document.getElementById('minsuBody');
+    let err = document.getElementById('genErr');
+    if (!err && body) { err = document.createElement('pre'); err.id = 'genErr'; body.prepend(err); }
+    if (err) err.style.display = 'none';
+
+    const old = btn.textContent;
+    btn.disabled = true;
+    const t0 = Date.now();
+    try {
+      const job = await api(`/api/projects/${encodeURIComponent(PID)}/run/${stage}?ep=${META.episode}`, { method: 'POST' });
+      let j = job;
+      while (j.status === 'running') {
+        btn.textContent = `生成中 ${Math.round((Date.now() - t0) / 1000)}s`;
+        await sleep(2000);
+        j = await api('/api/jobs/' + job.id);
+      }
+      if (j.status === 'done' && j.ok) {
+        await reload();
+        notify(`《${label}》已生成 · ${j.turns} 轮`);
+      } else if (j.status === 'done') {
+        if (err) { err.style.display = 'block'; err.textContent = j.check_output || '校验未通过'; }
+        notify('校验未通过，错误已显示在页面上');
+      } else {
+        notify('运行失败：' + (j.error || '未知错误'));
+      }
+    } catch (e) {
+      notify('提交失败：' + e.message);
+    } finally {
+      btn.disabled = false; btn.textContent = old;
+    }
+  }
+
+  /* ---------------- 第 1 步：卖点保存 ---------------- */
+  /** 卖点 textarea 失焦即保存到 输入/卖点.md；同一控件只绑一次（data.wired 防重复）。 */
+  function bindBrief(root) {
+    if (typeof state === 'undefined' || state.step.minsu !== 1) return;
+    const ta = root.querySelector('textarea.input');
+    if (!ta || ta.dataset.wired) return;
+    ta.dataset.wired = '1';
+    const tag = document.createElement('span');
+    tag.className = 'wired-badge';
+    tag.textContent = '已接入：失焦即保存';
+    ta.parentElement.appendChild(tag);
+    ta.addEventListener('change', async () => {
+      try {
+        await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('卖点')}`, {
+          method: 'PUT', body: JSON.stringify({ content: ta.value })
+        });
+        notify('卖点已保存到 输入/卖点.md');
+      } catch (e) { notify('保存失败：' + e.message); }
+    });
+  }
+
+  /* ---------------- 第 2 步：地点名 / 实景图 ---------------- */
+  /** 三个接线：地点名写回场景登记.md 对应条目；实景照片真实上传；有图时把占位框换成真图。 */
+  function bindScenes(root) {
+    if (typeof state === 'undefined' || state.step.minsu !== 2) return;
+
+    // 地点名写回 场景登记.md
+    root.querySelectorAll('.locs .loc').forEach((card, idx) => {
+      const input = card.querySelector('input');
+      const ref = PROJ.minsu.refs[idx];
+      if (!input || !ref || input.dataset.wired) return;
+      input.dataset.wired = '1';
+      input.addEventListener('change', async () => {
+        try {
+          const doc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('场景登记')}?ep=${META.episode}`);
+          const blocks = String(doc.content).split(/^## /m);
+          const out = blocks.map(b => {
+            if (!b.startsWith(ref.id + ' ·')) return b;
+            return b.replace(/^(- 地点[：:]\s*).*$/m, '$1' + input.value.trim());
+          });
+          await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('场景登记')}`, {
+            method: 'PUT', body: JSON.stringify({ content: out.join('## ') })
+          });
+          ref.place = input.value.trim();
+          notify('地点已写回 场景登记.md');
+        } catch (e) { notify('保存失败：' + e.message); }
+      });
+    });
+
+    // 实景照片上传
+    const drop = root.querySelector('.upload');
+    if (drop && !drop.dataset.wired) {
+      drop.dataset.wired = '1';
+      drop.title = '点击上传实景照片（jpg / png / webp）';
+      drop.onclick = () => {
+        const inp = document.createElement('input');
+        inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
+        inp.onchange = async () => {
+          if (!inp.files.length) return;
+          const fd = new FormData();
+          [...inp.files].forEach(f => fd.append('files', f));
+          try {
+            const r = await fetch(`/api/projects/${encodeURIComponent(PID)}/assets`, { method: 'POST', body: fd });
+            if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+            const saved = await r.json();
+            notify(`已上传 ${saved.length} 张到 输入/实景/`);
+            await reload();
+          } catch (e) { notify('上传失败：' + e.message); }
+        };
+        inp.click();
+      };
+      const tag = document.createElement('span');
+      tag.className = 'wired-badge';
+      tag.textContent = '已接入：真实上传';
+      drop.after(tag);
+    }
+
+    // 有实图就换成真图
+    if (ASSETS.length) {
+      root.querySelectorAll('.locs .loc').forEach((card, idx) => {
+        const ref = PROJ.minsu.refs[idx];
+        if (!ref || !ref.file) return;
+        const name = ref.file.split('/').pop();
+        const hit = ASSETS.find(a => a.name === name);
+        const box = card.querySelector('.r43, .thumb, svg');
+        if (hit && box) {
+          const holder = box.parentElement || card;
+          const img = document.createElement('img');
+          img.src = hit.url; img.alt = name;
+          img.style.cssText = 'width:64px;height:64px;object-fit:cover;border-radius:8px;flex:0 0 auto';
+          holder.replaceChild(img, box);
+        }
+      });
+    }
+  }
+
+  /* ---------------- P2/P3：门禁真实校验 + 分镜写回 ---------------- */
+  let shotWriteTimer = null;
+
+  /** 把 /check 的真实输出渲染进门禁弹窗：ERROR 红 / WARNING 黄，其余原样。 */
+  function renderGateResult(box, r) {
+    const lines = String(r.output || '').split('\n').filter(Boolean);
+    const errs = lines.filter(l => /^ERROR/.test(l));
+    const warn = lines.filter(l => /^WARNING/.test(l));
+    const rest = lines.filter(l => !/^(ERROR|WARNING)/.test(l));
+    let body;
+    if (!errs.length && !warn.length) {
+      body = '<div class="ok-row">✓ 门禁通过 · 0 ERROR / 0 WARNING</div>';
+    } else {
+      body = '<div class="errbox">' + errs.concat(warn).concat(rest).map(l => {
+        const cls = /^ERROR/.test(l) ? 'e' : (/^WARNING/.test(l) ? 'w' : '');
+        return '<span class="' + cls + '">' + esc(l) + '</span>';
+      }).join('\n') + '</div>';
+    }
+    box.innerHTML = '<div class="box"><h3>🛡 门禁 · creator_markdown_check.py</h3>' +
+      '<div class="sub">项目：' + esc(META.title) + ' · ' + errs.length + ' ERROR · 真实校验输出</div>' +
+      body +
+      '<div class="btn-row"><button class="btn btn-primary btn-sm" onclick="closeGate()">知道了（' + errs.length + ' 个 ERROR）</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="copyGate()">复制</button></div></div>';
+  }
+
+  window.copyGate = function () {
+    const spans = document.querySelectorAll('#gateModal .errbox span');
+    if (!spans.length) return notify('没有可复制的门禁内容');
+    const txt = Array.from(spans).map(x => x.textContent).join('\n');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => notify('已复制门禁输出')).catch(() => notify('剪贴板不可用'));
+    } else { notify('剪贴板不可用'); }
+  };
+
+  /** 在分镜 md 原文里定点替换某一镜的某字段（时长/运镜/起点/终点），其余内容不动。 */
+  function patchShotField(raw, shotId, fieldKey, value) {
+    const blocks = String(raw || '').split(/^## /m);
+    const re = new RegExp('^(- ' + fieldKey + '[：:]\\s*)(.*)$', 'm');
+    return blocks.map(b => {
+      const head = b.split('\n')[0].trim();
+      if (!head.startsWith(shotId + ' ')) return b;
+      return b.replace(re, (m, p1) => p1 + value);
+    }).join('## ');
+  }
+
+  /** 检查器改动防抖 700ms 后写回 分镜.md（读全文 → 逐字段替换 → 整篇写回）。 */
+  async function writeShotToMd(shot) {
+    const raw = await api(`/api/projects/${encodeURIComponent(PID)}/docs/分镜.md?ep=${encodeURIComponent(META.episode)}`);
+    let content = raw.content || '';
+    content = patchShotField(content, shot.id, '时长', shot.dur + 's');
+    content = patchShotField(content, shot.id, '运镜', shot.move);
+    content = patchShotField(content, shot.id, '起点', shot.start);
+    content = patchShotField(content, shot.id, '终点', shot.end);
+    await api(`/api/projects/${encodeURIComponent(PID)}/docs/分镜.md`, { method: 'PUT', body: JSON.stringify({ content }) });
+    notify('已写回 分镜.md：' + shot.id);
+  }
+
+  /** 检查器里时长输入框钳到 4–15（与平台时长规则一致）。 */
+  function fixInspectorBounds() {
+    const insp = document.getElementById('inspector');
+    if (!insp) return;
+    const d = insp.querySelector('input[type=number]');
+    if (d) { d.min = '4'; d.max = '15'; }
+  }
+
+  /* ---------------- 统一挂载 ---------------- */
+  let enhancing = false;
+  /** 每次原型重渲染后把所有接线重挂一遍（防重复入由 data.wired / 已有 #genBtn 兜住）。 */
+  function enhance() {
+    if (enhancing) return;
+    enhancing = true;
+    try {
+      ensureStyle();
+      const root = document.getElementById('minsuBody');
+      if (!root) return;
+      if (typeof state === 'undefined' || state.page !== 'minsu') return;
+      markNotWired(root);
+      addGenButton(root);
+      bindBrief(root);
+      bindScenes(root);
+      fixInspectorBounds();
+    } finally { enhancing = false; }
+  }
+
+  /* ---------------- 启动 ---------------- */
+  (async function boot() {
+    await reload();
+    const d = window.__REAL__ || {};
+    if (d.live) notify('已载入真实项目：' + (d.meta ? d.meta.title : ''));
+    else if (window.__DEMO__) notify('演示模式：只读，按钮不可用');
+
+    if (typeof MODELS !== 'undefined' && MODELS.h3) {
+      MODELS.h3.price = 0.50;
+      MODELS.h3.note = '官方 768P 0.50 元/秒 · Lite 480P 0.16 · 秘塔中转 0.09';
+    }
+    // 仍未接线的全局动作
+    window.startProd = () => alert('视频生成尚未接入（M0-0.5 未开启）。这一步不会产生任何费用。');
+    window.dockCmd = () => notify('「一句话改稿」还没接，先用上面的生成按钮');
+
+    window.openGate = async function () {
+      const box = document.getElementById('gateModal');
+      if (!box) return;
+      box.innerHTML = '<div class="box"><h3>🛡 门禁 · creator_markdown_check.py</h3>' +
+        '<div class="sub">正在运行真实校验（跨文档 ID / 时长对账 / 平台时长规则）…</div></div>';
+      box.classList.add('on');
+      if (!LIVE) {
+        box.innerHTML = '<div class="box"><h3>🛡 门禁</h3>' +
+          '<div class="errbox">演示模式：启动本地服务后才能运行真实门禁</div>' +
+          '<div class="btn-row"><button class="btn btn-primary btn-sm" onclick="closeGate()">知道了</button></div></div>';
+        return;
+      }
+      try {
+        const r = await api(`/api/projects/${encodeURIComponent(PID)}/check?ep=${encodeURIComponent(META.episode)}`, { method: 'POST' });
+        renderGateResult(box, r);
+      } catch (e) {
+        box.innerHTML = '<div class="box"><h3>🛡 门禁</h3>' +
+          '<div class="errbox">运行失败：' + esc(e.message) + '</div>' +
+          '<div class="btn-row"><button class="btn btn-primary btn-sm" onclick="closeGate()">知道了</button></div></div>';
+      }
+    };
+
+    // P3：分镜检查器改 时长/运镜/起点/终点 → 写回分镜.md（时长钳制 4–15 整数秒）
+    window.updShot = function (f, v) {
+      const p = P(); const s = selShot(p); if (!s) return;
+      if (f === 'dur') {
+        v = Number(v);
+        if (!v || isNaN(v)) return;
+        v = Math.max(4, Math.min(15, Math.round(v)));
+      }
+      s[f] = v;
+      const tr = document.querySelector('.shot-table tbody tr.on');
+      if (tr) { const c = tr.children;
+        c[1].textContent = s.dur + 's'; c[2].textContent = s.size;
+        c[3].textContent = s.move; c[4].textContent = s.start; c[5].textContent = s.end;
+        c[6].textContent = s.line || '—';
+      }
+      paintInspector();
+      if (LIVE && (f === 'dur' || f === 'move' || f === 'start' || f === 'end')) {
+        clearTimeout(shotWriteTimer);
+        shotWriteTimer = setTimeout(() => writeShotToMd(s), 700);
+      }
+    };
+
+    const content = document.getElementById('content');
+    if (content) {
+      let timer = null;
+      new MutationObserver(() => {
+        clearTimeout(timer); timer = setTimeout(enhance, 80);
+      }).observe(content, { childList: true, subtree: true });
+    }
+    enhance();
+  })();
+})();
