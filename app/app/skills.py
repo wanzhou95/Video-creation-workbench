@@ -52,21 +52,61 @@ class Stage:
     """一个阶段 = 一个技能 + 一个目标文档 + 一组输入文档（白名单）。"""
     id: str
     skill: Skill
-    target: str                       # 相对 剧集/<EP>/
+    target: str                       # 相对 剧集/<EP>/ 或 项目根（由 target_scope 决定）
     inputs: tuple[str, ...] = field(default_factory=tuple)   # 相对项目根目录，可含通配
     partial_check: bool = True        # 目标文档之后的阶段还没产出时用 --partial 校验
+    target_scope: str = "ep"           # "ep" = 相对剧集/<EP>/；"root" = 相对项目根（novel/develop 用）
 
 
+# ========== 民宿已有（M1） ==========
 WRITE = Skill("short-drama-write", ("stage-contract.md", "screenplay-format.md"))
 ASSETS = Skill("short-drama-assets", ("stage-contract.md", "continuity-and-locks.md"))
 STORYBOARD = Skill("short-drama-storyboard", ())   # references 改为按需读一次，不再每轮重发
 
+# ========== 漫剧前置（M2 新增） ==========
+NOVEL_ANALYZE = Skill("short-drama-novel-analyze", ("stage-contract.md", "adaptation-triage.md"))
+DEVELOP = Skill("short-drama-develop", ("stage-contract.md", "episode-architecture.md"))
+
+# ========== M1 补漏 / M2 共用 ==========
+IMAGE_PROMPTS = Skill("short-drama-image-prompts", ("stage-contract.md", "format-spec.md"))
+VIDEO_PROMPTS = Skill("short-drama-video-prompts", ("stage-contract.md", "format-spec.md"))
+
+
 STAGES: dict[str, Stage] = {
-    "write": Stage("write", WRITE, "剧本.md", inputs=("short-drama.json", "输入/*", "项目文档/*")),
-    "assets": Stage("assets", ASSETS, "视觉设定.md", inputs=("short-drama.json", "输入/*", "项目文档/*", "剧集/*/剧本.md")),
+    # --- 漫剧前置阶段（民宿跳过）---
+    "novel-analyze": Stage(
+        "novel-analyze", NOVEL_ANALYZE, "项目开发/source-analysis/triage.md",
+        inputs=("short-drama.json", "输入/*.txt", "输入/*.md", "项目文档/*"),
+        target_scope="root",
+    ),
+    "develop": Stage(
+        "develop", DEVELOP, "项目开发/creative-brief.md",
+        inputs=("short-drama.json", "输入/*", "项目开发/source-analysis/*", "项目文档/*"),
+        target_scope="root",
+    ),
+    # --- M1 民宿已有 / M2 漫剧共用 ---
+    "write": Stage(
+        "write", WRITE, "剧本.md",
+        inputs=("short-drama.json", "输入/*", "项目文档/*", "项目开发/*"),
+    ),
+    "assets": Stage(
+        "assets", ASSETS, "视觉设定.md",
+        inputs=("short-drama.json", "输入/*", "项目文档/*", "项目开发/*", "剧集/*/剧本.md"),
+    ),
     "storyboard": Stage(
         "storyboard", STORYBOARD, "分镜.md",
         inputs=("short-drama.json", "输入/*", "剧集/*/剧本.md", "剧集/*/视觉设定.md", "剧集/*/图片提示词.md"),
     ),
+    # --- M2 新增 / M1 可选用 ---
+    "image-prompts": Stage(
+        "image-prompts", IMAGE_PROMPTS, "图片提示词.md",
+        inputs=("short-drama.json", "剧集/*/视觉设定.md", "剧集/*/分镜.md", "输入/*"),
+    ),
+    "video-prompts": Stage(
+        "video-prompts", VIDEO_PROMPTS, "视频提示词.md",
+        inputs=("short-drama.json", "剧集/*/分镜.md", "剧集/*/图片提示词.md", "剧集/*/剧本.md"),
+    ),
 }
-ORDER = ("write", "assets", "storyboard")
+
+# 所有可用阶段集合（调度顺序由前端/CLI 控制，不是硬编码顺序）
+ORDER = tuple(STAGES.keys())

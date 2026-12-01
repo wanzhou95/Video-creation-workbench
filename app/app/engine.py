@@ -77,8 +77,9 @@ SC004 情绪高点：日落把整个阳台染成金色 · 3s · A 空镜（无�
 SC005 CTA：主理人对着镜头："搜「厦门环岛海景民宿」订房" · 4s · C 出镜
   → 合计 20s，台词约 40 字，出镜 A+B+C 混合（C 仅一场）"""
 
-# 分镜阶段不开放 run_check：校验交给引擎统一做（省掉模型每镜自检一次的轮次），见 build_messages
-STORYBOARD_TOOLS = [t for t in TOOLS if t["function"]["name"] != "run_check"]
+# 分镜 / 图片提示词 / 视频提示词 / novel-analyze / develop — 这五个阶段不开放 run_check
+_NO_CHECK_STAGES = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop"}
+_NO_CHECK_TOOLS = [t for t in TOOLS if t["function"]["name"] != "run_check"]
 
 # 分镜「输入参考图」硬规则——无实景照片分支（当前默认；0.4 实测踩坑后固化下来的版本）
 STORYBOARD_SYNTAX_NO_PHOTO = """# 开工前（只做一次）
@@ -157,12 +158,16 @@ class _Toolkit:
         self.project, self.ep, self.stage = project, ep, stage
         self.duration_range = duration_range
         self.ep_dir = project.ep_dir(ep)
-        self.target = (self.ep_dir / stage.target).resolve()
+        # target_scope="root" → 目标在项目根（novel-analyze/develop）；否则相对剧集/<EP>/
+        if getattr(stage, "target_scope", "ep") == "root":
+            self.target = (project.root / stage.target).resolve()
+        else:
+            self.target = (self.ep_dir / stage.target).resolve()
         self.refs_dir = stage.skill.references_dir.resolve()
         self.wrote = False
 
     def _resolve_read(self, path: str) -> Path:
-        """读取白名单：技能 references/、目标文档自身、同集其它文档、输入/、项目文档/、short-drama.json。"""
+        """读取白名单：技能 references/、目标文档自身、同集其它文档、输入/、项目文档/、项目开发/、short-drama.json。"""
         if path.startswith("references/"):
             p = (self.refs_dir / path[len("references/"):]).resolve()
             if self.refs_dir not in p.parents:
@@ -173,8 +178,9 @@ class _Toolkit:
             return p
         if self.ep_dir == p.parent:          # 同集的其它文档（剧本/视觉设定…）
             return p
+        dev_dir = (self.project.root / "项目开发").resolve()
         if (self.project.input_dir().resolve() in p.parents) or ((self.project.root / "项目文档").resolve() in p.parents) \
-                or p == self.project.config_path:
+                or (dev_dir in p.parents) or p == self.project.config_path:
             return p
         raise PermissionError(f"不在读取白名单内: {path}")
 
@@ -190,8 +196,10 @@ class _Toolkit:
     def write_file(self, path: str, content: str, mode: str = "overwrite") -> str:
         """write_file 工具实现：只允许写本阶段目标文档；append 追加、overwrite 覆盖。"""
         p = (self.project.root / path).resolve() if not Path(path).is_absolute() else Path(path).resolve()
-        if p != self.target and (self.ep_dir / path).resolve() != self.target:
-            return f"[拒绝] 本阶段只能写 {self.stage.target}，收到: {path}"
+        ep_path = (self.ep_dir / path).resolve()
+        project_path = (self.project.root / path).resolve()
+        if p != self.target and ep_path != self.target and project_path != self.target:
+            return f"[拒绝] 本阶段只能写 {self.target}，收到: {path}"
         self.target.parent.mkdir(parents=True, exist_ok=True)
         if mode == "append" and self.target.exists():
             with self.target.open("a", encoding="utf-8") as f:
@@ -219,11 +227,18 @@ class _Toolkit:
         return "\n".join(dict.fromkeys(lines)) or "（无）"
 
 
-# 三个阶段的任务卡：告诉模型「本阶段写什么、按什么规则写」
+# 阶段任务卡：告诉模型「本阶段写什么、按什么规则写」
 _STAGE_TASKS = {
+    # --- M2 漫剧前置（民宿跳过）---
+    "novel-analyze": "任务：分析小说/原著的改编可行性（triage.md）：给出核心看点、爽点梳理、主要改编难点、建议拆解区间。短篇直接快评，长篇先读前几章再给建议拆解范围。只读输入/ 下的原著文件，不要改写原文。",
+    "develop": "任务：根据原著分析（若有）或创意点子，写出《creative-brief.md》：项目定位、核心看点、题材落位、核心冲突引擎、人物关系网、分集创意（每集一句话梗概）。轻量项目可合一简纲直接给方向，长篇连载建议写 episode-map.jsonl。写完停下即可。",
+    # --- M1 民宿已有 / M2 漫剧共用 ---
     "write": "任务：根据简报与输入材料，写出本集《剧本.md》（完整一集）。写完运行 run_check 自检。",
     "assets": "任务：根据《剧本.md》与输入材料，写出《视觉设定.md》：人物（含造型/声线）、场景（含机位朝向）、道具状态，并为跨镜不能变的外观写连戏锁（LOCK-*）与锁定词。写完运行 run_check 自检。",
     "storyboard": "任务：根据《剧本.md》与《视觉设定.md》，写出《分镜.md》：逐镜 SHOT-*（时长/景别/运镜/起点/终点/声音）、出场设定、输入参考图槽位、首帧提示词（按 short-drama.json 的 prompt_language 写）。实景镜头的输入参考图按下方「输入参考图语法」写。写完停下即可，系统会自动校验。",
+    # --- M2 新增 / M1 可选用 ---
+    "image-prompts": "任务：根据《视觉设定.md》与《分镜.md》，写出《图片提示词.md》：为视觉设定里的每个角色/场景/道具写可直接复制的静态图提示词（IMG-* 槽位语法，含参考图绑定和控制范围）。写完停下即可。",
+    "video-prompts": "任务：根据《分镜.md》与《图片提示词.md》，写出《视频提示词.md》：逐镜可直接复制的视频提示词（含动作、表演、运镜、环境动态、声音，承接 REF-/LOCK- 连戏锁）。写完停下即可。",
 }
 
 
@@ -237,18 +252,22 @@ def build_messages(stage: Stage, brief: str, listing: str, marketing: bool,
     head = (MARKETING_BRIEF + "\n\n") if marketing else ""
     if stage.id == "storyboard":
         syntax = (_storyboard_syntax(photos or []) + "\n")
-        tail = ("要求：一次写不完整份文档时，用 write_file mode=overwrite 写第一段、再用 mode=append 续写；"
-                "**本阶段没有 run_check 工具**，写完停下即可，系统会自动校验并把问题回给你。\n")
     else:
         syntax = ""
+    if stage.id in _NO_CHECK_STAGES:
+        tail = ("要求：一次写不完整份文档时，用 write_file mode=overwrite 写第一段、再用 mode=append 续写；"
+                "**本阶段没有 run_check 工具**，写完停下即可。\n")
+    else:
         tail = ("要求：一次写不完整份文档时，用 write_file mode=overwrite 写第一段、再用 mode=append 续写；"
                 "最后必须 run_check，ERROR 清零后再结束。")
+    # 目标文件路径按 target_scope 显示（root scope → 项目根；ep scope → 剧集/<EP>/）
+    scope_label = f"项目根/{stage.target}" if getattr(stage, "target_scope", "ep") == "root" else f"剧集/<EP>/{stage.target}"
     user = (
         f"{head}# 业务简报\n{brief.strip()}\n\n"
         f"# 可读取的输入文件（用 read_file 读取，先读完再动笔）\n{listing}\n\n"
         f"{syntax}"
         f"# 本阶段\n{task}\n"
-        f"目标文件：剧集/<EP>/{stage.target}（本阶段只能写这一份）\n"
+        f"目标文件：{scope_label}（本阶段只能写这一份）\n"
         f"{tail}"
     )
     return [{"role": "system", "content": stage.skill.system_prompt()}, {"role": "user", "content": user}]
@@ -294,8 +313,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     fix_rounds = 0
     last_error_sig: str | None = None
     same_error_hits = 0
-    # 本阶段没有 run_check 工具（storyboard）时，修正提示不能让模型去调它
-    has_check_tool = stage_id != "storyboard"
+    # _NO_CHECK_STAGES 里的阶段不暴露 run_check 工具，也不自动跑引擎校验
+    has_check_tool = stage_id not in _NO_CHECK_STAGES
     stop_hint = "重新写入后停下，系统会自动校验" if not has_check_tool else "重新写入，并再次 run_check"
 
     for turn in range(1, turns + 1):
@@ -309,7 +328,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         if time.monotonic() > deadline:
             res.log.append(f"超过单阶段时限 {int(budget)}s，早停转「待人工」（已产生费用不再继续）")
             return res
-        reply: Reply = client.chat(messages, STORYBOARD_TOOLS if stage_id == "storyboard" else TOOLS)
+        reply: Reply = client.chat(messages, _NO_CHECK_TOOLS if stage_id in _NO_CHECK_STAGES else TOOLS)
         print(f"[{stage_id}] 第 {turn} 轮：工具调用 {len(reply.tool_calls)} 个"
               f"{'（已切换到兜底模型）' if getattr(client, 'used_fallback', False) else ''} "
               f"tokens={reply.usage.get('prompt', 0)}/{reply.usage.get('completion', 0)}", flush=True)
@@ -349,6 +368,12 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                              "目标文档还没有写入。请现在用 write_file 写出完整文档" +
                              ("，然后 run_check。" if has_check_tool else "。写完停下即可，系统会自动校验。")})
             continue
+        # _NO_CHECK_STAGES 里的阶段（novel-analyze/develop/image-prompts/video-prompts/storyboard）
+        # 不自动跑 run_check — 只要目标文档写了就视为成功
+        if not has_check_tool:
+            res.ok = True
+            res.final_text = reply.text
+            return res
         c = kit.check()
         res.check_output = c.output
         if c.ok:
@@ -374,6 +399,11 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         return res
 
     # 轮数刚好用尽但最后一次已通过：按通过收尾，不要误判「待人工」
+    if not has_check_tool:
+        # _NO_CHECK_STAGES 里的阶段：只要写了就算过
+        if kit.wrote:
+            res.ok = True
+        return res
     c = kit.check()
     res.check_output = c.output
     if kit.wrote and c.ok:

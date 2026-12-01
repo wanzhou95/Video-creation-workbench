@@ -16,11 +16,17 @@ def test_engine_pipeline_with_mock_llm(tmp_path: Path):
     p = Project.init(tmp_path / "proj", title="管线测试", aspect="9:16", target_seconds=22)
     p.scaffold_episode("EP001", title="管线测试")
     mock = MockLLM()
+    _NO_CHECK = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop"}
+    _ROOT_TARGETS = {"novel-analyze", "develop"}  # target_scope="root" 的阶段
     for sid in ORDER:
         r = run_stage(p, "EP001", sid, "mock 简报", client=mock, max_turns=8)
         assert r.ok, f"{sid} 未通过:\n{r.check_output}\n{r.log}"
-        assert (p.ep_dir("EP001") / r.target).exists()
-        assert r.turns == 5
+        if sid in _ROOT_TARGETS:
+            assert (p.root / r.target).exists(), f"{sid} root scope 目标未找到: {r.target}"
+        else:
+            assert (p.ep_dir("EP001") / r.target).exists(), f"{sid} ep scope 目标未找到: {r.target}"
+        expect_turns = 4 if sid in _NO_CHECK else 5
+        assert r.turns == expect_turns, f"{sid} turns={r.turns} 期望 {expect_turns}"
 
 
 def test_write_tool_rejects_other_files(tmp_path: Path):

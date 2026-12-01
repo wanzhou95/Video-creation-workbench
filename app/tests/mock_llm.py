@@ -8,7 +8,23 @@ from app.config import settings
 from app.llm import Reply, ToolCall
 
 _EXAMPLE = settings.skills_root.parent / "examples" / "creator-first" / "EP001"
+# 三阶段真实样例（vendor 自带）；新四阶段用硬编码占位文本 + target_scope
 _DOC = {"write": "剧本.md", "assets": "视觉设定.md", "storyboard": "分镜.md"}
+_DOC_ROOT = {
+    "novel-analyze": "项目开发/source-analysis/triage.md",
+    "develop": "项目开发/creative-brief.md",
+}
+_DOC_EXTRA = {
+    "image-prompts": "图片提示词.md",
+    "video-prompts": "视频提示词.md",
+}
+# 新四阶段的硬编码占位文本（让引擎以为完成）
+_HARDCODE = {
+    "novel-analyze": "# 原著快评\n\n改编价值：★★★★☆（可做漫剧）\n核心看点：xxx\n建议拆解区间：第 1–30 章\n",
+    "develop": "# creative-brief\n\n项目定位：漫剧《xxx》\n核心看点：xxx\n题材：悬疑\n分集：3 集 × 20s\n",
+    "image-prompts": "## IMG-CHAR-01 · 主角\n- 参考：无（待补参考图：主角参考照片）\n### 可复制提示词\n一张穿着xxx服装的年轻男子，正面，表情严肃\n",
+    "video-prompts": "## MOTION-SHOT-EP001-01 · 开场\n- 参考：IMG-CHAR-01\n### 可复制提示词\n主角缓缓抬头，看到xxx，镜头推近，4s\n",
+}
 
 
 class MockLLM:
@@ -20,20 +36,60 @@ class MockLLM:
 
     def chat(self, messages: list[dict], tools: list[dict]) -> Reply:
         sysmsg = messages[0]["content"]
-        stage = next(s for s in _DOC if f"技能说明：short-drama-{s}" in sysmsg)
+        # 匹配所有已知 skill：3 阶段用真实样例，4 新阶段用硬编码
+        stage = None
+        for s in [*_DOC, *_DOC_ROOT, *_DOC_EXTRA]:
+            if f"技能说明：short-drama-{s}" in sysmsg:
+                stage = s
+                break
+        if stage is None:
+            # 未知 skill → 直接返回完成
+            return Reply(text="[mock] 未知阶段完成")
+
         if stage != self.stage:
             self.stage, self.step = stage, 0
-        text = (self.source / _DOC[stage]).read_text(encoding="utf-8")
-        cut = text.find("\n", len(text) // 2)
-        first, second = text[:cut], text[cut:]
-        self._n += 1
-        calls = {
-            0: [("read_file", {"path": "short-drama.json"})],
-            1: [("write_file", {"path": f"剧集/EP001/{_DOC[stage]}", "content": first, "mode": "overwrite"})],
-            2: [("write_file", {"path": _DOC[stage], "content": second, "mode": "append"})],
-            3: [("run_check", {})],
-        }.get(self.step, [])
+
+        # storyboard 也没有 run_check 工具（引擎侧 _NO_CHECK_STAGES）
+        _NO_CHECK = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop"}
+
+        # 真实样例阶段（write/assets 有 run_check）
+        if stage in _DOC and stage not in _NO_CHECK:
+            target_doc = _DOC[stage]
+            text = (self.source / target_doc).read_text(encoding="utf-8")
+            cut = text.find("\n", len(text) // 2)
+            first, second = text[:cut], text[cut:]
+            # write/assets：read → write overwrite → write append → run_check → done = 5 轮
+            calls = {
+                0: [("read_file", {"path": "short-drama.json"})],
+                1: [("write_file", {"path": f"剧集/EP001/{target_doc}", "content": first, "mode": "overwrite"})],
+                2: [("write_file", {"path": target_doc, "content": second, "mode": "append"})],
+                3: [("run_check", {})],
+            }.get(self.step, [])
+        elif stage in _DOC:
+            # storyboard：真实样例 + 无 run_check = 4 轮
+            target_doc = _DOC[stage]
+            text = (self.source / target_doc).read_text(encoding="utf-8")
+            cut = text.find("\n", len(text) // 2)
+            first, second = text[:cut], text[cut:]
+            calls = {
+                0: [("read_file", {"path": "short-drama.json"})],
+                1: [("write_file", {"path": f"剧集/EP001/{target_doc}", "content": first, "mode": "overwrite"})],
+                2: [("write_file", {"path": target_doc, "content": second, "mode": "append"})],
+            }.get(self.step, [])
+        else:
+            # 新四阶段（novel-analyze/develop/image-prompts/video-prompts）+ storyboard（已排除）
+            hard_text = _HARDCODE[stage]
+            target_doc = _DOC_ROOT.get(stage, _DOC_EXTRA.get(stage))
+            cut = max(1, len(hard_text) // 2)
+            first, second = hard_text[:cut], hard_text[cut:]
+            calls = {
+                0: [("read_file", {"path": "short-drama.json"})],
+                1: [("write_file", {"path": target_doc, "content": first, "mode": "overwrite"})],
+                2: [("write_file", {"path": target_doc, "content": second, "mode": "append"})],
+            }.get(self.step, [])
+
         self.step += 1
+        self._n += 1
         if not calls:
-            return Reply(text=f"[mock] {_DOC[stage]} 完成")
+            return Reply(text=f"[mock] {stage} 完成")
         return Reply(tool_calls=[ToolCall(id=f"call_{self._n}_{i}", name=n, arguments=a) for i, (n, a) in enumerate(calls)])

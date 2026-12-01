@@ -24,7 +24,8 @@ from pydantic import BaseModel
 from .checker import run_check
 from .config import settings
 from .edit import edit_preview, edit_render
-from .engine import ORDER, run_stage
+from .engine import run_stage
+from .skills import STAGES
 from .media import (MediaError, collect_shot, get_job, init_db, list_jobs,
                     parse_shots, price_for, run_shot)
 from .project import Project, list_projects
@@ -211,7 +212,7 @@ def health():
         "llm_fallback_model": settings.llm_fallback_model or None,
         "skills_root_exists": settings.skills_root.exists(),
         "projects_root": str(settings.projects_root),
-        "stages": list(ORDER),
+        "stages": list(STAGES.keys()),
         "video_enabled": bool(settings.minimax_configured and settings.minimax_video_model),
         "admin_password_configured": bool(settings.admin_password),
         "session_ttl_days": SESSION_TTL // 86400,
@@ -512,8 +513,8 @@ def cost_dashboard(pid: str | None = None, days: int = 30):
 @app.post("/api/projects/{pid}/run/{stage}", status_code=202)
 def run_stage_api(pid: str, stage: str, ep: str = "EP001"):
     """提交一个阶段任务（后台线程跑），返回 jid 供前端轮询 /api/jobs/{jid}。"""
-    if stage not in ORDER:
-        raise HTTPException(400, f"未知阶段: {stage}")
+    if stage not in STAGES:
+        raise HTTPException(400, f"未知阶段: {stage}（可用: {', '.join(STAGES.keys())}）")
     _project(pid)
     _prune_jobs()
     jid = uuid.uuid4().hex[:12]
