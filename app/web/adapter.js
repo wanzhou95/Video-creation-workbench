@@ -210,57 +210,108 @@
     _enhanceSig = '';
   }
   /* ---------------- 项目选择器（工作室 tab 前置） ---------------- */
-  let _pendingStudioPage = null;   // 用户想进的工作室 tab，选完项目后跳转
-  /** 打开项目选择模态框 — 列出已有项目 + 新建入口。选完后自动进目标工作室。 */
+  let _pendingStudioPage = null;
+
+  /** 打开项目选择模态框 — 用原型已有的 #gateModal + .modal/.box/.panel-box 样式。 */
   async function _openProjectPicker(studioPage) {
     _pendingStudioPage = studioPage;
-    let box = document.getElementById('gateModal');
-    if (!box) {
-      box = document.createElement('div'); box.id = 'gateModal';
-      document.body.appendChild(box);
-    }
-    box.classList.add('on');
-    box.innerHTML = '<div class="box"><h3>📁 选择或创建项目</h3><div class="sub">正在加载项目列表…</div></div>';
+    const modal = document.getElementById('gateModal');
+    if (!modal) { console.error('gateModal not found'); return; }
+    const studioName = { minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室' }[studioPage] || '工作室';
+
+    // loading 态
+    modal.innerHTML = `<div class="box" style="text-align:center;padding:40px 20px">
+      <div style="color:#6ef0c2;font-weight:600;font-size:16px">📁 选择项目 → ${studioName}</div>
+      <div class="muted" style="margin-top:8px">正在加载项目列表…</div></div>`;
+    modal.classList.add('on');
+
     try {
       const list = await api('/api/projects');
-      const studioName = { minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室' }[studioPage] || '工作室';
-      const rows = list.map(p => {
-        const fmt = p.form ? ` · ${p.form}` : '';
-        return `<div style="padding:10px;border:1px solid rgba(79,241,193,.15);border-radius:8px;margin:6px 0;cursor:pointer" data-pick="${p.id}">
-          <div style="font-weight:600">${esc(p.title || p.id)}${fmt}</div>
-          <div class="muted" style="font-size:12px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.target_seconds || 20}s</div>
-        </div>`;
-      }).join('');
-      box.innerHTML = `<div class="box"><h3>📁 选择项目 → ${studioName}</h3>
-        <div class="sub" style="margin:6px 0">已有 ${list.length} 个项目，选一个进入；或新建</div>
-        ${rows || '<div class="muted" style="padding:10px">还没有任何项目</div>'}
-        <div class="btn-row" style="margin-top:12px">
-          <button class="btn btn-primary btn-sm" id="pickerNewBtn">＋ 新建项目</button>
-          <button class="btn btn-ghost btn-sm" onclick="closeGate()">取消</button>
+      const cards = list.length
+        ? list.map(p => _projectCardHTML(p)).join('')
+        : '<div class="panel-box" style="text-align:center;color:#888">还没有任何项目 — 点下面按钮新建一个</div>';
+
+      modal.innerHTML = `<div class="box">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+          <span style="font-size:20px">📁</span>
+          <div>
+            <div style="font-weight:600;font-size:16px">选择项目 → <span style="color:#6ef0c2">${studioName}</span></div>
+            <div class="muted" style="font-size:12px">已有 ${list.length} 个项目，选一个进入；或新建</div>
+          </div>
+        </div>
+        <div id="pickerList">${cards}</div>
+        <div id="pickerNewForm" style="display:none" class="panel-box" style="margin-top:10px">
+          <h3>＋ 新建项目 <span class="r">POST /api/projects</span></h3>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px">
+            <input id="fNewPid" placeholder="项目 ID（英文+下划线，如 minsu_test_2）"
+                   style="background:#0d0f12;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px;color:#eee;font-size:13px;outline:none">
+            <input id="fNewTitle" placeholder="项目标题"
+                   style="background:#0d0f12;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px;color:#eee;font-size:13px;outline:none">
+            <div style="display:flex;gap:10px">
+              <button class="btn btn-primary btn-sm" id="pickerNewSubmit">创建</button>
+              <button class="btn btn-ghost btn-sm" id="pickerNewCancel">取消</button>
+            </div>
+          </div>
+        </div>
+        <div class="btn-row" style="margin-top:10px">
+          <button class="btn btn-ghost btn-sm" id="pickerToggleNew">＋ 新建项目</button>
+          <button class="btn btn-ghost btn-sm" onclick="closeGate()">关闭</button>
         </div></div>`;
+
       // 点选项目
-      box.querySelectorAll('[data-pick]').forEach(el => el.onclick = async () => {
-        await _pickProject(el.dataset.pick);
-        box.classList.remove('on');
-      });
-      // 新建项目
-      const newBtn = box.querySelector('#pickerNewBtn');
-      if (newBtn) newBtn.onclick = async () => {
-        const pid = prompt('新项目 ID（英文+下划线，如 minsu_test_2）：', 'new_project');
-        if (!pid) return;
-        const title = prompt('项目标题：', '新项目') || pid;
-        try {
-          await api('/api/projects', { method: 'POST', body: JSON.stringify({ id: pid, title }) });
-          await _pickProject(pid);
-          box.classList.remove('on');
-        } catch (e) { notify('创建失败：' + e.message); }
-      };
+      modal.querySelectorAll('[data-pick]').forEach(el => el.onclick = () => _pickProject(el.dataset.pid));
+
+      // 新建表单 toggle
+      const form = modal.querySelector('#pickerNewForm');
+      const toggle = modal.querySelector('#pickerToggleNew');
+      if (toggle && form) {
+        toggle.onclick = () => {
+          form.style.display = (form.style.display === 'none') ? 'block' : 'none';
+          form.querySelector('#fNewPid')?.focus();
+        };
+        form.querySelector('#pickerNewCancel').onclick = () => form.style.display = 'none';
+        form.querySelector('#pickerNewSubmit').onclick = async () => {
+          const pid = form.querySelector('#fNewPid').value.trim();
+          const title = form.querySelector('#fNewTitle').value.trim() || pid;
+          if (!pid) { notify('请输入项目 ID'); return; }
+          try {
+            await api('/api/projects', { method: 'POST', body: JSON.stringify({ id: pid, title }) });
+            closeGate();
+            await _pickProject(pid);
+          } catch (e) { notify('创建失败：' + e.message); }
+        };
+      }
     } catch (e) {
-      box.innerHTML = '<div class="box"><h3>📁 选择项目</h3><div class="errbox">加载失败：' + esc(e.message) + '</div></div>';
+      modal.innerHTML = `<div class="box">
+        <h3>📁 加载失败</h3>
+        <div class="muted" style="margin-top:6px">${esc(e.message)}</div>
+        <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="closeGate()">关闭</button></div></div>`;
     }
   }
-  /** 选了项目 → 重载数据 → 自动进目标工作室。 */
+
+  /** 单张项目卡片 HTML（用原型 .panel-box 样式 + hover 高亮）。 */
+  function _projectCardHTML(p) {
+    const formTag = p.form
+      ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>`
+      : '';
+    return `<div class="panel-box" data-pick="${esc(p.id)}" style="cursor:pointer;transition:.15s;border:1px solid rgba(255,255,255,.05)">
+      <div style="display:flex;align-items:center;gap:10px">
+        <div style="width:36px;height:36px;background:rgba(110,240,194,.12);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:16px">📽️</div>
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">
+            ${esc(p.title || p.id)} ${formTag}
+          </div>
+          <div class="muted" style="font-size:11px;margin-top:3px">
+            ${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.target_seconds || 20}s · EP${esc(p.episode || '001')}
+          </div>
+        </div>
+        <div style="color:#6ef0c2;font-size:12px;opacity:.6">→</div>
+      </div></div>`;
+  }
+
+  /** 选了项目 → 改 URL → reload → 自动进目标工作室。 */
   async function _pickProject(pid) {
+    closeGate();
     const q = new URLSearchParams(location.search);
     q.set('pid', pid);
     history.replaceState(null, '', location.pathname + '?' + q.toString());
