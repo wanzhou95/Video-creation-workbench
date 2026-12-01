@@ -49,6 +49,13 @@ class Settings:
     seedance_model: str = _env("SEEDANCE_MODEL")
     seedance_configured: bool = bool(_env("ARK_API_KEY"))
 
+    # 配音（M2.6）：MiniMax Speech — 与 H3 同一把 API_KEY
+    minimax_speech_model: str = _env("MINIMAX_SPEECH_MODEL", "speech-01-turbo")
+    minimax_speech_configured: bool = bool(_env("MINIMAX_API_KEY"))
+
+    # 图像（M2.3）：produce 内置的是 OpenAI 图像接口（adapter: "minimax-image" / "wanx" 等）
+    # 百炼 Qwen Image 需额外 API_KEY
+
     # ---- 媒体生产（M0-0.5 起；真正计费调用在 media.py，且必须显式 confirm）----
     produce_resolution: str = _env("PRODUCE_RESOLUTION", "480P")   # 480P 试片 / 768P 定稿
     app_data_dir: Path = APP_DIR / "data"       # SQLite 任务库 + 临时目录（运行产物，不进 git）

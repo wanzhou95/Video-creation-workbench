@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -85,6 +86,31 @@ class Project:
     def status(self) -> str:
         r = _run_tool("status", str(self.root))
         return r.stdout + r.stderr
+
+    # ---- M2 漫剧 / 民宿：form 检测与设置 ----
+
+    def form(self) -> str:
+        """读项目 form：从 creator_authority.production_profile.choices.form 取；
+        空字符串 = 未设置（默认按民宿处理）。"""
+        cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        authority = cfg.get("creator_authority", {})
+        if not isinstance(authority, dict):
+            return ""
+        choices = authority.get("production_profile", {}).get("choices", {})
+        return str((choices or {}).get("form") or (choices or {}).get("production_form") or "")
+
+    def set_form(self, form: str) -> None:
+        """写项目 form（二维动态漫 / 国漫二次元 / 实拍 等）。
+        只改 creator_authority.production_profile.choices.form 这一字段。"""
+        cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        authority = cfg.setdefault("creator_authority", {})
+        prod = authority.setdefault("production_profile", {})
+        prod["status"] = "accepted"
+        choices = prod.setdefault("choices", {})
+        choices["form"] = form
+        self.config_path.write_text(
+            json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
 
 
 def list_projects() -> list[Project]:

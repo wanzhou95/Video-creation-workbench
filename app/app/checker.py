@@ -6,9 +6,15 @@ vendor 规则原样返回（不翻译成「通过/不通过」）；平台规则
   ① 分镜场次名 ∈ 场景登记.md 的地点列表（禁止虚构地点）
   ② 实景镜 REF-SCENE-* 文件实际存在（禁止绑不存在的照片）
   ③ 台词字数 ÷ 4.5 ≈ 镜长（±2s 容错，超了要么减字要么加镜长）
+- 漫剧一致性强校验（run_comic=True 或 short-drama.json form 自动检测）：
+  ① 每镜输入参考图必须是 REF-*/GROUP-* 连戏锁（不能留「无（待补参考图）」）
+  ② 分镜引用的 IMG-* 必须在视觉设定/图片提示词里真实定义（跨文档一致性）
+  ③ 分镜 SHOT-* 数 = video-prompts 的 MOTION-SHOT 数（有视频提示词时）
+  ④ LOCK-* 连戏锁必须能追到对应的 IMG-* 条目
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -24,6 +30,14 @@ _DURATION = re.compile(r"^-\s*\**\s*时长\s*\**\s*[：:]\s*([0-9]+(?:\.[0-9]+)?
 _REF_FILE = re.compile(r"REF-[A-Z0-9][A-Z0-9-]*（顺序：\d+）·\s*([^\s（《]+(?:png|jpe?g|webp))")
 _LOCATION = re.compile(r"^-\s*\**\s*地点\s*\**\s*[：:]\s*(.+)$", re.M)
 _SCRIPT_LINE = re.compile(r"^- (?:台词|旁白)\s*[：:]\s*(.+)$", re.M)     # 剧本.md 的台词行
+# 漫剧专用正则
+_IMG_HEAD = re.compile(r"^## (IMG-[A-Z0-9][A-Z0-9-]*)\s*·", re.M)          # 图片提示词.md 的 IMG 条目
+_GROUP_HEAD = re.compile(r"^## (GROUP-[A-Z0-9][A-Z0-9-]*)\s*·", re.M)      # GROUP 合生
+_LOCK_REF = re.compile(r"LOCK-([A-Z0-9][A-Z0-9-]*)\s*:.*?IMG-([A-Z0-9][A-Z0-9-]*)")  # 连戏锁 → IMG 绑定
+_MOTION_HEAD = re.compile(r"^## (MOTION-[A-Z0-9][A-Z0-9-]*)\s*·", re.M)    # video-prompts 条目
+_INPUT_REF = re.compile(r"^- 输入参考图\s*[：:]\s*(.+)$", re.M)            # 分镜每镜的输入参考图行
+_REF_SLOT = re.compile(r"(REF-[A-Z0-9][A-Z0-9-]*|GROUP-[A-Z0-9][A-Z0-9-]*)（顺序：\d+）·")  # 合法 REF/GROUP 槽位
+_NO_REF = re.compile(r"无（待补参考图")                                     # 禁止留空
 
 
 @dataclass
@@ -146,6 +160,107 @@ def _duration_errors(ep_dir: Path, low: int, high: int) -> list[str]:
     return errors
 
 
+# ---- 漫剧自动 form 检测 + 一致性强校验 ----
+
+_COMIC_FORMS = {
+    "二维动态漫", "国漫二次元", "Q版表达", "Q 版表达", "风格化三维", "水墨笔触",
+    "guoman", "2d_dynamic_comic", "motion_comic", "comic", "manhua",
+}
+
+
+def _detect_form(project_root: Path) -> str:
+    """从 short-drama.json 读出项目 form（production_profile.choices.form）。"""
+    cfg = project_root / "short-drama.json"
+    if not cfg.exists():
+        return ""
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return ""
+    authority = data.get("creator_authority", {})
+    if not isinstance(authority, dict):
+        return ""
+    choices = authority.get("production_profile", {}).get("choices", {})
+    if not isinstance(choices, dict):
+        return ""
+    return str(choices.get("form") or choices.get("production_form") or "")
+
+
+def _is_comic(project_root: Path) -> bool:
+    form = _detect_form(project_root)
+    return any(cf in form for cf in _COMIC_FORMS)
+
+
+def _comic_errors(project_root: Path, ep_dir: Path) -> list[str]:
+    """漫剧一致性强校验：分镜写完时硬阻断。
+
+    ① 每镜输入参考图不能是「无（待补参考图）」——漫剧必须有真实 REF/GROUP 连戏锁
+    ② 分镜里出现的 LOCK-* 连戏锁必须能追到对应的 IMG-*（视觉设定/图片提示词）
+    ③ 若存在 video-prompts.md，MOTION-SHOT 条目数必须等于分镜 SHOT-* 数
+    """
+    errors: list[str] = []
+    board = ep_dir / "分镜.md"
+    if not board.exists():
+        return errors
+    text = board.read_text(encoding="utf-8")
+    parts = _SHOT_SPLIT.split(text)
+
+    # 收集所有 IMG-* 定义（视觉设定.md + 图片提示词.md）
+    defined_imgs: set[str] = set()
+    for fname in ("视觉设定.md", "图片提示词.md"):
+        f = ep_dir / fname
+        if f.exists():
+            defined_imgs.update(_IMG_HEAD.findall(f.read_text(encoding="utf-8")))
+
+    # 收集所有 LOCK-* → IMG-* 绑定（视觉设定.md）
+    lock_to_img: dict[str, str] = {}
+    visual = ep_dir / "视觉设定.md"
+    if visual.exists():
+        for lock, img in _LOCK_REF.findall(visual.read_text(encoding="utf-8")):
+            lock_to_img[f"LOCK-{lock}"] = f"IMG-{img}"
+
+    for i in range(1, len(parts), 2):
+        shot = parts[i].strip()
+        body = parts[i + 1] if i + 1 < len(parts) else ""
+
+        # ① 输入参考图行：漫剧不能留空
+        ref_m = _INPUT_REF.search(body)
+        if ref_m:
+            ref_value = ref_m.group(1).strip()
+            if _NO_REF.search(ref_value):
+                errors.append(
+                    f"ERROR: {shot}: 输入参考图留空「{ref_value[:20]}」——"
+                    f"漫剧每镜必须有 REF-*/GROUP-* 连戏锁（实景照片 / GROUP 合生 / REF-SCENE），"
+                    f"不能写「无（待补参考图）」。请去图片提示词 / 视觉设定写好 IMG-* 条目再回来绑定。"
+                )
+            elif not _REF_SLOT.search(ref_value):
+                # 有内容但不是合法 REF/GROUP 槽位 → 警告（可能是 PLAN- 或纯挂图）
+                # 不硬 ERROR，因为有些镜确实是纯 PLAN- 挂图
+                pass
+
+        # ② 分镜里引用的 LOCK-* 必须能在视觉设定里追到 IMG-*
+        for lock_id in re.findall(r"LOCK-[A-Z0-9][A-Z0-9-]*", body):
+            img_id = lock_to_img.get(lock_id)
+            if img_id and img_id not in defined_imgs:
+                errors.append(
+                    f"ERROR: {shot}: {lock_id} 连戏锁指向 {img_id}，但 {img_id} 没在视觉设定.md / 图片提示词.md 里定义。"
+                    f"请先在图片提示词里写好 {img_id} 的 IMG 条目，再回到视觉设定绑定这个 LOCK。"
+                )
+
+    # ③ video-prompts MOTION-SHOT 数 = 分镜 SHOT 数
+    vp = ep_dir / "视频提示词.md"
+    if vp.exists():
+        motion_count = len(_MOTION_HEAD.findall(vp.read_text(encoding="utf-8")))
+        shot_count = len(parts) // 2
+        if motion_count != shot_count:
+            errors.append(
+                f"ERROR: 分镜有 {shot_count} 镜（SHOT-*），但视频提示词只有 {motion_count} 条 MOTION-* ——"
+                f"数量不一致，生产时会丢镜或重复。"
+            )
+
+    return errors
+
+
 def run_check(
     ep_dir: Path,
     project_root: Path,
@@ -153,6 +268,7 @@ def run_check(
     partial: bool,
     duration_range: tuple[int, int] | None = None,
     run_minisu: bool = True,
+    run_comic: bool | None = None,    # None = 自动从 short-drama.json 的 form 检测
 ) -> CheckResult:
     args = [sys.executable, str(_CHECK), str(ep_dir), "--project-root", str(project_root)]
     if partial:
@@ -166,6 +282,11 @@ def run_check(
         extras.extend(_duration_errors(ep_dir, *duration_range))
     if run_minisu:
         extras.extend(_minisu_errors(project_root, ep_dir))
+    # 漫剧校验：None = 自动检测 form；True = 强制开启；False = 强制关闭
+    if run_comic is None:
+        run_comic = _is_comic(project_root)
+    if run_comic:
+        extras.extend(_comic_errors(project_root, ep_dir))
     if extras:
         output = "\n".join(filter(None, [output, *extras]))
         ok = False

@@ -296,8 +296,25 @@ def create_project(body: ProjectIn):
 
 @app.get("/api/projects/{pid}")
 def project_detail(pid: str):
-    """单个项目概要（项目页头 / 步骤条状态）。"""
-    return _meta(_project(pid))
+    """单个项目概要（项目页头 / 步骤条状态 / form）。"""
+    meta = _meta(_project(pid))
+    meta["form"] = _project(pid).form()
+    return meta
+
+
+@app.put("/api/projects/{pid}/form")
+def set_project_form(pid: str, form: str):
+    """设置项目 form（二维动态漫 / 国漫二次元 / 实拍 / 水墨笔触 / Q版表达 等）。
+    漫剧 form 会自动触发 checker.py 的一致性强校验。"""
+    p = _project(pid)
+    ALLOWED = (
+        "实拍", "二维动态漫", "风格化三维", "水墨笔触", "Q版表达", "Q 版表达", "国漫二次元",
+        "live_action", "motion_comic", "2d_dynamic_comic", "ink_wash", "chibi", "guoman", "anime", "2d_anime",
+    )
+    if form not in ALLOWED:
+        raise HTTPException(400, f"未知 form: {form}（合法值: {', '.join(ALLOWED)}）")
+    p.set_form(form)
+    return {"pid": pid, "form": form, "is_comic": any(cf in form for cf in ("二维动态漫", "国漫二次元", "Q版", "动态漫", "motion_comic", "2d_dynamic_comic", "guoman", "comic"))}
 
 
 @app.get("/api/projects/{pid}/docs/{name}")
