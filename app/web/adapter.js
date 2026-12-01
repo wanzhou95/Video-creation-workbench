@@ -7,6 +7,7 @@
 (function () {
   const q = new URLSearchParams(location.search);
   let PID = null, META = null, LIVE = false, ASSETS = [];
+  let _PROJECTS_CACHE = [];   // /api/projects 缓存：用于同步判断某项目归属哪个工作室
 
   /* ---------------- 基础 ---------------- */
   /** 统一 fetch 封装：非 2xx 时把后端 detail 抽出来当错误消息抛出。 */
@@ -154,6 +155,15 @@
     });
   }
 
+  /** 空项目结构：原型 paintAssets / paintHistory 等会直接访问 PROJ[k].chars/refs/shots，
+   *  未选项目时必须给齐全数组字段，否则 concat 崩溃。 */
+  const emptyProj = () => ({
+    meta: { title: '', name: '', aspect: '9:16', dur: 20, genre: '' },
+    brief: '', refs: [], shots: [], motions: [],
+    chars: [], props: [], locks: [],
+    script: { title: 'EP001', scenes: [] },
+  });
+
   /* ---------------- 载入 ---------------- */
   // 漫剧 + 商品短剧阶段文档列表（额外拉）
   const COMIC_DOCS = ['图片提示词.md', '视频提示词.md', '剪辑单.md', '项目开发/creative-brief.md', '项目开发/source-analysis/triage.md', '项目开发/product-brief.md'];
@@ -164,6 +174,7 @@
     try {
       await api('/api/health');
       const list = await api('/api/projects');
+      _PROJECTS_CACHE = list || [];   // 更新归属缓存
       if (!list.length) return null;
       // ?pid= 参数优先；否则等用户选（PID = null）
       const _q = new URLSearchParams(location.search);
@@ -197,7 +208,7 @@
     if (data.no_project_selected) {
       // 没选项目 → 设 window.__REAL__.pid = null，showPage 会拦截
       window.__REAL__ = { pid: null, meta: null, docs: {}, assets: data.assets || [], live: LIVE };
-      PROJ.minsu = PROJ.manju = PROJ.product = {};
+      PROJ.minsu = emptyProj(); PROJ.manju = emptyProj(); PROJ.product = emptyProj();
       return;
     }
     // 三 tab 共用同一后端项目的真实文档
@@ -281,7 +292,7 @@
         <div style="width:36px;height:36px;background:rgba(110,240,194,.12);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:16px">📽️</div>
         <div style="flex:1;min-width:0">
           <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${lastTag}</div>
-          <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · EP${esc(p.episode || '001')}</div>
+          <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · ${esc(p.episode || 'EP001')}</div>
           ${p.note ? `<div class="muted" style="font-size:11px;margin-top:3px;opacity:.85">📝 ${esc(p.note)}</div>` : ''}
         </div>
         <div style="color:#6ef0c2;font-size:12px;opacity:.6">→</div>
@@ -354,7 +365,7 @@
           <div style="width:40px;height:40px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px">📽️</div>
           <div style="flex:1;min-width:0">
             <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag}</div>
-            <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · EP${esc(p.episode || '001')} · ${p.shot_count || 0} 镜</div>
+            <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · ${esc(p.episode || 'EP001')} · ${p.shot_count || 0} 镜</div>
           </div>
         </div>
         ${noteHtml}
@@ -1436,32 +1447,42 @@
       state.projects = state.projects || { minsu: null, manju: null, product: null };
 
       window.showPage = function (id, _opts) {
-        // 拦截工作室 tab — 有记忆就直接进；没记忆才弹选择器；显式 forcePick 也弹
+        // 拦截工作室 tab — 只接受「确实属于该工作室」的项目；跨工作室不串
         if (STUDIO_PAGES[id]) {
           const skipPick = _opts && _opts._skipPick;
           const forcePick = _opts && _opts.forcePick;
           const rememberedPid = state.projects[id] || null;
-          const urlHasPid = !!((new URLSearchParams(location.search)).get('pid'));
+          const urlObj = new URLSearchParams(location.search);
+          const urlPid = urlObj.get('pid') || urlObj.get('p') || null;
+          const urlStudio = urlObj.get('studio') || null;
+          // 项目真实归属（同步，查 /api/projects 缓存）
+          const studioOfPid = pid => {
+            if (!pid) return null;
+            const it = _PROJECTS_CACHE.find(x => x.id === pid);
+            return it ? studioOfForm(it.form) : null;   // null = 缓存里没有该项目
+          };
+          const urlPidOk = urlPid && (urlStudio ? urlStudio === id : studioOfPid(urlPid) === id);
+          const rememberedOk = rememberedPid && (!studioOfPid(rememberedPid) || studioOfPid(rememberedPid) === id);
 
           if (skipPick) {
             // 选完项目后自动进 — 跳过拦截，直接走后面
           } else if (forcePick) {
             // 显式换项目按钮 — 弹选择器
-            _openProjectPicker(id, rememberedPid); return;
-          } else if (urlHasPid) {
-            // URL 已经带 ?pid=（比如 home 卡片入口按钮点进来的）— 直接进，确保 state.projects 同步
-            state.projects[id] = rememberedPid || (new URLSearchParams(location.search)).get('pid');
-          } else if (rememberedPid) {
-            // 有记忆 — 直接用记忆的项目进，不弹选择器
-            const pid = rememberedPid;
-            PID = pid; window.__REAL__ = { pid: null };
-            const qs = new URLSearchParams(location.search); qs.set('pid', pid);
+            _openProjectPicker(id, rememberedOk ? rememberedPid : null); return;
+          } else if (urlPidOk) {
+            // URL 里的项目确实属于本工作室（从项目列表入口 / 带 studio 参数进来）→ 直接进
+            state.projects[id] = urlPid;
+          } else if (rememberedOk && rememberedPid) {
+            // 本工作室上次用的项目仍属于本工作室 — 直接用，不弹选择器
+            PID = rememberedPid; window.__REAL__ = { pid: null };
+            const qs = new URLSearchParams(location.search); qs.set('pid', rememberedPid); qs.set('studio', id);
             history.replaceState(null, '', location.pathname + '?' + qs.toString());
             reload().then(() => showPage(id, { _skipPick: true }));
             return;
           } else {
-            // 没记忆没 URL pid — 弹选择器
-            _openProjectPicker(id, rememberedPid); return;
+            // 当前项目不属于本工作室（或没有记忆）→ 弹选择器，清掉跨工作室的记忆
+            if (rememberedPid && !rememberedOk) state.projects[id] = null;
+            _openProjectPicker(id, null); return;
           }
         }
         // home/canvas/assets/history/projects — 正常走
@@ -1481,6 +1502,14 @@
         state.step = state.step || {};
         state.step[id] = state.step[id] || 1;
         _enhanceSig = '';
+        // 进入工作室 → URL 的 studio 同步为当前 tab，防止后续切 tab 时误用旧 studio 参数
+        if (STUDIO_PAGES[id]) {
+          const qs = new URLSearchParams(location.search);
+          if ((qs.get('pid') || qs.get('p')) && qs.get('studio') !== id) {
+            qs.set('studio', id);
+            history.replaceState(null, '', location.pathname + '?' + qs.toString());
+          }
+        }
         // 进入项目列表页 → 清掉 URL 里的 pid/studio，避免 ?pid=undefined 之类脏参数
         if (id === 'projects') {
           const qs = new URLSearchParams(location.search);

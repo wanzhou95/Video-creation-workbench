@@ -1,0 +1,42 @@
+{
+  "created_at": "2026-12-01T09:54:04.727161Z",
+  "creator_authority": {
+    "constraints": [],
+    "decisions_artifact": "创作者决策/",
+    "delivery_surface": {
+      "aspect": null,
+      "overlay_regions": [],
+      "source_ref": null,
+      "status": "unset"
+    },
+    "production_profile": {
+      "choices": {
+        "form": "商品短剧"
+      },
+      "status": "accepted"
+    },
+    "rhythm_profile": {
+      "status": "unset"
+    },
+    "visual_direction": {
+      "choices": {
+        "look_development": null
+      },
+      "status": "unset"
+    }
+  },
+  "format": {
+    "aspect_ratio": "9:16",
+    "episode_count": null,
+    "pacing": {
+      "seconds_per_action_paragraph": null,
+      "spoken_characters_per_second": null
+    },
+    "prompt_language": "en",
+    "target_seconds_per_episode": 30.0
+  },
+  "language": "zh-CN",
+  "project_id": "SD-BB826A0A7093",
+  "schema_version": "1.0.0",
+  "title": "商品短剧"
+}

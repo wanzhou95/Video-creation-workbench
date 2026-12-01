@@ -11,7 +11,7 @@
     },
     "production_profile": {
       "choices": {
-        "form": "商品短剧"
+        "form": "实拍"
       },
       "status": "accepted"
     },
@@ -33,10 +33,11 @@
       "spoken_characters_per_second": null
     },
     "prompt_language": "en",
-    "target_seconds_per_episode": 22.0
+    "target_seconds_per_episode": 22
   },
   "language": "zh-CN",
   "project_id": "SD-186C4A0F5389",
   "schema_version": "1.0.0",
-  "title": "厦门海景民宿·20s宣传"
+  "title": "海景民宿·20s宣传",
+  "note": ""
 }
