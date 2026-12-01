@@ -174,6 +174,79 @@
     window.__REAL__ = { pid: PID, meta: data.meta, live: LIVE };
     if (typeof render === 'function') render();
     enhance();
+    enhanceHome();
+  }
+
+  /* ---------------- 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
+  /** 首页 bento 卡片区下方加：管理员登录条（设了密码才显示）+ 新建项目按钮。 */
+  async function enhanceHome() {
+    // 登录条
+    let sess = { authed: true, reason: 'no_password_set' };
+    let health = {};
+    try {
+      health = await api('/api/health');
+      sess = await api('/api/session');
+    } catch (e) {}
+    const bento = document.querySelector('#page-home .bento');
+    if (bento && !document.getElementById('adminBar')) {
+      const bar = document.createElement('div');
+      bar.id = 'adminBar';
+      bar.style.cssText = 'display:flex;align-items:center;gap:10px;margin:14px 0 8px;padding:8px 12px;' +
+        'border:1px solid rgba(79,241,193,.25);border-radius:10px;background:rgba(79,241,193,.06);font-size:13px';
+      const pw = health.admin_password_configured;
+      if (!pw) {
+        bar.innerHTML = `<span class="cpill" style="background:rgba(79,241,193,.15);color:#4ff1c1">🔓 本地免登（未设 ADMIN_PASSWORD）</span>
+          <button class="btn btn-ghost btn-sm" id="newProjBtn">＋ 新建项目</button>
+          <button class="btn btn-ghost btn-sm" id="showAdminBtn">设管理员密码</button>`;
+      } else if (sess.authed) {
+        bar.innerHTML = `<span class="cpill" style="background:rgba(79,241,193,.15);color:#4ff1c1">🛡 已登录</span>
+          <button class="btn btn-ghost btn-sm" id="newProjBtn">＋ 新建项目</button>
+          <button class="btn btn-ghost btn-sm" id="logoutBtn">登出</button>`;
+      } else {
+        bar.innerHTML = `<span class="cpill" style="background:rgba(226,105,95,.15);color:#e2695f">🔐 需登录</span>
+          <button class="btn btn-primary btn-sm" id="loginBtn">登录</button>
+          <button class="btn btn-ghost btn-sm" id="newProjBtn" disabled style="opacity:.5">新建项目（未登录不可用）</button>`;
+      }
+      bento.parentElement.insertBefore(bar, bento.nextSibling);
+      // 绑定
+      const nb = bar.querySelector('#newProjBtn');
+      if (nb) nb.onclick = newProjectDialog;
+      const lb = bar.querySelector('#loginBtn'); if (lb) lb.onclick = () => loginDialog();
+      const ob = bar.querySelector('#logoutBtn'); if (ob) ob.onclick = () => logout().then(reload);
+      const sb = bar.querySelector('#showAdminBtn'); if (sb) sb.onclick = () =>
+        notify('在 app/.env 加一行 ADMIN_PASSWORD=你的密码，重启 uvicorn 即启用登录');
+    }
+  }
+
+  /** 登录对话框：原生 prompt + 后端 /api/login。 */
+  async function loginDialog() {
+    const pwd = window.prompt('管理员密码：');
+    if (!pwd) return;
+    try {
+      await api('/api/login', { method: 'POST', body: JSON.stringify({ password: pwd }) });
+      notify('登录成功 ✓');
+      reload();
+    } catch (e) { notify('登录失败：' + e.message); }
+  }
+
+  async function logout() { try { await api('/api/logout', { method: 'POST' }); } catch (e) {} }
+
+  /** 新建项目对话框：原生 prompt 收 id + title → POST /api/projects → reload。 */
+  async function newProjectDialog() {
+    const id = window.prompt('项目 ID（英文短名，如 minsu_xm）：');
+    if (!id || !/^[a-z0-9_-]+$/.test(id)) { notify('ID 非法（只允许小写字母/数字/下划线/短横线）'); return; }
+    const title = window.prompt('项目标题（显示用，如 厦门环岛海景民宿）：', id);
+    if (!title) return;
+    const aspect = window.prompt('画幅（9:16=竖屏 / 16:9=横屏，默认 9:16）：', '9:16');
+    const tgt = parseInt(window.prompt('目标时长秒数（默认 22）：', '22'), 10) || 22;
+    try {
+      const created = await api('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify({ id, title, aspect: aspect || '9:16', target_seconds: tgt })
+      });
+      notify(`项目 ${created.id} 已创建 ✓`);
+      location.search = '?p=' + created.id;
+    } catch (e) { notify('创建失败：' + e.message); }
   }
 
   /* ---------------- 样式 ---------------- */

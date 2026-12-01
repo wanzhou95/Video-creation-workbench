@@ -16,7 +16,7 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -47,8 +47,40 @@ _LOCKS: dict[str, threading.Lock] = {}   # 每个项目一把锁：同一项目�
 JOB_TTL = 1800        # 已结束任务保留 30 分钟，过期清理
 JOB_MAX = 200         # 内存任务条数上限，超限先淘汰最早的
 
-app = FastAPI(title="AI 视频与漫剧平台", version="0.2.0")
+# Cookie session（单管理员：只有 1 个 session token，写在 app_data_dir / session.json）
+_SESSION_FILE = settings.app_data_dir / "session.json"
+SESSION_TTL = 7 * 24 * 3600   # 7 天
+
+app = FastAPI(title="AI 视频与漫剧平台", version="0.3.0")
 init_db()   # 媒体任务库（= 任务表 + 成本流水），首次启动建表
+
+
+def _load_session() -> dict:
+    """读 session.json；文件不存在 / 过期返回 {}。"""
+    try:
+        if _SESSION_FILE.exists():
+            s = json.loads(_SESSION_FILE.read_text(encoding="utf-8"))
+            if time.time() - s.get("created_at", 0) < SESSION_TTL:
+                return s
+    except Exception:
+        pass
+    return {}
+
+
+def _save_session(token: str) -> None:
+    _SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _SESSION_FILE.write_text(
+        json.dumps({"token": token, "created_at": time.time()}, ensure_ascii=False),
+        encoding="utf-8")
+
+
+def _check_session(request) -> bool:
+    """cookie session token 校验。没有 token → 没登录（BasicAuth 兜底已在 middleware）。"""
+    cookie = request.cookies.get("ai_video_session")
+    if not cookie:
+        return False
+    s = _load_session()
+    return bool(s) and secrets.compare_digest(s["token"], cookie)
 
 
 def _prune_jobs() -> None:
@@ -62,20 +94,48 @@ def _prune_jobs() -> None:
 
 @app.middleware("http")
 async def basic_auth(request, call_next):
-    """Basic 认证：设置了 ADMIN_PASSWORD 才启用（对外暴露隧道/局域网时必须开）。"""
+    """认证链路（三级）：
+    1) cookie session → 有 token 直接过；
+    2) BasicAuth header → 对外隧道/局域网时用；
+    3) ADMIN_PASSWORD 根本没设 → 本地开发免登放行（返回 X-Auth: none 给前端展示「未设密码」）。
+
+    任何 /api/session、/api/login、静态资源（/adapter.js /demo-data.js / 首页 HTML）不拦——没登录
+    时前端照样能开；只有 ADMIN_PASSWORD 设了才拦截未认证 API 写操作。
+    """
+    path = request.url.path
+    # 免认证白名单
+    if path in ("/api/session", "/api/login", "/api/health") or path.startswith("/static/") \
+            or path.endswith((".html", ".js", ".css", ".svg", ".ico", ".png", ".jpg")) \
+            or path == "/":
+        return await call_next(request)
+
     password = settings.admin_password
     if not password:
+        # 没设密码 → 免登，前端知道这一点（靠 health / admin_password_configured=false）
         return await call_next(request)
+
+    # 有密码但已 session 过 → 放行
+    if _check_session(request):
+        return await call_next(request)
+
+    # BasicAuth 兜底
     header = request.headers.get("authorization", "")
     if header.startswith("Basic "):
         try:
             raw = base64.b64decode(header[6:]).decode("utf-8", "replace")
             _user, _, given = raw.partition(":")
-        except Exception:  # noqa: BLE001 —— 头部损坏按未认证处理
+        except Exception:  # noqa: BLE001
             given = ""
         if secrets.compare_digest(given, password):
             return await call_next(request)
-    return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="ai-video", charset="UTF-8"'})
+
+    # 都没过 → 401
+    if path.startswith("/api/"):
+        return Response(status_code=401,
+                        headers={"WWW-Authenticate": 'Basic realm="ai-video", charset="UTF-8"'},
+                        content=json.dumps({"detail": "未登录"}).encode("utf-8"))
+    # 非 API（比如直接开首页）→ 返回登录 HTML 让前端接管
+    return Response(status_code=401, content=b"login_required", media_type="text/plain")
 
 
 class ProjectIn(BaseModel):
@@ -153,6 +213,8 @@ def health():
         "projects_root": str(settings.projects_root),
         "stages": list(ORDER),
         "video_enabled": bool(settings.minimax_configured and settings.minimax_video_model),
+        "admin_password_configured": bool(settings.admin_password),
+        "session_ttl_days": SESSION_TTL // 86400,
         # 媒体适配层已接（M0-0.5 代码就绪）：True 只代表「可生产」，真正发起计费仍要过 /produce 闸门
         "video": {
             "minimax": {
@@ -168,6 +230,46 @@ def health():
             "wan3": {"model": None, "adapter": None, "note": "produce 未内置，走挂图计划"},
         },
     }
+
+
+@app.get("/api/session")
+def get_session(request: Request):
+    """当前登录状态：设了密码且 session 有效 → 已登录；没设密码 → always true（本地免登）。"""
+    password = settings.admin_password
+    if not password:
+        return {"authed": True, "reason": "no_password_set"}
+    return {"authed": _check_session(request), "reason": "cookie"}
+
+
+class LoginIn(BaseModel):
+    password: str
+
+
+@app.post("/api/login")
+def login(body: LoginIn, response: Response):
+    """密码登录：成功写 cookie session token。ADMIN_PASSWORD 没设时永远返回 200（免登）。"""
+    password = settings.admin_password
+    if not password:
+        return {"ok": True, "note": "未设置 ADMIN_PASSWORD，本地开发免登"}
+    if not secrets.compare_digest(body.password, password):
+        raise HTTPException(401, "密码错误")
+    token = secrets.token_urlsafe(32)
+    _save_session(token)
+    response.set_cookie("ai_video_session", token, httponly=True, samesite="lax",
+                        max_age=SESSION_TTL)
+    return {"ok": True}
+
+
+@app.post("/api/logout")
+def logout(response: Response):
+    """登出：删 cookie + session.json。"""
+    response.delete_cookie("ai_video_session")
+    try:
+        if _SESSION_FILE.exists():
+            _SESSION_FILE.unlink()
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": True}
 
 
 @app.get("/api/projects")
