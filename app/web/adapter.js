@@ -166,7 +166,8 @@
       const list = await api('/api/projects');
       if (!list.length) return null;
       // ?pid= 参数优先；否则等用户选（PID = null）
-      PID = q.get('p') || q.get('pid') || null;
+      const _q = new URLSearchParams(location.search);
+      PID = _q.get('p') || _q.get('pid') || null;
       if (!PID) {
         // 没有选项目 → 返回 projects 列表，让 showPage 拦截触发选择器
         return { meta: null, docs: {}, assets: list, no_project_selected: true };
