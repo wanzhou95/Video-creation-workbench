@@ -321,67 +321,57 @@
     if (_pendingStudioPage) { const page = _pendingStudioPage; _pendingStudioPage = null; showPage(page, { _skipPick: true }); }
   }
 
-  /** home 独立项目列表页 — 列出 /api/projects 所有项目 + 每个三工作室入口按钮 + 新建。 */
-  function _paintProjectList() {
+  /** 在 home 页面**追加**项目列表（原型 hero + 创作卡片保留在上面）。 */
+  function _appendProjectList() {
     const home = document.getElementById('page-home');
     if (!home) return;
-    // 等后端数据
-    const list = (window.__REAL__ && window.__REAL__.assets && Array.isArray(window.__REAL__.assets) && window.__REAL__.assets.length > 0
-      && window.__REAL__.assets[0] && window.__REAL__.assets[0].id)  // 这是 projects 列表（fetchAll no_project_selected 时存在这里）
-      ? window.__REAL__.assets
-      : null;
-    // 如果 __REAL__.assets 不是 projects，单独拉
-    if (!list || !list[0]?.id) {
-      api('/api/projects').then(l => _renderProjectList(home, l || [])).catch(() => _renderProjectList(home, []));
-      return;
-    }
-    _renderProjectList(home, list);
-  }
-  function _renderProjectList(home, list) {
-    const title = `<div style="display:flex;align-items:center;gap:12px;margin-bottom:20px">
-      <span style="font-size:24px">🎬</span>
-      <div>
-        <div style="font-size:20px;font-weight:700">项目列表</div>
-        <div class="muted" style="font-size:12px">选择一个项目进入对应的工作室开始创作</div>
-      </div>
-      <div style="flex:1"></div>
-      <button class="btn btn-primary btn-sm" onclick="_openProjectPicker('minsu')">＋ 新建项目</button>
-    </div>`;
+    // 避免重复追加
+    if (home.querySelector('#projectListSection')) return;
 
-    if (!list.length) {
-      home.innerHTML = title + `<div class="panel-box" style="text-align:center;padding:40px">
-        <div style="font-size:40px">📭</div>
-        <div class="muted" style="margin-top:10px">还没有任何项目 — 点右上角「＋ 新建项目」开始</div></div>`;
-      return;
-    }
+    // 拉项目列表
+    api('/api/projects').then(list => {
+      list = list || [];
+      const title = `<div id="projectListSection" style="margin-top:24px;border-top:1px solid rgba(255,255,255,.06);padding-top:18px">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+          <span style="font-size:18px">📁</span>
+          <div style="font-size:15px;font-weight:600">我的项目 <span class="muted" style="font-size:12px;font-weight:400">· 点击卡片下的按钮直接进对应工作室</span></div>
+          <div style="flex:1"></div>
+          <button class="btn btn-primary btn-sm" onclick="_openProjectPicker('minsu')">＋ 新建项目</button>
+        </div>`;
 
-    const cards = list.map(p => {
-      const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
-      return `<div class="panel-box" style="margin-bottom:10px">
-        <div style="display:flex;align-items:center;gap:12px">
-          <div style="width:44px;height:44px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px">📽️</div>
-          <div style="flex:1;min-width:0">
-            <div style="font-weight:600;font-size:15px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag}</div>
-            <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.target_seconds || 20}s · EP${esc(p.episode || '001')}</div>
+      if (!list.length) {
+        home.insertAdjacentHTML('beforeend', title + `<div class="panel-box muted" style="text-align:center">还没有任何项目 — 点右上角新建</div></div>`);
+        return;
+      }
+
+      const cards = list.map(p => {
+        const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
+        return `<div class="panel-box" style="margin-bottom:10px">
+          <div style="display:flex;align-items:center;gap:12px">
+            <div style="width:40px;height:40px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px">📽️</div>
+            <div style="flex:1;min-width:0">
+              <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag}</div>
+              <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.target_seconds || 20}s · EP${esc(p.episode || '001')}</div>
+            </div>
           </div>
-        </div>
-        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="minsu">🏠 进入民宿工作室</button>
-          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="manju">🎭 进入漫剧工作室</button>
-          <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="product">🛒 进入商品短剧工作室</button>
-        </div></div>`;
-    }).join('');
+          <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="minsu">🏠 民宿工作室</button>
+            <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="manju">🎭 漫剧工作室</button>
+            <button class="btn btn-ghost btn-sm" data-pid="${esc(p.id)}" data-studio="product">🛒 商品短剧工作室</button>
+          </div></div>`;
+      }).join('');
 
-    home.innerHTML = title + cards;
-    home.querySelectorAll('[data-pid]').forEach(btn => btn.onclick = () => {
-      const pid = btn.dataset.pid, studio = btn.dataset.studio;
-      if (state.projects) state.projects[studio] = pid;
-      const q = new URLSearchParams(location.search);
-      q.set('pid', pid); q.set('studio', studio);
-      history.replaceState(null, '', location.pathname + '?' + q.toString());
-      PID = pid; window.__REAL__ = { pid: null };
-      reload().then(() => showPage(studio, { _skipPick: true }));
-    });
+      home.insertAdjacentHTML('beforeend', title + cards + '</div>');
+
+      home.querySelectorAll('#projectListSection [data-pid]').forEach(btn => btn.onclick = () => {
+        const pid = btn.dataset.pid, studio = btn.dataset.studio;
+        if (state.projects) state.projects[studio] = pid;
+        const qs = new URLSearchParams(location.search); qs.set('pid', pid); qs.set('studio', studio);
+        history.replaceState(null, '', location.pathname + '?' + qs.toString());
+        PID = pid; window.__REAL__ = { pid: null };
+        reload().then(() => showPage(studio, { _skipPick: true }));
+      });
+    }).catch(() => {});
   }
 
   /** 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
@@ -1379,11 +1369,11 @@
             _openProjectPicker(id, rememberedPid); return;
           }
         }
-        // home/canvas/assets/history — 正常走（home 现在是项目列表页）
-        const titles = { home: '项目列表', minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室',
+        // home/canvas/assets/history — 正常走（home 保留原型创作页，下方追加项目列表）
+        const titles = { home: '', minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室',
                          canvas: '画布', assets: '视觉设定库', history: '历史' };
         const meta = {
-          home: ['选择一个项目开始创作', '—'],
+          home: ['创作', '—'],
           minsu: ['民宿工作室', '9:16 · 22s'],
           manju: ['漫剧工作室', '9:16 · 20s'],
           product: ['商品短剧工作室', '9:16 · 20s'],
@@ -1411,7 +1401,11 @@
     if (_origRender && !window.__renderPatched) {
       window.render = function () {
         updateCost();
-        if (state.page === 'home') _paintProjectList();   // 独立项目列表页（不是 paintHistory）
+        // home: 先跑原型 paintHome（hero + 创作卡片），再在下方追加项目列表
+        if (state.page === 'home') {
+          if (typeof window.paintHome === 'function') window.paintHome();
+          _appendProjectList();
+        }
         if (state.page === 'minsu') paintStudio('minsu');
         if (state.page === 'manju') paintStudio('manju');
         if (state.page === 'product') paintStudio('product');
