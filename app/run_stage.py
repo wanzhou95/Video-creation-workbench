@@ -8,6 +8,8 @@
   python run_stage.py shot  --project minsu_test --shot SHOT-EP001-01 --confirm # 确认后生产单镜（计费）
   python run_stage.py jobs  [--project minsu_test]                              # 媒体任务 / 成本流水
   python run_stage.py collect --job <run_id>                                    # 断电续跑，不重投
+  python run_stage.py edit  --project minsu_test [--ep EP001]                   # 拼接预览（只读）
+  python run_stage.py edit  --project minsu_test --confirm                      # ffmpeg 拼接成片（免费）
 
 每阶段结束打印：是否通过、轮数、token、校验原文。日志写到 剧集/<EP>/.engine-<stage>.log。
 """
@@ -21,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.config import settings  # noqa: E402
+from app.edit import edit_preview, edit_render  # noqa: E402
 from app.engine import ORDER, run_stage  # noqa: E402
 from app.media import (MediaError, collect_shot, get_job, list_jobs,  # noqa: E402
                        parse_shots, price_for, run_shot)
@@ -140,6 +143,31 @@ def cmd_collect(a: argparse.Namespace):
     print(f"[完成] {r['status']}  输出: {r['output_path']}")
 
 
+def cmd_edit(a: argparse.Namespace):
+    """拼接成片（M0-0.6）：无 --confirm 只打印镜头清单与缺口；--confirm 执行 ffmpeg 拼接（免费）。"""
+    project = Project(settings.projects_root / a.project)
+    try:
+        pv = edit_preview(project, a.ep)
+        if not a.confirm:
+            print(f"输出: {pv['output']}   ffmpeg: {'可用' if pv['ffmpeg_available'] else '未找到'}")
+            for c in pv["clips"]:
+                if c["exists"]:
+                    print(f"  ✓ {c['shot']}  计划 {c['seconds']}s / 实际 {c['actual_seconds']}s  "
+                          f"{c['size'] / 1024 / 1024:.1f} MB")
+                else:
+                    print(f"  ✗ {c['shot']}  缺失{'（' + c['broken'] + '）' if c.get('broken') else ''}")
+            print(f"\n已出片 {pv['clip_count']}/{len(pv['clips'])} 镜，合计 {pv['total_seconds']}s"
+                  + ("   [预览模式] 加 --confirm 拼接。" if pv["ready"] else "   生产齐后再拼。"))
+            return
+        if not pv["ready"]:
+            sys.exit(f"缺 {len(pv['missing'])} 镜未出片: {'、'.join(pv['missing'])}")
+        r = edit_render(project, a.ep)
+        print(f"[完成] {r['output']}   {r['seconds']}s   {r['size'] / 1024 / 1024:.1f} MB   "
+              f"({len(r['clips'])} 镜)")
+    except MediaError as e:
+        sys.exit(f"[失败] {e}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -171,6 +199,10 @@ def main():
 
     p = sub.add_parser("collect"); p.set_defaults(fn=cmd_collect)
     p.add_argument("--job", required=True, help="run_id（jobs 列表里的第一列）")
+
+    p = sub.add_parser("edit"); p.set_defaults(fn=cmd_edit)
+    p.add_argument("--project", required=True); p.add_argument("--ep", default="EP001")
+    p.add_argument("--confirm", action="store_true", help="执行 ffmpeg 拼接（缺省仅预览清单）")
 
     a = ap.parse_args()
     a.fn(a)

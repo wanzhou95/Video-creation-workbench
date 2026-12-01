@@ -471,10 +471,11 @@ async function renderProduce() {
     return;
   }
   panel.innerHTML = panelShell('生产 / 出片', '先预览再确认；提交 = 计费', '', '<div class="muted">加载闸门预览…</div>');
-  let pv, outs;
+  let pv, outs, ed;
   try {
     pv = await api(`/api/projects/${state.project.id}/produce/preview?ep=${state.project.episode}`);
     outs = await api(`/api/projects/${state.project.id}/outputs`).catch(() => []);
+    ed = await api(`/api/projects/${state.project.id}/edit/preview?ep=${state.project.episode}`).catch(() => null);
   } catch (e) {
     panel.innerHTML = panelShell('生产 / 出片', '', '',
       `<div class="locked"><h3>预览失败</h3><p>${esc(e.message)}</p></div>`);
@@ -499,8 +500,26 @@ async function renderProduce() {
   }).join('');
   const videos = (outs || []).map(o => `
     <div style="margin-top:14px"><div class="row" style="justify-content:space-between">
-      <b>${esc(o.name)}</b><span class="muted">${(o.size / 1024 / 1024).toFixed(1)} MB · ${fmtTime(o.mtime)}</span></div>
+      <b>${o.kind === 'episode' ? '🎬 ' : ''}${esc(o.name)}</b><span class="muted">${(o.size / 1024 / 1024).toFixed(1)} MB · ${fmtTime(o.mtime)}</span></div>
       <video controls src="${o.url}" style="width:100%;max-width:420px;border-radius:10px;margin-top:6px"></video></div>`).join('');
+
+  /* 拼接成片（M0-0.6）：全部镜头出片后可一键 ffmpeg 拼接（免费） */
+  let editBlock = '';
+  if (ed) {
+    const gate = !ed.ffmpeg_available ? 'ffmpeg 未找到（检查 FFMPEG_DIR）'
+      : ed.missing.length ? `还差 ${ed.missing.length} 镜：${ed.missing.join('、')}`
+      : '';
+    editBlock = `
+     <div style="margin-top:22px;border-top:1px solid var(--line,#2a2f3a);padding-top:16px">
+       <div class="row" style="justify-content:space-between;align-items:center">
+         <div><b>拼接成片</b>　<span class="pill">${ed.clip_count}/${ed.clips.length} 镜</span>
+           <span class="pill">${ed.total_seconds}s</span>
+           ${gate ? `<span class="pill warn">${esc(gate)}</span>` : '<span class="pill ok">可拼接</span>'}</div>
+         <button class="btn sm" id="concatBtn" ${gate ? 'disabled' : ''}>拼接成片</button>
+       </div>
+       <p class="muted" style="margin:6px 0 0">输出 ${esc(ed.output)}（concat 流复制，零转码）</p>
+     </div>`;
+  }
 
   panel.innerHTML = panelShell('生产 / 出片', '提交 = 计费；先单镜试片，满意再批量', '',
     `${head}
@@ -512,8 +531,28 @@ async function renderProduce() {
        <span class="pill">单镜 0.64–0.80 元</span></div>
      <p class="muted" style="margin:0 0 6px">${esc(pv.price_note)}</p>
      ${rows || '<div class="muted">分镜为空</div>'}
+     ${editBlock}
      ${videos || ''}`);
   panel.querySelectorAll('[data-shot]').forEach(b => b.onclick = () => confirmShot(b.dataset.shot, b));
+  const cb = panel.querySelector('#concatBtn');
+  if (cb) cb.onclick = () => concatEpisode(cb);
+}
+
+/** 拼接成片：提交后台任务 → 轮询 → 刷新面板展示整集成片。 */
+async function concatEpisode(btn) {
+  btn.disabled = true; btn.textContent = '拼接中…';
+  try {
+    const job = await api(`/api/projects/${state.project.id}/edit/run?ep=${state.project.episode}`, { method: 'POST' });
+    const j = await pollJob(job.id, s => { btn.textContent = `拼接中 ${s}s`; });
+    if (j.status === 'done' && j.ok) {
+      toast(`成片已生成 · ${j.edit.seconds}s · ${(j.edit.size / 1024 / 1024).toFixed(1)} MB`);
+    } else {
+      toast('拼接失败：' + (j.error || '未知错误'));
+    }
+  } catch (e) {
+    toast('提交失败：' + e.message);
+  }
+  await renderProduce();
 }
 
 /** 确认生产一镜：提交（计费）→ 轮询 → 刷新面板展示成片。 */

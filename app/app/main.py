@@ -1,9 +1,10 @@
 """FastAPI 入口：健康检查 + 项目/文档接口 + 阶段运行（后台任务）+ 前端页面。
 
 当前进度（对照《开发计划.md》§8）：
-- write / assets / storyboard 三阶段已接真实引擎（M0-0.4 通过）；
-- 视频生产（M0-0.5 H3 单镜）尚未接入：/api/health 返回 video_enabled=False，
-  前端据此把「生产」步锁住——全部接口都不会触发计费调用。
+- write / assets / storyboard 三阶段已接真实引擎（M0-0.4）；
+- 生产 / 花钱闸门 / 任务流水 / collect 已接（M0-0.5）；
+- 剪辑拼接已接（M0-0.6）：/edit/preview 只读预览、/edit/run 后台拼接成片。
+  计费调用只存在于 /produce/run（confirm=true）与 /media/jobs/{jid}/collect（不重投）。
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from pydantic import BaseModel
 
 from .checker import run_check
 from .config import settings
+from .edit import edit_preview, edit_render
 from .engine import ORDER, run_stage
 from .media import (MediaError, collect_shot, get_job, init_db, list_jobs,
                     parse_shots, price_for, run_shot)
@@ -370,6 +372,28 @@ def produce_run(pid: str, body: ProduceIn, ep: str = "EP001"):
     return JOBS[jid]
 
 
+@app.get("/api/projects/{pid}/edit/preview")
+def edit_pre(pid: str, ep: str = "EP001"):
+    """拼接预览（只读）：分镜顺序 × 镜头 mp4 现状 + 缺镜清单 + ffmpeg 可用性。"""
+    p = _project(pid)
+    try:
+        return edit_preview(p, ep)
+    except MediaError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/edit/run", status_code=202)
+def edit_run(pid: str, ep: str = "EP001"):
+    """拼接成片（后台线程）：免费、无计费，但走同一把项目锁（同一项目串行）。"""
+    p = _project(pid)
+    _prune_jobs()
+    jid = uuid.uuid4().hex[:12]
+    JOBS[jid] = {"id": jid, "kind": "edit", "stage": "edit", "episode": ep,
+                 "status": "running", "started": time.time(), "pid": pid}
+    threading.Thread(target=_edit_job, args=(jid, pid, ep), daemon=True).start()
+    return JOBS[jid]
+
+
 @app.get("/api/media/jobs")
 def media_jobs(pid: str | None = None):
     """媒体任务列表（= 成本流水）：模型/秒数/单价/金额/状态/远端任务号。"""
@@ -391,24 +415,31 @@ def media_collect(jid: str):
 
 @app.get("/api/projects/{pid}/outputs")
 def list_outputs(pid: str):
-    """已产出的成片清单（剧集/<ep>/制作成果/视频/）。"""
+    """已产出视频清单：制作成果/视频/ 的单镜 + 制作成果/成片/ 的整集成片。"""
     p = _project(pid)
-    d = p.ep_dir(_meta(p)["episode"]) / "制作成果" / "视频"
-    if not d.exists():
-        return []
-    return [{"name": f.name, "size": f.stat().st_size,
-             "url": f"/api/projects/{pid}/outputs/{f.name}",
-             "mtime": int(f.stat().st_mtime)} for f in sorted(d.iterdir()) if f.is_file()]
+    ep = _meta(p)["episode"]
+    base = p.ep_dir(ep) / "制作成果"
+    out = []
+    for sub, kind in (("视频", "shot"), ("成片", "episode")):
+        d = base / sub
+        if not d.exists():
+            continue
+        out += [{"name": f.name, "kind": kind, "size": f.stat().st_size,
+                 "url": f"/api/projects/{pid}/outputs/{f.name}",
+                 "mtime": int(f.stat().st_mtime)} for f in sorted(d.iterdir()) if f.is_file()]
+    return out
 
 
 @app.get("/api/projects/{pid}/outputs/{name}")
 def get_output(pid: str, name: str):
-    """取一个成片 mp4（前端播放 / 下载）。"""
+    """取一个视频 mp4（前端播放 / 下载）：先找单镜目录再找成片目录。"""
     p = _project(pid)
-    f = p.ep_dir(_meta(p)["episode"]) / "制作成果" / "视频" / name
-    if not f.is_file():
-        raise HTTPException(404, "成片不存在")
-    return FileResponse(f, media_type="video/mp4")
+    ep = _meta(p)["episode"]
+    for sub in ("视频", "成片"):
+        f = p.ep_dir(ep) / "制作成果" / sub / name
+        if f.is_file():
+            return FileResponse(f, media_type="video/mp4")
+    raise HTTPException(404, "视频不存在")
 
 
 def _produce_job(jid: str, pid: str, ep: str, shot: str, resolution: str | None):
@@ -442,6 +473,25 @@ def _collect_job(jid: str, media_jid: str):
         job.update(status="error", error=str(e), finished=time.time())
     except Exception as e:  # noqa: BLE001
         job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
+
+
+def _edit_job(jid: str, pid: str, ep: str):
+    """后台线程体：ffmpeg 拼接成片。与生产共用项目锁，避免边生产边拼接。"""
+    job = JOBS[jid]
+    p = Project(settings.projects_root / pid)
+    lock = _LOCKS.setdefault(str(p.root), threading.Lock())
+    if not lock.acquire(blocking=False):
+        job.update(status="error", error="该项目已有任务在运行，请稍后再试", finished=time.time())
+        return
+    try:
+        r = edit_render(p, ep)
+        job.update(status="done", ok=True, edit=r, finished=time.time())
+    except MediaError as e:
+        job.update(status="error", error=str(e), finished=time.time())
+    except Exception as e:  # noqa: BLE001
+        job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
+    finally:
+        lock.release()
 
 
 @app.get("/legacy")
