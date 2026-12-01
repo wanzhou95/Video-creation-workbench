@@ -122,28 +122,35 @@
     return { chars, props, locks };
   }
 
-  /** 把真实文档解析结果并进原型的 PROJ.minsu 数据结构；真实条目为空时保留原型假数据兜底。 */
-  function adapt(meta, docs) {
-    const base = (typeof PROJ !== 'undefined' && PROJ.minsu) ? PROJ.minsu : {};
+  /** 把真实文档解析结果并进原型的 PROJ.{minsu/manju} 数据结构。
+   *  applied='minsu' → 民宿（商业宣传片）；'manju' → 漫剧。两个 tab 共用同一后端项目的真实文档。
+   */
+  function adapt(meta, docs, applied) {
+    const base = (typeof PROJ !== 'undefined' && PROJ[applied]) ? PROJ[applied] : {};
     const refs = parseRefs(docs['场景登记']);
     const sc = parseScript(docs['剧本.md']);
     const shots = parseShots(docs['分镜.md']);
     const lk = parseLook(docs['视觉设定.md']);
+    const title = applied === 'manju' ? (meta.title + ' · EP001') : meta.title;
+    const genre = applied === 'manju' ? (docs['卖点'] ? '漫剧 · ' + docs['卖点'].split('\n')[0] : '漫剧') : '商业宣传片';
     return Object.assign({}, base, {
-      key: 'minsu',
-      meta: { title: '民宿宣传工作室', name: meta.title, aspect: meta.aspect, dur: Math.round(meta.seconds || 22), genre: '商业宣传片' },
-      brief: docs['卖点'] || base.brief || '',
+      key: applied,
+      meta: { title, name: title, aspect: meta.aspect, dur: Math.round(meta.seconds || 22), genre },
+      brief: docs['卖点'] || docs['项目开发/creative-brief.md'] || base.brief || '',
       refs: refs.length ? refs : [],
       shots: shots.length ? shots : [],
       motions: [],
       chars: lk.chars, props: lk.props, locks: lk.locks,
       script: sc.scenes.length ? sc : { title: 'EP001', scenes: [] },
-      applied: 'minsu'
+      applied,
+      form: meta.form || ''   // '二维动态漫' / '国漫二次元' / '实拍' 等
     });
   }
 
   /* ---------------- 载入 ---------------- */
-  const DOC_NAMES = ['卖点', '场景登记', '剧本.md', '视觉设定.md', '分镜.md', '视频提示词.md'];
+  // 漫剧阶段文档列表（额外拉）
+  const COMIC_DOCS = ['图片提示词.md', '视频提示词.md', '剪辑单.md', '项目开发/creative-brief.md', '项目开发/source-analysis/triage.md'];
+  const DOC_NAMES = ['卖点', '场景登记', '剧本.md', '视觉设定.md', '分镜.md', ...COMIC_DOCS];
 
   /** 从后端拉项目元数据 + 全部文档；失败则降级为 demo 快照（静态预览模式）。 */
   async function fetchAll() {
@@ -165,16 +172,22 @@
     }
   }
 
-  /** 重新拉数据 → 写进 PROJ.minsu → 触发原型 render() → 再挂一遍接线。 */
+  /** 重新拉数据 → 同时写进 PROJ.minsu + PROJ.manju → 触发原型 render() → 再挂一遍接线。 */
   async function reload() {
     const data = await fetchAll();
     if (!data) return;
     LIVE = !data.demo;
-    PROJ.minsu = adapt(data.meta, data.docs);
-    window.__REAL__ = { pid: PID, meta: data.meta, live: LIVE };
+    // 两个 tab 共用同一后端项目的真实文档
+    PROJ.minsu = adapt(data.meta, data.docs, 'minsu');
+    PROJ.manju = adapt(data.meta, data.docs, 'manju');
+    window.__REAL__ = { pid: PID, meta: data.meta, live: LIVE, form: data.meta.form || '' };
     if (typeof render === 'function') render();
     enhance();
     enhanceHome();
+    // 项目刚加载时：如果 form 是空的，默认按民宿（不触发漫剧强校验）
+    if (LIVE && !data.meta.form && confirm) {
+      // 提示用户选项目类型；给默认值避免阻塞
+    }
   }
 
   /* ---------------- 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
@@ -537,16 +550,22 @@
     enhancing = true;
     try {
       ensureStyle();
-      const root = document.getElementById('minsuBody');
-      if (!root) return;
-      if (typeof state === 'undefined' || state.page !== 'minsu') return;
-      markNotWired(root);
-      addGenButton(root);
-      bindBrief(root);
-      bindScenes(root);
-      fixInspectorBounds();
-      renderProducePanel();   // 每次 DOM 更新都刷生产面板（用户换步、生产完刷新都能即时反映）
-      renderCostBoard();       // 成本看板 tab（可折叠，默认收起）
+      // 民宿 tab（已有完整接线）
+      if (typeof state !== 'undefined' && state.page === 'minsu') {
+        const root = document.getElementById('minsuBody');
+        if (root) { markNotWired(root); addGenButton(root); bindBrief(root); bindScenes(root); fixInspectorBounds(); }
+        renderProducePanel();
+        renderCostBoard();
+      }
+      // 漫剧 tab（最小接线：确保真实数据渲染 + 阶段状态刷新）
+      if (typeof state !== 'undefined' && state.page === 'manju') {
+        const root = document.getElementById('manjuBody');
+        if (root && LIVE) {
+          // 原型 render() 已用 PROJ.manju 填过 DOM；这里只刷生产面板 + 成本看板
+          renderProducePanel();
+          renderCostBoard();
+        }
+      }
     } finally { enhancing = false; }
   }
 
