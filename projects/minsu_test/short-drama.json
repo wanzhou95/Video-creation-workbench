@@ -10,8 +10,10 @@
       "status": "unset"
     },
     "production_profile": {
-      "choices": {},
-      "status": "unset"
+      "choices": {
+        "form": "商品短剧"
+      },
+      "status": "accepted"
     },
     "rhythm_profile": {
       "status": "unset"

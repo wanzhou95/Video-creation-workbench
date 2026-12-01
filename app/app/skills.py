@@ -18,6 +18,10 @@ class Skill:
 
     @property
     def dir(self) -> Path:
+        """优先 app/skills/<name>（应用自建），找不到回 vendor/<name>。"""
+        app_dir = settings.app_skills_root / self.name
+        if app_dir.exists():
+            return app_dir
         return settings.skills_root / self.name
 
     @property
@@ -67,13 +71,22 @@ STORYBOARD = Skill("short-drama-storyboard", ())   # references 改为按需读�
 NOVEL_ANALYZE = Skill("short-drama-novel-analyze", ("stage-contract.md", "adaptation-triage.md"))
 DEVELOP = Skill("short-drama-develop", ("stage-contract.md", "episode-architecture.md"))
 
+# ========== 商品短剧前置（M2.5 新增 · 自建） ==========
+PRODUCT_ANALYZE = Skill("product-analyze")
+
 # ========== M1 补漏 / M2 共用 ==========
 IMAGE_PROMPTS = Skill("short-drama-image-prompts", ("stage-contract.md", "format-spec.md"))
 VIDEO_PROMPTS = Skill("short-drama-video-prompts", ("stage-contract.md", "format-spec.md"))
 
 
 STAGES: dict[str, Stage] = {
-    # --- 漫剧前置阶段（民宿跳过）---
+    # --- 商品短剧前置阶段（民宿跳过 / 漫剧跳过） ---
+    "product-analyze": Stage(
+        "product-analyze", PRODUCT_ANALYZE, "项目开发/product-brief.md",
+        inputs=("short-drama.json", "输入/商品图/*", "输入/卖点*", "项目文档/*"),
+        target_scope="root",
+    ),
+    # --- 漫剧前置阶段（民宿跳过 / 商品短剧可跳过或复用 develop）---
     "novel-analyze": Stage(
         "novel-analyze", NOVEL_ANALYZE, "项目开发/source-analysis/triage.md",
         inputs=("short-drama.json", "输入/*.txt", "输入/*.md", "项目文档/*"),

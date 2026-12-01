@@ -34,6 +34,7 @@ class Settings:
     # 路径
     projects_root: Path = Path(_env("PROJECTS_ROOT") or (REPO_DIR / "projects"))
     skills_root: Path = REPO_DIR / "vendor" / "drama-skills" / "skills"   # 内置技能库（M0-0.2 核实：可脱离 Agent 独立运行）
+    app_skills_root: Path = REPO_DIR / "app" / "skills"                   # 应用自建技能（覆盖 vendor 同名技能，放自定义 SKILL.md）
 
     # 其它
     admin_password: str = _env("ADMIN_PASSWORD")

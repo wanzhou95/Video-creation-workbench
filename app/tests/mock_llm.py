@@ -8,9 +8,10 @@ from app.config import settings
 from app.llm import Reply, ToolCall
 
 _EXAMPLE = settings.skills_root.parent / "examples" / "creator-first" / "EP001"
-# 三阶段真实样例（vendor 自带）；新四阶段用硬编码占位文本 + target_scope
+# 三阶段真实样例（vendor 自带）；新阶段用硬编码占位文本 + target_scope
 _DOC = {"write": "剧本.md", "assets": "视觉设定.md", "storyboard": "分镜.md"}
 _DOC_ROOT = {
+    "product-analyze": "项目开发/product-brief.md",
     "novel-analyze": "项目开发/source-analysis/triage.md",
     "develop": "项目开发/creative-brief.md",
 }
@@ -20,6 +21,7 @@ _DOC_EXTRA = {
 }
 # 新四阶段的硬编码占位文本（让引擎以为完成）
 _HARDCODE = {
+    "product-analyze": "# 商品剧情分析\n\n## 1. 商品信息卡\n品类：充电宝\n核心卖点：1.轻薄便携 2.快充 30分钟充满80%\n目标用户：25-35岁都市白领\n\n## 2. 剧情核心钩子\n为什么你还在用砖头一样的充电宝？\n\n## 3. 四幕式商品短片结构\n- 钩子（1s）：特写旧充电宝 + 疑问旁白\n- 冲突（4s）：女生出差路上手机没电焦虑\n- 解决方案（6s）：新充电宝出场 + 快充特写\n- CTA（4s）：效果对比 + 点击小黄车\n\n## 4. 情绪曲线\n好奇→焦虑→惊艳→心动\n\n## 5. 风格关键词\n都市轻奢 / 明亮简洁 / 科技感\n",
     "novel-analyze": "# 原著快评\n\n改编价值：★★★★☆（可做漫剧）\n核心看点：xxx\n建议拆解区间：第 1–30 章\n",
     "develop": "# creative-brief\n\n项目定位：漫剧《xxx》\n核心看点：xxx\n题材：悬疑\n分集：3 集 × 20s\n",
     "image-prompts": "## IMG-CHAR-01 · 主角\n- 参考：无（待补参考图：主角参考照片）\n### 可复制提示词\n一张穿着xxx服装的年轻男子，正面，表情严肃\n",
@@ -36,10 +38,12 @@ class MockLLM:
 
     def chat(self, messages: list[dict], tools: list[dict]) -> Reply:
         sysmsg = messages[0]["content"]
-        # 匹配所有已知 skill：3 阶段用真实样例，4 新阶段用硬编码
+        # 匹配所有已知 skill：3 阶段用真实样例，新阶段用硬编码
+        # 自建 skill 用 "技能说明：{name}" 精确匹配；vendor skill 用 "技能说明：short-drama-{name}"
+        all_stages = [*_DOC_ROOT, *_DOC, *_DOC_EXTRA]
         stage = None
-        for s in [*_DOC, *_DOC_ROOT, *_DOC_EXTRA]:
-            if f"技能说明：short-drama-{s}" in sysmsg:
+        for s in all_stages:
+            if f"技能说明：{s}" in sysmsg or f"技能说明：short-drama-{s}" in sysmsg:
                 stage = s
                 break
         if stage is None:
@@ -50,7 +54,7 @@ class MockLLM:
             self.stage, self.step = stage, 0
 
         # storyboard 也没有 run_check 工具（引擎侧 _NO_CHECK_STAGES）
-        _NO_CHECK = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop"}
+        _NO_CHECK = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze"}
 
         # 真实样例阶段（write/assets 有 run_check）
         if stage in _DOC and stage not in _NO_CHECK:

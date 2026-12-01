@@ -77,8 +77,8 @@ SC004 情绪高点：日落把整个阳台染成金色 · 3s · A 空镜（无�
 SC005 CTA：主理人对着镜头："搜「厦门环岛海景民宿」订房" · 4s · C 出镜
   → 合计 20s，台词约 40 字，出镜 A+B+C 混合（C 仅一场）"""
 
-# 分镜 / 图片提示词 / 视频提示词 / novel-analyze / develop — 这五个阶段不开放 run_check
-_NO_CHECK_STAGES = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop"}
+# 分镜 / 图片提示词 / 视频提示词 / novel-analyze / develop / product-analyze — 这六个阶段不开放 run_check
+_NO_CHECK_STAGES = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze"}
 _NO_CHECK_TOOLS = [t for t in TOOLS if t["function"]["name"] != "run_check"]
 
 # 分镜「输入参考图」硬规则——无实景照片分支（当前默认；0.4 实测踩坑后固化下来的版本）
@@ -229,7 +229,9 @@ class _Toolkit:
 
 # 阶段任务卡：告诉模型「本阶段写什么、按什么规则写」
 _STAGE_TASKS = {
-    # --- M2 漫剧前置（民宿跳过）---
+    # --- 商品短剧前置（民宿跳过 / 漫剧跳过）---
+    "product-analyze": "任务：读取输入/商品图/（至少 1 张）+ 输入/卖点（至少 3 条），写出《product-brief.md》：商品信息卡（品类/卖点/目标用户/价格带）、剧情核心钩子（2 秒抓住信息流里的目标用户）、四幕式商品短片结构（钩子→冲突/痛点→解决方案→效果+CTA）、情绪曲线、风格关键词、角色建议、可用元素清单、待确认清单。卖点必须逐字来自商品图/卖点文本，钩子必须能在 2 秒内让目标用户停下来。",
+    # --- M2 漫剧前置（民宿跳过 / 商品短剧可跳过或复用 develop）---
     "novel-analyze": "任务：分析小说/原著的改编可行性（triage.md）：给出核心看点、爽点梳理、主要改编难点、建议拆解区间。短篇直接快评，长篇先读前几章再给建议拆解范围。只读输入/ 下的原著文件，不要改写原文。",
     "develop": "任务：根据原著分析（若有）或创意点子，写出《creative-brief.md》：项目定位、核心看点、题材落位、核心冲突引擎、人物关系网、分集创意（每集一句话梗概）。轻量项目可合一简纲直接给方向，长篇连载建议写 episode-map.jsonl。写完停下即可。",
     # --- M1 民宿已有 / M2 漫剧共用 ---

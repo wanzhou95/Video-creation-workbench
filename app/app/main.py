@@ -324,11 +324,14 @@ def set_project_form(pid: str, form: str):
     ALLOWED = (
         "实拍", "二维动态漫", "风格化三维", "水墨笔触", "Q版表达", "Q 版表达", "国漫二次元",
         "live_action", "motion_comic", "2d_dynamic_comic", "ink_wash", "chibi", "guoman", "anime", "2d_anime",
+        "商品短剧", "商品广告", "电商短剧", "ad_short", "product_drama",
     )
     if form not in ALLOWED:
         raise HTTPException(400, f"未知 form: {form}（合法值: {', '.join(ALLOWED)}）")
     p.set_form(form)
-    return {"pid": pid, "form": form, "is_comic": any(cf in form for cf in ("二维动态漫", "国漫二次元", "Q版", "动态漫", "motion_comic", "2d_dynamic_comic", "guoman", "comic"))}
+    is_comic = any(cf in form for cf in ("二维动态漫", "国漫二次元", "Q版", "动态漫", "motion_comic", "2d_dynamic_comic", "guoman", "comic"))
+    is_product = any(pf in form for pf in ("商品短剧", "商品广告", "电商短剧", "ad_short", "product_drama"))
+    return {"pid": pid, "form": form, "is_comic": is_comic, "is_product": is_product}
 
 
 @app.get("/api/projects/{pid}/docs/{name}")
@@ -401,31 +404,33 @@ def write_doc(pid: str, name: str, body: DocIn, ep: str = "EP001", expected_mtim
 
 
 @app.get("/api/projects/{pid}/assets")
-def list_assets(pid: str):
-    """实景照片清单（输入/实景/ 下的文件）。"""
+def list_assets(pid: str, category: str = "实景"):
+    """资产清单（按 category 分目录：实景 / 商品图 / 其他）。"""
     p = _project(pid)
-    d = p.input_dir() / "实景"
+    d = p.input_dir() / category
     if not d.exists():
         return []
-    return [{"name": f.name, "size": f.stat().st_size, "url": f"/api/projects/{pid}/assets/{f.name}"}
+    return [{"name": f.name, "size": f.stat().st_size,
+             "url": f"/api/projects/{pid}/assets/{f.name}?category={category}",
+             "category": category}
             for f in sorted(d.iterdir()) if f.is_file()]
 
 
 @app.get("/api/projects/{pid}/assets/{name}")
-def get_asset(pid: str, name: str):
-    """按文件名取一张实景照片。"""
+def get_asset(pid: str, name: str, category: str = "实景"):
+    """按文件名取一张资产（category 路由到对应目录）。"""
     p = _project(pid)
-    f = p.input_dir() / "实景" / name
+    f = p.input_dir() / category / name
     if not f.exists() or not f.is_file():
         raise HTTPException(404, "素材不存在")
     return FileResponse(f)
 
 
 @app.post("/api/projects/{pid}/assets", status_code=201)
-async def upload_assets(pid: str, files: list[UploadFile] = File(...)):
-    """批量上传实景照片：格式白名单 + 单张大小上限；同名覆盖。"""
+async def upload_assets(pid: str, files: list[UploadFile] = File(...), category: str = "实景"):
+    """批量上传资产（category 路由到对应目录）。格式白名单 + 单张大小上限；同名覆盖。"""
     p = _project(pid)
-    d = p.input_dir() / "实景"
+    d = p.input_dir() / category
     d.mkdir(parents=True, exist_ok=True)
     saved = []
     for f in files:

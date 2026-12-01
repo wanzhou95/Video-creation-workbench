@@ -166,6 +166,9 @@ _COMIC_FORMS = {
     "二维动态漫", "国漫二次元", "Q版表达", "Q 版表达", "风格化三维", "水墨笔触",
     "guoman", "2d_dynamic_comic", "motion_comic", "comic", "manhua",
 }
+_PRODUCT_FORMS = {
+    "商品短剧", "商品广告", "电商短剧", "ad_short", "product_drama",
+}
 
 
 def _detect_form(project_root: Path) -> str:
@@ -261,6 +264,61 @@ def _comic_errors(project_root: Path, ep_dir: Path) -> list[str]:
     return errors
 
 
+def _is_product(project_root: Path) -> bool:
+    form = _detect_form(project_root)
+    return any(pf in form for pf in _PRODUCT_FORMS)
+
+
+def _product_errors(project_root: Path, ep_dir: Path) -> list[str]:
+    """商品短剧前置校验：分镜写完时硬阻断。
+
+    ① `输入/商品图/` 目录必须至少有 1 张图片（商品剧没有商品图 = 无源素材）
+    ② `输入/卖点` 或 `输入/卖点.md` 必须非空（商品剧没有卖点 = 剧情无锚点）
+    ③ 若项目刚启动（product-brief.md 还没写），这两条只警告不阻断
+    """
+    errors: list[str] = []
+    brief_written = (project_root / "项目开发" / "product-brief.md").exists()
+
+    # ① 商品图目录
+    product_dir = project_root / "输入" / "商品图"
+    img_exts = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+    product_imgs = [f for f in product_dir.iterdir()
+                    if f.is_file() and f.suffix.lower() in img_exts] if product_dir.exists() else []
+    if not product_imgs and brief_written:
+        errors.append(
+            "ERROR: 商品短剧项目必须上传商品图（放 输入/商品图/ 目录）。"
+            "没有商品图的话 product-analyze 阶段无法分析商品外观特征、无法写剧情 brief。"
+        )
+    elif not product_imgs and not brief_written:
+        # 项目刚启动，brief 还没写 —— 只给提示
+        errors.append(
+            "WARN: 输入/商品图/ 为空 — 请先上传商品图（至少 1 张正面图），"
+            "再跑 product-analyze 阶段生成 product-brief.md"
+        )
+
+    # ② 卖点文档
+    brief_doc = (project_root / "输入" / "卖点")
+    brief_md = (project_root / "输入" / "卖点.md")
+    brief_text = ""
+    if brief_doc.exists() and brief_doc.is_file():
+        brief_text = brief_doc.read_text(encoding="utf-8", errors="replace").strip()
+    elif brief_md.exists():
+        brief_text = brief_md.read_text(encoding="utf-8", errors="replace").strip()
+    if not brief_text:
+        if brief_written:
+            errors.append(
+                "ERROR: 输入/卖点（或 卖点.md）为空 — 商品剧剧情没有卖点锚点。"
+                "至少写 3 条核心卖点（一句话一条），product-analyze 阶段会自动抽取剧情钩子。"
+            )
+        else:
+            errors.append(
+                "WARN: 卖点文档为空 — 请在 输入/卖点 里写核心卖点，"
+                "product-analyze 阶段会据此生成剧情钩子 + 四幕式结构"
+            )
+
+    return errors
+
+
 def run_check(
     ep_dir: Path,
     project_root: Path,
@@ -269,6 +327,7 @@ def run_check(
     duration_range: tuple[int, int] | None = None,
     run_minisu: bool = True,
     run_comic: bool | None = None,    # None = 自动从 short-drama.json 的 form 检测
+    run_product: bool | None = None,  # None = 自动检测商品短剧 form
 ) -> CheckResult:
     args = [sys.executable, str(_CHECK), str(ep_dir), "--project-root", str(project_root)]
     if partial:
@@ -282,11 +341,15 @@ def run_check(
         extras.extend(_duration_errors(ep_dir, *duration_range))
     if run_minisu:
         extras.extend(_minisu_errors(project_root, ep_dir))
-    # 漫剧校验：None = 自动检测 form；True = 强制开启；False = 强制关闭
     if run_comic is None:
         run_comic = _is_comic(project_root)
     if run_comic:
         extras.extend(_comic_errors(project_root, ep_dir))
+    # 商品短剧校验
+    if run_product is None:
+        run_product = _is_product(project_root)
+    if run_product:
+        extras.extend(_product_errors(project_root, ep_dir))
     if extras:
         output = "\n".join(filter(None, [output, *extras]))
         ok = False
