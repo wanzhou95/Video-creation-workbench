@@ -454,8 +454,9 @@
     else if (window.__DEMO__) notify('演示模式：只读，按钮不可用');
 
     if (typeof MODELS !== 'undefined' && MODELS.h3) {
-      MODELS.h3.price = 0.50;
-      MODELS.h3.note = '官方 768P 0.50 元/秒 · Lite 480P 0.16 · 秘塔中转 0.09';
+      // 当前配置的是 MiniMax-H3-Lite 480P（0.16）；768P 0.50、2K 0.80
+      MODELS.h3.price = 0.16;
+      MODELS.h3.note = '当前 Lite 480P 0.16 元/秒（试片）· 768P 0.50 · 2K 0.80 · 秘塔中转 768P 0.09';
     }
     // 仍未接线的全局动作
     window.dockCmd = () => notify('「一句话改稿」还没接，先用上面的生成按钮');
