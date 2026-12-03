@@ -367,7 +367,10 @@ textarea.input{resize:vertical;min-height:68px;line-height:1.6}
 .sidebar.mini .lbl,.sidebar.mini .nav-sep,.sidebar.mini .logo .txt,.sidebar.mini .nav-item .badge{display:none}
 .sidebar.mini .nav-item{justify-content:center;padding:9px 0}
 .sidebar.mini .logo{justify-content:center;padding:6px 0 14px}
-.sidebar.mini .logo .collapse{display:none}
+.sidebar:not(.mini) .logo .collapse .ck-close{display:none}
+.sidebar.mini .logo .collapse .ck-open{display:none}
+.sidebar.mini .logo{flex-wrap:wrap}
+.sidebar.mini .logo .collapse{display:flex;align-items:center;justify-content:center;width:100%;height:18px;margin:2px 0 0 0;padding:0}
 
 /* 顶栏 */
 .topbar{height:48px;flex:0 0 48px;padding:0 16px;border-bottom:1px solid rgba(255,255,255,.05);background:rgba(11,12,15,.8)}
@@ -510,7 +513,7 @@ textarea.input{resize:vertical;min-height:68px;line-height:1.6}
 <div class="app">
 
   <aside class="sidebar" id="sidebar">
-    <div class="logo"><span class="dot">AI</span><span class="txt">创作工作台</span><span class="collapse" onclick="toggleRail()">«</span></div>
+    <div class="logo"><span class="dot">AI</span><span class="txt">创作工作台</span><span class="collapse" onclick="toggleRail()"><span class="ck-open">«</span><span class="ck-close">»</span></span></div>
     <div class="nav-item active" data-nav="home"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3.5l1.9 4.6L18.5 10l-4.6 1.9L12 16.5l-1.9-4.6L5.5 10l4.6-1.9z"/></svg></span><span class="lbl">创作</span></div>
     <div class="nav-item" data-nav="canvas"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg></span><span class="lbl">画布</span><span class="badge hot">Hot</span></div>
     <div class="nav-item" data-nav="assets"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2h6A2.5 2.5 0 0 1 20 9.5v7A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/></svg></span><span class="lbl">视觉设定库</span></div>
