@@ -8,6 +8,7 @@
   const q = new URLSearchParams(location.search);
   let PID = null, META = null, LIVE = false, ASSETS = [];
   let LAST_PREVIEW = null;   // 最近一次 /produce/preview（单价与预估的唯一来源）
+  let LAST_ERROR = '';       // 最近一次后端错误（连不上时展示，不再假装有数据）
   let _PROJECTS_CACHE = [];   // /api/projects 缓存：用于同步判断某项目归属哪个工作室
 
   /* ---------------- 基础 ---------------- */
@@ -21,9 +22,12 @@
     }
     return res.status === 204 ? null : res.json();
   }
-  /** 从「- 键：值」行里抽字段值；blocksOf 把 md 按 ## 切块。 */
+  /** 从「- 键：值」行里抽字段值。真实文档里键名常带 Markdown 加粗（`- **时长**：4s`），
+   *  四种包裹（**键** / *键* / __键__ / _键_）都要能吃，否则整份文档解析出来全是默认值。
+   *  blocksOf 把 md 按 ## 切块。 */
   const field = (block, key) => {
-    const m = block.match(new RegExp('^- ' + key + '[：:]\\s*(.*)$', 'm'));
+    const k = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = block.match(new RegExp('^-\\s*(?:\\*\\*|\\*|__|_)?\\s*' + k + '\\s*(?:\\*\\*|\\*|__|_)?\\s*[：:]\\s*(.*)$', 'm'));
     return m ? m[1].trim() : '';
   };
   const blocksOf = md => String(md || '').split(/^## /m).slice(1);
@@ -47,9 +51,13 @@
       const head = b.split('\n')[0].trim();
       const m = head.match(/^(REF-SCENE-\d+)\s*·\s*(.+)$/);
       if (!m) continue;
+      const file = field(b, '文件');
+      // 真实实景照片 → 直接给出可访问的图片地址，页面用它替代占位插画
+      const photo = /^输入\/实景\/(.+)$/.exec(file);
       out.push({
         id: m[1], place: m[2].trim(), kind: guessKind(m[2]),
-        file: field(b, '文件'), desc: field(b, '描述'), anchor: field(b, '锚点'),
+        file, desc: field(b, '描述'), anchor: field(b, '锚点'),
+        src: photo && PID ? `/api/projects/${encodeURIComponent(PID)}/assets/${encodeURIComponent(photo[1])}?category=%E5%AE%9E%E6%99%AF` : '',
         derived: (field(b, '衍生').match(/REF-SCENE-\d+-[A-Za-z0-9]+/g) || [])
       });
     }
@@ -77,22 +85,28 @@
     return { title, scenes };
   }
 
-  /** 分镜.md → 原型的 shots 数组：时长/景别/运镜/起点/终点/台词/首帧 REF-*。 */
+  /** 分镜.md → shots：标题/时长/景别/运镜/起点/动作/终点/台词/首帧 REF/场次/连戏锁。 */
   function parseShots(md) {
     const shots = [];
     for (const b of blocksOf(md)) {
       const head = b.split('\n')[0].trim();
       const m = head.match(/^(SHOT-[\w-]+)\s*·\s*(.+)$/);
       if (!m) continue;
-      const sizeFull = field(b, '景别/机位');
-      const size = (sizeFull.split(/[，,、/;；]/)[0] || '中景').replace(/机位.*$/, '').trim() || '中景';
+      const sizeFull = field(b, '景别/机位') || field(b, '景别');
+      const size = (sizeFull.split(/[，,、/;；]/)[0] || '').replace(/机位.*$/, '').trim() || '—';
       const scene = (field(b, '来源').match(/EP\d+-SC\d+/) || [''])[0];
-      const line = field(b, '声音').replace(/^\[(VO|OS)\]\s*/i, '').replace(/（约[^）]*）/g, '').trim();
+      // 声音：`VO「周末，就该这么醒来。」（温暖女声…）` → 只取引号内的台词
+      const sound = field(b, '声音');
+      const quoted = sound.match(/[「"]([^」"]+)[」"]/);
+      const line = (quoted ? quoted[1] : sound.replace(/^(VO|OS|台词)[：:]\s*/i, '')).replace(/（约[^）]*）/g, '').trim();
       const first = (field(b, '输入参考图').match(/REF-[A-Z0-9][A-Z0-9-]{0,79}/) || [''])[0];
+      const lock = (field(b, '出场设定').match(/LOCK-[A-Z0-9][A-Z0-9-]*/) || [''])[0];
+      const durRaw = parseFloat((field(b, '时长').match(/[\d.]+/) || [0])[0]) || 0;
       shots.push({
-        id: m[1], dur: parseFloat((field(b, '时长').match(/[\d.]+/) || [0])[0]) || 3,
-        size, move: field(b, '运镜'), start: field(b, '起点'), end: field(b, '终点'),
-        line, first, lock: '', scene
+        id: m[1], title: m[2].trim(), dur: Math.round(durRaw) || 4,
+        size, move: field(b, '运镜'), start: field(b, '起点'),
+        action: field(b, '动作'), end: field(b, '终点'),
+        line, first, lock, scene
       });
     }
     return shots;
@@ -176,6 +190,7 @@
       await api('/api/health');
       const list = await api('/api/projects');
       _PROJECTS_CACHE = list || [];   // 更新归属缓存
+      window.__PROJECTS__ = _PROJECTS_CACHE;   // 首页/历史页直接读这份真实列表
       if (!list.length) return null;
       // ?pid= 参数优先；否则等用户选（PID = null）
       const _q = new URLSearchParams(location.search);
@@ -196,8 +211,10 @@
       const assets = [...realImgs, ...productImgs];
       return { meta: META, docs, assets };
     } catch (e) {
-      const d = window.__DEMO__;
-      return d ? { meta: d.meta, docs: d.docs, demo: true } : null;
+      // 不再回落到静态快照：连不上后端就是连不上，如实报错（避免看到的是几天前的假数据）
+      console.error('[adapter] 后端请求失败：', e);
+      LAST_ERROR = e && e.message ? e.message : String(e);
+      return null;
     }
   }
 
@@ -325,6 +342,28 @@
     return 'minsu';
   }
   const STUDIO_LABEL = { minsu: '🏠 民宿工作室', manju: '🎭 漫剧工作室', product: '🛒 商品短剧工作室' };
+  window.__studioOfForm__ = studioOfForm;
+
+  /** 首页输入框 → 保存卖点到 输入/卖点.md（真实落盘，不再是内存里的假项目）。 */
+  window.__saveBrief = async function (text) {
+    if (!LIVE || !PID) return false;
+    try {
+      await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('卖点')}`, {
+        method: 'PUT', body: JSON.stringify({ content: String(text) })
+      });
+      if (PROJ.minsu) PROJ.minsu.brief = text;
+      if (PROJ.manju) PROJ.manju.brief = text;
+      if (PROJ.product) PROJ.product.brief = text;
+      return true;
+    } catch (e) { notify('保存卖点失败：' + e.message); return false; }
+  };
+
+  /** 从历史列表 / 项目卡片打开一个项目：切 PID → 重载 → 进它所属的工作室。 */
+  window.__openProject = async function (pid, form) {
+    if (!pid) return;
+    _pendingStudioPage = studioOfForm(form || '');
+    await _pickProject(pid, _pendingStudioPage);
+  };
   /** 工作室类型下拉选项（三档，值写进项目 form）。 */
   const FORM_OPTIONS = [
     { label: '🏠 民宿 / 实拍宣传片', form: '实拍' },
@@ -551,19 +590,26 @@
     document.head.appendChild(s);
   }
 
-  /* ---------------- 未接线按钮 ---------------- */
-  const MOCK_LABELS = ['生成衍生机位', '对齐视觉设定', '先 480p 试构图', '断点续跑 audit',
-    '导出挂图工作单', '载入示例原著', '复制'];
+  /* ---------------- 未接线按钮 ----------------
+   * 这几项是 vendor CLI 的独立子命令（分辨率档位试片 / 断点续跑 / 挂图工作单导出），
+   * 后端目前没有对应 HTTP 接口，只能如实灰化并说明原因，不做假成功提示。 */
+  const MOCK_LABELS = ['先 480p 试构图', '断点续跑 audit', '导出挂图工作单'];
+  const MOCK_REASON = {
+    '先 480p 试构图': '当前分辨率由后端 .env 的 MINIMAX_VIDEO_RESOLUTION 决定，界面暂不支持逐镜切换档位',
+    '断点续跑 audit': '这是 vendor CLI 的 audit 子命令，后端尚未暴露接口；中断任务可在队列里重新提交',
+    '导出挂图工作单': '这是 vendor CLI 的挂图计划导出，后端尚未暴露接口'
+  };
 
   /** 把还没连后端的按钮统一灰化并加 title 提示，避免用户点了没反应。 */
   function markNotWired(root) {
     root.querySelectorAll('button,.chip').forEach(el => {
       const t = (el.textContent || '').trim();
       if (!t) return;
-      if (MOCK_LABELS.some(x => t.includes(x))) {
+      const hit = MOCK_LABELS.filter(x => t.includes(x))[0];
+      if (hit) {
         el.classList.add('not-wired');
         el.disabled = true;
-        el.title = '未接入：这一步还没连到后端';
+        el.title = '暂不可用：' + (MOCK_REASON[hit] || '该功能尚未接入后端');
       }
     });
   }
@@ -609,7 +655,7 @@
 
   /** 提交阶段任务：先 SSE 实时推进度，轮询作兜底。 */
   async function runStage(stage, label, btn) {
-    if (!LIVE) return notify('演示模式：启动本地服务后才能生成');
+    if (!LIVE) return notify('后端未连接，无法生成');
     const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
     const body = document.querySelector('#' + curPage + 'Body .ws') || document.getElementById(curPage + 'Body')
       || document.getElementById('minsuBody');
@@ -1033,11 +1079,232 @@
   }
 
   /* ---------------- 启动 ---------------- */
+  /* =========================================================
+     真实动作：上传 / 复制 / 阶段重跑 / 场景改名 / 生成衍生机位 / 一句话改稿
+     —— 这些位置原来是 toast 占位或根本没定义的函数（点了报 ReferenceError）
+     ========================================================= */
+  const enc = s => encodeURIComponent(s);
+
+  /** 打开系统文件选择器，选完回调（input 用完即弃，不入 DOM 树）。 */
+  function pickFiles(accept, multiple, onFiles) {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = accept;
+    if (multiple) inp.multiple = true;
+    inp.style.display = 'none';
+    document.body.appendChild(inp);
+    inp.onchange = () => { try { onFiles(inp.files); } finally { setTimeout(() => inp.remove(), 0); } };
+    inp.click();
+  }
+
+  /** 上传实景 / 人物 / 道具图（POST /assets，multipart 直传，不走 JSON 封装）。 */
+  window.__uploadImages = function (category) {
+    if (!LIVE) return notify('后端未连接，无法上传');
+    category = category || '实景';
+    pickFiles('image/*', true, async (files) => {
+      if (!files || !files.length) return;
+      const fd = new FormData();
+      for (const f of files) fd.append('files', f, f.name);
+      notify(`上传中 ${files.length} 张…`);
+      try {
+        const res = await fetch(`/api/projects/${enc(PID)}/assets?category=${enc(category)}`, { method: 'POST', body: fd });
+        if (!res.ok) {
+          let msg = res.status + ' ' + res.statusText;
+          try { const j = await res.json(); if (j.detail) msg = j.detail; } catch (e) {}
+          throw new Error(msg);
+        }
+        const saved = await res.json();
+        notify(`已上传 ${saved.length} 张到「${category}」`);
+        await reload();
+        try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
+      } catch (e) { notify('上传失败：' + e.message); }
+    });
+  };
+
+  /** 导入原著正文（txt/md）→ 输入/原著.md，novel-analyze 阶段从这里读。 */
+  window.__uploadNovel = function () {
+    if (!LIVE) return notify('后端未连接，无法导入');
+    pickFiles('.txt,.md,text/plain', false, (files) => {
+      const f = files && files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = async () => {
+        try {
+          const text = String(rd.result || '');
+          if (!text.trim()) return notify('文件是空的：' + f.name);
+          await api(`/api/projects/${enc(PID)}/docs/${enc('原著')}`, {
+            method: 'PUT', body: JSON.stringify({ content: text })
+          });
+          notify(`已导入《${f.name}》${text.length} 字 → 输入/原著.md`);
+          await reload();
+          try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
+        } catch (e) { notify('导入失败：' + e.message); }
+      };
+      rd.onerror = () => notify('读取失败：' + f.name);
+      rd.readAsText(f, 'utf-8');
+    });
+  };
+
+  /** 复制文本到剪贴板（无 clipboard 权限时退回选中提示）。 */
+  window.__copyText = async function (text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify('已复制到剪贴板');
+    } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); notify('已复制到剪贴板'); }
+      catch (_) { notify('复制失败，请手动选择文本'); }
+      ta.remove();
+    }
+  };
+
+  /** 读一份文档 + mtime（写回时要带回去做冲突检测）。 */
+  async function readDoc(name, ep) {
+    return api(`/api/projects/${enc(PID)}/docs/${enc(name)}?ep=${enc(ep || META.episode)}`);
+  }
+
+  /** 场景改名：写回 输入/场景登记.md 里该 REF 的「地点」字段（后端白名单允许）。 */
+  window.renamePlace = async function (refId, value) {
+    const v = String(value || '').trim();
+    if (!v) return notify('地点名不能为空');
+    if (!LIVE) return notify('后端未连接，无法改名');
+    try {
+      const doc = await readDoc('场景登记');
+      if (!doc.exists) return notify('输入/场景登记.md 不存在');
+      const blocks = doc.content.split(/^(?=## )/m);
+      const i = blocks.findIndex(b => b.indexOf(refId) >= 0 && b.startsWith('## '));
+      if (i < 0) return notify('场景登记里找不到 ' + refId);
+      const re = /^(-\s*(?:\*\*)?地点(?:\*\*)?\s*[：:]\s*)(.*)$/m;
+      if (!re.test(blocks[i])) return notify('该条没有「地点」字段');
+      blocks[i] = blocks[i].replace(re, (m, p1) => p1 + v);
+      await api(`/api/projects/${enc(PID)}/docs/${enc('场景登记')}?expected_mtime=${doc.mtime}`, {
+        method: 'PUT', body: JSON.stringify({ content: blocks.join('') })
+      });
+      notify('地点已改名：' + v + '（剧本场景标题会同步用这个说法）');
+      await reload();
+      try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
+    } catch (e) { notify('改名失败：' + e.message); }
+  };
+
+  /** 生成衍生机位：调 /produce/image，用该场景的锚点当提示词。没配图模型就如实报错。 */
+  window.derive = async function (refId) {
+    if (!LIVE) return notify('后端未连接，无法生成');
+    let anchor = '', place = refId;
+    try {
+      const doc = await readDoc('场景登记');
+      if (doc.exists) {
+        const blk = doc.content.split(/^(?=## )/m).find(b => b.indexOf(refId) >= 0 && b.startsWith('## ')) || '';
+        const get = k => (blk.match(new RegExp('^-\\s*(?:\\*\\*)?' + k + '(?:\\*\\*)?\\s*[：:]\\s*(.*)$', 'm')) || [0, ''])[1].trim();
+        anchor = get('锚点'); place = get('地点') || refId;
+      }
+    } catch (e) { /* 读不到就用 refId 兜底，错误在下面出图时暴露 */ }
+    if (!anchor) return notify('这一条还没填「锚点」，先补齐再生成变体（锚点决定 AI 不会把空间编成别人家）');
+    if (!confirm(`将按「${anchor.slice(0, 40)}…」生成一张「${place}」的同空间变体图（按张计费）。继续？`)) return;
+    try {
+      const { jid } = await api(`/api/projects/${enc(PID)}/produce/image?ep=${enc(META.episode)}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt: `${place}, ${anchor}. Same room, alternate camera angle, photorealistic, no people, no text.`,
+          aspect_ratio: META.aspect || '9:16',
+          anchor_label: refId
+        })
+      });
+      notify('已提交出图任务 ' + jid + '，等待结果…');
+      let j = { status: 'running' };
+      const t0 = Date.now();
+      while (j.status === 'running' && Date.now() - t0 < 180000) {
+        await sleep(2500);
+        j = await api('/api/jobs/' + jid);
+      }
+      if (j.status === 'succeeded' || j.status === 'collected') {
+        notify('变体图已生成：' + (j.output_path || ''));
+        await reload();
+        try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
+      } else {
+        notify('出图失败：' + (j.error || j.status));
+      }
+    } catch (e) { notify('出图失败：' + e.message); }
+  };
+
+  /** 一句话改稿：解析指令 → 白名单字段写回 分镜.md（时长 / 运镜 / 台词）。 */
+  window.dockCmd = async function () {
+    const inp = document.getElementById('dockInput');
+    if (!inp) return;
+    const t = (inp.value || '').trim();
+    if (!t) return inp.focus();
+    if (!LIVE) return notify('后端未连接，无法改稿');
+
+    // 剧本页（没有分镜表）→ 真的重跑 write 阶段
+    if (!document.querySelector('.shot-table')) {
+      if (!confirm('将重新运行「剧本」阶段并覆盖当前 剧本.md（消耗模型额度）。继续？')) return;
+      const btn = document.getElementById('genBtn') || document.querySelector('.dsend');
+      if (!btn || !btn.parentElement) return notify('找不到可用的运行按钮，请用页面顶部的生成按钮');
+      inp.value = '';
+      return runStage('write', '剧本', btn);
+    }
+
+    const sid = (typeof state !== 'undefined' && state.sel) ? state.sel : '';
+    if (!sid) return notify('先选中一镜');
+    try {
+      const doc = await readDoc('分镜.md');
+      if (!doc.exists) return notify('分镜.md 还没生成');
+      const blocks = doc.content.split(/^(?=## )/m);
+      const i = blocks.findIndex(b => b.startsWith('## ' + sid));
+      if (i < 0) return notify('分镜.md 里找不到 ' + sid);
+
+      let blk = blocks[i];
+      const hits = [];
+      const setField = (key, val) => {
+        const re = new RegExp('^(-\\s*(?:\\*\\*)?' + key + '(?:\\*\\*)?\\s*[：:]\\s*)(.*)$', 'm');
+        if (!re.test(blk)) return false;
+        blk = blk.replace(re, (m, p1) => p1 + val);
+        hits.push(key + '→' + String(val).slice(0, 12));
+        return true;
+      };
+      const durNow = parseFloat((blk.match(/^-\s*(?:\*\*)?时长(?:\*\*)?\s*[：:]\s*([\d.]+)/m) || [0, 0])[1]) || 3;
+      const moveNow = (blk.match(/^-\s*(?:\*\*)?运镜(?:\*\*)?\s*[：:]\s*(.*)$/m) || [0, ''])[1];
+      const lineNow = (blk.match(/^-\s*(?:\*\*)?台词(?:\*\*)?\s*[：:]\s*(.*)$/m) || [0, ''])[1];
+
+      if (/固定|别动|不要动/.test(t)) setField('运镜', '固定。' + moveNow.replace(/^[^。]*。/, ''));
+      else if (/推/.test(t)) setField('运镜', '缓推。' + moveNow.replace(/^[^。]*。/, ''));
+      else if (/摇/.test(t)) setField('运镜', '右摇。' + moveNow.replace(/^[^。]*。/, ''));
+      else if (/跟拍/.test(t)) setField('运镜', '跟拍。' + moveNow.replace(/^[^。]*。/, ''));
+
+      if (/慢|拖|长一点/.test(t)) {
+        const d = Math.min(15, durNow + 1);
+        if (Number.isInteger(d)) setField('时长', d + 's');
+      } else if (/快|紧凑|短一点/.test(t)) {
+        const d = Math.max(1, durNow - 1);
+        if (Number.isInteger(d)) setField('时长', d + 's');
+      }
+      if (/台词|字数|旁白/.test(t) && lineNow) {
+        const keep = Math.max(4, Math.floor(lineNow.replace(/[「」【】\[\]]/g, '').length * 0.6));
+        setField('台词', '「' + lineNow.replace(/[「」【】\[\]]/g, '').slice(0, keep) + '」');
+      }
+
+      if (!hits.length) return notify('没识别到可执行改动：试试「改成固定镜头」「时长慢一点」「台词短一点」');
+
+      blocks[i] = blk;
+      await api(`/api/projects/${enc(PID)}/docs/${enc('分镜.md')}?ep=${enc(META.episode)}&expected_mtime=${doc.mtime}`, {
+        method: 'PUT', body: JSON.stringify({ content: blocks.join('') })
+      });
+      inp.value = '';
+      notify('已写回 分镜.md：' + hits.join('、'));
+      await reload();
+      try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
+    } catch (e) { notify('改稿失败：' + e.message); }
+  };
+
+  /** 真阶段运行给页面按钮用（重写这一场 / 重新生成视觉设定）。 */
+  window.__runStage = runStage;
+
   (async function boot() {
     await reload();
     const d = window.__REAL__ || {};
-    if (d.live) notify('已载入真实项目：' + (d.meta ? d.meta.title : ''));
-    else if (window.__DEMO__) notify('演示模式：只读，按钮不可用');
+    if (d.live) notify('已载入项目：' + (d.meta ? d.meta.title : ''));
+    else showBackendBanner();
 
     // 单价唯一来源：后端 /produce/preview（= media.PRICE_PER_SECOND × .env 的模型/分辨率）。
     // 原型 index.html 里的 MODELS[*].price 只是离线演示兜底，联网时一律用后端真值覆盖，
@@ -1046,12 +1313,11 @@
     if (priceSync && priceSync.changed) {
       try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
     }
-    // 仍未接线的全局动作
-    window.dockCmd = () => notify('「一句话改稿」还没接，先用上面的生成按钮');
+    syncTopbarCost();
 
     /* 生产步（花钱闸门）：预览清单 → 逐镜确认 → 提交 H3 → 轮询 → 成片链接 */
     window.startProd = async function () {
-      if (!LIVE) return notify('演示模式：启动本地服务后才能生产');
+      if (!LIVE) return notify('后端未连接，无法生产');
       const box = document.getElementById('gateModal');
       if (!box) return;
       box.classList.add('on');
@@ -1106,6 +1372,7 @@
         if (j.status === 'done' && j.ok) notify(`${shot} 已出片 · ${j.media_job.cost} 元`);
         else notify('生产失败：' + (j.error || '未知错误') + (j.submitted ? '（已计费，可 collect 找回）' : ''));
       } catch (e) { notify('提交失败：' + e.message); }
+      syncTopbarCost();
       window.startProd();   // 刷新闸门清单与成片链接
     }
 
@@ -1117,7 +1384,7 @@
       box.classList.add('on');
       if (!LIVE) {
         box.innerHTML = '<div class="box"><h3>🛡 门禁</h3>' +
-          '<div class="errbox">演示模式：启动本地服务后才能运行真实门禁</div>' +
+          '<div class="errbox">后端未连接，无法运行门禁</div>' +
           '<div class="btn-row"><button class="btn btn-primary btn-sm" onclick="closeGate()">知道了</button></div></div>';
         return;
       }
@@ -1164,6 +1431,33 @@
     renderProducePanel();   // 页面加载后立刻拉真实 outputs / jobs 渲染生产面板
   })();
 
+  /* ---------------- 顶栏成本（后端为唯一来源） ---------------- */
+  /** 顶栏「本轮成本」= 该项目近 24h 的真实花费（media.db 聚合），不再由前端累加假单价。 */
+  async function syncTopbarCost() {
+    const el = document.getElementById('tbCostNum');
+    if (!el || !LIVE || !PID) return;
+    try {
+      const c = await api('/api/costs?days=1&pid=' + encodeURIComponent(PID));
+      el.textContent = '¥' + Number(c.total_cost || 0).toFixed(2);
+      el.title = `近 24h 实际扣费 · ${c.job_count} 个任务 · 成功率 ${c.success_rate}%`;
+    } catch (e) {}
+  }
+
+  /* ---------------- 后端不可达时的显式提示 ---------------- */
+  /** 以前这里会回落到静态快照让人以为数据是活的；现在直接挂一条红色横幅，说明真实原因。 */
+  function showBackendBanner() {
+    if (document.getElementById('backendBanner')) return;
+    const el = document.createElement('div');
+    el.id = 'backendBanner';
+    el.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:9999;padding:8px 14px;'
+      + 'background:#7a1f1f;color:#ffe3e3;font-size:12.5px;display:flex;gap:12px;align-items:center';
+    el.innerHTML = '<b>后端未连接</b><span>页面上的数据全部来自接口，此时无法加载任何项目。</span>'
+      + '<span style="opacity:.75">' + esc(LAST_ERROR || '请确认 uvicorn 已启动') + '</span>'
+      + '<button style="margin-left:auto;background:#00000033;border:none;color:inherit;padding:3px 10px;border-radius:6px;cursor:pointer"'
+      + ' onclick="location.reload()">重试</button>';
+    document.body.appendChild(el);
+  }
+
   /* ---------------- 单价同步（后端为唯一来源） ---------------- */
   /** 拉 /produce/preview，把后端真实单价写回原型的 MODELS 表。
    *  后端 model 名（MiniMax-H3-Lite / MiniMax-H3 / MiniMax-H3-Highspeed）统一落到 h3 这一档：
@@ -1204,12 +1498,8 @@
       curPage === 'product' ? 'page-product' : curPage === 'manju' ? 'page-manju' : 'page-minsu'
     );
     if (!page) return;
-    const boxes = page.querySelectorAll('.panel-box');
-    let prodRoot = null;
-    for (const b of boxes) {
-      const h3 = b.querySelector('h3');
-      if (h3 && h3.textContent.includes('队列')) { prodRoot = b; break; }
-    }
+    // 第 7 步的宿主容器由 index.html 的 s7Prod() 提供（原型 demo 面板已删除）
+    const prodRoot = page.querySelector('#prodHost');
     if (!prodRoot) return;
 
     try {
@@ -1224,7 +1514,12 @@
         api('/api/media/jobs').catch(() => []),
       ]);
       const shotStatus = {};
-      jobs.filter(j => j.pid === PID).forEach(j => { shotStatus[j.shot] = j; });
+      // 同一镜可能有多条历史任务（重抽过/失败过）：成功的优先级最高，避免「有片子却显示失败」
+      const _rank = st => (st === 'succeeded' || st === 'collected') ? 2 : st === 'failed' ? 1 : 0;
+      jobs.filter(j => j.pid === PID).forEach(j => {
+        const cur = shotStatus[j.shot];
+        if (!cur || _rank(j.status) >= _rank(cur.status)) shotStatus[j.shot] = j;
+      });
 
       // 出图锚点按钮：读视觉设定.md 里的 IMG-* 角色锚点
       let imageBtns = '';
@@ -1273,18 +1568,33 @@
       // ---- 视频面板（三 tab 共用） ----
       const tabKey = curPage === 'product' ? 'product' : curPage === 'manju' ? 'manju' : 'minsu';
       const shots = PROJ[tabKey]?.shots || PROJ.minsu.shots || [];
+      // 队列：不依赖原型 .qitem 网格（那套是给固定缩略图写的，塞进 <video> 会塌），用行内样式自己排
       const qRows = shots.map(s => {
         const j = shotStatus[s.id];
-        const status = !j ? '待生产' : (j.status === 'succeeded' || j.status === 'collected' ? '已出片 ✓'
-          : j.status === 'failed' ? '失败' : '生产中…');
         const videoFile = outs.find(o => o.name === s.id + '.mp4');
-        const qs = j ? `<div class="sub">${j.status === 'succeeded' ? (j.cost + ' 元') : status}</div>` : '';
-        const videoTag = videoFile
-          ? `<video controls src="${videoFile.url}" style="width:100%;max-width:360px;border-radius:8px;margin-top:6px"></video>`
-          : `<div class="sub" style="color:#7a8393">${status}</div>`;
-        return `<div class="qitem"><div class="qi">${esc(s.title || s.id)}</div>
-          <div class="qn"><div><b>${esc(s.id)}</b> · ${esc(s.title || '')} · ${s.dur || s.seconds || ''}s</div>
-            ${videoTag}</div><div class="qs">${qs}</div></div>`;
+        const done = !!videoFile || (!!j && (j.status === 'succeeded' || j.status === 'collected'));
+        const failed = !done && !!j && j.status === 'failed';
+        const statusText = !j ? '待生产' : done ? '已出片' : failed ? '失败' : '生产中';
+        const badge = done ? 'background:rgba(47,191,113,.14);color:#5bd99a'
+          : failed ? 'background:rgba(229,72,77,.14);color:#ff8a8d'
+          : 'background:rgba(255,255,255,.06);color:#98a1ae';
+        const thumb = videoFile
+          ? `<video controls preload="metadata" src="${videoFile.url}" style="width:176px;height:auto;border-radius:8px;background:#000;display:block"></video>`
+          : `<div style="width:176px;height:99px;border-radius:8px;background:#0f1216;display:grid;place-items:center;color:#5d626c;font-size:11.5px">${statusText}</div>`;
+        return `<div style="display:flex;gap:14px;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.06)">
+          <div style="flex:0 0 176px">${thumb}</div>
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <b style="font-family:var(--mono);color:#8fb4ff">${esc(s.id)}</b>
+              <span style="color:var(--txt)">${esc(s.title || '')}</span>
+              <span style="color:var(--txt3)">${s.dur}s${s.size ? ' · ' + esc(s.size) : ''}</span>
+              <span style="margin-left:auto;font-size:11.5px;padding:2px 8px;border-radius:999px;${badge}">${statusText}</span>
+            </div>
+            ${s.line ? `<div style="color:var(--txt2);margin-top:6px">「${esc(s.line)}」</div>` : ''}
+            ${s.first ? `<div style="color:var(--txt3);font-size:11.5px;margin-top:5px">首帧 ${esc(s.first)}</div>` : ''}
+            ${j && j.cost ? `<div style="color:#ffd08a;font-size:11.5px;margin-top:4px">实扣 ¥${j.cost}</div>` : ''}
+          </div>
+        </div>`;
       }).join('');
 
       const episodeVideo = outs.find(o => o.kind === 'episode');
@@ -1340,6 +1650,19 @@
       if (cb) cb.onclick = () => concatEpisode(cb);
       const bb = prodRoot.querySelector('#realBatch');
       if (bb) bb.onclick = () => batchProduce(bb);
+
+      // 右侧栏：生产参数全部取后端预览，不再留空白 aside
+      const side = page.querySelector('#prodSide');
+      if (side) {
+        const pv = LAST_PREVIEW;
+        side.innerHTML = pv ? `<div class="panel-box" style="margin-bottom:12px"><h3 style="font-size:13px">生产参数</h3>
+          <div class="kv"><span class="k">模型</span><span class="v">${esc(pv.model || '未配置')}</span></div>
+          <div class="kv"><span class="k">分辨率</span><span class="v">${esc(pv.resolution || '—')}</span></div>
+          <div class="kv"><span class="k">单价</span><span class="v">${pv.price_per_second} 元/秒</span></div>
+          <div class="kv"><span class="k">整集预估</span><span class="v" style="color:#ffd08a">¥${pv.estimated_cost}</span></div>
+          <div class="kv"><span class="k">就绪</span><span class="v">${pv.ready ? '全部可生产' : '有镜头缺参考图'}</span></div>
+          <div class="hint" style="margin-top:8px">${esc(pv.price_note || '')}</div></div>` : '';
+      }
 
       // 图片锚点按钮绑定
       prodRoot.querySelectorAll('.imgAnchorBtn').forEach(btn => {
@@ -1448,6 +1771,7 @@
       notify(`批量生产完成：${j.status === 'done' ? `${j.done}/${j.total} 镜` : '异常：' + (j.error || '')}`);
     } catch (e) { notify('批量提交失败：' + e.message); }
     btn.disabled = false; btn.textContent = origText;
+    syncTopbarCost();
     renderProducePanel();
   }
 
@@ -1641,8 +1965,7 @@
     const _origRender = window.render;
     if (_origRender && !window.__renderPatched) {
       window.render = function () {
-        updateCost();
-        if (state.page === 'home') paintHistory();                    // 原型创作页：保留原样
+        if (state.page === 'home') paintHistory();                    // 创作页：真实项目墙
         if (state.page === 'projects') _paintProjects();              // 独立项目列表页
         if (state.page === 'minsu') paintStudio('minsu');
         if (state.page === 'manju') paintStudio('manju');

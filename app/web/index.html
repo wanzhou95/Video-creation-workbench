@@ -553,7 +553,7 @@ textarea.input{resize:vertical;min-height:68px;line-height:1.6}
         </div>
 
         <div class="composer">
-          <button class="plus" title="上传" onclick="toast('支持拖入现场照片 / 小说 txt·docx / 对标视频')">＋</button>
+          <button class="plus" title="上传实景照片" onclick="__uploadImages('实景')">＋</button>
           <div class="cbox">
             <textarea id="mainInput" placeholder="上传现场照片、贴一段小说，或直接写民宿卖点——走 drama-skills 出剧本与分镜"></textarea>
             <div class="crow">
@@ -620,13 +620,13 @@ textarea.input{resize:vertical;min-height:68px;line-height:1.6}
           </div>
         </div>
 
-        <div class="tabsrow">
-          <div class="cat on">精选</div>
-          <div class="cat" onclick="toast('筛选：民宿案例')">民宿案例</div>
-          <div class="cat" onclick="toast('筛选：漫剧作品')">漫剧作品</div>
-          <div class="cat" onclick="toast('筛选：分镜模板')">分镜模板</div>
-          <div class="cat" onclick="toast('筛选：提示词库')">提示词库</div>
-          <div class="srch"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg><input placeholder="搜索项目 / 模板"></div>
+        <div class="tabsrow" id="histFilters">
+          <div class="cat on" data-cat="all">全部</div>
+          <div class="cat" data-cat="minsu">民宿案例</div>
+          <div class="cat" data-cat="manju">漫剧作品</div>
+          <div class="cat" data-cat="board">已出分镜</div>
+          <div class="cat" data-cat="prompts">有视频提示词</div>
+          <div class="srch"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg><input id="histSearch" placeholder="搜索项目名"></div>
         </div>
         <div class="history" id="homeHistory"></div>
        </div>
@@ -713,172 +713,18 @@ const MODELS = {
 /* =========================================================
    2. 项目数据（= drama-skills 的五份文档）
    ========================================================= */
-function mkMinsu(){
-  const refs = [
-    {id:'REF-SCENE-01', place:'三层海景阳台（东向）', kind:'balcony', file:'输入/实景/balcony_01.jpg',
-     desc:'约 6㎡ 露台，白色矮墙 + 藤编双人椅靠右，左侧方形立柱，日落前 40 分钟光线最佳',
-     anchor:'白色矮墙、深灰防腐木地板、右侧藤编双人椅、左侧方形立柱，海平线在画面上 1/3，暖金色逆光',
-     derived:['REF-SCENE-01-A 反打','REF-SCENE-01-B 正打','REF-SCENE-01-C 夜景']},
-    {id:'REF-SCENE-02', place:'二层 201 大床房（落地窗）', kind:'room', file:'输入/实景/room_01.jpg',
-     desc:'整面落地窗朝东偏南，床边距窗 1.2m，白纱帘，木地板，床头暖光台灯',
-     anchor:'整面落地窗、白纱帘、浅灰布艺床品、右侧床头暖光小灯，木地板反光',
-     derived:['REF-SCENE-02-A 房内反打']},
-    {id:'REF-SCENE-03', place:'楼下沙滩（步行 5 分钟）', kind:'beach', file:'输入/实景/beach_01.jpg',
-     desc:'退潮后有湿沙反光带，远处礁石，适合低机位跟拍',
-     anchor:'湿沙反光带、左侧礁石、远处海平线，蓝调时刻冷调',
-     derived:['REF-SCENE-03-A 低机位']}
-  ];
-  const shots = [
-    {id:'SHOT-EP001-001', dur:3, size:'中景', move:'跟拍。把观众带上楼，脚步要沉。',
-     start:'女主拎行李箱的背影，肩线垮着，画面中央偏右', end:'手停在门把上，钥匙还没插进去',
-     line:'[OS] 受够了下班后的天花板', first:'REF-SCENE-02-A', lock:'LOCK-LINWAN-DRESS', scene:'SC01', warn:'楼道无实景图，这里用房间反打替代'},
-    {id:'SHOT-EP001-002', dur:4, size:'全景→中景', move:'缓推。门开的一瞬间要让海"涌"进来。',
-     start:'房门推开一条缝，光缝在画面左侧', end:'海占满画面 2/3，白纱帘被风掀起',
-     line:'[OS] 推开门，整片海扑进眼里', first:'REF-SCENE-02-A', lock:'', scene:'SC01'},
-    {id:'SHOT-EP001-003', dur:3, size:'近景', move:'固定。生活感靠动作，不靠运镜。',
-     start:'脚踝与门口木地板，鞋跟刚离脚', end:'两只鞋并排躺在门口，人已走出画',
-     line:'', first:'REF-SCENE-02-A', lock:'', scene:'SC01'},
-    {id:'SHOT-EP001-004', dur:3, size:'中景', move:'右摇。从人物摇到海平线，交代空间。',
-     start:'女主坐在藤椅右 1/3，侧身朝海', end:'画面落在海平线，人物留在画右边缘',
-     line:'', first:'REF-SCENE-01-B', lock:'LOCK-LINWAN-DRESS', scene:'SC02'},
-    {id:'SHOT-EP001-005', dur:4, size:'中景', move:'固定。这一镜要让观众停住，不要动。',
-     start:'右手举杯至胸前，望海平线', end:'头转向镜头，杯壁映出一小片落日',
-     line:'[OS] 这一天，值得慢一点', first:'REF-SCENE-01-B', lock:'LOCK-LINWAN-DRESS', scene:'SC02'},
-    {id:'SHOT-EP001-006', dur:2, size:'特写', move:'固定。给一个呼吸的停顿。',
-     start:'杯壁占画面 1/2，映着落日', end:'杯体轻微晃动，落日碎成两点',
-     line:'', first:'REF-SCENE-01-B', lock:'', scene:'SC02'},
-    {id:'SHOT-EP001-007', dur:3, size:'远景', move:'侧后跟拍。收尾要留白。',
-     start:'赤脚踩上湿沙，脚印从画面下缘开始', end:'脚印一串延伸出海平线，人只剩轮廓',
-     line:'[OS] 沙滩走五分钟就到', first:'REF-SCENE-03-A', lock:'', scene:'SC03'}
-  ];
-  const EN = [
-    'A woman in a linen dress climbs the last stairs, shoulders low, dragging a suitcase behind her.',
-    'The door swings open; light floods in and the sea fills the window; the white sheer curtain lifts in the draft.',
-    'She steps out of her shoes at the doorway; bare feet land on the wooden floor, one shoe tipping over.',
-    'She walks to the rattan chair at frame right and sits down, one hand steadying the glass.',
-    'She lifts the glass slightly, then slowly turns her head toward the camera; the glass catches a sliver of sunset.',
-    'The glass fills half the frame; the reflected sunset trembles as her hand settles.',
-    'Bare feet press into wet sand; a line of footprints stretches toward the horizon.'
-  ];
-  const motions = shots.map((s,i)=>{
-    const fixed = /固定/.test(s.move), push = /缓推/.test(s.move), pan = /摇/.test(s.move), track = /跟拍/.test(s.move);
-    const camEn = fixed ? 'Camera holds still.' : push ? 'The camera pushes in slowly.' : pan ? 'The camera pans right.' : track ? 'The camera follows from behind.' : 'Camera holds still.';
-    const camSd = fixed ? 'static, 35mm, shallow DOF' : push ? 'slow push-in, 35mm' : pan ? 'slow pan right, 35mm' : 'handheld follow, 24mm';
-    return {
-      id:'MOTION-EP001-'+String(i+1).padStart(3,'0'), shot:s.id, dur:s.dur,
-      group:(i===4||i===5)?'GROUP-EP001-A':'',
-      refs:[s.first, s.lock?'REF-LINWAN-SHEET':''].filter(Boolean),
-      h3: EN[i]+' '+camEn+' Lighting: golden-hour backlight, film grain. No text, no logo.',
-      seedance: EN[i]+' Camera: '+camSd+'. Lighting: golden-hour backlight, shallow depth of field, film grain.',
-      kling: '从'+s.start+'，到'+s.end+'。'+s.move.split('。')[0]+'。逆光暖调，胶片颗粒，无文字无字幕。'
-    };
-  });
+/** 空项目：真实数据全部由 adapter.js 从 /api 拉取后填入这里。
+ *  这里不再有任何示例/占位项目——没有数据就是没有数据，页面显示空态。 */
+function emptyProj(key){
   return {
-    key:'minsu',
-    meta:{title:'民宿宣传工作室', name:'厦门海景民宿 · EP001', aspect:'9:16', dur:22, genre:'商业宣传片'},
-    brief:'一线海景、日落阳台、步行 5 分钟到沙滩；客群 25-35 情侣/白领；CTA：这个周末，把海景订下来',
-    refs, shots, motions,
-    locks:[{id:'LOCK-LINWAN-DRESS', word:'beige linen dress, hair tied up', usedBy:'SHOT-001 / 004 / 005'}],
-    chars:[{id:'CHAR-LINWAN', name:'林晚', role:'女主', desc:'28 岁，亚麻长裙，短发挽起，赤脚', lock:'LOCK-LINWAN-DRESS', voice:'女声，气声偏多，语速慢'}],
-    props:[{id:'PROP-GLASS', name:'玻璃杯', state:'半杯白葡萄酒，杯壁有水汽'}],
-    script:{title:'推开门的那三秒', scenes:[
-      {id:'SC01', head:'二层 201 大床房（落地窗）', time:'傍晚 18:40', lines:[
-        {t:'act', v:'女主拎着行李箱上楼，肩线垮着；钥匙插进锁孔，"咔"。'},
-        {t:'os', v:'受够了下班后的天花板。'},
-        {t:'act', v:'门被推开，光涌进来，海铺满整面落地窗。她站在门口没动。'},
-        {t:'os', v:'推开门，整片海扑进眼里。'}]},
-      {id:'SC02', head:'三层海景阳台（东向）', time:'日落前 40 分钟', lines:[
-        {t:'act', v:'鞋被踢在门口，赤脚踩上阳台的木地板，坐下。'},
-        {t:'act', v:'举杯，杯子里映着一小片夕阳。她转头看向镜头。'},
-        {t:'os', v:'这一天，值得慢一点。'}]},
-      {id:'SC03', head:'楼下沙滩（步行 5 分钟）', time:'蓝调时刻', lines:[
-        {t:'act', v:'赤脚踩在湿沙上，脚印一串延伸到海。'},
-        {t:'os', v:'沙滩走五分钟就到。'},
-        {t:'sub', v:'字幕：这个周末，把海景订下来'}]}
-    ]},
-    applied:'minsu'
+    key: key || '',
+    meta:{title:'', name:'', aspect:'9:16', dur:0, genre:''},
+    brief:'', refs:[], shots:[], motions:[], locks:[], chars:[], props:[],
+    script:{title:'', scenes:[]},
+    applied:''
   };
 }
-
-function mkManju(){
-  const refs = [
-    {id:'REF-SCENE-01', place:'出租屋（夜）', kind:'room', file:'制作成果/图片/room_night.png',
-     desc:'单间、1.35m 床靠左墙、右侧旧书桌、唯一光源是台灯与手机',
-     anchor:'单间、床靠左墙、右侧旧书桌、台灯暖光 + 手机冷光',
-     derived:['REF-SCENE-01-A 门内反打']},
-    {id:'REF-SCENE-02', place:'街道（雨夜）', kind:'street', file:'（缺）',
-     desc:'窄巷、两侧老楼、地面积水反光、路灯在画面右', anchor:'窄巷、老楼、积水反光、右路灯', derived:[]},
-    {id:'REF-PROP-01', place:'旧手机', kind:'phone', file:'（缺）',
-     desc:'屏幕右下角有裂痕，短信界面', anchor:'右下角裂痕屏、冷白背光', derived:[]}
-  ];
-  const shots = [
-    {id:'SHOT-EP001-001', dur:4, size:'特写', move:'固定。让短信自己出现，不要推。',
-     start:'手机在木桌上震动，屏幕亮起', end:'短信停在屏幕中央，行李箱虚焦在背景',
-     line:'母亲：别回来了。', first:'REF-PROP-01', lock:'', scene:'SC01'},
-    {id:'SHOT-EP001-002', dur:5, size:'中景', move:'缓推。压力从环境挤到人身上。',
-     start:'林晚坐在床沿画面左 1/3，盯着手机', end:'她的手指悬在屏幕上方，没有落下',
-     line:'', first:'REF-SCENE-01', lock:'LOCK-LINWAN-HOME', scene:'SC01'},
-    {id:'SHOT-EP001-003', dur:4, size:'近景', move:'固定。门外视角，别切脸太早。',
-     start:'陆沉抬手，很轻地敲三下', end:'手停在半空，门缝里没有回应',
-     line:'陆沉：送外卖的。', first:'REF-SCENE-01-A', lock:'LOCK-LUCHEN-COAT', scene:'SC02'},
-    {id:'SHOT-EP001-004', dur:3, size:'特写', move:'固定。手是这一镜的台词。',
-     start:'林晚的手停在门把上', end:'指尖收紧，门把微微转动',
-     line:'林晚：谁？', first:'REF-SCENE-01-A', lock:'', scene:'SC02'},
-    {id:'SHOT-EP001-005', dur:4, size:'远景', move:'侧后跟拍。走进雨里，别回头。',
-     start:'林晚拖着行李箱走入雨幕', end:'路灯把影子拉长，人变成剪影',
-     line:'', first:'REF-SCENE-02', lock:'', scene:'SC03', warn:'街道锚点图缺失'}
-  ];
-  const EN = [
-    'A phone buzzes on a wooden desk, its screen lighting up; a half-packed suitcase sits out of focus behind it.',
-    'She sits on the edge of the bed at frame left, staring at the phone; her thumb hovers above the screen.',
-    'He raises his hand and knocks three times, lightly; the door stays shut.',
-    'Her hand rests on the door handle; her fingers tighten and the handle turns a fraction.',
-    'She drags the suitcase into the rain; the street lamp stretches her shadow long.'
-  ];
-  const motions = shots.map((s,i)=>{
-    const fixed = /固定/.test(s.move), push = /缓推/.test(s.move), track = /跟拍/.test(s.move);
-    const camEn = fixed ? 'Camera holds still.' : push ? 'The camera pushes in slowly.' : track ? 'The camera follows from behind.' : 'Camera holds still.';
-    const camSd = fixed ? 'static, 50mm, shallow DOF' : push ? 'slow push-in, 50mm' : 'handheld follow, 24mm';
-    return {
-      id:'MOTION-EP001-'+String(i+1).padStart(3,'0'), shot:s.id, dur:s.dur,
-      group:(i===0)?'GROUP-EP001-A':'',
-      refs:[s.first, s.lock?'REF-LINWAN-SHEET':'REF-LUCHEN-SHEET'].filter(Boolean),
-      h3: EN[i]+' '+camEn+' Lighting: single practical lamp, cold phone glow, rain on the window. No text, no logo.',
-      seedance: EN[i]+' Camera: '+camSd+'. Lighting: practical lamp + cold screen glow, wet reflections.',
-      kling: '从'+s.start+'，到'+s.end+'。'+s.move.split('。')[0]+'。冷调夜戏，雨声环境，无文字。'
-    };
-  });
-  return {
-    key:'manju',
-    meta:{title:'漫剧工作室', name:'雨夜 · EP001', aspect:'9:16', dur:20, genre:'都市悬疑'},
-    brief:'20 章小说《雨夜》改编；第 1 集只拍"敲门"这一个事件；钩子：她没有点外卖',
-    refs, shots, motions,
-    locks:[
-      {id:'LOCK-LINWAN-HOME', word:'short bob hair, beige knit sweater, thin silver bracelet', usedBy:'SHOT-002 / 004'},
-      {id:'LOCK-LUCHEN-COAT', word:'black stand-collar shell jacket, wet hair', usedBy:'SHOT-003'}
-    ],
-    chars:[
-      {id:'CHAR-LINWAN', name:'林晚', role:'女主', desc:'26 岁，短发及耳，米色针织衫，眼下有淡青', lock:'LOCK-LINWAN-HOME', voice:'女声，压着说话，气声多'},
-      {id:'CHAR-LUCHEN', name:'陆沉', role:'男主', desc:'29 岁，黑色冲锋衣，湿发，说话前先看对方的鞋', lock:'LOCK-LUCHEN-COAT', voice:'男声，低，几乎无起伏'}
-    ],
-    props:[{id:'PROP-PHONE', name:'旧手机', state:'屏幕右下角裂痕，短信界面'}],
-    script:{title:'雨夜·敲门', scenes:[
-      {id:'SC01', head:'出租屋（夜）', time:'23:40', lines:[
-        {t:'act', v:'雨下了整夜。林晚把最后一件衣服塞进行李箱。'},
-        {t:'act', v:'手机在桌上震了一下。母亲发来：「别回来了。」'},
-        {t:'os', v:'她盯着那七个字，直到屏幕暗下去。'}]},
-      {id:'SC02', head:'出租屋门外（夜）', time:'23:52', lines:[
-        {t:'act', v:'门被敲响，很轻，三下。'},
-        {t:'line', v:'林晚：谁？'},
-        {t:'line', v:'陆沉：送外卖的。'}]},
-      {id:'SC03', head:'街道（雨夜）', time:'00:10', lines:[
-        {t:'act', v:'她没有点外卖。她拖着行李箱走进雨里。'}]}
-    ]},
-    applied:'manju'
-  };
-}
-
-const PROJ = { minsu: mkMinsu(), manju: mkManju() };
+const PROJ = { minsu: emptyProj('minsu'), manju: emptyProj('manju'), product: emptyProj('product') };
 
 /* =========================================================
    3. 状态
@@ -1016,14 +862,20 @@ function showPage(id){
   $$('.nav-item,.tabbar .tab').forEach(n=>n.classList.toggle('active', n.dataset.nav===id));
   const titles = {home:'', minsu:'民宿宣传工作室', manju:'漫剧工作室', canvas:'画布', assets:'视觉设定库', history:'历史'};
   $('#tbTitle').textContent = titles[id] || '';
-  const meta = {minsu:['厦门海景民宿 · EP001','9:16 · 22s'], manju:['雨夜 · EP001','9:16 · 20s'], canvas:['项目画布','文档是数据库'], assets:['视觉设定库','CHAR/REF/LOCK'], history:['历史','—']}[id];
-  if(meta){ $('#tbProj').style.display='flex'; $('#tbProjName').textContent=meta[0]; $('#tbProjMeta').textContent=meta[1]; }
+  // 顶栏项目名/画幅·时长：只显示真实项目（原来这里是写死的「厦门海景民宿 · 9:16 · 22s」）
+  const own = PROJ[id] && PROJ[id].meta && PROJ[id].meta.name ? PROJ[id].meta : null;
+  const shared = (PROJ.minsu.meta.name && PROJ.minsu.meta) || (PROJ.manju.meta.name && PROJ.manju.meta) || null;
+  const meta = own || ((id === 'canvas' || id === 'assets') ? shared : null);
+  if(meta){
+    $('#tbProj').style.display='flex';
+    $('#tbProjName').textContent = meta.name;
+    $('#tbProjMeta').textContent = meta.aspect + (meta.dur ? ' · ' + meta.dur + 's' : '');
+  }
   else $('#tbProj').style.display='none';
   $('#content').scrollTop = 0;
   render();
 }
 function render(){
-  updateCost();
   if(state.page==='home') paintHistory();
   if(state.page==='minsu') paintStudio('minsu');
   if(state.page==='manju') paintStudio('manju');
@@ -1032,7 +884,6 @@ function render(){
   if(state.page==='history') paintHistory(true);
 }
 window.jump = function(k, step){ showPage(k); state.step[k]=step; render(); };
-function updateCost(){ $('#tbCostNum').textContent = money(state.render.cost||0); }
 window.toggleRail = function(){ $('#sidebar').classList.toggle('mini'); };
 window.toggleSide = function(){ state.sideOpen = state.sideOpen===false; paintStudio(pKey()); };
 
@@ -1105,7 +956,7 @@ function s1Manju(p){
   h += '<div class="panel-box"><h3>① 原著 / 点子 <span class="r">$short-drama-novel-analyze</span></h3>'+
     '<div class="field-label">原著或一句话点子</div>'+
     '<textarea class="input" style="min-height:140px">'+esc(p.brief)+'</textarea>'+
-    '<div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="toast(\'已载入示例小说《雨夜》20 章\')">载入示例原著</button>'+
+    '<div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="__uploadNovel()">导入原著文件（txt / md）</button>'+
     '<button class="btn btn-primary" onclick="jump(\'manju\',2)">快评并分集 →</button></div>'+
     '<div class="hint" style="margin-top:8px">有原著先快评："值不值得拆、怎么切集"；没有原著就从一句话点子起，走 develop 的题材钩子手册。</div></div>';
   h += '<div class="panel-box"><h3>项目结构</h3><div class="tree">'+esc('manju_yuye_ep01/\n├─ 输入/ 小说.txt  对标/\n├─ 分集地图.md        ← develop\n└─ EP001/\n   ├─ 剧本.md 视觉设定.md 分镜.md\n   ├─ 图片提示词.md 视频提示词.md\n   ├─ 剪辑单.md\n   └─ 制作成果/')+'</div></div>';
@@ -1117,7 +968,7 @@ function s1Manju(p){
 function s2Minsu(p){
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>② 场景登记 <span class="r">平台自研 · 写 输入/场景登记.md</span></h3>'+
-    '<div class="upload" style="border:1.5px dashed rgba(255,255,255,.12);border-radius:12px;padding:20px;text-align:center;color:var(--txt2);cursor:pointer" onclick="toast(\'示例已带入 3 张实景图\')">'+
+    '<div class="upload" style="border:1.5px dashed rgba(255,255,255,.12);border-radius:12px;padding:20px;text-align:center;color:var(--txt2);cursor:pointer" onclick="__uploadImages(\'实景\')">'+
     '<div style="font-size:22px;margin-bottom:4px">📷</div>上传实景照片（阳台 / 房间 / 沙滩）'+'</div>';
   h += '<div class="locs" style="margin-top:12px">'+p.refs.map(r=>{
     const miss = r.file==='（缺）';
@@ -1163,10 +1014,10 @@ function s3Script(p){
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>③ 剧本.md <span class="r">short-drama-write</span></h3>'+
     '<div class="md">'+esc(mdScript(p)).replace(/^(# .*)$/gm,'<span class="h">$1</span>').replace(/^(## .*)$/gm,'<span class="id">$1</span>').replace(/^\[OS\].*$/gm,'<span class="os">$&</span>')+'</div>'+
-    '<div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="toast(\'已调用 $short-drama-write 重写第 1 场\')">重写这一场</button>'+
-    '<button class="btn btn-ghost btn-sm" onclick="toast(\'角色名、地点、台词已按视觉设定对齐\')">对齐视觉设定</button>'+
+    '<div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="__runStage(\'write\',\'剧本\',this)">重跑剧本阶段</button>'+
+    '<button class="btn btn-ghost btn-sm" onclick="__runStage(\'assets\',\'视觉设定\',this)">重新生成视觉设定</button>'+
     '<button class="btn btn-primary btn-sm" onclick="jump(\''+p.key+'\',4)">定稿，去视觉设定 →</button></div></div>';
-  h += '<div class="dock"><button class="dplus">＋</button>'+
+  h += '<div class="dock">'+
     '<input id="dockInput" placeholder="用一句话改剧本：把第 2 场写得克制些、删掉一句旁白…" onkeydown="if(event.key===\'Enter\')dockCmd()">'+
     '<span class="dtag">剧本.md</span><button class="dsend" onclick="dockCmd()">↑</button></div>';
   h += '</div>';
@@ -1231,7 +1082,7 @@ function s5Board(p){
       '</tr>';
     }).join('')+'</tbody></table></div>';
   const cur = selShot(p);
-  h += '<div class="dock"><button class="dplus" onclick="toast(\'从设定库拖图进来→登记为 REF-*\')">＋</button>'+
+  h += '<div class="dock"><button class="dplus" title="上传参考图到项目素材" onclick="__uploadImages(\'实景\')">＋</button>'+
     '<input id="dockInput" placeholder="用一句话改这一镜：改成固定镜头、台词压缩到 8 字、动作慢一点…" onkeydown="if(event.key===\'Enter\')dockCmd()">'+
     '<span class="dtag">'+(cur?cur.id.replace('SHOT-EP001-',''):'—')+'</span><button class="dsend" onclick="dockCmd()">↑</button></div>';
   h += '</div><aside class="ws-side" id="inspector">'+inspectorHtml(p)+'</aside></div>';
@@ -1301,7 +1152,7 @@ function s6Motion(p){
       '<div class="mb"><div class="rq">'+esc(promptOf(m))+'</div>'+
       '<div class="refs-line">'+(m.refs.length? m.refs.map(r=>'<span class="tag der">'+r+'</span>').join('') : '<span class="tag miss">无参考图</span>')+
       '<span class="tag">挂图顺序：首帧 → 角色</span>'+
-      '<button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="toast(\'已复制 '+m.id+'\')">复制</button></div></div></div>';
+      '<button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="__copyText(this.closest(\'.mb\').querySelector(\'.rq\').textContent)">复制</button></div></div></div>';
   });
   h += '</div>';
   h += '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\''+p.key+'\',7)">去生产（先看预览）→</button></div>';
@@ -1323,76 +1174,12 @@ window.setModel = function(k){
 
 /* ---------- S7 生产 & 剪辑 ---------- */
 function s7Prod(p){
-  const M = MODELS[state.model];
-  const secs = p.shots.reduce((a,s)=>a+s.dur,0);
-  const tasks = p.motions.length;
-  const est = secs * M.price;
-  const estRetry = est * 4;
-  let h = '<div class="ws"><div class="ws-main">';
-  h += '<div class="panel-box"><h3>⑦-1 生产预览 <span class="r">$short-drama-produce · 确认后才调用</span></h3>'+
-    '<div class="costbar" style="margin-bottom:10px;background:#0f1216">'+
-      '<span>批次 1/1 · 视频 · '+M.name+' · '+state.res+' · 9:16</span></div>'+
-    '<div class="kv"><span class="k">任务数</span><span class="v">'+tasks+' 条（其中 1 组 GROUP 合生）</span></div>'+
-    '<div class="kv"><span class="k">总秒数</span><span class="v">'+secs+' 秒</span></div>'+
-    '<div class="kv"><span class="k">单价</span><span class="v">'+M.price+' 元/秒</span></div>'+
-    '<div class="kv"><span class="k">预估</span><span class="v" style="color:#ffd08a">'+money(est)+'（重抽按 4 次计 ≈ '+money(estRetry)+'）</span></div>'+
-    '<div class="kv"><span class="k">参考图</span><span class="v">'+Array.from(new Set(p.motions.flatMap(m=>m.refs))).join('、')+'</span></div>'+
-    (M.builtin?'':'<div style="margin-top:10px;padding:9px 11px;background:rgba(245,165,36,.1);border:1px solid rgba(245,165,36,.3);border-radius:9px;font-size:12px;color:#ffc46b">⚠ 当前模型非 produce 内置：点击下方按钮将导出「挂图工作单」，在可灵界面逐镜生成后回传登记。</div>')+
-    '<div class="btn-row">'+
-      (M.builtin? '<button class="btn btn-primary" onclick="startProd()">确认并生产（'+money(est)+'）</button>' :
-        '<button class="btn btn-primary" onclick="toast(\'已导出 挂图工作单.pdf（'+tasks+' 镜）\')">导出挂图工作单</button>')+
-      '<button class="btn btn-ghost" onclick="toast(\'已切换到 480p 试构图，费用降 45%\')">先 480p 试构图</button>'+
-      '<button class="btn btn-ghost" onclick="toast(\'audit：未完结任务 0 个；collect：已取回 0 个\')">断点续跑 audit</button>'+
-    '</div></div>';
-
-  h += '<div class="panel-box"><h3>队列 <span class="r">任务 ID 立即落盘 · 中断不重投</span></h3>';
-  h += p.shots.map(s=>{
-    const job = state.render.jobs.find(j=>j.id===s.id);
-    const pr = job? job.p : (s.status==='done'?100:0);
-    const st = job? ({queue:'排队',run:'生成中',done:'完成'}[job.status]||'') : (s.status==='done'?'完成':'待生成');
-    return '<div class="qitem"><div class="qi">'+art(s.scene==='SC03'?'beach':(p.key==='manju'?'phone':'balcony'))+'</div>'+
-      '<div class="qn"><div class="qt"><span style="font-family:var(--mono);color:#8fb4ff">'+s.id.replace('SHOT-EP001-','SHOT-')+'</span>'+
-      '<span style="color:var(--txt3)">'+s.dur+'s · '+s.size+'</span>'+(s.status==='done'?'<span class="tag ok">take A</span>':'')+'</div>'+
-      '<div class="qb"><i style="width:'+pr+'%"></i></div></div>'+
-      '<div class="qs">'+st+'<br><span style="color:#ffd08a">'+money(s.dur*M.price*(pr/100))+'</span></div></div>';
-  }).join('');
-  h += '</div>';
-
-  h += '<div class="panel-box"><h3>⑦-2 剪辑单 <span class="r">short-drama-edit</span></h3>'+
-    '<div class="md" style="max-height:230px">'+esc(mdEdit(p))+'</div>'+
-    '<div class="btn-row"><button class="btn btn-primary btn-sm" onclick="toast(\'已导出 final.mp4 · 1080×1920 · -16 LUFS\')">导出成片</button>'+
-    '<button class="btn btn-ghost btn-sm" onclick="toast(\'字幕逐字取自《剧本.md》，共 '+(p.shots.filter(s=>s.line).length)+' 条\')">核对字幕来源</button></div></div>';
-
-  h += '<div class="tl" style="margin-top:12px"><div class="tl-head"><b style="font-size:14px">时间轴</b>'+
-    '<span class="tag ok">'+p.shots.length+' 镜</span><span class="tag gen">台词 '+p.shots.filter(s=>s.line).length+' 条</span>'+
-    '<button class="btn btn-ghost btn-sm" style="margin-left:auto" id="playBtn" onclick="playTL()">▶ 播放</button></div><div id="tlBody"></div></div>';
-  h += '</div>';
-  h += '<aside class="ws-side">'+skillCard('produce / edit','待确认','预览 → 确认 → 生成 → 剪辑')+
-    '<div class="panel-box"><h3 style="font-size:13px">成本控制</h3>'+
-    '<div class="kv"><span class="k">本轮</span><span class="v" style="color:#ffd08a">'+money(state.render.cost||0)+'</span></div>'+
-    '<div class="kv"><span class="k">上限</span><span class="v">¥50（超出阻断）</span></div>'+
-    '<div class="hint" style="margin-top:6px">省钱：480p 试构图 / GROUP-* 合生 / 只改台词不重渲染 / 中断先 audit</div></div></aside></div>';
-  return h;
+  // 第 7 步完全由 adapter.js 用真实接口渲染：生产预览、逐镜队列、成片、出图、配音。
+  // 原型那套 demo 面板（假批次 / 假队列进度 / 假剪辑单导出）已删除，这里只留宿主容器。
+  return '<div class="ws"><div class="ws-main" id="prodHost">'
+    + '<div class="panel-box"><h3>🎬 生产剪辑</h3><div class="sub">正在载入…</div></div>'
+    + '</div><aside class="ws-side" id="prodSide"></aside></div>';
 }
-window.startProd = function(){
-  if(state.render.running) return;
-  const p = P(); const M = MODELS[state.model];
-  state.render.running = true;
-  p.shots.forEach(s=>{ if(!state.render.jobs.find(j=>j.id===s.id)) state.render.jobs.push({id:s.id,p:0,status:'queue'}); });
-  const todo = state.render.jobs.filter(j=>j.status!=='done');
-  if(!todo.length){ state.render.running=false; toast('全部已生成'); return; }
-  let i = 0; paintStudio(p.key);
-  const tick = setInterval(()=>{
-    const job = todo[i];
-    if(!job){ clearInterval(tick); state.render.running=false; paintStudio(p.key); return; }
-    if(job.status==='queue') job.status='run';
-    job.p = Math.min(100, job.p + 10 + Math.random()*12);
-    const s = p.shots.find(x=>x.id===job.id);
-    if(job.p>=100){ job.status='done'; job.p=100; if(s) s.status='done'; state.render.cost += s.dur*M.price; i++; }
-    paintStudio(p.key); updateCost();
-    if(i>=todo.length){ clearInterval(tick); state.render.running=false; setTimeout(()=>toast('生产完成 · '+money(state.render.cost)),200); }
-  }, 180);
-};
 
 /* ---------- 时间轴 ---------- */
 function paintTimeline(){
@@ -1464,6 +1251,16 @@ function paintCanvas(){
       [['doc','文档图'],['board','故事板'],['timeline','时间轴']].map(x=>'<button class="'+(v===x[0]?'on':'')+'" onclick="setView(\''+x[0]+'\')">'+x[1]+'</button>').join('')+
     '</div><span class="hint" style="margin-left:auto">同一份文档 · 三种投影</span></div>';
 
+  // 三种投影都建立在《分镜.md》之上：还没有分镜就先说清楚，不渲染空画布
+  if(!p.shots.length){
+    h += '<div class="panel-box" style="text-align:center;padding:34px 20px">'+
+      '<div style="font-size:15px;margin-bottom:8px">这个项目还没有分镜</div>'+
+      '<div class="hint">画布的故事板 / 文档图 / 时间轴都读《分镜.md》。先在工作室里跑完 剧本 → 视觉设定 → 分镜。</div>'+
+      '<div class="btn-row" style="justify-content:center">'+
+      '<button class="btn btn-primary btn-sm" onclick="jump(\'minsu\',5)">去生成分镜</button></div></div>';
+    $('#canvasBody').innerHTML = h; return;
+  }
+
   if(v==='doc'){
     h += '<div class="hint" style="margin-bottom:8px">节点=文档，连线=跨文档引用（SHOT / MOTION / REF / LOCK）· 可拖动</div>'+
       '<div class="flow-canvas" id="flowCv" style="height:520px"></div>';
@@ -1526,21 +1323,50 @@ function drawLinks(links){
    10. 视觉设定库
    ========================================================= */
 function paintAssets(){
-  const m = PROJ.minsu, j = PROJ.manju;
+  const m = PROJ.minsu, j = PROJ.manju, pr = PROJ.product || emptyProj('product');
+  // 三个 tab 共用同一后端项目的真实文档，直接 concat 会把同一批资产重复三遍 → 按 id 去重
+  const uniq = arr => { const seen = new Set(); return arr.filter(x => {
+    if(!x || !x.id || seen.has(x.id)) return false; seen.add(x.id); return true; }); };
+  const chars = uniq(m.chars.concat(j.chars).concat(pr.chars));
+  const refs  = uniq(m.refs.concat(j.refs).concat(pr.refs));
+  const locks = uniq(m.locks.concat(j.locks).concat(pr.locks));
+
   let h = '<div class="page-head"><button class="back" onclick="showPage(\'home\')">←</button><h2>视觉设定库</h2>'+
-    '<span class="sub">人物 / 场景 / 道具 · 连戏锁 · REF 引用计数</span></div>';
-  h += '<div class="section-title">人物</div><div class="assets-grid">'+
-    m.chars.concat(j.chars).map(c=>'<div class="asset" onclick="toast(\''+c.id+' · 引用于 '+c.lock+'\')">'+
-      '<div class="tv">'+['正','侧','背'].map(x=>'<div class="tvv" style="aspect-ratio:3/4">'+art('char')+'<span>'+x+'</span></div>').join('')+'</div>'+
-      '<div class="ab"><div class="an">'+c.name+' <span class="tag gen">'+c.role+'</span></div><div class="ad">'+esc(c.desc)+'</div>'+
-      '<div class="ad" style="color:#8fb4ff;margin-top:3px">'+c.voice+'</div></div></div>').join('')+'</div>';
-  h += '<div class="section-title">场景（REF-SCENE）</div><div class="assets-grid">'+
-    m.refs.concat(j.refs).map(r=>'<div class="asset" onclick="toast(\''+r.id+' · '+esc(r.place)+'\')">'+
-      '<div style="aspect-ratio:16/9;overflow:hidden">'+art(r.kind)+'</div>'+
-      '<div class="ab"><div class="an">'+esc(r.place)+' <span class="tag der">REF</span></div><div class="ad">'+esc(r.anchor)+'</div></div></div>').join('')+'</div>';
-  h += '<div class="section-title">连戏锁</div>'+
-    m.locks.concat(j.locks).map(l=>'<div class="lock"><span class="lid">'+l.id+'</span><span class="lw">“'+esc(l.word)+'”</span>'+
-      '<span style="margin-left:auto;color:var(--txt3)">'+esc(l.usedBy)+'</span></div>').join('');
+    '<span class="sub">人物 '+chars.length+' · 场景 '+refs.length+' · 连戏锁 '+locks.length+'（全部来自《视觉设定.md》《场景登记.md》）</span></div>';
+
+  if(!chars.length && !refs.length && !locks.length){
+    h += '<div class="panel-box" style="text-align:center;padding:34px 20px">'+
+      '<div style="font-size:15px;margin-bottom:8px">还没有视觉资产</div>'+
+      '<div class="hint">资产在「视觉设定」阶段产出：先建项目 → 跑剧本 → 跑视觉设定，人物 / 场景 / 连戏锁会自动出现在这里。</div>'+
+      '<div class="btn-row" style="justify-content:center"><button class="btn btn-primary btn-sm" onclick="showPage(\'history\')">去项目列表</button></div></div>';
+    $('#assetsBody').innerHTML = h; return;
+  }
+
+  if(chars.length){
+    h += '<div class="section-title">人物</div><div class="assets-grid">'+
+      chars.map(c=>'<div class="asset">'+
+        '<div class="tv">'+['正','侧','背'].map(x=>'<div class="tvv" style="aspect-ratio:3/4">'+art('char')+'<span>'+x+'</span></div>').join('')+'</div>'+
+        '<div class="ab"><div class="an">'+esc(c.name)+' <span class="tag gen">'+esc(c.role||'')+'</span></div>'+
+        '<div class="ad">'+esc(c.desc||'')+'</div>'+
+        (c.voice?'<div class="ad" style="color:#8fb4ff;margin-top:3px">'+esc(c.voice)+'</div>':'')+
+        (c.lock?'<div class="ad" style="color:var(--txt3);margin-top:3px">连戏锁 '+esc(c.lock)+'</div>':'')+
+        '</div></div>').join('')+'</div>';
+  }
+  if(refs.length){
+    h += '<div class="section-title">场景（REF-SCENE）</div><div class="assets-grid">'+
+      refs.map(r=>{
+        const media = r.src ? '<img src="'+esc(r.src)+'" alt="" style="width:100%;height:100%;object-fit:cover">' : art(r.kind);
+        return '<div class="asset">'+
+          '<div style="aspect-ratio:16/9;overflow:hidden">'+media+'</div>'+
+          '<div class="ab"><div class="an">'+esc(r.place)+' <span class="tag der">'+esc(r.id)+'</span></div>'+
+          '<div class="ad">'+esc(r.anchor||r.desc||'')+'</div></div></div>';
+      }).join('')+'</div>';
+  }
+  if(locks.length){
+    h += '<div class="section-title">连戏锁</div>'+
+      locks.map(l=>'<div class="lock"><span class="lid">'+esc(l.id)+'</span><span class="lw">“'+esc(l.word)+'”</span>'+
+        '<span style="margin-left:auto;color:var(--txt3)">'+esc(l.usedBy||'')+'</span></div>').join('');
+  }
   $('#assetsBody').innerHTML = h;
 }
 
@@ -1578,29 +1404,85 @@ function thumb(kind,label,cls,badge){
 /* =========================================================
    12. 首页 / 历史
    ========================================================= */
-function fromHome(){
+async function fromHome(){
   const v = ($('#mainInput').value||'').trim();
   if(!v){ toast('写一句卖点，或点下面的「民宿工作室」'); $('#mainInput').focus(); return; }
-  if(v.length>80){ PROJ.manju.brief = v; showPage('manju'); state.step.manju=1; render(); toast('识别为长文本 → 漫剧流程（先快评再分集）'); return; }
-  PROJ.minsu.brief = v; showPage('minsu'); state.step.minsu=1; render();
+  // 没有打开任何项目 → 先去项目列表（真实应用不能凭空建一个内存里的项目）
+  if(!(PROJ.minsu.meta.name || PROJ.manju.meta.name || PROJ.product.meta.name)){
+    toast('先新建一个项目，再写卖点');
+    showPage('history');
+    return;
+  }
+  // 长文本 → 漫剧（先快评再分集）；短文本 → 民宿宣传片
+  const studio = v.length > 80 ? 'manju' : 'minsu';
+  const saved = window.__saveBrief ? await window.__saveBrief(v) : false;
+  PROJ[studio].brief = v;
+  showPage(studio); state.step[studio] = 1; render();
+  toast(saved ? '卖点已保存到 输入/卖点.md' : '卖点仅在当前页面生效（后端未连接）');
 }
+let HIST_FILTER = { cat:'all', q:'' };
+
 function paintHistory(full){
-  const items = [
-    {k:'balcony', n:'海景民宿 · 推开门的那三秒', m:'EP001 · 7 镜 · 22s'},
-    {k:'phone',   n:'雨夜 · 漫剧 EP001', m:'5 镜 · 20s'},
-    {k:'hall',    n:'古镇客栈 · 15s 竖屏', m:'5 镜 · 15s'},
-    {k:'beach',   n:'沙屋 · 日落空镜', m:'6 镜 · 20s'},
-    {k:'room',    n:'山居民宿 · 客房体验', m:'8 镜 · 25s'},
-    {k:'street',  n:'都市短剧 · 电梯口', m:'12 镜 · 40s'},
-    {k:'corridor',n:'楼道补拍测试', m:'2 镜 · 6s'},
-    {k:'night',   n:'雨夜分镜模板', m:'模板'},
-    {k:'doc',     n:'商业宣传片剧本模板', m:'模板'},
-    {k:'char',    n:'角色三视图 · 林晚', m:'视觉设定'}
-  ];
-  const html = items.map(i=>'<div class="hist-item" onclick="toast(\'打开项目：'+i.n+'\')"><div class="hist-thumb">'+art(i.k)+'</div>'+
-    '<div class="hist-info"><div class="hist-name">'+i.n+'</div><div class="hist-meta">'+i.m+'</div></div></div>').join('');
-  $('#homeHistory').innerHTML = html;
-  if(full) $('#historyBody').innerHTML = '<div class="page-head"><button class="back" onclick="showPage(\'home\')">←</button><h2>历史项目</h2></div><div class="history">'+html+'</div>';
+  // 真实项目列表（adapter 从 /api/projects 拉取后写入 window.__PROJECTS__）
+  const all = window.__PROJECTS__ || [];
+  const hasDoc = (p, kw) => (p.docs || []).some(d => d.exists && (d.name || '').indexOf(kw) >= 0);
+  const matchCat = p => {
+    switch (HIST_FILTER.cat) {
+      case 'minsu':  return window.__studioOfForm__ ? window.__studioOfForm__(p.form) === 'minsu' : p.form === 'minsu';
+      case 'manju':  return window.__studioOfForm__ ? window.__studioOfForm__(p.form) === 'manju' : p.form === 'manju';
+      case 'board':  return (p.shot_count || 0) > 0;
+      case 'prompts':return hasDoc(p, '视频提示词');
+      default:       return true;
+    }
+  };
+  const q = (HIST_FILTER.q || '').trim().toLowerCase();
+  const list = all.filter(p => matchCat(p) && (!q || String(p.title || p.id || '').toLowerCase().indexOf(q) >= 0));
+
+  const FORM_LABEL = { minsu:'民宿/实拍', manju:'漫剧', product:'商品短剧' };
+  const html = list.length ? list.map(p=>{
+    const docs = p.docs || [];
+    const done = docs.filter(d=>d.exists).length;
+    const meta = [(p.shot_count ? p.shot_count + ' 镜' : '未出分镜'),
+                  (p.seconds ? p.seconds + 's' : ''),
+                  '文档 ' + done + '/' + docs.length,
+                  (FORM_LABEL[window.__studioOfForm__ ? window.__studioOfForm__(p.form) : 'minsu'] || '')]
+                 .filter(Boolean).join(' · ');
+    const cover = p.cover ? '<img src="'+p.cover+'" alt="" style="width:100%;height:100%;object-fit:cover">' : art('doc');
+    return '<div class="hist-item" data-pid="'+esc(p.id)+'" data-form="'+esc(p.form||'')+'">'+
+      '<div class="hist-thumb">'+cover+'</div>'+
+      '<div class="hist-info"><div class="hist-name">'+esc(p.title||p.id)+'</div>'+
+      '<div class="hist-meta">'+esc(meta)+'</div></div></div>';
+  }).join('')
+    : (all.length
+        ? '<div class="hint" style="padding:18px 0">没有符合条件的项目（共 '+all.length+' 个）。换个筛选或清空搜索。</div>'
+        : '<div class="hint" style="padding:18px 0">还没有项目。左侧「项目列表」→「＋ 新建项目」开始第一个。</div>');
+
+  if($('#homeHistory')) $('#homeHistory').innerHTML = html;
+  if(full && $('#historyBody')) $('#historyBody').innerHTML =
+    '<div class="page-head"><button class="back" onclick="showPage(\'home\')">←</button><h2>历史项目</h2>'+
+    '<span class="sub">'+list.length+' / '+all.length+' 个项目 · 点击进入对应工作室</span></div><div class="history">'+html+'</div>';
+
+  document.querySelectorAll('.hist-item[data-pid]').forEach(el=>{
+    el.style.cursor = 'pointer';
+    el.onclick = ()=> window.__openProject(el.dataset.pid, el.dataset.form||'');
+  });
+
+  // 筛选标签与搜索：绑定一次即可（节点常驻，只换列表内容）
+  const bar = $('#histFilters');
+  if (bar && !bar.dataset.bound) {
+    bar.dataset.bound = '1';
+    bar.querySelectorAll('.cat').forEach(c => {
+      c.style.cursor = 'pointer';
+      c.onclick = () => {
+        bar.querySelectorAll('.cat').forEach(x => x.classList.remove('on'));
+        c.classList.add('on');
+        HIST_FILTER.cat = c.dataset.cat || 'all';
+        paintHistory();
+      };
+    });
+    const si = bar.querySelector('#histSearch');
+    if (si) si.oninput = () => { HIST_FILTER.q = si.value; paintHistory(); };
+  }
 }
 
 /* =========================================================
@@ -1614,13 +1496,11 @@ const bentoMap = {'bentoHero':'night','bt1':'balcony','bt2':'doc','bt3':'char','
 Object.keys(bentoMap).forEach(id=>{ const el=document.getElementById(id); if(el) el.innerHTML = art(bentoMap[id]); });
 
 paintHistory();
-updateCost();
-state.sel = PROJ.minsu.shots[4].id;
+state.sel = (PROJ.minsu.shots[0] || {}).id || null;   // 空项目时不能取 shots[4]
 window.P = P; window.state = state; window.PROJ = PROJ; window.MODELS = MODELS;
 </script>
 
 <div class="modal" id="gateModal"></div>
-<script src="demo-data.js"></script>
 <script src="adapter.js"></script>
 </body>
 </html>

@@ -31,12 +31,11 @@ from .media import (MediaError, collect_shot, get_job, init_db, list_jobs,
 from .project import Project, list_projects
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
-WEB = APP_DIR / "web"                                      # 前端静态目录（build_web.py 产物）
-LEGACY = APP_DIR.parent / "index.html"                     # 仓库根的原型页（原样保留一份入口）
+WEB = APP_DIR / "web"                                      # 前端静态目录（唯一前端源，不再有生成产物）
 
 # 一集内允许读写的文档；「卖点 / 场景登记」在 输入/ 下，其余五份在 剧集/<EP>/ 下
 EP_DOCS = ("剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
-INPUT_DOCS = {"卖点": "输入/卖点.md", "场景登记": "输入/场景登记.md"}
+INPUT_DOCS = {"卖点": "输入/卖点.md", "场景登记": "输入/场景登记.md", "原著": "输入/原著.md"}
 
 # 项目 form 合法值（决定项目归属哪个工作室）
 ALLOWED_FORMS = (
@@ -109,7 +108,7 @@ async def basic_auth(request, call_next):
     2) BasicAuth header → 对外隧道/局域网时用；
     3) ADMIN_PASSWORD 根本没设 → 本地开发免登放行（返回 X-Auth: none 给前端展示「未设密码」）。
 
-    任何 /api/session、/api/login、静态资源（/adapter.js /demo-data.js / 首页 HTML）不拦——没登录
+    任何 /api/session、/api/login、静态资源（/adapter.js / 首页 HTML）不拦——没登录
     时前端照样能开；只有 ADMIN_PASSWORD 设了才拦截未认证 API 写操作。
     """
     path = request.url.path
@@ -211,6 +210,14 @@ def _meta(p: Project) -> dict:
     board = p.ep_dir(ep) / "分镜.md"
     if board.exists():
         shots = [ln[3:].strip() for ln in board.read_text(encoding="utf-8").splitlines() if ln.startswith("## SHOT-")]
+    # 封面：优先实景照片，其次单镜产物，都没有就用前端占位图
+    cover = ""
+    photo_dir = p.input_dir() / "实景"
+    if photo_dir.exists():
+        photos = sorted(f.name for f in photo_dir.iterdir()
+                        if f.is_file() and f.suffix.lower() in ALLOWED_IMAGE_EXT)
+        if photos:
+            cover = f"/api/projects/{p.root.name}/assets/{photos[0]}?category=%E5%AE%9E%E6%99%AF"
     return {
         "id": p.root.name,
         "title": cfg.get("title", p.root.name),
@@ -222,6 +229,7 @@ def _meta(p: Project) -> dict:
         "episode": ep,
         "docs": docs,
         "shot_count": len(shots),
+        "cover": cover,
     }
 
 
@@ -942,12 +950,6 @@ def _edit_job(jid: str, pid: str, ep: str):
         lock.release()
 
 
-@app.get("/legacy")
-def legacy():
-    """仓库根的原型页（未注入适配层，仅供对照）。"""
-    return FileResponse(LEGACY, media_type="text/html")
-
-
-# 前端静态资源挂在根路径（index.html 用相对路径引 styles.css / app.js）；
+# 前端静态资源挂在根路径（index.html 用相对路径引 adapter.js）；
 # 显式 API 路由在上面注册，优先匹配。Basic 认证中间件对静态资源同样生效。
 app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
