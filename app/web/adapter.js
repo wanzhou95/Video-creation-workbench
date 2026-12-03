@@ -35,6 +35,184 @@
   /** 原型里若定义了 toast 就复用，否则退化为 console.log。 */
   const notify = m => (typeof toast === 'function' ? toast(m) : console.log(m));
 
+  /* =========================================================
+     统一确认框：替掉浏览器原生 confirm()（那玩意儿是浏览器 chrome，
+     跟这套深色 UI 完全不搭，也无法换按钮文案）
+     ========================================================= */
+  let _cfStyleDone = false;
+  function _ensureConfirmStyle() {
+    if (_cfStyleDone) return;
+    _cfStyleDone = true;
+    const s = document.createElement('style');
+    s.textContent = `
+      #appConfirm .box{width:min(460px,100%)}
+      #appConfirm h3{font-size:14.5px;margin-bottom:6px}
+      #appConfirm .cf-msg{font-size:13px;line-height:1.65;color:var(--txt);white-space:pre-wrap}
+      #appConfirm .cf-detail{margin-top:10px;padding:9px 11px;border-radius:9px;font-size:11.5px;line-height:1.6;
+        background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);color:var(--txt2);
+        max-height:132px;overflow:auto;word-break:break-word}
+      /* .cf-actions 两套弹窗共用，不能只挂在 #appConfirm 上，否则表单弹窗的按钮会跑到左边 */
+      .cf-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+      #appConfirm .cf-danger{background:linear-gradient(135deg,#e5484d,#c93b40);color:#fff}
+      #appConfirm .cf-danger:hover{filter:brightness(1.08)}
+      #appConfirm .btn:focus-visible,#appForm .btn:focus-visible{
+        outline:2px solid rgba(140,175,255,.35);outline-offset:2px}
+      #appConfirm .cf-danger:focus-visible{outline-color:rgba(229,72,77,.45)}
+    `;
+    document.head.appendChild(s);
+  }
+
+  /**
+   * 应用内确认框。用法：const ok = await appConfirm({title, message, okText, danger});
+   * 支持 Enter 确认 / Esc 取消 / 点遮罩取消，关闭后焦点回到触发元素。
+   */
+  function appConfirm(opts) {
+    const o = Object.assign({
+      title: '确认操作', sub: '', message: '', detail: '',
+      okText: '确定', cancelText: '取消', danger: false, icon: '⚠️'
+    }, opts || {});
+    _ensureConfirmStyle();
+    return new Promise(resolve => {
+      const prevFocus = document.activeElement;
+      const el = document.createElement('div');
+      el.className = 'modal on';
+      el.id = 'appConfirm';
+      el.innerHTML = '<div class="box">' +
+        '<h3>' + o.icon + ' ' + esc(o.title) + '</h3>' +
+        (o.sub ? '<div class="sub">' + esc(o.sub) + '</div>' : '') +
+        (o.message ? '<div class="cf-msg">' + esc(o.message) + '</div>' : '') +
+        (o.detail ? '<div class="cf-detail">' + esc(o.detail) + '</div>' : '') +
+        '<div class="cf-actions">' +
+          '<button class="btn btn-ghost" data-cf="0">' + esc(o.cancelText) + '</button>' +
+          '<button class="btn ' + (o.danger ? 'cf-danger' : 'btn-primary') + '" data-cf="1">' + esc(o.okText) + '</button>' +
+        '</div></div>';
+      document.body.appendChild(el);
+
+      const okBtn = el.querySelector('[data-cf="1"]');
+      let settled = false;
+      const finish = (v) => {
+        if (settled) return;
+        settled = true;
+        document.removeEventListener('keydown', onKey, true);
+        el.remove();
+        if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch (e) {} }
+        resolve(v);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+        else if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      };
+      el.querySelectorAll('[data-cf]').forEach(b => {
+        b.onclick = () => finish(b.dataset.cf === '1');
+      });
+      el.onclick = (e) => { if (e.target === el) finish(false); };
+      document.addEventListener('keydown', onKey, true);
+      setTimeout(() => { try { okBtn.focus(); } catch (e) {} }, 30);
+    });
+  }
+  window.appConfirm = appConfirm;
+
+  /**
+   * 应用内表单弹窗：替掉原生 prompt 链（新建项目原来要连点 4 次 prompt）。
+   * const v = await appForm({title, fields:[{key,label,type,value,placeholder,hint,options}], validate});
+   * 返回字段对象；取消返回 null。
+   */
+  function appForm(opts) {
+    const o = Object.assign({ title: '填写信息', icon: '✏️', sub: '', okText: '确定', cancelText: '取消', fields: [] }, opts || {});
+    _ensureConfirmStyle();
+    if (!document.getElementById('appFormStyle')) {
+      const s = document.createElement('style');
+      s.id = 'appFormStyle';
+      s.textContent = `
+        #appForm .box{width:min(520px,100%)}
+        #appForm .cf-field{margin-top:12px}
+        #appForm .cf-field label{display:block;font-size:11.5px;color:var(--txt2);margin-bottom:5px}
+        #appForm .cf-field .input,#appForm .cf-field select{width:100%;box-sizing:border-box;
+          background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:9px 11px;
+          color:var(--txt);font-size:13px;font-family:inherit;outline:none}
+        #appForm .cf-field .input::placeholder{color:rgba(255,255,255,.22)}
+        #appForm .cf-field .input:focus,#appForm .cf-field select:focus{border-color:rgba(140,175,255,.55)}
+        #appForm .cf-hint{font-size:11px;color:var(--txt3);margin-top:4px}
+        #appForm .cf-err{display:none;margin-top:12px;padding:8px 11px;border-radius:8px;font-size:12px;
+          background:rgba(226,105,95,.10);border:1px solid rgba(226,105,95,.35);color:#f0b6b0}
+      `;
+      document.head.appendChild(s);
+    }
+    return new Promise(resolve => {
+      const prevFocus = document.activeElement;
+      const el = document.createElement('div');
+      el.className = 'modal on';
+      el.id = 'appForm';
+      const body = o.fields.map(f => {
+        const id = 'cf_' + f.key;
+        let ctrl;
+        if (f.type === 'select') {
+          ctrl = '<select id="' + id + '">' + (f.options || []).map(op =>
+            '<option value="' + esc(op.value) + '"' + (op.value === f.value ? ' selected' : '') + '>' + esc(op.label) + '</option>'
+          ).join('') + '</select>';
+        } else {
+          ctrl = '<input class="input" id="' + id + '" type="' + (f.type || 'text') + '" value="' + esc(f.value || '') +
+            '" placeholder="' + esc(f.placeholder || '') + '"' + (f.type === 'number' ? ' min="1" max="300"' : '') + '>';
+        }
+        return '<div class="cf-field"><label for="' + id + '">' + esc(f.label) + '</label>' + ctrl +
+          (f.hint ? '<div class="cf-hint">' + esc(f.hint) + '</div>' : '') + '</div>';
+      }).join('');
+      el.innerHTML = '<div class="box">' +
+        '<h3>' + o.icon + ' ' + esc(o.title) + '</h3>' +
+        (o.sub ? '<div class="sub">' + esc(o.sub) + '</div>' : '') +
+        body +
+        '<div class="cf-err" id="cfErr"></div>' +
+        '<div class="cf-actions">' +
+          '<button class="btn btn-ghost" data-cf="0">' + esc(o.cancelText) + '</button>' +
+          '<button class="btn btn-primary" data-cf="1">' + esc(o.okText) + '</button>' +
+        '</div></div>';
+      document.body.appendChild(el);
+
+      const errBox = el.querySelector('#cfErr');
+      const collect = () => {
+        const v = {};
+        o.fields.forEach(f => {
+          const n = el.querySelector('#cf_' + f.key);
+          v[f.key] = n ? n.value.trim() : '';
+        });
+        return v;
+      };
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        document.removeEventListener('keydown', onKey, true);
+        el.remove();
+        if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch (e) {} }
+        resolve(val);
+      };
+      const submit = () => {
+        const v = collect();
+        const msg = typeof o.validate === 'function' ? o.validate(v) : '';
+        if (msg) {
+          errBox.style.display = 'block';
+          errBox.textContent = msg;
+          return;
+        }
+        finish(v);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+        else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
+      };
+      el.querySelectorAll('[data-cf]').forEach(b => {
+        b.onclick = () => (b.dataset.cf === '1' ? submit() : finish(null));
+      });
+      el.onclick = (e) => { if (e.target === el) finish(null); };
+      document.addEventListener('keydown', onKey, true);
+      setTimeout(() => {
+        const first = el.querySelector('.cf-field .input, .cf-field select');
+        if (first) { try { first.focus(); if (first.value && first.select) first.select(); } catch (e) {} }
+      }, 30);
+    });
+  }
+  window.appForm = appForm;
+
   /** 按地点名猜封面插图类型（beach/street/balcony/room），仅用于原型占位图。 */
   function guessKind(place) {
     if (/沙滩|海边/.test(place)) return 'beach';
@@ -542,12 +720,19 @@
     }
   }
 
-  /** 登录对话框：原生 prompt + 后端 /api/login。 */
+  /** 登录对话框：应用内表单 → 后端 /api/login。 */
   async function loginDialog() {
-    const pwd = window.prompt('管理员密码：');
-    if (!pwd) return;
+    const v = await appForm({
+      icon: '🔑',
+      title: '管理员登录',
+      sub: '密码写在服务端 app/.env 的 ADMIN_PASSWORD',
+      fields: [{ key: 'pwd', label: '管理员密码', type: 'password', placeholder: '输入后回车' }],
+      okText: '登录',
+      validate: x => (x.pwd ? '' : '请输入密码')
+    });
+    if (!v) return;
     try {
-      await api('/api/login', { method: 'POST', body: JSON.stringify({ password: pwd }) });
+      await api('/api/login', { method: 'POST', body: JSON.stringify({ password: v.pwd }) });
       notify('登录成功 ✓');
       reload();
     } catch (e) { notify('登录失败：' + e.message); }
@@ -555,18 +740,40 @@
 
   async function logout() { try { await api('/api/logout', { method: 'POST' }); } catch (e) {} }
 
-  /** 新建项目对话框：原生 prompt 收 id + title → POST /api/projects → reload。 */
+  /** 新建项目对话框：一次收完 4 个字段 → POST /api/projects → 跳转。 */
   async function newProjectDialog() {
-    const id = window.prompt('项目 ID（英文短名，如 minsu_xm）：');
-    if (!id || !/^[a-z0-9_-]+$/.test(id)) { notify('ID 非法（只允许小写字母/数字/下划线/短横线）'); return; }
-    const title = window.prompt('项目标题（显示用，如 厦门环岛海景民宿）：', id);
-    if (!title) return;
-    const aspect = window.prompt('画幅（9:16=竖屏 / 16:9=横屏，默认 9:16）：', '9:16');
-    const tgt = parseInt(window.prompt('目标时长秒数（默认 22）：', '22'), 10) || 22;
+    const v = await appForm({
+      icon: '➕',
+      title: '新建项目',
+      sub: '项目会建在 projects/<ID>/ 下，五份 Markdown 由阶段引擎生成',
+      okText: '创建',
+      fields: [
+        { key: 'id', label: '项目 ID', placeholder: 'minsu_xm', hint: '英文小写短名，只能含字母 / 数字 / 下划线 / 短横线，创建后不可改' },
+        { key: 'title', label: '项目标题', placeholder: '厦门环岛海景民宿', hint: '显示在项目卡片和工具栏上' },
+        {
+          key: 'aspect', label: '画幅', type: 'select', value: '9:16',
+          options: [{ value: '9:16', label: '9:16 竖屏（抖音/小红书）' }, { value: '16:9', label: '16:9 横屏（B站/YouTube）' }]
+        },
+        { key: 'target', label: '单集目标时长（秒）', type: 'number', value: '22', hint: '4–15 秒/镜的整数时长，整集会按这个总时长排镜头' }
+      ],
+      validate: x => {
+        if (!x.id) return '项目 ID 不能为空';
+        if (!/^[a-z0-9_-]+$/.test(x.id)) return 'ID 只允许小写字母 / 数字 / 下划线 / 短横线';
+        if (!x.title) return '项目标题不能为空';
+        const t = parseInt(x.target, 10);
+        if (!t || t < 4 || t > 300) return '目标时长请填 4–300 之间的整数';
+        return '';
+      }
+    });
+    if (!v) return;
     try {
       const created = await api('/api/projects', {
         method: 'POST',
-        body: JSON.stringify({ id, title, aspect: aspect || '9:16', target_seconds: tgt })
+        body: JSON.stringify({
+          id: v.id, title: v.title,
+          aspect: v.aspect || '9:16',
+          target_seconds: parseInt(v.target, 10) || 22
+        })
       });
       notify(`项目 ${created.id} 已创建 ✓`);
       location.search = '?p=' + created.id;
@@ -1201,7 +1408,15 @@
       }
     } catch (e) { /* 读不到就用 refId 兜底，错误在下面出图时暴露 */ }
     if (!anchor) return notify('这一条还没填「锚点」，先补齐再生成变体（锚点决定 AI 不会把空间编成别人家）');
-    if (!confirm(`将按「${anchor.slice(0, 40)}…」生成一张「${place}」的同空间变体图（按张计费）。继续？`)) return;
+    const okGo = await appConfirm({
+      icon: '🖼️',
+      title: '生成同空间变体图',
+      sub: '按张计费 · 费用从图模型账户余额扣除',
+      message: '将为「' + place + '」生成一张同空间的另一机位照片。',
+      detail: '提示词锚点：' + anchor,
+      okText: '确认生成'
+    });
+    if (!okGo) return;
     try {
       const { jid } = await api(`/api/projects/${enc(PID)}/produce/image?ep=${enc(META.episode)}`, {
         method: 'POST',
@@ -1238,7 +1453,16 @@
 
     // 剧本页（没有分镜表）→ 真的重跑 write 阶段
     if (!document.querySelector('.shot-table')) {
-      if (!confirm('将重新运行「剧本」阶段并覆盖当前 剧本.md（消耗模型额度）。继续？')) return;
+      const okRun = await appConfirm({
+        icon: '📜',
+        title: '重跑剧本阶段',
+        sub: '会覆盖当前 剧本.md · 消耗模型额度',
+        message: '将把你在下面输入的这句要求交给 short-drama-write 重写整份剧本。原有的手动修改会被覆盖。',
+        detail: t,
+        okText: '重跑',
+        danger: true
+      });
+      if (!okRun) return;
       const btn = document.getElementById('genBtn') || document.querySelector('.dsend');
       if (!btn || !btn.parentElement) return notify('找不到可用的运行按钮，请用页面顶部的生成按钮');
       inp.value = '';
@@ -1775,11 +1999,16 @@
     renderProducePanel();
   }
 
-  /** 确认闸门（轻量版，不走原型复杂弹窗）：金额×2 为失败时的兜底提示。 */
+  /** 确认闸门：真实扣费前的最后一道人工确认（应用内弹窗，非浏览器原生）。 */
   function confirmGate(label, kind) {
-    return new Promise(resolve => {
-      const msg = `${kind === '批量' ? '批量' : ''}生产 ${label}\n\n真实扣费将从 MiniMax 账户余额扣除。\n\n确认继续？`;
-      resolve(window.confirm(msg));
+    return appConfirm({
+      icon: '💸',
+      title: (kind === '批量' ? '批量' : '') + '生产确认',
+      sub: '真实扣费 · 从 MiniMax 账户余额扣除',
+      message: '即将生成：' + label,
+      detail: '提交后会立刻开始计费，中途取消不退。成片可在第 7 步队列里查看与取回。',
+      okText: '确认生产',
+      danger: true
     });
   }
 
