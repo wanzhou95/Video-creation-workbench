@@ -24,6 +24,7 @@ _bak/
 
 # ===== IDE / 协作工具产物 =====
 .qoder-input-files/
+.qoder-input-images/
 .trae-html-share-packages/
 .workbuddy/
 .trae/

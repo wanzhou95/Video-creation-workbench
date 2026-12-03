@@ -267,7 +267,7 @@
           <button class="btn btn-ghost btn-sm" onclick="closeGate()">关闭</button>
         </div></div>`;
 
-      modal.querySelectorAll('[data-pick]').forEach(el => el.onclick = () => _pickProject(el.dataset.pid, studioPage));
+      modal.querySelectorAll('[data-pick]').forEach(el => el.onclick = () => _pickProject(el.dataset.pick, studioPage));
 
       const lastBtnEl = modal.querySelector('#pickerLastBtn');
       if (lastBtnEl) lastBtnEl.onclick = () => _pickProject(rememberedPid, studioPage);
