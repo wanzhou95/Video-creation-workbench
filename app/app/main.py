@@ -630,6 +630,8 @@ def produce_preview(pid: str, ep: str = "EP001"):
         "ref_file": pl.ref_path, "ref_pending": pl.ref_pending,
         "ref_exists": bool(pl.ref_path) and (p.root / pl.ref_path).is_file(),
         "ready": (not pl.ref_pending) and (not pl.ref_path or (p.root / pl.ref_path).is_file()) and pl.duration > 0,
+        # 每镜预估价：前端「批量生产 N 镜 ≈ ¥X」与逐镜清单都按这个算（不再各自硬编码单价）
+        "estimated_cost": round(price * pl.duration, 2),
     } for pl in plans]
     total_seconds = sum(i["seconds"] for i in items)
     return {

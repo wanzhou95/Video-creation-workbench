@@ -7,6 +7,7 @@
 (function () {
   const q = new URLSearchParams(location.search);
   let PID = null, META = null, LIVE = false, ASSETS = [];
+  let LAST_PREVIEW = null;   // 最近一次 /produce/preview（单价与预估的唯一来源）
   let _PROJECTS_CACHE = [];   // /api/projects 缓存：用于同步判断某项目归属哪个工作室
 
   /* ---------------- 基础 ---------------- */
@@ -1038,10 +1039,12 @@
     if (d.live) notify('已载入真实项目：' + (d.meta ? d.meta.title : ''));
     else if (window.__DEMO__) notify('演示模式：只读，按钮不可用');
 
-    if (typeof MODELS !== 'undefined' && MODELS.h3) {
-      // 当前配置的是 MiniMax-H3-Lite 480P（0.16）；768P 0.50、2K 0.80
-      MODELS.h3.price = 0.16;
-      MODELS.h3.note = '当前 Lite 480P 0.16 元/秒（试片）· 768P 0.50 · 2K 0.80 · 秘塔中转 768P 0.09';
+    // 单价唯一来源：后端 /produce/preview（= media.PRICE_PER_SECOND × .env 的模型/分辨率）。
+    // 原型 index.html 里的 MODELS[*].price 只是离线演示兜底，联网时一律用后端真值覆盖，
+    // 否则网页估算会和实际扣费对不上（历史上前端写 0.09、后端按 0.16 计费）。
+    const priceSync = await syncModelPrices();
+    if (priceSync && priceSync.changed) {
+      try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
     }
     // 仍未接线的全局动作
     window.dockCmd = () => notify('「一句话改稿」还没接，先用上面的生成按钮');
@@ -1069,7 +1072,7 @@
             '<span>' + esc(s.shot) + ' · ' + esc(s.title) + ' · ' + s.seconds + 's' +
             (s.ref_file ? ' · ' + esc(s.ref_file.split('/').pop()) : ' · 文生视频') + '</span>' +
             '<span>' + (s.ready
-              ? '≈ ' + (pv.price_per_second * s.seconds).toFixed(2) + ' 元 <button class="btn btn-primary btn-sm" data-prod="' + esc(s.shot) + '">确认生产</button>'
+              ? '≈ ' + (s.estimated_cost != null ? s.estimated_cost : pv.price_per_second * s.seconds).toFixed(2) + ' 元 <button class="btn btn-primary btn-sm" data-prod="' + esc(s.shot) + '">确认生产</button>'
               : '⚠ ' + esc(why)) + '</span></div>';
         }).join('');
         const outs = await api(`/api/projects/${encodeURIComponent(PID)}/outputs`).catch(() => []);
@@ -1161,15 +1164,42 @@
     renderProducePanel();   // 页面加载后立刻拉真实 outputs / jobs 渲染生产面板
   })();
 
+  /* ---------------- 单价同步（后端为唯一来源） ---------------- */
+  /** 拉 /produce/preview，把后端真实单价写回原型的 MODELS 表。
+   *  后端 model 名（MiniMax-H3-Lite / MiniMax-H3 / MiniMax-H3-Highspeed）统一落到 h3 这一档：
+   *  produce 内置的适配器就是 minimax-h3，前端模型选择器切的是「提示词方言」，不是计费档。
+   *  返回 { pv, changed }；changed=true 时调用方重渲染一次，让 chip 文案刷新。 */
+  async function syncModelPrices() {
+    if (typeof MODELS === 'undefined' || !LIVE || !PID) return null;
+    let pv = null;
+    try {
+      pv = await api(`/api/projects/${encodeURIComponent(PID)}/produce/preview?ep=${encodeURIComponent(META.episode)}`);
+    } catch (e) { return null; }
+    if (!pv) return null;
+    LAST_PREVIEW = pv;
+    let changed = false;
+    const price = pv.price_per_second;
+    if (price > 0 && MODELS.h3) {
+      if (MODELS.h3.price !== price) changed = true;
+      MODELS.h3.price = price;
+      MODELS.h3.note = `后端实时价 ${price} 元/秒 · ${pv.model || '模型未配置'} @ ${pv.resolution || '—'}（以平台报价为准）`;
+      MODELS.h3.priceFromServer = true;
+    } else if (MODELS.h3) {
+      MODELS.h3.note = '后端未返回单价（模型未配置或未登记报价），费用请以平台账单为准';
+    }
+    return { pv, changed };
+  }
+
   /* ---------------- 第 7 步生产面板覆盖 ---------------- */
   /** 覆盖原型的 demo 版 renderProducePanel：拉真实 /outputs（CLI / 前端生产都在）+ /media/jobs 状态。
    *  原型原生只在 startProd 闸门弹窗里渲染 outputs，CLI 生产的前端"视而不见"——这里补全。 */
   async function renderProducePanel() {
     await sleep(60);
-    const curStep = typeof state !== 'undefined' && state.step
-      ? (state.step.product || state.step.manju || state.step.minsu) : 1;
-    if (curStep && curStep < 7) return;
+    // 必须取「当前 tab」的步数：原来写成 state.step.product || manju || minsu，
+    // 民宿页会被 manju 的步数抢先命中（初始都是 1），第 7 步永远渲染不出真实面板
     const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
+    const curStep = (typeof state !== 'undefined' && state.step) ? (state.step[curPage] || 1) : 1;
+    if (curStep < 7) return;
     const page = document.getElementById(
       curPage === 'product' ? 'page-product' : curPage === 'manju' ? 'page-manju' : 'page-minsu'
     );
@@ -1266,17 +1296,28 @@
         ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5;cursor:not-allowed" title="${esc(gate)}">${esc(gate)}</button>`
         : `<button class="btn btn-primary btn-sm" id="realConcat">拼接成片</button>`;
 
-      let batchHtml = '';
+      let batchHtml = '', costLine = '';
       try {
+        // 字段名是 shots（后端 produce_preview 返回 {"shots": [...]}），逐镜带 estimated_cost
         const pv = await api(`/api/projects/${encodeURIComponent(PID)}/produce/preview?ep=${META.episode}`);
-        const pending = (pv.items || []).filter(i => !i.ready || !outs.find(o => o.name === i.shot + '.mp4'));
-        const pending_cost = pending.reduce((s, i) => s + (i.estimated_cost || 0), 0);
+        LAST_PREVIEW = pv;
+        const list = pv.shots || [];
+        const shotCost = it => (it.estimated_cost != null ? it.estimated_cost : pv.price_per_second * (it.seconds || 0));
+        const pending = list.filter(i => !i.ready || !outs.find(o => o.name === i.shot + '.mp4'));
+        const pendingCost = pending.reduce((s, i) => s + shotCost(i), 0);
         const batchBtn = pending.length && !pending.some(i => !i.ready)
-          ? `<button class="btn btn-primary btn-sm" id="realBatch">批量生产未出片 ${pending.length} 镜 ≈ ¥${pending_cost.toFixed(2)}</button>`
+          ? `<button class="btn btn-primary btn-sm" id="realBatch">批量生产未出片 ${pending.length} 镜 ≈ ¥${pendingCost.toFixed(2)}</button>`
           : pending.length
             ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5">有 ${pending.filter(i=>!i.ready).length} 镜缺参考图</button>`
             : '';
         batchHtml = batchBtn;
+        // 费用行：单价 / 整集 / 待生产金额全部来自后端，页面不再自己硬算
+        const blocked = pending.filter(i => !i.ready).length;
+        costLine = `<div class="sub" style="margin-top:6px">💰 单价 <b>${pv.price_per_second}</b> 元/秒 · ` +
+          `${esc(pv.model || '模型未配置')} @ ${esc(pv.resolution || '—')} · ` +
+          `整集 ${pv.shot_count} 镜 / ${pv.total_seconds}s ≈ <b>¥${pv.estimated_cost}</b> · ` +
+          `待生产 ${pending.length} 镜 ≈ <b>¥${pendingCost.toFixed(2)}</b>` +
+          (blocked ? ` · <span style="color:#f5a524">${blocked} 镜缺参考图</span>` : '') + `</div>`;
       } catch (e) {}
 
       const episodePlayer = episodeVideo
@@ -1288,6 +1329,7 @@
       prodRoot.innerHTML = `<h2>🎬 生产剪辑${tabTitle}</h2>
         ${tabNote}
         <div class="sub">后端真实产物 · 共 ${shots.length} 镜 · 已出片 ${outs.filter(o=>o.kind==='shot').length} 镜</div>
+        ${costLine}
         <div style="margin-top:10px">${qRows || '<div class="muted">分镜为空</div>'}</div>
         <div class="btn-row" style="margin-top:14px">${batchHtml} ${concatBtn} <button class="btn btn-ghost btn-sm" onclick="renderProducePanel()">🔄 刷新</button></div>
         ${episodePlayer}
