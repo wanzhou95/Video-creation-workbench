@@ -694,6 +694,72 @@
     });
   }
 
+  /* ---------------- step1 项目基础信息：标题 / 画幅 / 时长持久化 ---------------- */
+  /** 原型 s1Minsu 里项目名只改内存、画幅/时长硬编码 "9:16 · 22s"——render 后被后端真实数据覆盖。
+   *  这里在 enhance 里回填真实值 + 绑 onchange → PATCH /api/projects/{pid}。 */
+  function bindStep1Basic(root) {
+    if (!LIVE) return;
+    const curStep = (typeof state !== 'undefined' && state.step) ? (state.step[state.page] || 1) : 1;
+    if (curStep !== 1) return;
+    // 用 h3 文本定位 step1 panel（唯一标识：包含 "项目 & 卖点" 或 "原著 / 点子"）
+    const h3 = root.querySelector('.panel-box h3');
+    if (!h3) return;
+    const panel = h3.closest('.panel-box');
+    if (!panel || panel.dataset.wiredBasic) return;
+    panel.dataset.wiredBasic = '1';
+
+    const cur = window.__REAL__ || {};
+    const meta = cur.meta || {};
+    const p = window.PROJ && PROJ[state.page] ? PROJ[state.page] : {};
+    const pMeta = p.meta || {};
+
+    // 用 .field-label 文本匹配定位字段
+    const labels = Array.from(panel.querySelectorAll('.field-label'));
+    const findInput = (labelText) => {
+      const lab = labels.find(l => l.textContent.trim().indexOf(labelText) === 0);
+      if (!lab) return null;
+      const box = lab.parentElement;
+      return box.querySelector('input.input, select.select') || box.querySelector('input.input');
+    };
+
+    // 1. 项目名 → PATCH title
+    const nameInput = findInput('项目名');
+    if (nameInput) {
+      // 回填真实值（原型 onchange 用的是 p.meta.name，但没持久化）
+      nameInput.value = pMeta.name || pMeta.title || meta.title || nameInput.value;
+      nameInput.addEventListener('change', async () => {
+        try {
+          await api(`/api/projects/${encodeURIComponent(PID)}`, {
+            method: 'PATCH', body: JSON.stringify({ title: nameInput.value })
+          });
+          if (p.meta) p.meta.name = p.meta.title = nameInput.value;
+          notify('项目名已保存');
+        } catch (e) { notify('保存失败：' + e.message); }
+      });
+    }
+
+    // 2. 画幅/时长 → PATCH aspect + target_seconds
+    //    原型硬编码 "9:16 · 22s"——先用真实值覆盖
+    const durInput = findInput('画幅');
+    if (durInput) {
+      const aspect = pMeta.aspect || meta.aspect || '9:16';
+      const dur = pMeta.dur || meta.seconds || 22;
+      durInput.value = `${aspect} · ${dur}s`;
+      durInput.addEventListener('change', async () => {
+        const m = durInput.value.match(/^(\d{1,2}:\d{1,2})\s*[·\-xX]\s*(\d+)\s*s?$/);
+        if (!m) return notify('格式应为 "9:16 · 22s"');
+        const body = { aspect: m[1], target_seconds: parseInt(m[2], 10) };
+        try {
+          await api(`/api/projects/${encodeURIComponent(PID)}`, {
+            method: 'PATCH', body: JSON.stringify(body)
+          });
+          if (p.meta) { p.meta.aspect = body.aspect; p.meta.dur = body.target_seconds; }
+          notify('画幅/时长已保存');
+        } catch (e) { notify('保存失败：' + e.message); }
+      });
+    }
+  }
+
   /* ---------------- 商品短剧 step1 专属：商品图上传 ---------------- */
   function bindProductStep1(root) {
     const curStep = (typeof state !== 'undefined' && state.step) ? (state.step.product || 1) : 1;
@@ -936,7 +1002,7 @@
       // 民宿 tab（已有完整接线）
       if (typeof state !== 'undefined' && state.page === 'minsu') {
         const root = document.getElementById('minsuBody');
-        if (root) { markNotWired(root); addGenButton(root); bindBrief(root); bindScenes(root); fixInspectorBounds(); }
+        if (root) { markNotWired(root); addGenButton(root); bindBrief(root); bindScenes(root); bindStep1Basic(root); fixInspectorBounds(); }
         renderProducePanel();
         renderCostBoard();
       }
@@ -957,6 +1023,7 @@
           addGenButton(root);
           bindBrief(root);
           bindProductStep1(root);
+          bindStep1Basic(root);
           renderProducePanel();
           renderCostBoard();
         }
