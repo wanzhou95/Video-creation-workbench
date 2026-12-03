@@ -25,6 +25,7 @@ from .checker import run_check
 from .config import settings
 from .edit import edit_preview, edit_render
 from .engine import run_stage
+from .jobs import JOBS, init_jobs_db
 from .skills import STAGES
 from .media import (MediaError, collect_shot, get_job, init_db, list_jobs,
                     parse_shots, price_for, run_image, run_shot, run_voice)
@@ -50,18 +51,22 @@ _PRODUCT_KEYS = ("商品短剧", "商品广告", "电商短剧", "ad_short", "pr
 ALLOWED_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 
-# 阶段任务表（内存）：jid -> 状态/轮数/token/校验输出。进程重启即丢，M1 再落库续跑。
-JOBS: dict[str, dict] = {}
+# 阶段/生产任务表：已落 SQLite（app/jobs.py），JOBS 是 dict 替身，用法与原来完全一致。
+# 读取时内存没有会自动从库回填 —— 进程重启后 /api/jobs/{jid} 不再 404。
+# _LOCKS 仍是内存态：它锁的是「本进程内在跑的任务」，重启后没有在跑任务，无需持久化。
 _LOCKS: dict[str, threading.Lock] = {}   # 每个项目一把锁：同一项目同时只跑一个阶段
-JOB_TTL = 1800        # 已结束任务保留 30 分钟，过期清理
-JOB_MAX = 200         # 内存任务条数上限，超限先淘汰最早的
+JOB_TTL = 1800        # 内存缓存里已结束任务保留 30 分钟（库里永久保留）
+JOB_MAX = 200         # 内存缓存条数上限，超限只淘汰缓存、不删库
+# SSE 的终态集合：除了阶段任务的 done/error/blocked，还有生产子任务的 succeeded/failed/collected。
+_TERMINAL = {"done", "error", "blocked", "succeeded", "failed", "collected"}
 
 # Cookie session（单管理员：只有 1 个 session token，写在 app_data_dir / session.json）
 _SESSION_FILE = settings.app_data_dir / "session.json"
 SESSION_TTL = 7 * 24 * 3600   # 7 天
 
 app = FastAPI(title="AI 视频与漫剧平台", version="0.3.0")
-init_db()   # 媒体任务库（= 任务表 + 成本流水），首次启动建表
+init_db()        # 媒体任务库（= 成本流水），首次启动建表
+init_jobs_db()   # 应用任务库（= 阶段/生产/拼接/出图任务），并把上次遗留的 running 收敛成 error
 
 
 def _load_session() -> dict:
@@ -539,7 +544,8 @@ def job_stream(jid: str, request: Request):
                         yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
                     seen = len(events)
                 # job 已结束且 events 全部推完 → 退出
-                if job.get("status") in ("done", "error", "blocked") and len(events) == seen:
+                # 历史任务（重启后从库回填）没有 events：0 == seen，首轮即退出，不会挂住连接
+                if job.get("status") in _TERMINAL and len(events) == seen:
                     break
                 time.sleep(0.8)
         except Exception:
