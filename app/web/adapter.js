@@ -133,6 +133,16 @@
         #appForm .cf-field .input::placeholder{color:rgba(255,255,255,.22)}
         #appForm .cf-field .input:focus,#appForm .cf-field select:focus{border-color:rgba(140,175,255,.55)}
         #appForm .cf-hint{font-size:11px;color:var(--txt3);margin-top:4px}
+        #appForm .cf-imgs{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+        #appForm .cf-img{position:relative;aspect-ratio:4/3;border-radius:8px;overflow:hidden;
+          border:2px solid transparent;background:#0f1216;cursor:pointer}
+        #appForm .cf-img img{width:100%;height:100%;object-fit:cover;display:block}
+        #appForm .cf-img.on{border-color:rgba(140,175,255,.9)}
+        #appForm .cf-img span{position:absolute;left:0;right:0;bottom:0;font-size:10px;padding:2px 4px;
+          background:rgba(0,0,0,.66);color:#cfd6e0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        #appForm .cf-img .tick{position:absolute;top:4px;right:4px;width:16px;height:16px;border-radius:50%;
+          background:#4a7dff;color:#fff;font-size:11px;display:none;place-items:center}
+        #appForm .cf-img.on .tick{display:grid}
         #appForm .cf-err{display:none;margin-top:12px;padding:8px 11px;border-radius:8px;font-size:12px;
           background:rgba(226,105,95,.10);border:1px solid rgba(226,105,95,.35);color:#f0b6b0}
       `;
@@ -146,7 +156,16 @@
       const body = o.fields.map(f => {
         const id = 'cf_' + f.key;
         let ctrl;
-        if (f.type === 'select') {
+        if (f.type === 'images') {
+          // 缩略图单选：登记实景时直接从已上传的图里挑，比让人手打文件名靠谱
+          ctrl = '<div class="cf-imgs" id="' + id + '" data-value="' + esc(f.value || '') + '">' +
+            (f.options || []).map(op =>
+              '<div class="cf-img' + (op.value === f.value ? ' on' : '') + '" data-v="' + esc(op.value) + '">' +
+                '<img src="' + esc(op.url || '') + '" alt="" loading="lazy">' +
+                '<div class="tick">✓</div>' +
+                '<span>' + esc(op.label || op.value) + '</span>' +
+              '</div>').join('') + '</div>';
+        } else if (f.type === 'select') {
           ctrl = '<select id="' + id + '">' + (f.options || []).map(op =>
             '<option value="' + esc(op.value) + '"' + (op.value === f.value ? ' selected' : '') + '>' + esc(op.label) + '</option>'
           ).join('') + '</select>';
@@ -173,10 +192,21 @@
         const v = {};
         o.fields.forEach(f => {
           const n = el.querySelector('#cf_' + f.key);
-          v[f.key] = n ? n.value.trim() : '';
+          if (f.type === 'images') v[f.key] = ((n && n.dataset.value) || '').trim();
+          else v[f.key] = n ? n.value.trim() : '';
         });
         return v;
       };
+      // 缩略图点选
+      el.querySelectorAll('.cf-imgs').forEach(box => {
+        box.addEventListener('click', ev2 => {
+          const cell = ev2.target.closest('.cf-img');
+          if (!cell) return;
+          box.querySelectorAll('.cf-img').forEach(c => c.classList.remove('on'));
+          cell.classList.add('on');
+          box.dataset.value = cell.dataset.v;
+        });
+      });
       let settled = false;
       const finish = (val) => {
         if (settled) return;
@@ -1128,23 +1158,8 @@
     if (drop && !drop.dataset.wired) {
       drop.dataset.wired = '1';
       drop.title = '点击上传实景照片（jpg / png / webp）';
-      drop.onclick = () => {
-        const inp = document.createElement('input');
-        inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
-        inp.onchange = async () => {
-          if (!inp.files.length) return;
-          const fd = new FormData();
-          [...inp.files].forEach(f => fd.append('files', f));
-          try {
-            const r = await fetch(`/api/projects/${encodeURIComponent(PID)}/assets`, { method: 'POST', body: fd });
-            if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
-            const saved = await r.json();
-            notify(`已上传 ${saved.length} 张到 输入/实景/`);
-            await reload();
-          } catch (e) { notify('上传失败：' + e.message); }
-        };
-        inp.click();
-      };
+      // 复用统一上传（带 category + 上传后自动刷新），避免这里再维护一套
+      drop.onclick = () => window.__uploadImages('实景');
       const tag = document.createElement('span');
       tag.className = 'wired-badge';
       tag.textContent = '已接入：真实上传';
@@ -1168,6 +1183,9 @@
         }
       });
     }
+
+    // 传了照片但没登记是最常见的困惑，这里直接报数（延后一拍，避开首屏渲染时序）
+    setTimeout(() => { paintUnregisteredHint(); }, 80);
   }
 
   /* ---------------- P2/P3：门禁真实校验 + 分镜写回 ---------------- */
@@ -1441,6 +1459,115 @@
         notify('出图失败：' + (j.error || j.status));
       }
     } catch (e) { notify('出图失败：' + e.message); }
+  };
+
+  /** 已登记的实景文件名集合（从 场景登记.md 的「文件：」行里读）。 */
+  function registeredFiles(content) {
+    const set = new Set();
+    String(content || '').split('\n').forEach(ln => {
+      const m = ln.match(/^-\s*(?:\*\*)?文件(?:\*\*)?\s*[：:]\s*(.+)$/);
+      if (m) {
+        const name = m[1].trim().split(/[\\/]/).pop();
+        if (name) set.add(name);
+      }
+    });
+    return set;
+  }
+
+  /** 场景登记页：提示还有几张实景照片没登记（很多人传了就以为完事了）。 */
+  async function paintUnregisteredHint(retry = 0) {
+    const node = document.getElementById('unregHint');
+    if (!node) return;
+    if (!LIVE) {
+      // 首屏渲染时 boot 可能还没连上后端，等一下再试，别把提示吞掉
+      if (retry < 5) setTimeout(() => { paintUnregisteredHint(retry + 1); }, 700);
+      return;
+    }
+    try {
+      const [doc, assets] = await Promise.all([
+        readDoc('场景登记'),
+        api(`/api/projects/${enc(PID)}/assets?category=${enc('实景')}`)
+      ]);
+      const used = registeredFiles(doc.content || '');
+      const free = (assets || []).filter(a => !used.has(a.name));
+      node.textContent = free.length
+        ? `还有 ${free.length} 张实景照片没登记（未登记的照片不会进剧本可选地点）`
+        : '';
+      node.style.color = free.length ? '#ffd08a' : '';
+    } catch (e) { /* 提示失败不影响主流程 */ }
+  }
+  window.__paintUnregisteredHint = paintUnregisteredHint;
+
+  /** 登记新场景：选一张已上传的实景图 → 追加一条 REF-SCENE-* 到 输入/场景登记.md。 */
+  window.__registerScene = async function () {
+    if (!LIVE) return notify('后端未连接，无法登记');
+    let assets = [], doc = { content: '', mtime: 0, exists: false };
+    try {
+      [doc, assets] = await Promise.all([
+        readDoc('场景登记'),
+        api(`/api/projects/${enc(PID)}/assets?category=${enc('实景')}`)
+      ]);
+    } catch (e) { return notify('读取场景登记失败：' + e.message); }
+
+    if (!assets || !assets.length) {
+      return notify('还没有实景照片：先点上面的上传区传几张，再回来登记');
+    }
+    const used = registeredFiles(doc.content);
+    const free = assets.filter(a => !used.has(a.name));
+    const pool = free.length ? free : assets;   // 全登记过了就允许复用同一张图（换个叫法）
+    const opts = pool.map(a => ({ value: a.name, url: a.url, label: a.name.slice(0, 12) }));
+
+    const v = await appForm({
+      icon: '🏞️',
+      title: '登记新场景',
+      sub: free.length ? `有 ${free.length} 张照片还没登记` : '所有照片都登记过了，这次会复用其中一张',
+      okText: '登记',
+      fields: [
+        { key: 'file', label: '实景照片', type: 'images', value: opts[0].value, options: opts,
+          hint: '一张照片 = 一个机位。同一空间的另一个角度，用卡片上的「生成衍生机位」' },
+        { key: 'place', label: '地点', placeholder: '二层 201 大床房（落地窗）',
+          hint: '会原样写进剧本的场景标题，写成「具体位置（朝向）」这种能直接开拍的说法' },
+        { key: 'desc', label: '描述（可选）', placeholder: '房间大小、床的位置、窗朝向、最佳光线时段' },
+        { key: 'anchor', label: '锚点', placeholder: '白色矮墙、深灰防腐木地板、右侧藤编双人椅',
+          hint: '3–5 个跨镜不能变的特征，分镜首帧提示词会原样带上，防止 AI 把空间编成别人家' }
+      ],
+      validate: x => {
+        if (!x.file) return '请选择一张实景照片';
+        if (!x.place) return '地点不能为空';
+        if (!x.anchor) return '锚点不能为空——它决定 AI 会不会把空间编错';
+        return '';
+      }
+    });
+    if (!v) return;
+
+    // 编号取现有最大值 +1，保持 REF-SCENE-01/02/03 这种两位数格式
+    const nums = [...String(doc.content || '').matchAll(/^##\s*REF-SCENE-(\d+)/gm)].map(m => parseInt(m[1], 10));
+    const next = (nums.length ? Math.max(...nums) : 0) + 1;
+    const refId = 'REF-SCENE-' + String(next).padStart(2, '0');
+
+    const block = [
+      '',
+      `## ${refId} · ${v.place}`,
+      `- 文件：输入/实景/${v.file}`,
+      `- 地点：${v.place}`,
+      `- 描述：${v.desc || '（待补：房间大小、朝向、最佳时段）'}`,
+      `- 锚点：${v.anchor}`,
+      `- 衍生：（按需：反打 / 夜景 / 细节）`,
+      ''
+    ].join('\n');
+
+    const base = doc.exists && doc.content.trim()
+      ? doc.content.replace(/\s*$/, '') + '\n'
+      : '# 场景登记（民宿实景）\n\n> 由平台「登记新场景」生成。\n';
+    const qs = doc.exists ? `?expected_mtime=${doc.mtime}` : '';
+    try {
+      await api(`/api/projects/${enc(PID)}/docs/${enc('场景登记')}${qs}`, {
+        method: 'PUT', body: JSON.stringify({ content: base + block })
+      });
+      notify(`已登记 ${refId} · ${v.place}`);
+      await reload();
+      try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
+    } catch (e) { notify('登记失败：' + e.message); }
   };
 
   /** 一句话改稿：解析指令 → 白名单字段写回 分镜.md（时长 / 运镜 / 台词）。 */

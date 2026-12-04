@@ -970,6 +970,9 @@ function s2Minsu(p){
   h += '<div class="panel-box"><h3>② 场景登记 <span class="r">平台自研 · 写 输入/场景登记.md</span></h3>'+
     '<div class="upload" style="border:1.5px dashed rgba(255,255,255,.12);border-radius:12px;padding:20px;text-align:center;color:var(--txt2);cursor:pointer" onclick="__uploadImages(\'实景\')">'+
     '<div style="font-size:22px;margin-bottom:4px">📷</div>上传实景照片（阳台 / 房间 / 沙滩）'+'</div>';
+  h += '<div class="btn-row" style="margin-top:10px;align-items:center;gap:10px">'+
+    '<button class="btn btn-primary btn-sm" onclick="__registerScene()">＋ 登记新场景</button>'+
+    '<span class="hint" id="unregHint" style="margin:0"></span></div>';
   h += '<div class="locs" style="margin-top:12px">'+p.refs.map(r=>{
     const miss = r.file==='（缺）';
     return '<div class="loc '+(miss?'miss':'')+'">'+thumb(r.kind,'','r43',{cls:'up',txt:'实拍'})+
@@ -983,7 +986,8 @@ function s2Minsu(p){
 
   h += '<div class="panel-box"><h3>地点白名单 <span class="r">剧本只能从这里选</span></h3>'+
     '<div class="chiprow">'+p.refs.map(r=>'<span class="chip on">'+esc(r.place)+'</span>').join('')+
-    '<span class="chip" style="opacity:.5">＋ 补拍"三楼楼道"</span></div></div>';
+    '<span class="chip" style="cursor:pointer" onclick="__registerScene()">＋ 新增地点</span></div>'+
+    '<div class="hint" style="margin-top:8px">这张清单由 输入/场景登记.md 的 REF-SCENE-* 条目生成，没有条数上限；点「登记新场景」或用「＋ 新增地点」随时加。</div></div>';
   h += '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\'minsu\',3)">场景确认，去写剧本 →</button></div>';
   h += '</div>';
   h += '<aside class="ws-side">'+skillCard('（平台自研）','场景登记','drama-skills 没有实景概念，这一层由我们补')+
