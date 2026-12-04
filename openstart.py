@@ -70,6 +70,17 @@ def port_open(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def local_healthy(timeout: float = 2.5) -> bool:
+    """端口开着不代表后端能用（uvicorn 退出瞬间仍占端口）。探一下 /api/health 才算数。"""
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(f"http://{HOST_PORT}/api/health", timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 def pick_python() -> str:
     """优先用 app/.venv 里的解释器；退而求其次用当前解释器。"""
     for rel in ("app/.venv/Scripts/python.exe", "app/.venv/bin/python"):
@@ -115,8 +126,17 @@ def warn_if_no_password() -> None:
 # ---------------------------------------------------------------- 启动后端
 def start_backend(python: str) -> subprocess.Popen | None:
     if port_open(PORT):
-        print(_c(f"[=] 端口 {PORT} 已被占用，复用已在运行的后端（不再新开窗口）", "36"))
-        return None
+        if local_healthy():
+            print(_c(f"[=] 端口 {PORT} 已被占用，复用已在运行的后端（不再新开窗口）", "36"))
+            return None
+        # 端口被占但健康检查不过：多半是上一个后端正在退出，等它放开端口
+        print(_c(f"[=] 端口 {PORT} 被占用但后端无响应，等它退出…", "33"))
+        deadline = time.time() + 8
+        while time.time() < deadline and port_open(PORT):
+            time.sleep(0.5)
+        if port_open(PORT):
+            print(_c(f"[!] 端口仍被占用且不响应，先尝试复用（若页面 502 请手动结束占用进程）", "33"))
+            return None
 
     print(_c(f"[>] 启动后端窗口 → http://{HOST_PORT}/", "36"))
     env = os.environ.copy()
@@ -190,7 +210,7 @@ def start_tunnel() -> tuple[subprocess.Popen, str | None]:
         if "429" in joined or "Too Many Requests" in joined:
             print(_c("[X] Cloudflare 拒绝了这次建隧道请求：429 频率限制。", "31"))
             print("    匿名 quick tunnel 对同一 IP 有配额（短时间内建太多次会触发），不是网络坏了。")
-            print("    处理办法：等 5–10 分钟再跑一次；或改用带账号的固定域名隧道（named tunnel）。")
+            print("    脚本会自动退避重试；如果连续失败，等 10 分钟再手动跑一次即可。")
         else:
             print(_c("[X] 没能从 cloudflared 输出里抓到域名，下面是它的原始输出：", "31"))
         for line in lines[-25:]:
@@ -256,6 +276,11 @@ def banner(public_url: str) -> None:
     print(_c("  停止服务   在本窗口按 Ctrl+C", "90"))
     print(_c(line, "36"))
     print()
+    # 输出被重定向到文件/管道时 Python 是块缓冲，这里强制刷一次，域名立即可见
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------- 主流程
@@ -273,27 +298,60 @@ def main() -> int:
 
     warn_if_no_password()
 
+    # 清掉上次的域名文件，避免隧道没起来时有人误用已失效的旧地址
+    try:
+        URL_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
+
     backend = start_backend(python)
     if backend is None and not port_open(PORT):
         print(_c("[X] 后端没起来，隧道建了也没用，先解决上面的报错。", "31"))
         return 1
 
-    tunnel, public_url = start_tunnel()
+    # 匿名 quick tunnel 有频率配额：偶发 429 时自动退避重试，省得手动等
+    MAX_TRIES = 3
+    RETRY_WAIT = 45
+    tunnel, public_url = None, None
+    for attempt in range(1, MAX_TRIES + 1):
+        tunnel, public_url = start_tunnel()
+        if public_url:
+            break
+        if tunnel and tunnel.poll() is None:
+            try:
+                tunnel.terminate()
+                tunnel.wait(timeout=5)
+            except Exception:
+                pass
+        if attempt < MAX_TRIES:
+            print(_c(f"[!] 第 {attempt}/{MAX_TRIES} 次没建成，{RETRY_WAIT}s 后自动重试（Ctrl+C 可取消）", "33"))
+            try:
+                time.sleep(RETRY_WAIT)
+            except KeyboardInterrupt:
+                print()
+                print(_c("[>] 已取消。", "33"))
+                public_url = None
+                break
+
     if not public_url:
-        if backend and backend.poll() is None:
-            backend.terminate()
-        try:
-            tunnel.terminate()
-        except Exception:
-            pass
+        # 隧道失败不代表白干：后端留着，本地照样能看
         print()
-        print(_c(f"  本地仍可用： http://{HOST_PORT}/  （重启后端后打开即可，不受隧道影响）", "36"))
+        if backend and backend.poll() is None:
+            print(_c(f"  后端仍在运行： http://{HOST_PORT}/   （关掉那个后端窗口即停止）", "36"))
+        else:
+            print(_c(f"  本地地址： http://{HOST_PORT}/   （后端未由本脚本启动）", "36"))
+        print(_c("  公网域名：等 10 分钟再跑一次 openstart.py 即可（脚本会自动重试）。", "90"))
         return 1
 
     if save_url(public_url) is None:
         print(_c("[!] 域名写入文件失败（logs 目录不可写），只显示在本窗口", "33"))
     copied = copy_to_clipboard(public_url)
     banner(public_url)
+    # 隧道通了但本地后端没响应时，公网会返回 502 —— 这里先探一次，别让人白试
+    if not local_healthy():
+        print(_c(f"[!] 本地 {HOST_PORT} 没有响应，公网打开会 502。", "33"))
+        print(_c("    检查后端窗口是否已退出，或先结束占用 8000 端口的进程再重启本脚本。", "33"))
+        print()
     if copied:
         print(_c("  （域名已复制到剪贴板）", "90"))
     print(_c("  隧道日志如下，保持本窗口开着即可。Ctrl+C 退出。", "90"))
