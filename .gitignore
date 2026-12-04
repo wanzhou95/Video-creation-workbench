@@ -28,3 +28,6 @@ _bak/
 .trae-html-share-packages/
 .workbuddy/
 .trae/
+
+# ===== Cloudflare 隧道配置（含 Tunnel UUID / 凭证路径，按机器不同）=====
+cloudflared.yml

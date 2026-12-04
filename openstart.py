@@ -153,9 +153,37 @@ def start_backend(python: str) -> subprocess.Popen | None:
 
 
 # ---------------------------------------------------------------- 启动隧道
+NAMED_CONFIG = ROOT / "cloudflared.yml"
+
+
+def _named_hostname(cfg: Path) -> str | None:
+    """从 cloudflared.yml 的 ingress 段里取第一条 hostname（用于打印公网地址）。"""
+    try:
+        for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+            # 只认完整域名（末尾必须是 ASCII TLD），避免模板里的占位符被当成域名
+            m = re.match(r"\s*-\s*hostname:\s*([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})\s*$", line)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return None
+
+
 def start_tunnel() -> tuple[subprocess.Popen, str | None]:
-    cmd = [str(CLOUDFLARED), "tunnel", "--url", f"http://{HOST_PORT}", "--no-autoupdate"]
-    print(_c("[>] 建立 Cloudflare 临时隧道…", "36"))
+    """两种模式：
+    - 项目根有 cloudflared.yml → 带账号的固定域名隧道（named tunnel）
+    - 否则 → 匿名临时隧道（trycloudflare，域名每次随机）
+    """
+    named = NAMED_CONFIG.exists()
+    host: str | None = None
+    if named:
+        host = _named_hostname(NAMED_CONFIG)
+        cmd = [str(CLOUDFLARED), "tunnel", "--config", str(NAMED_CONFIG), "run"]
+        print(_c(f"[>] 检测到 cloudflared.yml → 固定域名隧道（hostname={host or '配置里未找到'}）", "36"))
+    else:
+        cmd = [str(CLOUDFLARED), "tunnel", "--url", f"http://{HOST_PORT}", "--no-autoupdate"]
+        print(_c("[>] 建立 Cloudflare 临时隧道（随机域名）…", "36"))
+
     proc = subprocess.Popen(
         cmd,
         cwd=str(ROOT),
@@ -168,11 +196,11 @@ def start_tunnel() -> tuple[subprocess.Popen, str | None]:
     )
 
     public_url: str | None = None
-    deadline = time.time() + 60
+    deadline = time.time() + 75
     lines: list[str] = []
     assert proc.stdout is not None
 
-    # 先读到域名为止（之后的日志交给 stream_tunnel_logs 继续消费）
+    # 读到域名（临时模式）或连上边缘节点（固定模式）为止
     while time.time() < deadline:
         line = proc.stdout.readline()
         if not line:
@@ -184,6 +212,10 @@ def start_tunnel() -> tuple[subprocess.Popen, str | None]:
         if m and not public_url:
             public_url = m.group(0)
             break
+        if named and "Registered tunnel connection" in line:
+            if host:
+                public_url = f"https://{host}"
+            break
 
     if not public_url:
         joined = "".join(lines)
@@ -191,6 +223,11 @@ def start_tunnel() -> tuple[subprocess.Popen, str | None]:
             print(_c("[X] Cloudflare 拒绝了这次建隧道请求：429 频率限制。", "31"))
             print("    匿名 quick tunnel 对同一 IP 有配额（短时间内建太多次会触发），不是网络坏了。")
             print("    处理办法：等 5–10 分钟再跑一次；或改用带账号的固定域名隧道（named tunnel）。")
+        elif named:
+            print(_c("[X] 固定域名隧道没能连上，常见原因：", "31"))
+            print("    1) 还没 `cloudflared tunnel login`（或登录的账号与隧道不是同一个）")
+            print("    2) cloudflared.yml 里的 tunnel: UUID 或 credentials-file 路径写错")
+            print("    3) 域名的 DNS 还没指到这条隧道（需要先 route dns）")
         else:
             print(_c("[X] 没能从 cloudflared 输出里抓到域名，下面是它的原始输出：", "31"))
         for line in lines[-25:]:
