@@ -707,8 +707,11 @@ function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;',
 const MODELS = {
   h3:      {name:'MiniMax H3', short:'H3', price:0.16, builtin:true,  res:['480p','720p'],        note:'首帧驱动 · 单镜 · 原生音频'},
   seedance:{name:'Seedance',   short:'Seedance', price:0.24, builtin:true, res:['720p','1080p'], note:'首尾帧 · 多参考 · 运镜强'},
-  kling:   {name:'Kling',      short:'Kling', price:0.20, builtin:false, res:['720p','1080p'],  note:'多图参考 · 动作自然（produce 未内置）'}
+  wan3:    {name:'Wan 3.0',    short:'Wan3', price:null, builtin:false, res:['720p','1080p'],     note:'多图参考 · 30s · 中文友好（produce 未内置，走挂图计划）'}
 };
+/* price 为 null = 官方价未核，界面显示「待核价」，不参与费用估算。
+   unit 缺省时只返回数字文本，避免 null 档位之外的模型拼出 "0.16undefined"。 */
+function mPrice(k, unit){ const M = MODELS[k]; return M.price == null ? '待核价' : M.price + (unit || ''); }
 
 /* =========================================================
    2. 项目数据（= drama-skills 的五份文档）
@@ -791,7 +794,7 @@ function mdMotion(p){
   return s;
 }
 function promptOf(m){
-  if(state.model==='kling') return m.kling;
+  if(state.model==='wan3') return m.wan3;
   if(state.model==='seedance') return m.seedance;
   return m.h3;
 }
@@ -901,7 +904,7 @@ function studioHead(k, steps, step){
       return '<div class="st '+cls+'" onclick="jump(\''+k+'\','+s+')"><span class="n">'+(s<step?'✓':s)+'</span>'+n+'</div>';
     }).join('')+'</div>'+
     '<div class="sact">'+
-      '<span class="cost" title="当前项目锁定的视频模型">'+MODELS[state.model].short+' · '+MODELS[state.model].price+'/s</span>'+
+      '<span class="cost" title="当前项目锁定的视频模型">'+MODELS[state.model].short+' · '+mPrice(state.model)+'</span>'+
       '<span class="cost" style="'+(errs?'color:#ff8a8e':'')+'" onclick="openGate()">'+(errs? '⚠ '+errs+' ERROR':'✓ 门禁通过')+'</span>'+
     '</div></div>';
 }
@@ -935,7 +938,7 @@ function s1Minsu(p){
     '<div class="field-label">卖点 / 灵感（老板原话）</div><textarea class="input" style="min-height:80px" onchange="P().brief=this.value">'+esc(p.brief)+'</textarea>'+
     '<div class="row2" style="margin-top:10px"><div><div class="field-label">画幅 / 时长</div><input class="input" value="9:16 · 22s"></div>'+
     '<div><div class="field-label">目标视频模型（项目锁定）</div><select class="select" onchange="setModel(this.value)">'+
-      Object.keys(MODELS).map(x=>'<option value="'+x+'" '+(state.model===x?'selected':'')+'>'+MODELS[x].name+' · '+MODELS[x].price+' 元/s'+(MODELS[x].builtin?'':'（非内置）')+'</option>').join('')+
+      Object.keys(MODELS).map(x=>'<option value="'+x+'" '+(state.model===x?'selected':'')+'>'+MODELS[x].name+' · '+mPrice(x,' 元/s')+(MODELS[x].builtin?'':'（非内置）')+'</option>').join('')+
     '</select></div></div>'+
     '<div class="hint" style="margin-top:8px">模型一旦出片就不要换：换模型必须整集重跑，否则同一角色跨镜必跳脸。</div>'+
     '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\'minsu\',2)">下一步：登记实景场景 →</button></div></div>';
@@ -1142,10 +1145,10 @@ function s6Motion(p){
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>⑥ 视频提示词.md <span class="r">short-drama-video-prompts</span></h3>'+
     '<div class="chiprow" style="margin-bottom:10px">'+
-      Object.keys(MODELS).map(k=>'<span class="chip '+(state.model===k?'on':'')+'" onclick="setModel(\''+k+'\')">'+MODELS[k].name+' · '+MODELS[k].price+'/s'+(MODELS[k].builtin?'':' · 非内置')+'</span>').join('')+
+      Object.keys(MODELS).map(k=>'<span class="chip '+(state.model===k?'on':'')+'" onclick="setModel(\''+k+'\')">'+MODELS[k].name+' · '+mPrice(k)+(MODELS[k].builtin?'':' · 非内置')+'</span>').join('')+
     '</div>'+
-    (M.builtin? '' : '<div style="padding:9px 11px;background:rgba(245,165,36,.1);border:1px solid rgba(245,165,36,.3);border-radius:9px;font-size:12px;color:#ffc46b">⚠ Kling 不在 short-drama-produce 内置清单里。本阶段仍会产出逐镜提示词与挂图计划（PLAN-*），出片需人工在可灵界面挂图生成后回传登记为 REF-*；要走全自动需给 produce 写 adapter（改代码）。</div>')+
-    '<div class="hint" style="margin-top:8px">切换模型会重写全部提示词方言（H3 六段式动作推进 / Seedance 一段式+参数 / Kling 中文）。切模型后已生成片段视为作废。</div></div>';
+    (M.builtin? '' : '<div style="padding:9px 11px;background:rgba(245,165,36,.1);border:1px solid rgba(245,165,36,.3);border-radius:9px;font-size:12px;color:#ffc46b">⚠ Wan 3.0 不在 short-drama-produce 内置清单里。本阶段仍会产出逐镜提示词与挂图计划（PLAN-*），出片需人工在百炼控制台挂图生成后回传登记为 REF-*；要走全自动需给 produce 写 adapter（改代码）。</div>')+
+    '<div class="hint" style="margin-top:8px">切换模型会重写全部提示词方言（H3 六段式动作推进 / Seedance 一段式+参数 / Wan 3.0 中文描述）。切模型后已生成片段视为作废。</div></div>';
 
   h += '<div class="panel-box"><h3>MOTION 列表 <span class="r">'+p.motions.length+' 条 · 可整段复制</span></h3>';
   p.motions.forEach(m=>{
@@ -1164,7 +1167,7 @@ function s6Motion(p){
   h += '<aside class="ws-side">'+skillCard('video-prompts','已产出 '+p.motions.length+' 条','单镜动作推进 · 多人调度 · GROUP-* 合生')+
     '<div class="panel-box"><h3 style="font-size:13px">当前模型</h3>'+
     '<div class="kv"><span class="k">模型</span><span class="v">'+M.name+'</span></div>'+
-    '<div class="kv"><span class="k">单价</span><span class="v">'+M.price+' 元/秒</span></div>'+
+    '<div class="kv"><span class="k">单价</span><span class="v">'+mPrice(state.model,' 元/秒')+'</span></div>'+
     '<div class="kv"><span class="k">特点</span><span class="v">'+M.note+'</span></div>'+
     '<div class="kv"><span class="k">内置</span><span class="v">'+(M.builtin?'是（produce 直接调用）':'否（走挂图计划）')+'</span></div></div></aside></div>';
   return h;
