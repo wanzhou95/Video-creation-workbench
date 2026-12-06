@@ -1666,7 +1666,7 @@
     }
     syncTopbarCost();
 
-    /* 生产步（花钱闸门）：预览清单 → 逐镜确认 → 提交 H3 → 轮询 → 成片链接 */
+    /* 生产步（花钱闸门）：预览清单 → 逐镜确认 → 提交当前 provider 任务 → 轮询 → 成片链接 */
     window.startProd = async function () {
       if (!LIVE) return notify('后端未连接，无法生产');
       const box = document.getElementById('gateModal');
@@ -1677,7 +1677,8 @@
         const pv = await api(`/api/projects/${encodeURIComponent(PID)}/produce/preview?ep=${META.episode}`);
         if (!pv.video_configured) {
           box.innerHTML = '<div class="box"><h3>🎬 生产 · 花钱闸门</h3>' +
-            '<div class="errbox">MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置，无法生产</div>' +
+            '<div class="errbox">视频 provider 未配置：当前 ' + esc(pv.provider || '未知') +
+              '（wan3 需 DASHSCOPE_API_KEY；minimax-h3 需 MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL），无法生产</div>' +
             '<div class="btn-row"><button class="btn btn-primary btn-sm" onclick="closeGate()">知道了</button></div></div>';
           return;
         }
@@ -1810,9 +1811,9 @@
   }
 
   /* ---------------- 单价同步（后端为唯一来源） ---------------- */
-  /** 拉 /produce/preview，把后端真实单价写回原型的 MODELS 表。
-   *  后端 model 名（MiniMax-H3-Lite / MiniMax-H3 / MiniMax-H3-Highspeed）统一落到 h3 这一档：
-   *  produce 内置的适配器就是 minimax-h3，前端模型选择器切的是「提示词方言」，不是计费档。
+  /** 拉 /produce/preview，把后端真实单价写回原型 MODELS 的「当前 provider 档」。
+   *  后端 provider=minimax-h3 落到 h3 档（提示词方言选择器不影响计费档）；
+   *  provider=wan3 落到 wan3 档（单价按分辨率变：480P 0.3 / 720P 0.6 / 1080P 1.2）。
    *  返回 { pv, changed }；changed=true 时调用方重渲染一次，让 chip 文案刷新。 */
   async function syncModelPrices() {
     if (typeof MODELS === 'undefined' || !LIVE || !PID) return null;
@@ -1824,13 +1825,17 @@
     LAST_PREVIEW = pv;
     let changed = false;
     const price = pv.price_per_second;
-    if (price > 0 && MODELS.h3) {
-      if (MODELS.h3.price !== price) changed = true;
-      MODELS.h3.price = price;
-      MODELS.h3.note = `后端实时价 ${price} 元/秒 · ${pv.model || '模型未配置'} @ ${pv.resolution || '—'}（以平台报价为准）`;
-      MODELS.h3.priceFromServer = true;
-    } else if (MODELS.h3) {
-      MODELS.h3.note = '后端未返回单价（模型未配置或未登记报价），费用请以平台账单为准';
+    const slot = pv.provider === 'wan3' ? 'wan3' : 'h3';
+    const M = MODELS[slot];
+    if (!M) return { pv, changed };
+    if (price > 0) {
+      if (M.price !== price) changed = true;
+      M.price = price;
+      M.builtin = true;
+      M.note = `后端实时价 ${price} 元/秒 · ${pv.model || '模型未配置'} @ ${pv.resolution || '—'}（以平台报价为准）`;
+      M.priceFromServer = true;
+    } else {
+      M.note = '后端未返回单价（模型未配置或未登记报价），费用请以平台账单为准';
     }
     return { pv, changed };
   }

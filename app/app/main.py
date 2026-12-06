@@ -27,8 +27,9 @@ from .edit import edit_preview, edit_render
 from .engine import run_stage
 from .jobs import JOBS, init_jobs_db
 from .skills import STAGES
-from .media import (MediaError, collect_shot, get_job, init_db, list_jobs,
-                    parse_shots, price_for, run_image, run_shot, run_voice)
+from .media import (MediaError, active_model, active_provider, available_resolutions,
+                    collect_shot, get_job, init_db, list_jobs, parse_shots,
+                    price_for, provider_ready, run_image, run_shot, run_voice)
 from .project import Project, list_projects
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
@@ -249,10 +250,11 @@ def health():
         "skills_root_exists": settings.skills_root.exists(),
         "projects_root": str(settings.projects_root),
         "stages": list(STAGES.keys()),
-        "video_enabled": bool(settings.minimax_configured and settings.minimax_video_model),
+        "video_enabled": provider_ready(),
+        "active_video_provider": active_provider(),
         "admin_password_configured": bool(settings.admin_password),
         "session_ttl_days": SESSION_TTL // 86400,
-        # 媒体适配层已接（M0-0.5 代码就绪）：True 只代表「可生产」，真正发起计费仍要过 /produce 闸门
+        # 媒体适配层已接：True 只代表「可生产」，真正发起计费仍要过 /produce 闸门
         "video": {
             "minimax": {
                 "model": settings.minimax_video_model or None,
@@ -264,7 +266,14 @@ def health():
                 "model": settings.seedance_model or None,
                 "key_configured": settings.seedance_configured,
             },
-            "wan3": {"model": None, "adapter": None, "note": "produce 未内置，走挂图计划"},
+            "wan3": {
+                "model": settings.wan3_model,
+                "base_url": settings.wan3_api_host,
+                "key_configured": settings.wan3_configured,
+                "adapter": "app/wan3_adapter.py",
+                "resolutions": ["480P", "720P", "1080P"],
+                "note": "百炼万相3.0（HTTP 异步：提交→轮询→下载）；首帧图用 base64 data URI 传入",
+            },
         },
         "speech": {
             "minimax": {
@@ -637,8 +646,11 @@ def produce_preview(pid: str, ep: str = "EP001"):
         plans = parse_shots(p.ep_dir(ep))
     except MediaError as e:
         raise HTTPException(400, str(e))
-    model = (settings.minimax_video_model or "").strip()
-    price = price_for(model)
+    model = active_model()
+    res = settings.produce_resolution.strip().upper()
+    if active_provider() == "wan3" and res == "768P":
+        res = "720P"
+    price = price_for(model, res)
     items = [{
         "shot": pl.shot, "title": pl.title, "seconds": pl.duration,
         "ref_file": pl.ref_path, "ref_pending": pl.ref_pending,
@@ -650,15 +662,20 @@ def produce_preview(pid: str, ep: str = "EP001"):
     total_seconds = sum(i["seconds"] for i in items)
     return {
         "model": model or None,
-        "resolution": settings.produce_resolution,
+        "provider": active_provider(),
+        "resolution": res,
         "price_per_second": price,
-        "price_note": "单价以平台实时报价为准（官方 768P 0.50 元/秒 · Lite 480P 0.16；未登记模型按 0 显示）",
+        "price_note": (
+            "百炼官方价：wan3.0-video 480P 0.3 / 720P 0.6 / 1080P 1.2 元/秒"
+            if active_provider() == "wan3" else
+            "MiniMax 官方价：768P 0.50 元/秒 · Lite 480P 0.16；未登记模型按 0 显示"
+        ),
         "shot_count": len(items),
         "total_seconds": total_seconds,
         "estimated_cost": round(price * total_seconds, 2),
         "shots": items,
         "ready": bool(items) and all(i["ready"] for i in items),
-        "video_configured": bool(settings.minimax_configured and model),
+        "video_configured": provider_ready(),
     }
 
 
@@ -668,8 +685,10 @@ def produce_run(pid: str, body: ProduceIn, ep: str = "EP001"):
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
     p = _project(pid)
-    if not (settings.minimax_configured and settings.minimax_video_model):
-        raise HTTPException(400, "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置")
+    if not provider_ready():
+        need = ("DASHSCOPE_API_KEY" if active_provider() == "wan3"
+                else "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL")
+        raise HTTPException(400, f"{need} 未配置（当前 provider={active_provider()}）")
     _prune_jobs()
     jid = uuid.uuid4().hex[:12]
     JOBS[jid] = {"id": jid, "kind": "produce", "stage": "produce", "episode": ep,
@@ -687,16 +706,21 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
     if not confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
     p = _project(pid)
-    if not (settings.minimax_configured and settings.minimax_video_model):
-        raise HTTPException(400, "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置")
+    if not provider_ready():
+        need = ("DASHSCOPE_API_KEY" if active_provider() == "wan3"
+                else "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL")
+        raise HTTPException(400, f"{need} 未配置（当前 provider={active_provider()}）")
     _prune_jobs()
 
     try:
         plans = parse_shots(p.ep_dir(ep))
     except MediaError as e:
         raise HTTPException(400, str(e))
-    model = (settings.minimax_video_model or "").strip()
-    price = price_for(model)
+    model = active_model()
+    res = settings.produce_resolution.strip().upper()
+    if active_provider() == "wan3" and res == "768P":
+        res = "720P"
+    price = price_for(model, res)
 
     # 已成功的镜头 → 跳过（only_missing=true 时）
     from .media import list_jobs as _lj
@@ -725,7 +749,7 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
         "status": "running", "started": time.time(), "pid": pid,
         "shots": [s["shot"] for s in to_run], "total": len(to_run), "done": 0,
         "total_cost": round(total_cost, 2), "model": model, "price": price,
-        "resolution": settings.produce_resolution.strip().upper(),
+        "provider": active_provider(), "resolution": res,
     }
     threading.Thread(target=_batch_produce_job,
                      args=(batch_jid, pid, ep, [s["shot"] for s in to_run]),

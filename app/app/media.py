@@ -1,9 +1,10 @@
-"""媒体适配层（M0-0.5 起）：分镜条目 → vendor 确认任务单 → 子进程调 minimax-h3 适配器。
+"""媒体适配层（M0-0.5 起）：分镜条目 → 任务单 → 子进程调视频适配器。
 
 职责与计费纪律：
-- 提交 / 轮询 / 下载全部由 vendor 的 provider_adapters.py（minimax-h3）完成：它在远端任务号
-  生成后、开始轮询前原子写入 handle_path（{"provider_job_id": ...}），断电可用
-  collect_provider_job_id 只查询下载、绝不重新提交——计费只发生在提交那一刻。
+- 提交 / 轮询 / 下载全部由适配器完成（minimax-h3 走 vendor/provider_adapters.py，
+  wan3 走 app/wan3_adapter.py）：它们在远端任务号生成后、开始轮询前原子写入
+  handle_path（{"provider_job_id": ...}），断电可用 collect_provider_job_id
+  只查询下载、绝不重新提交——计费只发生在提交那一刻。
 - 本模块只做：分镜解析 → job 组装 → SQLite 任务落库（= 成本流水）→ 子进程调用 → 产物归位。
 - 真正发请求必须显式 confirm（闸门在 main.py 的 /produce/run 与 CLI 的 --confirm）。
 """
@@ -25,12 +26,51 @@ from .config import settings
 from .project import Project
 
 _ADAPTER = settings.skills_root / "short-drama-produce" / "scripts" / "provider_adapters.py"
+_WAN3_ADAPTER = Path(__file__).resolve().parent / "wan3_adapter.py"
 _DB_PATH = settings.app_data_dir / "media.db"
 _DB_LOCK = threading.Lock()          # SQLite 跨线程写保护
 _ADAPTER_TIMEOUT = 2100              # 子进程上限须大于适配器自身轮询上限（默认 1800s）
 
-# 单价表（元/秒），来源《开发计划.md》D4：官方 768P 0.50 · Lite 480P 0.16（秘塔中转 0.09 需改 base_url，不计入）
+# 单价表（元/秒）。MiniMax 来源《开发计划.md》D4：768P 0.50 · Lite 480P 0.16。
+# Wan3 来源百炼官方计价（wan3.0-video）：480P 0.3 / 720P 0.6 / 1080P 1.2；
+# wan3.0-video-prime 为 0.45 / 0.9 / 1.8（资源紧张时可能降级按标准版计费）。
 PRICE_PER_SECOND = {"MiniMax-H3-Lite": 0.16, "MiniMax-H3": 0.50, "MiniMax-H3-Highspeed": 0.50}
+_WAN3_PRICE = {
+    "wan3.0-video": {"480P": 0.3, "720P": 0.6, "1080P": 1.2},
+    "wan3.0-video-prime": {"480P": 0.45, "720P": 0.9, "1080P": 1.8},
+}
+PROVIDERS = {"minimax-h3", "wan3"}
+
+
+def active_provider() -> str:
+    provider = settings.video_provider
+    return provider if provider in PROVIDERS else "minimax-h3"
+
+
+def provider_ready(provider: str | None = None) -> bool:
+    p = provider or active_provider()
+    if p == "wan3":
+        return bool(settings.wan3_configured)
+    return bool(settings.minimax_configured and settings.minimax_video_model)
+
+
+def active_model() -> str:
+    p = active_provider()
+    return settings.wan3_model.strip() if p == "wan3" else (settings.minimax_video_model or "").strip()
+
+
+def _adapter_cmd(provider: str) -> tuple[str, ...]:
+    """返回 (解释器, 脚本路径, provider 参数)；wan3 是独立脚本，不需要额外参数。"""
+    script = _WAN3_ADAPTER if provider == "wan3" else _ADAPTER
+    return (sys.executable, str(script)) + (() if provider == "wan3" else (provider,))
+
+
+def available_resolutions(provider: str | None = None) -> list[str]:
+    p = provider or active_provider()
+    if p == "wan3":
+        return ["480P", "720P", "1080P"]
+    raw = settings.minimax_video_resolutions or "480P,720P,768P,2K"
+    return [x.strip().upper() for x in raw.split(",") if x.strip()]
 
 # 分镜解析：按 "^## " 切块后，块首行即 "SHOT-xxx · 标题"；「- 字段：值」行 / ### 首帧提示词 下的 > 引用行
 _SHOT_HEAD = re.compile(r"^(SHOT-[\w-]+)\s*·\s*(.+)$")
@@ -126,9 +166,13 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
     return plans
 
 
-def price_for(model: str) -> float:
-    """模型 → 单价（元/秒）；未登记的模型按 0 计并在预览里如实显示「单价未知」。"""
-    return PRICE_PER_SECOND.get((model or "").strip(), 0.0)
+def price_for(model: str, resolution: str | None = None) -> float:
+    """模型 → 单价（元/秒）；Wan3 按分辨率计价，未登记模型按 0 计并在预览里如实显示「单价未知」。"""
+    name = (model or "").strip()
+    if name in _WAN3_PRICE:
+        res = (resolution or settings.produce_resolution or "480P").strip().upper()
+        return _WAN3_PRICE[name].get(res, 0.0)
+    return PRICE_PER_SECOND.get(name, 0.0)
 
 
 # ---- SQLite 任务库（= 任务表 + 成本流水）----
@@ -212,12 +256,14 @@ def _split_items(text: str) -> list[str]:
     return parts or [text.strip()]
 
 
-def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str, resolution: str) -> dict:
-    """组装 vendor minimax-h3 适配器的 stdin 任务单（契约见 adapter-contract.md §运行输入）。
+def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
+                    resolution: str, provider: str | None = None) -> dict:
+    """组装适配器的 stdin 任务单（契约见 adapter-contract.md §运行输入）。
 
     handle_path 指向 data/tmp/<run_id>/handle.json：适配器拿到远端任务号后、轮询前原子写入，
     进程中断可凭此 collect 找回结果，不重复计费。
     """
+    p = provider or active_provider()
     tmp = settings.app_data_dir / "tmp" / run_id
     tmp.mkdir(parents=True, exist_ok=True)
     refs = _ref_candidates(plan)
@@ -227,14 +273,14 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str, r
         "project_root": str(project.root),     # adapter 必校验：绝对路径目录存在
         "job_id": f"{plan.shot}-video",
         "modality": "video",
-        "adapter": "minimax-h3",
+        "adapter": p,
         "source": f"剧集/{ep}/分镜.md",
         "source_entry": plan.shot,
         "outputs": [f"{plan.shot}.mp4"],
         "parameters": {
             "duration": plan.duration,
             "ratio": cfg.get("format", {}).get("aspect_ratio", "9:16"),
-            "resolution": resolution,      # 调用方已归一化（480P / 768P）
+            "resolution": resolution,      # 调用方已归一化（H3: 480P/768P；Wan3: 480P/720P/1080P）
         },
         "prompt": plan.video_prompt,
         "output_root": str(tmp),
@@ -256,11 +302,15 @@ def run_shot(project: Project, *, ep: str, shot: str, resolution: str | None = N
 
     返回落库后的任务行；失败抛 MediaError（submitted=True 时钱已花，用 collect 找回）。
     """
-    if not _ADAPTER.exists():
-        raise MediaError(f"vendor 适配器缺失: {_ADAPTER}")
-    model = (settings.minimax_video_model or "").strip()
-    if not (settings.minimax_configured and model):
-        raise MediaError("MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置，无法生产")
+    provider = active_provider()
+    script = _WAN3_ADAPTER if provider == "wan3" else _ADAPTER
+    if not script.exists():
+        raise MediaError(f"视频适配器缺失: {script}")
+    model = active_model()
+    if not provider_ready(provider):
+        need = ("DASHSCOPE_API_KEY" if provider == "wan3"
+                else "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL")
+        raise MediaError(f"{need} 未配置，无法生产（当前 provider={provider}）")
 
     plan = next((p for p in parse_shots(project.ep_dir(ep)) if p.shot == shot), None)
     if plan is None:
@@ -272,18 +322,21 @@ def run_shot(project: Project, *, ep: str, shot: str, resolution: str | None = N
             raise MediaError(f"{shot} 绑定的实景照片不存在: {plan.ref_path}")
 
     res = (resolution or settings.produce_resolution).strip().upper()
+    # 768P 是 H3 档，Wan3 没有该档：静默降到 720P（Wan3 标准档）避免无谓的计费失败
+    if provider == "wan3" and res == "768P":
+        res = "720P"
     run_id = uuid.uuid4().hex[:12]
-    job = build_video_job(project, plan, ep=ep, run_id=run_id, resolution=res)
-    price = price_for(model)
+    job = build_video_job(project, plan, ep=ep, run_id=run_id, resolution=res, provider=provider)
+    price = price_for(model, res)
     _record_job(id=run_id, pid=project.root.name, ep=ep, shot=shot,
-                provider="minimax-h3", model=model, resolution=res, seconds=plan.duration,
+                provider=provider, model=model, resolution=res, seconds=plan.duration,
                 price=price, cost=round(price * plan.duration, 2),
                 status="pending", handle_path=job["handle_path"],
                 output_path=str(project.ep_dir(ep) / "制作成果" / "视频" / f"{shot}.mp4"),
                 created_at=time.time())
 
     proc = subprocess.run(
-        [sys.executable, str(_ADAPTER), "minimax-h3"],
+        list(_adapter_cmd(provider)),
         input=json.dumps(job, ensure_ascii=False), capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=_ADAPTER_TIMEOUT,
         cwd=str(project.root), env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
@@ -342,14 +395,19 @@ def collect_shot(jid: str) -> dict:
     plan = next((p for p in parse_shots(project.ep_dir(ep)) if p.shot == plan_shot), None)
     if plan is None:
         raise MediaError(f"分镜里已找不到 {plan_shot}，无法组装 collect 任务")
+    provider = row.get("provider") or "minimax-h3"
+    script = _WAN3_ADAPTER if provider == "wan3" else _ADAPTER
+    if not script.exists():
+        raise MediaError(f"视频适配器缺失: {script}")
     run_id = uuid.uuid4().hex[:12]
-    job = build_video_job(project, plan, ep=ep, run_id=run_id, resolution=row["resolution"])
+    job = build_video_job(project, plan, ep=ep, run_id=run_id,
+                          resolution=row["resolution"], provider=provider)
     job["collect_provider_job_id"] = row["provider_job_id"]
     job["handle_path"] = str(settings.app_data_dir / "tmp" / run_id / "handle.json")
     Path(job["handle_path"]).parent.mkdir(parents=True, exist_ok=True)
 
     proc = subprocess.run(
-        [sys.executable, str(_ADAPTER), "minimax-h3"],
+        list(_adapter_cmd(provider)),
         input=json.dumps(job, ensure_ascii=False), capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=_ADAPTER_TIMEOUT, cwd=str(project.root),
         env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},

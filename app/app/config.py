@@ -52,6 +52,11 @@ class Settings:
     minimax_configured: bool = bool(_env("MINIMAX_API_KEY"))
     seedance_model: str = _env("SEEDANCE_MODEL")
     seedance_configured: bool = bool(_env("ARK_API_KEY"))
+    # 万相 3.0（百炼）：视频 provider 开关 minimax-h3 / wan3；model 与 API Host 可直接给适配器
+    wan3_model: str = _env("WAN3_MODEL", "wan3.0-video")
+    wan3_api_host: str = _env("WAN3_API_HOST", "https://dashscope.aliyuncs.com")
+    wan3_configured: bool = bool(_env("DASHSCOPE_API_KEY"))
+    video_provider: str = _env("VIDEO_PROVIDER", "minimax-h3").strip().lower()
 
     # 配音（M2.6）：MiniMax Speech — 与 H3 同一把 API_KEY，但 endpoint 域名不同
     # Speech = https://api.minimax.cn/v1/t2a_v2（官方文档确认）
