@@ -33,7 +33,7 @@
       "spoken_characters_per_second": null
     },
     "prompt_language": "en",
-    "target_seconds_per_episode": 22
+    "target_seconds_per_episode": 20
   },
   "language": "zh-CN",
   "project_id": "SD-186C4A0F5389",
