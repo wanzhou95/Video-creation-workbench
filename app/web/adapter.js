@@ -721,8 +721,7 @@
 
   /** 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
   async function enhanceHome() {
-    const av = document.getElementById('accountAvatar');
-    if (av && !av.dataset.bound) { av.dataset.bound = '1'; av.onclick = () => accountMenu(); }
+    bindAccountAvatar();
     // 登录条
     let sess = { authed: true, reason: 'no_password_set' };
     let health = {};
@@ -854,6 +853,13 @@
     setTimeout(() => document.addEventListener('click', function h(ev) {
       if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('click', h); }
     }), 0);
+  }
+
+  /** 绑定右上角头像。必须独立于项目数据加载：未选项目/未登录时 reload() 提前返回，
+   *  若只在 enhanceHome 里绑，首页点头像会毫无反应。脚本初始化即绑，enhanceHome 兜底重绑。 */
+  function bindAccountAvatar() {
+    const av = document.getElementById('accountAvatar');
+    if (av && !av.dataset.bound) { av.dataset.bound = '1'; av.onclick = () => accountMenu(); }
   }
 
   /** 账号管理面板（仅管理员）：列表 / 新增 / 删除 / 重置密码。 */
@@ -2497,6 +2503,7 @@
   })();
 
   // 暴露给原型的 onclick（拼接/批量按钮动态注入，onclick 字符串引用 window.*）
+  bindAccountAvatar();   // 页面加载即绑头像，不依赖选项目/登录态
   window.concatEpisode = concatEpisode;
   window.batchProduce = batchProduce;
   window.renderProducePanel = renderProducePanel;
