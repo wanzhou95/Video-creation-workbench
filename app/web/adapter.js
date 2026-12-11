@@ -721,7 +721,197 @@
 
   /** 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
   async function enhanceHome() {
-    bindAccountAvatar();
+  
+  /* =========================================================
+     2.0 第一期：节点化工作台外壳（左导航 + 文本/分镜/参考图节点 + 双套选择器）
+     旧工作室入口保留；视频工作树/素材库/音频/草稿箱为后续期占位。
+     ========================================================= */
+  let NODE = { data: null, view: 'texts', doc: '剧本.md', cat: 'all' };
+  const NODE_VIEWS = [['texts', '项目文本'], ['assets', '图片创作'], ['shots', '分镜创作'],
+    ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱']];
+  const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
+
+  function ensureNodePage() {
+    if (!document.getElementById('page-nodes')) {
+      const sec = document.createElement('section');
+      sec.className = 'page'; sec.id = 'page-nodes';
+      sec.innerHTML = '<div id="nodesBody"></div>';
+      document.getElementById('content').appendChild(sec);
+    }
+    if (!document.querySelector('.nav-item[data-nav="nodes"]')) {
+      const ref = document.querySelector('.nav-item[data-nav="manju"]');
+      const el = document.createElement('div');
+      el.className = 'nav-item'; el.setAttribute('data-nav', 'nodes');
+      el.innerHTML = '<span class="ico">🧩</span><span class="lbl">节点工作台</span><span class="badge new">2.0</span>';
+      el.addEventListener('click', openNodeWorkbench);
+      if (ref) ref.after(el);
+    }
+  }
+
+  async function openNodeWorkbench() {
+    ensureNodePage();
+    document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-nodes'));
+    document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.nav === 'nodes'));
+    const body = document.getElementById('nodesBody');
+    const pid = PID || new URLSearchParams(location.search).get('pid');
+    if (!pid) {
+      const projects = await api('/api/projects').catch(() => []);
+      body.innerHTML = '<h2 style="margin:8px 0">节点工作台</h2><p style="color:var(--txt2)">先选一个项目：</p>' +
+        projects.map(p => '<button class="btn btn-ghost btn-sm" style="margin:4px" data-npid="' + esc(p.id) + '">' + esc(p.title || p.id) + '</button>').join('');
+      body.querySelectorAll('[data-npid]').forEach(b => b.onclick = () => { PID = b.dataset.npid; openNodeWorkbench(); });
+      return;
+    }
+    PID = pid;
+    body.innerHTML = '<p style="color:var(--txt2)">加载节点…</p>';
+    try {
+      NODE.data = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes');
+      renderNodeWorkbench();
+    } catch (e) { body.innerHTML = '<p>加载失败：' + esc(e.message) + '</p>'; }
+  }
+
+  function renderNodeWorkbench() {
+    const d = NODE.data, body = document.getElementById('nodesBody');
+    const suiteBtn = (v, label) => '<button class="btn btn-sm ' + (d.suite === v ? 'btn-primary' : 'btn-ghost') +
+      '" data-suite="' + v + '">' + label + '</button>';
+    let h = '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
+      '<h2 style="margin:0">节点工作台</h2><span style="color:var(--txt2)">' + esc(PID) + ' · ' + esc(d.episode) + '</span>' +
+      '<span style="margin-left:auto;display:flex;gap:6px;align-items:center"><span style="color:var(--txt2);font-size:12px">生成套</span>' +
+      suiteBtn('api', '原配置') + suiteBtn('muse', 'Muse') + '</span></div>' +
+      (d.suite === 'muse' ? '<p style="color:var(--txt2);font-size:12px">Muse 套：不产生 API 费用，生成只建任务清单，需到旁聊让 Muse 生成回写。</p>' : '') +
+      '<div style="display:grid;grid-template-columns:150px minmax(0,1fr);gap:14px;align-items:start">' +
+      '<aside style="display:flex;flex-direction:column;gap:4px">' +
+      NODE_VIEWS.map(([v, label]) => '<button class="btn btn-sm ' + (NODE.view === v ? 'btn-primary' : 'btn-ghost') +
+        '" style="justify-content:flex-start;text-align:left" data-nview="' + v + '">' + label + '</button>').join('') +
+      '</aside><div id="nodeView">' + nodeViewHtml() + '</div></div>';
+    body.innerHTML = h;
+    body.querySelectorAll('[data-suite]').forEach(b => b.onclick = async () => {
+      await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/suite',
+        { method: 'PUT', body: JSON.stringify({ suite: b.dataset.suite }) });
+      openNodeWorkbench();
+    });
+    body.querySelectorAll('[data-nview]').forEach(b => b.onclick = () => { NODE.view = b.dataset.nview; renderNodeWorkbench(); });
+    bindNodeView();
+  }
+
+  function nodeViewHtml() {
+    const d = NODE.data;
+    if (NODE.view === 'texts') {
+      const doc = d.texts.find(t => t.name === NODE.doc) || d.texts[0];
+      return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
+        d.texts.map(t => '<button class="btn btn-sm ' + (t.name === doc.name ? 'btn-primary' : 'btn-ghost') +
+          '" data-ndoc="' + esc(t.name) + '">' + esc(t.name) + (t.exists ? '' : '（未生成）') + '</button>').join('') + '</div>' +
+        '<textarea id="nodeText" style="width:100%;min-height:420px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:12px">' +
+        esc(doc.content) + '</textarea>' +
+        '<div style="margin-top:8px"><button class="btn btn-primary btn-sm" id="nodeTextSave">保存回 ' + esc(doc.name) + '</button>' +
+        '<span id="nodeMsg" style="margin-left:10px;color:var(--txt2);font-size:12px"></span></div>';
+    }
+    if (NODE.view === 'shots') {
+      if (!d.shots.length) return '<p style="color:var(--txt2)">暂无分镜，先跑分镜阶段或在项目文本里写 分镜.md。</p>';
+      const f = (s, k, label) => '<label style="font-size:12px;color:var(--txt2)">' + label +
+        '<input data-shot="' + esc(s.id) + '" data-field="' + k + '" value="' + esc(s[k] || '') +
+        '" style="width:100%;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></label>';
+      return d.shots.map(s => '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px">' +
+        '<b>' + esc(s.id) + ' · ' + esc(s.title) + '</b>' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin-top:8px">' +
+        f(s, 'duration', '时长(秒)') + f(s, 'move', '运镜') + f(s, 'start', '起点') + f(s, 'action', '动作') +
+        f(s, 'end', '终点') + f(s, 'dialogue', '台词') + f(s, 'reference', '输入参考图') + '</div>' +
+        '<button class="btn btn-primary btn-sm" style="margin-top:8px" data-shot-save="' + esc(s.id) + '">保存此镜</button></div>').join('') +
+        '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
+    }
+    if (NODE.view === 'assets') {
+      const list = d.assets.filter(a => NODE.cat === 'all' || a.category === NODE.cat);
+      const inp = (id, ph) => '<input id="' + id + '" placeholder="' + ph + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">';
+      return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">' +
+        [['all', '全部'], ['character', '角色创作'], ['scene', '场景创作'], ['prop', '道具创作'], ['product', '商品']].map(([v, l]) =>
+          '<button class="btn btn-sm ' + (NODE.cat === v ? 'btn-primary' : 'btn-ghost') + '" data-ncat="' + v + '">' + l + '</button>').join('') + '</div>' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">' +
+        list.map(a => '<div style="border:1px solid var(--line);border-radius:12px;padding:8px">' +
+          '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
+          '" style="width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;background:#111" onerror="this.style.display=\'none\'">' +
+          '<div style="font-size:12px;margin-top:6px"><b>' + esc(a.name) + '</b> ' + esc(a.look || '') + '<br>' +
+          esc(a.ref) + ' · ' + CAT_LABEL[a.category] + ' · v' + a.version + ' · ' + esc(a.source) + (a.locked ? ' · 已锁定' : '') + '</div></div>').join('') +
+        (list.length ? '' : '<p style="color:var(--txt2)">暂无参考图节点，用下面上传或生成。</p>') + '</div>' +
+        '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        '<select id="naCat" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        Object.keys(CAT_LABEL).map(c => '<option value="' + c + '">' + CAT_LABEL[c] + '</option>').join('') + '</select>' +
+        inp('naName', '名称（人物/场景/道具）') + inp('naChar', '所属人物（道具时）') + inp('naLook', '造型（同人不同服装）') +
+        '<input type="file" id="naFile" accept="image/*"><button class="btn btn-ghost btn-sm" id="naUpload">上传/替换</button></div>' +
+        '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        inp('naPrompt', '文生图提示词') +
+        '<select id="naSuite" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<option value="">跟随项目套（' + (d.suite === 'muse' ? 'Muse' : '原配置') + '）</option><option value="api">原配置</option><option value="muse">Muse</option></select>' +
+        '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="naConfirm"> 确认计费（原配置）</label>' +
+        '<button class="btn btn-primary btn-sm" id="naGen">生成参考图</button><span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>';
+    }
+    if (NODE.view === 'video') {
+      const tasks = d.muse_tasks || [];
+      return '<p style="color:var(--txt2)">视频工作树（集→段→镜头→版本）在第三期；当前先列 Muse 任务与分镜：</p>' +
+        (tasks.length ? tasks.map(t => '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">' +
+          esc(t.task_id) + ' · ' + esc(t.kind) + '/' + esc(t.mode) + ' · <b>' + esc(t.status) + '</b> · ' +
+          esc((t.node || {}).id || '') + ' → ' + esc((t.target || {}).path || '') + '</div>').join('')
+          : '<p style="color:var(--txt2)">暂无 Muse 任务。</p>');
+    }
+    const later = { materials: '素材库聚合在第四期', audio: '音频节点在第四期（台词轨随第三期）', drafts: '草稿箱在第四期' };
+    return '<p style="color:var(--txt2)">' + (later[NODE.view] || '') + '，外壳已预留。</p>';
+  }
+
+  function bindNodeView() {
+    const body = document.getElementById('nodesBody'), d = NODE.data;
+    const msg = t => { const el = document.getElementById('nodeMsg'); if (el) el.textContent = t; };
+    body.querySelectorAll('[data-ndoc]').forEach(b => b.onclick = () => { NODE.doc = b.dataset.ndoc; renderNodeWorkbench(); });
+    body.querySelectorAll('[data-ncat]').forEach(b => b.onclick = () => { NODE.cat = b.dataset.ncat; renderNodeWorkbench(); });
+    const save = document.getElementById('nodeTextSave');
+    if (save) save.onclick = async () => {
+      const doc = d.texts.find(t => t.name === NODE.doc);
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/text', { method: 'PUT',
+          body: JSON.stringify({ name: doc.name, content: document.getElementById('nodeText').value, expected_mtime: doc.mtime }) });
+        doc.mtime = r.mtime; doc.content = document.getElementById('nodeText').value; msg('已保存');
+      } catch (e) { msg(e.status === 409 ? '冲突：文档已被修改，请刷新后合并' : '保存失败：' + e.message); }
+    };
+    body.querySelectorAll('[data-shot-save]').forEach(b => b.onclick = async () => {
+      const fields = {};
+      body.querySelectorAll('[data-shot="' + b.dataset.shotSave + '"]').forEach(i => {
+        fields[{ duration: '时长', move: '运镜', start: '起点', action: '动作', end: '终点', dialogue: '台词', reference: '输入参考图' }[i.dataset.field]] = i.value;
+      });
+      const board = d.texts.find(t => t.name === '分镜.md');
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/shot', { method: 'PUT',
+          body: JSON.stringify({ shot: b.dataset.shotSave, fields, expected_mtime: board ? board.mtime : null }) });
+        if (board) board.mtime = r.mtime; msg('分镜已同步回 分镜.md');
+      } catch (e) { msg(e.status === 409 ? '冲突：分镜已被修改，请刷新' : '保存失败：' + e.message); }
+    });
+    const up = document.getElementById('naUpload');
+    if (up) up.onclick = async () => {
+      const file = document.getElementById('naFile').files[0];
+      if (!file) { msg('先选图片文件'); return; }
+      const fd = new FormData(); fd.append('file', file);
+      const qs = new URLSearchParams({ category: document.getElementById('naCat').value,
+        name: document.getElementById('naName').value, character: document.getElementById('naChar').value,
+        look: document.getElementById('naLook').value });
+      const res = await fetch('/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/upload?' + qs,
+        { method: 'POST', body: fd });
+      if (!res.ok) { msg('上传失败：' + res.status); return; }
+      openNodeWorkbench();
+    };
+    const gen = document.getElementById('naGen');
+    if (gen) gen.onclick = async () => {
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate', { method: 'POST',
+          body: JSON.stringify({ suite: document.getElementById('naSuite').value || null, kind: 'image',
+            mode: 'text_to_image', prompt: document.getElementById('naPrompt').value,
+            category: document.getElementById('naCat').value, name: document.getElementById('naName').value,
+            character: document.getElementById('naChar').value, look: document.getElementById('naLook').value,
+            node_type: document.getElementById('naCat').value,
+            confirm: document.getElementById('naConfirm').checked }) });
+        msg(r.suite === 'muse' ? '已加入 Muse 任务队列：' + r.task.task_id : '已生成并保存到项目');
+        setTimeout(openNodeWorkbench, 600);
+      } catch (e) { msg('生成失败：' + e.message); }
+    };
+  }
+
+  ensureNodePage();
+  bindAccountAvatar();
     // 登录条
     let sess = { authed: true, reason: 'no_password_set' };
     let health = {};
