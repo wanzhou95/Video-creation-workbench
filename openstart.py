@@ -35,6 +35,7 @@ URL_RE = re.compile(r"https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com")
 
 CREATE_NEW_CONSOLE = 0x00000010  # Windows: 给子进程开一个独立控制台窗口
 CREATE_NO_WINDOW = 0x08000000
+DETACHED_PROCESS = 0x00000008  # Windows: 完全脱离控制台；不脱离则 AttachConsole 会被拒（err=5）
 
 
 # ---------------------------------------------------------------- 终端美化
@@ -124,6 +125,53 @@ def warn_if_no_password() -> None:
 
 
 # ---------------------------------------------------------------- 启动后端
+_QUICKEDIT_OFF = r"""
+import ctypes, sys, time
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+k32.CreateFileW.restype = ctypes.c_void_p
+k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                            ctypes.c_void_p]
+GENERIC_READ, GENERIC_WRITE, OPEN_EXISTING = 0x80000000, 0x40000000, 3
+EXTENDED, QUICKEDIT = 0x0080, 0x0040
+pid = int(sys.argv[1])
+for _ in range(20):
+    if k32.AttachConsole(pid):
+        # 必须自己开 CONIN$：本进程的 stdin 是 NUL，GetStdHandle 拿到的是无效句柄
+        h = k32.CreateFileW("CONIN$", GENERIC_READ | GENERIC_WRITE, 0, None,
+                            OPEN_EXISTING, 0, None)
+        if h and h != ctypes.c_void_p(-1).value:
+            mode = ctypes.c_uint(0)
+            if k32.GetConsoleMode(ctypes.c_void_p(h), ctypes.byref(mode)):
+                k32.SetConsoleMode(ctypes.c_void_p(h),
+                                   ctypes.c_uint((mode.value | EXTENDED) & ~QUICKEDIT))
+        k32.FreeConsole()
+        break
+    time.sleep(0.2)
+"""
+
+
+def disable_quickedit(python: str, pid: int) -> None:
+    """关掉后端那个控制台窗口的「快速编辑」模式（Windows 专有，失败不影响启动）。
+
+    为什么必须关：Windows 控制台只要被鼠标拖选一下就会进入「选择」模式，
+    此时任何往它写 stdout 的进程都会被内核挂起。后端日志就写在这个窗口里，
+    所以用户在那个窗口里随手一划，后端就整个冻住——现象是端口还在 LISTENING、
+    TCP 能连上、但 HTTP 一个字节都不回，Cloudflare 等满 100 秒报 524。
+    窗口标题会变成「选择 xxx.exe」，这是判断依据。
+    """
+    if os.name != "nt":
+        return
+    try:
+        subprocess.run(
+            [python, "-c", _QUICKEDIT_OFF, str(pid)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=8, creationflags=DETACHED_PROCESS,
+        )
+    except Exception:
+        pass
+
+
 def start_backend(python: str) -> subprocess.Popen | None:
     if port_open(PORT):
         if local_healthy():
@@ -135,7 +183,9 @@ def start_backend(python: str) -> subprocess.Popen | None:
         while time.time() < deadline and port_open(PORT):
             time.sleep(0.5)
         if port_open(PORT):
-            print(_c(f"[!] 端口仍被占用且不响应，先尝试复用（若页面 502 请手动结束占用进程）", "33"))
+            print(_c(f"[!] 端口 {PORT} 被一个不响应的后端占着，直接复用会让页面一直 524。", "31"))
+            print(_c("    最常见原因：那个后端窗口被鼠标拖选过（标题变成「选择 …」），进程被挂起了。", "33"))
+            print(_c("    处理：点一下那个黑窗口按 Esc；或关掉它再重跑本脚本。", "33"))
             return None
 
     print(_c(f"[>] 启动后端窗口 → http://{HOST_PORT}/", "36"))
@@ -151,12 +201,15 @@ def start_backend(python: str) -> subprocess.Popen | None:
         env=env,
         creationflags=CREATE_NEW_CONSOLE,
     )
+    # 立刻关掉这个窗口的快速编辑，避免误拖选就把后端冻住（见 disable_quickedit 注释）
+    disable_quickedit(python, proc.pid)
 
-    # 等端口就绪，最多 30s（失败时它自己的窗口里会有 uvicorn 的报错）
+    # 等「端口通 + 真能应答」两件事都成立，最多 30s。
+    # 只等端口是不够的：进程被挂起时端口照样 LISTENING，那时报「就绪」等于骗人。
     deadline = time.time() + 30
     started = time.time()
     while time.time() < deadline:
-        if port_open(PORT):
+        if port_open(PORT) and local_healthy(1.0):
             print(_c(f"[✓] 后端就绪（{int(time.time() - started)}s）", "32"))
             try:
                 webbrowser.open(f"http://{HOST_PORT}/")
