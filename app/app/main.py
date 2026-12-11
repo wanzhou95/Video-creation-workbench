@@ -31,6 +31,7 @@ from .media import (MediaError, active_model, active_provider, available_resolut
                     collect_shot, get_job, init_db, list_jobs, parse_shots,
                     price_for, provider_ready, run_image, run_shot, run_voice)
 from .project import Project, list_projects
+from . import nodes as node_layer
 from . import users as user_store
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
@@ -944,6 +945,121 @@ def media_collect(jid: str):
                   "started": time.time(), "media_job_id": jid}
     threading.Thread(target=_collect_job, args=(jid2, jid), daemon=True).start()
     return JOBS[jid2]
+
+
+
+# --- 2.0 第一期：节点化工作台（文本/分镜/参考图节点 + 双套选择器）---
+
+class NodeTextIn(BaseModel):
+    name: str
+    content: str
+    expected_mtime: int | None = None
+
+
+class NodeShotIn(BaseModel):
+    shot: str
+    fields: dict
+    expected_mtime: int | None = None
+
+
+class NodeSuiteIn(BaseModel):
+    suite: str
+
+
+class NodeGenerateIn(BaseModel):
+    suite: str | None = None
+    kind: str = "image"
+    mode: str = "text_to_image"
+    prompt: str
+    node_type: str = "shot"
+    node_id: str = ""
+    label: str = ""
+    params: dict = {}
+    references: list = []
+    fragments: list = []
+    confirm: bool = False
+    category: str = "character"
+    name: str = ""
+    character: str = ""
+    look: str = ""
+
+
+def _node_call(fn):
+    try:
+        return fn()
+    except node_layer.ConflictError as e:
+        raise HTTPException(409, str(e))
+    except node_layer.NodeError as e:
+        raise HTTPException(400, str(e))
+    except MediaError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/projects/{pid}/nodes")
+def get_nodes(pid: str, ep: str = "EP001"):
+    """节点聚合：文本/分镜/参考图资产/Muse 任务 + 当前生效双套。"""
+    return node_layer.aggregate(_project(pid), ep)
+
+
+@app.put("/api/projects/{pid}/nodes/text")
+def put_node_text(pid: str, body: NodeTextIn, ep: str = "EP001"):
+    return _node_call(lambda: node_layer.save_text(_project(pid), ep, body.name, body.content, body.expected_mtime))
+
+
+@app.put("/api/projects/{pid}/nodes/shot")
+def put_node_shot(pid: str, body: NodeShotIn, ep: str = "EP001"):
+    return _node_call(lambda: node_layer.save_shot(_project(pid), ep, body.shot, body.fields, body.expected_mtime))
+
+
+@app.put("/api/projects/{pid}/nodes/suite")
+def put_node_suite(pid: str, body: NodeSuiteIn):
+    """项目级双套选择（存 short-drama.json generation_suite）。"""
+    return _node_call(lambda: {"suite": node_layer.set_project_suite(_project(pid), body.suite)})
+
+
+@app.post("/api/projects/{pid}/nodes/asset/upload", status_code=201)
+async def upload_node_asset(pid: str, file: UploadFile = File(...), category: str = "character",
+                            name: str = "", character: str = "", look: str = ""):
+    """参考图节点上传/替换：三层资产落位 + assets.json 登记 REF 与版本。"""
+    data = await file.read()
+    return _node_call(lambda: node_layer.upload_asset(
+        _project(pid), data, file.filename or "upload.png",
+        category=category, name=name or Path(file.filename or "asset").stem,
+        character=character, look=look))
+
+
+@app.get("/api/projects/{pid}/nodes/asset/file")
+def get_node_asset_file(pid: str, path: str):
+    """按项目相对路径取参考图（路径越界拦截）。"""
+    p = _project(pid)
+    try:
+        f = p.resolve(path)
+    except PermissionError:
+        raise HTTPException(400, "路径越界")
+    if not f.is_file():
+        raise HTTPException(404, "文件不存在")
+    return FileResponse(f)
+
+
+@app.post("/api/projects/{pid}/nodes/generate")
+def node_generate(pid: str, body: NodeGenerateIn, ep: str = "EP001"):
+    """节点单独生成统一入口：suite=muse 只建任务清单；suite=api 图片需 confirm。"""
+    return _node_call(lambda: node_layer.generate(
+        _project(pid), ep=ep, suite=body.suite, kind=body.kind, mode=body.mode,
+        prompt=body.prompt, node_type=body.node_type, node_id=body.node_id, label=body.label,
+        params=dict(body.params), references=body.references, fragments=body.fragments,
+        confirm=body.confirm, category=body.category, name=body.name,
+        character=body.character, look=body.look))
+
+
+@app.get("/api/projects/{pid}/muse-tasks")
+def get_muse_tasks(pid: str, ep: str = "EP001"):
+    return node_layer.list_muse_tasks(_project(pid), ep)
+
+
+@app.post("/api/projects/{pid}/nodes/select-version")
+def node_select_version(pid: str, ref: str, version: int):
+    return _node_call(lambda: node_layer.select_version(_project(pid), ref, version))
 
 
 @app.get("/api/projects/{pid}/outputs")
