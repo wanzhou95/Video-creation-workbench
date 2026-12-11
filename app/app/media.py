@@ -197,17 +197,53 @@ def _db() -> sqlite3.Connection:
     return conn
 
 
+# 2.0 第0期：media_jobs 扩展字段（双套/版本/节点）；旧库幂等迁移，旧记录默认值 suite=api、version=1
+_NEW_COLS = {
+    "suite": "TEXT NOT NULL DEFAULT 'api'",
+    "version": "INTEGER NOT NULL DEFAULT 1",
+    "selected": "INTEGER NOT NULL DEFAULT 0",
+    "node_type": "TEXT",
+    "node_id": "TEXT",
+    "task_file": "TEXT",
+    "params_json": "TEXT",
+}
+
+
+def _ensure_schema(conn) -> None:
+    conn.execute(_DDL)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(media_jobs)")}
+    for col, decl in _NEW_COLS.items():
+        if col not in have:
+            conn.execute(f"ALTER TABLE media_jobs ADD COLUMN {col} {decl}")
+
+
+def versioned_output_path(out_dir: Path, node_id: str, ext: str) -> tuple[Path, int]:
+    """产物版本命名 <节点ID>_v<N>.<ext>；旧同名 <节点ID>.<ext> 视为 v1 不动，新产物从 v2 起。"""
+    ext = ext if ext.startswith(".") else f".{ext}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    versions = [1] if (out_dir / f"{node_id}{ext}").exists() else []
+    for f in out_dir.glob(f"{node_id}_v*{ext}"):
+        m = re.fullmatch(rf"{re.escape(node_id)}_v(\d+){re.escape(ext)}", f.name)
+        if m:
+            versions.append(int(m.group(1)))
+    v = max(versions, default=0) + 1
+    return out_dir / f"{node_id}_v{v}{ext}", v
+
+
 def init_db() -> None:
     with _DB_LOCK, _db() as conn:
-        conn.execute(_DDL)
+        _ensure_schema(conn)
 
 
 def _record_job(**kw) -> None:
     kw.setdefault("updated_at", kw.get("created_at", time.time()))
+    kw.setdefault("suite", "api")
+    kw.setdefault("version", 1)
+    kw.setdefault("selected", 0)
     cols = ", ".join(kw)
     ph = ", ".join("?" for _ in kw)
     with _DB_LOCK, _db() as conn:
-        conn.execute(_DDL)
+        _ensure_schema(conn)
         conn.execute(f"INSERT INTO media_jobs ({cols}) VALUES ({ph})", tuple(kw.values()))
 
 
@@ -446,16 +482,15 @@ def run_voice(text: str, *, pid: str, ep: str = "EP001", voice_id: str = "male-q
         raise MediaError("MINIMAX_SPEECH_URL 未配置")
     if not text.strip():
         raise MediaError("text 不能为空")
-    out_name = f"{shot or 'tts'}.mp3"
     out_dir = settings.projects_root / pid / "剧集" / ep / "制作成果" / "语音"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / out_name
+    out_path, version = versioned_output_path(out_dir, shot or "tts", ".mp3")
     run_id = uuid.uuid4().hex[:12]
 
     _record_job(
         id=run_id, pid=pid, ep=ep, shot=shot or "tts",
         provider="minimax-speech", model=settings.minimax_speech_model,
-        seconds=0, price=0, cost=0, status="pending",
+        seconds=0, price=0, cost=0, status="pending", version=version,
+        node_type="audio", node_id=shot or "tts",
         output_path=str(out_path), created_at=time.time(),
     )
 
@@ -508,7 +543,8 @@ def run_voice(text: str, *, pid: str, ep: str = "EP001", voice_id: str = "male-q
 
 def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "9:16",
               image_model: str | None = None, shot: str | None = None,
-              anchor_label: str | None = None) -> dict:
+              anchor_label: str | None = None, out_dir: Path | None = None,
+              node_type: str = "image") -> dict:
     """单张出图（同步 HTTP 返回 url）。
 
     落库仍走 media_jobs（provider="minimax-image", cost=0 — MiniMax Image 按张计费，未登记单价）。
@@ -521,15 +557,15 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
     if not prompt.strip():
         raise MediaError("prompt 不能为空")
     model = (image_model or settings.minimax_image_model).strip()
-    out_name = f"{shot or anchor_label or 'image'}.jpeg"
-    out_dir = settings.projects_root / pid / "剧集" / ep / "制作成果" / "图片"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / out_name
+    node_id = shot or anchor_label or "image"
+    out_dir = out_dir or (settings.projects_root / pid / "剧集" / ep / "制作成果" / "图片")
+    out_path, version = versioned_output_path(out_dir, node_id, ".jpeg")
     run_id = uuid.uuid4().hex[:12]
 
     _record_job(
         id=run_id, pid=pid, ep=ep, shot=shot or anchor_label or "image",
-        provider="minimax-image", model=model,
+        provider="minimax-image", model=model, version=version,
+        node_type=node_type, node_id=node_id,
         seconds=0, price=0, cost=0, status="pending",
         output_path=str(out_path), created_at=time.time(),
     )

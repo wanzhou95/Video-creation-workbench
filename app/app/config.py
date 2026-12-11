@@ -73,6 +73,10 @@ class Settings:
     produce_resolution: str = _env("PRODUCE_RESOLUTION", "480P")   # 480P 试片 / 768P 定稿
     app_data_dir: Path = APP_DIR / "data"       # SQLite 任务库 + 临时目录（运行产物，不进 git）
 
+    # 2.0 双套：全局默认生成套 api（原配置）/ muse（半自动）；项目级 short-drama.json generation_suite 覆盖
+    default_suite: str = _env("GENERATION_SUITE_DEFAULT", "api").strip().lower()
+    prompt_collection_root: Path = REPO_DIR / "动画创作_提示词全集"
+
     # 剪辑（M0-0.6 / M1-1.10）：ffmpeg/ffprobe 所在目录；默认取 PATH
     ffmpeg_dir: Path = Path(_env("FFMPEG_DIR")) if _env("FFMPEG_DIR") else Path()
 
