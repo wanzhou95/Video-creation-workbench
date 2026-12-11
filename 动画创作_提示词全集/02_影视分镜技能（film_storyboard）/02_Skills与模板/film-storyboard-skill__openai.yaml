@@ -1,0 +1,9 @@
+# 清影动画创作 · openai
+# 源文件: _internal\backend\resources\comic_studio_skills\film_storyboard\skills\film-storyboard-skill\agents\openai.yaml
+# 字符数: 215
+==========================================================================
+
+interface:
+  display_name: "Film Storyboard"
+  short_description: "Run the main storyboard workflow for an episode"
+  default_prompt: "Use $film-storyboard-skill to continue the storyboard workflow for Episode 01."

@@ -1,0 +1,9 @@
+# 清影动画创作 · openai
+# 源文件: _internal\backend\resources\comic_studio_skills\film_storyboard\skills\storyboard-review-skill\agents\openai.yaml
+# 字符数: 209
+==========================================================================
+
+interface:
+  display_name: "Storyboard Review"
+  short_description: "Review deliverables, scores, and return fixes"
+  default_prompt: "Use $storyboard-review-skill to review the current episode deliverables."

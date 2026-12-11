@@ -1,0 +1,9 @@
+# 清影动画创作 · openai
+# 源文件: _internal\backend\resources\comic_studio_skills\film_storyboard\skills\editing-guide-skill\agents\openai.yaml
+# 字符数: 197
+==========================================================================
+
+interface:
+  display_name: "Editing Guide"
+  short_description: "Draft timing, SFX, and BGM editing guidance"
+  default_prompt: "Use $editing-guide-skill to draft an editing guide for Episode 01."

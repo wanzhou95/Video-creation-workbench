@@ -1,0 +1,9 @@
+# 清影动画创作 · openai
+# 源文件: _internal\backend\resources\comic_studio_skills\film_storyboard\skills\animator-skill\agents\openai.yaml
+# 字符数: 200
+==========================================================================
+
+interface:
+  display_name: "Animator"
+  short_description: "Generate motion prompts and Seedance-ready output"
+  default_prompt: "Use $animator-skill to generate checked prompt files for Episode 01."

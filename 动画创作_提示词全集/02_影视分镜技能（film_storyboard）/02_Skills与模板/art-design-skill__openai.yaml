@@ -1,0 +1,9 @@
+# 清影动画创作 · openai
+# 源文件: _internal\backend\resources\comic_studio_skills\film_storyboard\skills\art-design-skill\agents\openai.yaml
+# 字符数: 200
+==========================================================================
+
+interface:
+  display_name: "Art Design"
+  short_description: "Create character, scene, and four-view design docs"
+  default_prompt: "Use $art-design-skill to create art design output for Episode 01."
