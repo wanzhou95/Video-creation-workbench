@@ -9,6 +9,7 @@
   let PID = null, META = null, LIVE = false, ASSETS = [];
   let LAST_PREVIEW = null;   // 最近一次 /produce/preview（单价与预估的唯一来源）
   let LAST_ERROR = '';       // 最近一次后端错误（连不上时展示，不再假装有数据）
+  let NEED_LOGIN = false;    // 401 未登录（与后端真断连区分：未登录不挂红色横幅，登录卡已说明）
   let _PROJECTS_CACHE = [];   // /api/projects 缓存：用于同步判断某项目归属哪个工作室
 
   /* ---------------- 基础 ---------------- */
@@ -16,10 +17,10 @@
   async function api(path, opts) {
     const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts));
     if (!res.ok) {
-      if (res.status === 401 && !/\/api\/(session|login|health)/.test(path)) showLoginGate();
+      if (res.status === 401 && !/\/api\/(session|login|health)/.test(path)) { NEED_LOGIN = true; showLoginGate(); }
       let msg = res.status + ' ' + res.statusText;
       try { const j = await res.json(); if (j.detail) msg = j.detail; } catch (e) {}
-      throw new Error(msg);
+      const err = new Error(msg); err.status = res.status; throw err;
     }
     return res.status === 204 ? null : res.json();
   }
@@ -420,6 +421,11 @@
       const assets = [...realImgs, ...productImgs];
       return { meta: META, docs, assets };
     } catch (e) {
+      if (e && e.status === 401) {   // 未登录不是后端断连：不挂红条，登录卡已说明状态
+        NEED_LOGIN = true; LAST_ERROR = '';
+        const bb = document.getElementById('backendBanner'); if (bb) bb.remove();
+        return null;
+      }
       // 不再回落到静态快照：连不上后端就是连不上，如实报错（避免看到的是几天前的假数据）
       console.error('[adapter] 后端请求失败：', e);
       LAST_ERROR = e && e.message ? e.message : String(e);
@@ -430,7 +436,9 @@
   /** 重新拉数据 → 同时写进 PROJ.minsu + PROJ.manju + PROJ.product → 触发原型 render() → 再挂一遍接线。 */
   async function reload() {
     const data = await fetchAll();
-    if (!data) return;
+    if (!data) { if (!NEED_LOGIN) showBackendBanner(); return; }
+    NEED_LOGIN = false;
+    const bb = document.getElementById('backendBanner'); if (bb) bb.remove();
     LIVE = !data.demo;
     if (data.no_project_selected) {
       // 没选项目 → 设 window.__REAL__.pid = null，showPage 会拦截
@@ -750,6 +758,8 @@
   /** 强制登录门：未登录时背景虚化暗化、不可交互，中央深色登录卡（与系统 UI 一致）。
    *  密码错在卡片内提示不刷新；登录成功移除遮罩并 reload 数据。 */
   function showLoginGate() {
+    NEED_LOGIN = true;
+    const bb = document.getElementById('backendBanner'); if (bb) bb.remove();
     if (document.getElementById('loginGate')) return;
     if (!document.getElementById('loginGateStyle')) {
       const st = document.createElement('style');
@@ -800,6 +810,8 @@
       btn.disabled = true; btn.textContent = '登录中…';
       try {
         await api('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+        NEED_LOGIN = false;
+        const bb = document.getElementById('backendBanner'); if (bb) bb.remove();
         el.remove();
         document.body.classList.remove('login-locked');
         notify('登录成功 ✓');
@@ -1756,7 +1768,7 @@
     await reload();
     const d = window.__REAL__ || {};
     if (d.live) notify('已载入项目：' + (d.meta ? d.meta.title : ''));
-    else showBackendBanner();
+    else if (!NEED_LOGIN) showBackendBanner();   // 未登录只显示登录卡，不误报后端未连接
 
     // 单价唯一来源：后端 /produce/preview（= media.PRICE_PER_SECOND × .env 的模型/分辨率）。
     // 原型 index.html 里的 MODELS[*].price 只是离线演示兜底，联网时一律用后端真值覆盖，
@@ -1899,6 +1911,7 @@
   /* ---------------- 后端不可达时的显式提示 ---------------- */
   /** 以前这里会回落到静态快照让人以为数据是活的；现在直接挂一条红色横幅，说明真实原因。 */
   function showBackendBanner() {
+    if (NEED_LOGIN || document.getElementById('loginGate')) return;   // 未登录不展示
     if (document.getElementById('backendBanner')) return;
     const el = document.createElement('div');
     el.id = 'backendBanner';
