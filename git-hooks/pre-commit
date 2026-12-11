@@ -1,0 +1,84 @@
+#!/bin/sh
+# pre-commit：禁止把「大批未知改动」顺手提交进去。
+#
+# 背景：曾发生过自动提交覆盖另一窗口改动的责任事故。条款写在 AGENTS.md 第八节，
+# 这个钩子只做机器能判定的那部分：
+#   1) 禁止 git add -A / git add . 造成的「一次提交 50+ 文件」
+#   2) 禁止提交疑似密钥（.env / token / 私钥）
+#   3) 检出已知的调试残留（console.log 批量新增、冲突标记）
+#
+# 钩子不能判定「某个改动是不是别人做的」——那靠 AGENTS.md 8.6 的显式文件名规则。
+# 要临时绕过：git commit --no-verify（仅限明确知道在做什么时）
+
+set -e
+
+fail() {
+    printf '\n[pre-commit] ✗ %s\n\n' "$1" >&2
+    exit 1
+}
+
+# ---------- 1) 冲突标记残留 ----------
+conflict=$(git diff --cached --name-only --diff-filter=ACM | while read -r f; do
+    [ -f "$f" ] || continue
+    case "$f" in
+        *.jpg|*.jpeg|*.png|*.webp|*.gif|*.ico|*.mp4|*.mp3|*.wav|*.zip|*.pdf) continue ;;
+    esac
+    if grep -IqE '^(<<<<<<< |>>>>>>> |=======$)' "$f" 2>/dev/null; then
+        echo "$f"
+    fi
+done)
+
+if [ -n "$conflict" ]; then
+    printf '%s\n' "$conflict" >&2
+    fail "以上文件含未解决的冲突标记"
+fi
+
+# ---------- 2) 提交规模上限 ----------
+count=$(git diff --cached --name-only | wc -l)
+if [ "$count" -gt 50 ]; then
+    printf '[pre-commit] 本次暂存 %s 个文件，超过 50 的上限。\n' "$count" >&2
+    printf '这通常意味着用了 git add -A / git add .（会把别人的改动一起提交）。\n' >&2
+    printf '请改用显式文件名：git add <file1> <file2> ...\n' >&2
+    printf '如确需整批入库（如 vendor 素材），用 git commit --no-verify。\n' >&2
+    exit 1
+fi
+
+# ---------- 3) 密钥与敏感文件 ----------
+secret_hit=""
+for f in $(git diff --cached --name-only); do
+    case "$f" in
+        .env|*/.env|*.pem|*.key|id_rsa*|id_ed25519*|*frp-token*)
+            secret_hit="$secret_hit $f" ;;
+        *)
+            [ -f "$f" ] || continue
+            if grep -IqE '(api[_-]?key|secret|token|password)[[:space:]]*[:=][[:space:]]*["'\'']?[A-Za-z0-9_\-]{24,}' "$f" 2>/dev/null; then
+                secret_hit="$secret_hit $f(疑似硬编码密钥)"
+            fi
+            ;;
+    esac
+done
+
+if [ -n "$secret_hit" ]; then
+    printf '%s\n' $secret_hit >&2
+    fail "以上文件疑似含密钥或密钥文件，不能入库"
+fi
+
+# ---------- 4) Python 语法 ----------
+pyfiles=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.py$' || true)
+if [ -n "$pyfiles" ]; then
+    for f in $pyfiles; do
+        [ -f "$f" ] || continue
+        python -c "import sys,py_compile; py_compile.compile(r'$f', doraise=True)" 2>/dev/null \
+          || fail "Python 语法错误：$f"
+    done
+fi
+
+# ---------- 5) 前端语法（仅改了 adapter.js 时）----------
+if git diff --cached --name-only | grep -q 'app/web/adapter.js'; then
+    if command -v node >/dev/null 2>&1; then
+        node --check app/web/adapter.js || fail "app/web/adapter.js 语法错误"
+    fi
+fi
+
+printf '[pre-commit] ✓ 通过（%s 个文件）\n' "$count"
+exit 0
