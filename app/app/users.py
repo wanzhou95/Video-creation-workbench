@@ -1,0 +1,117 @@
+"""多账号存储：app/data/users.json（已被 .gitignore 的 app/data/ 覆盖，不入库）。
+
+只存加盐哈希（pbkdf2_hmac-sha256），绝不存明文密码。
+种子管理员：首次部署时由部署者预置 users.json（仅哈希），或通过环境变量
+SEED_ADMIN_USERNAME / SEED_ADMIN_PASSWORD 在首次启动时创建（创建后应移除该变量）。
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+
+from .config import settings
+
+_ITERATIONS = 200_000
+ROLES = ("admin", "user")
+
+
+def users_file() -> Path:
+    override = os.environ.get("AIVIDEO_USERS_FILE", "").strip()
+    return Path(override) if override else settings.app_data_dir / "users.json"
+
+
+def _hash(password: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt),
+                               _ITERATIONS).hex()
+
+
+def _new_record(username: str, password: str, role: str) -> dict:
+    salt = secrets.token_hex(16)
+    return {"username": username, "salt": salt,
+            "password_hash": _hash(password, salt), "role": role,
+            "created_at": int(time.time())}
+
+
+def load_users() -> list[dict]:
+    f = users_file()
+    if not f.exists():
+        seed_user = os.environ.get("SEED_ADMIN_USERNAME", "").strip()
+        seed_pw = os.environ.get("SEED_ADMIN_PASSWORD", "")
+        if seed_user and seed_pw:
+            save_users([_new_record(seed_user, seed_pw, "admin")])
+        else:
+            return []
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        return data.get("users", []) if isinstance(data, dict) else []
+    except Exception:
+        return []
+
+
+def save_users(users: list[dict]) -> None:
+    f = users_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"users": users}, ensure_ascii=False, indent=1),
+                   encoding="utf-8")
+    tmp.replace(f)
+
+
+def verify(username: str, password: str) -> dict | None:
+    for u in load_users():
+        if u.get("username") == username:
+            if hmac.compare_digest(_hash(password, u["salt"]), u["password_hash"]):
+                return {"username": u["username"], "role": u.get("role", "user")}
+            return None
+    return None
+
+
+def public(u: dict) -> dict:
+    return {"username": u["username"], "role": u.get("role", "user"),
+            "created_at": u.get("created_at")}
+
+
+def create_user(username: str, password: str, role: str = "user") -> dict:
+    username = username.strip()
+    if not username or not password:
+        raise ValueError("用户名和密码不能为空")
+    if role not in ROLES:
+        raise ValueError("角色只能是 admin 或 user")
+    users = load_users()
+    if any(u["username"] == username for u in users):
+        raise ValueError("账号已存在")
+    rec = _new_record(username, password, role)
+    users.append(rec)
+    save_users(users)
+    return public(rec)
+
+
+def delete_user(username: str, actor: str) -> None:
+    if username == actor:
+        raise ValueError("不能删除自己")
+    users = load_users()
+    target = next((u for u in users if u["username"] == username), None)
+    if target is None:
+        raise ValueError("账号不存在")
+    if target.get("role") == "admin" and \
+            sum(1 for u in users if u.get("role") == "admin") <= 1:
+        raise ValueError("不能删除最后一个管理员")
+    save_users([u for u in users if u["username"] != username])
+
+
+def reset_password(username: str, password: str) -> None:
+    if not password:
+        raise ValueError("密码不能为空")
+    users = load_users()
+    for u in users:
+        if u["username"] == username:
+            u["salt"] = secrets.token_hex(16)
+            u["password_hash"] = _hash(password, u["salt"])
+            save_users(users)
+            return
+    raise ValueError("账号不存在")

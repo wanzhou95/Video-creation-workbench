@@ -93,7 +93,14 @@ def test_job_status_api_survives_restart(tmp_path: Path, monkeypatch):
                     "started": 1.0, "ok": True, "turns": 2}
     # 新进程：main 里的 JOBS 是空的，只能从库回填
     monkeypatch.setattr(main, "JOBS", jobs_mod._JobStore())
+    # 账号体系：先建临时管理员并登录（API 默认需认证）
+    monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
+    from app import users as user_store
+    user_store.create_user("tester", "tester-pass", "admin")
+    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
     client = TestClient(main.app)
+    assert client.post("/api/login", json={"username": "tester",
+                                           "password": "tester-pass"}).status_code == 200
     r = client.get("/api/jobs/api-1")
     assert r.status_code == 200, r.text
     body = r.json()

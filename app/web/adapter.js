@@ -712,6 +712,8 @@
 
   /** 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
   async function enhanceHome() {
+    const av = document.getElementById('accountAvatar');
+    if (av && !av.dataset.bound) { av.dataset.bound = '1'; av.onclick = () => accountMenu(); }
     // 登录条
     let sess = { authed: true, reason: 'no_password_set' };
     let health = {};
@@ -725,13 +727,8 @@
       bar.id = 'adminBar';
       bar.style.cssText = 'display:flex;align-items:center;gap:10px;margin:14px 0 8px;padding:8px 12px;' +
         'border:1px solid rgba(79,241,193,.25);border-radius:10px;background:rgba(79,241,193,.06);font-size:13px';
-      const pw = health.admin_password_configured;
-      if (!pw) {
-        bar.innerHTML = `<span class="cpill" style="background:rgba(79,241,193,.15);color:#4ff1c1">🔓 本地免登（未设 ADMIN_PASSWORD）</span>
-          <button class="btn btn-ghost btn-sm" id="newProjBtn">＋ 新建项目</button>
-          <button class="btn btn-ghost btn-sm" id="showAdminBtn">设管理员密码</button>`;
-      } else if (sess.authed) {
-        bar.innerHTML = `<span class="cpill" style="background:rgba(79,241,193,.15);color:#4ff1c1">🛡 已登录</span>
+      if (sess.authed) {
+        bar.innerHTML = `<span class="cpill" style="background:rgba(79,241,193,.15);color:#4ff1c1">🛡 已登录 ${sess.username || ''}${sess.role === 'admin' ? '（管理员）' : ''}</span>
           <button class="btn btn-ghost btn-sm" id="newProjBtn">＋ 新建项目</button>
           <button class="btn btn-ghost btn-sm" id="logoutBtn">登出</button>`;
       } else {
@@ -745,30 +742,83 @@
       if (nb) nb.onclick = newProjectDialog;
       const lb = bar.querySelector('#loginBtn'); if (lb) lb.onclick = () => loginDialog();
       const ob = bar.querySelector('#logoutBtn'); if (ob) ob.onclick = () => logout().then(reload);
-      const sb = bar.querySelector('#showAdminBtn'); if (sb) sb.onclick = () =>
-        notify('在 app/.env 加一行 ADMIN_PASSWORD=你的密码，重启 uvicorn 即启用登录');
     }
   }
 
-  /** 登录对话框：应用内表单 → 后端 /api/login。 */
+  /** 登录对话框：用户名 + 密码 → 后端 /api/login。 */
   async function loginDialog() {
     const v = await appForm({
       icon: '🔑',
-      title: '管理员登录',
-      sub: '密码写在服务端 app/.env 的 ADMIN_PASSWORD',
-      fields: [{ key: 'pwd', label: '管理员密码', type: 'password', placeholder: '输入后回车' }],
+      title: '登录',
+      sub: '使用管理员分配的账号登录',
+      fields: [
+        { key: 'username', label: '用户名', placeholder: '输入用户名' },
+        { key: 'pwd', label: '密码', type: 'password', placeholder: '输入后回车' }
+      ],
       okText: '登录',
-      validate: x => (x.pwd ? '' : '请输入密码')
+      validate: x => (!x.username ? '请输入用户名' : (!x.pwd ? '请输入密码' : ''))
     });
     if (!v) return;
     try {
-      await api('/api/login', { method: 'POST', body: JSON.stringify({ password: v.pwd }) });
+      await api('/api/login', { method: 'POST', body: JSON.stringify({ username: v.username, password: v.pwd }) });
       notify('登录成功 ✓');
       reload();
     } catch (e) { notify('登录失败：' + e.message); }
   }
 
   async function logout() { try { await api('/api/logout', { method: 'POST' }); } catch (e) {} }
+
+  /** 右上角「万」头像菜单：当前账号 / 账号管理（仅管理员）/ 退出登录。 */
+  async function accountMenu() {
+    let sess = { authed: false };
+    try { sess = await api('/api/session'); } catch (e) {}
+    if (!sess.authed) { loginDialog(); return; }
+    const old = document.getElementById('accountMenu');
+    if (old) { old.remove(); return; }
+    const m = document.createElement('div');
+    m.id = 'accountMenu';
+    m.style.cssText = 'position:fixed;top:52px;right:16px;z-index:999;min-width:210px;padding:10px;' +
+      'border:1px solid rgba(255,255,255,.12);border-radius:12px;background:#171a21;color:#e8eaf0;' +
+      'box-shadow:0 12px 32px rgba(0,0,0,.45);font-size:13px';
+    m.innerHTML = `<div style="padding:4px 8px 8px;border-bottom:1px solid rgba(255,255,255,.08)">
+        <b>${sess.username}</b> <span style="color:#9aa3b2">${sess.role === 'admin' ? '管理员' : '普通账号'}</span></div>
+      ${sess.role === 'admin' ? '<button class="btn btn-ghost btn-sm" id="acctAdminBtn" style="display:block;width:100%;text-align:left;margin-top:6px">👥 账号管理</button>' : ''}
+      <button class="btn btn-ghost btn-sm" id="acctLogoutBtn" style="display:block;width:100%;text-align:left;margin-top:6px">退出登录</button>`;
+    document.body.appendChild(m);
+    const ab = m.querySelector('#acctAdminBtn');
+    if (ab) ab.onclick = () => { m.remove(); accountAdminDialog(); };
+    m.querySelector('#acctLogoutBtn').onclick = () => { m.remove(); logout().then(reload); };
+    setTimeout(() => document.addEventListener('click', function h(ev) {
+      if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('click', h); }
+    }), 0);
+  }
+
+  /** 账号管理面板（仅管理员）：列表 / 新增 / 删除 / 重置密码。 */
+  async function accountAdminDialog() {
+    let list = [];
+    try { list = await api('/api/admin/users'); } catch (e) { notify(e.message); return; }
+    const rows = list.map(u => `${u.username}（${u.role === 'admin' ? '管理员' : '普通'}）`).join('\n');
+    const v = await appForm({
+      icon: '👥', title: '账号管理', sub: '现有账号：\n' + rows,
+      fields: [
+        { key: 'action', label: '操作', type: 'select', value: 'add',
+          options: [{ value: 'add', label: '新增账号' }, { value: 'reset', label: '重置密码' }, { value: 'delete', label: '删除账号' }] },
+        { key: 'username', label: '用户名', placeholder: '目标用户名' },
+        { key: 'pwd', label: '密码（新增/重置时填）', type: 'password', placeholder: '删除时可空' },
+        { key: 'role', label: '角色（新增时）', type: 'select', value: 'user',
+          options: [{ value: 'user', label: '普通账号' }, { value: 'admin', label: '管理员' }] }
+      ],
+      okText: '执行',
+      validate: x => (!x.username ? '请输入用户名' : (x.action !== 'delete' && !x.pwd ? '请输入密码' : ''))
+    });
+    if (!v) return;
+    try {
+      if (v.action === 'add') await api('/api/admin/users', { method: 'POST', body: JSON.stringify({ username: v.username, password: v.pwd, role: v.role }) });
+      else if (v.action === 'reset') await api('/api/admin/users/' + encodeURIComponent(v.username) + '/password', { method: 'POST', body: JSON.stringify({ password: v.pwd }) });
+      else await api('/api/admin/users/' + encodeURIComponent(v.username), { method: 'DELETE' });
+      notify('操作成功 ✓');
+    } catch (e) { notify('操作失败：' + e.message); }
+  }
 
   /** 新建项目对话框：一次收完 4 个字段 → POST /api/projects → 跳转。 */
   async function newProjectDialog() {

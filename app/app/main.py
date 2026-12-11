@@ -31,6 +31,7 @@ from .media import (MediaError, active_model, active_provider, available_resolut
                     collect_shot, get_job, init_db, list_jobs, parse_shots,
                     price_for, provider_ready, run_image, run_shot, run_voice)
 from .project import Project, list_projects
+from . import users as user_store
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
 WEB = APP_DIR / "web"                                      # 前端静态目录（唯一前端源，不再有生成产物）
@@ -61,41 +62,46 @@ JOB_MAX = 200         # 内存缓存条数上限，超限只淘汰缓存、不�
 # SSE 的终态集合：除了阶段任务的 done/error/blocked，还有生产子任务的 succeeded/failed/collected。
 _TERMINAL = {"done", "error", "blocked", "succeeded", "failed", "collected"}
 
-# Cookie session（单管理员：只有 1 个 session token，写在 app_data_dir / session.json）
-_SESSION_FILE = settings.app_data_dir / "session.json"
+# Cookie session（多账号：sessions.json 存 token -> {username, role, created_at}，在 app/data/ 不入库）
+_SESSIONS_FILE = settings.app_data_dir / "sessions.json"
 SESSION_TTL = 7 * 24 * 3600   # 7 天
 
 app = FastAPI(title="AI 视频与漫剧平台", version="0.3.0")
 init_db()        # 媒体任务库（= 成本流水），首次启动建表
 init_jobs_db()   # 应用任务库（= 阶段/生产/拼接/出图任务），并把上次遗留的 running 收敛成 error
+user_store.load_users()  # 触发种子管理员创建（若配了 SEED_ADMIN_* 且 users.json 不存在）
 
 
-def _load_session() -> dict:
-    """读 session.json；文件不存在 / 过期返回 {}。"""
+def _load_sessions() -> dict:
     try:
-        if _SESSION_FILE.exists():
-            s = json.loads(_SESSION_FILE.read_text(encoding="utf-8"))
-            if time.time() - s.get("created_at", 0) < SESSION_TTL:
-                return s
+        if _SESSIONS_FILE.exists():
+            data = json.loads(_SESSIONS_FILE.read_text(encoding="utf-8"))
+            now = time.time()
+            return {t: v for t, v in data.items()
+                    if now - v.get("created_at", 0) < SESSION_TTL}
     except Exception:
         pass
     return {}
 
 
-def _save_session(token: str) -> None:
-    _SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _SESSION_FILE.write_text(
-        json.dumps({"token": token, "created_at": time.time()}, ensure_ascii=False),
-        encoding="utf-8")
+def _save_sessions(sessions: dict) -> None:
+    _SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _SESSIONS_FILE.write_text(json.dumps(sessions, ensure_ascii=False), encoding="utf-8")
+
+
+def _current_user(request) -> dict | None:
+    """cookie session -> {username, role}；无/过期返回 None。"""
+    cookie = request.cookies.get("ai_video_session")
+    if not cookie:
+        return None
+    sess = _load_sessions().get(cookie)
+    if not sess:
+        return None
+    return {"username": sess["username"], "role": sess.get("role", "user")}
 
 
 def _check_session(request) -> bool:
-    """cookie session token 校验。没有 token → 没登录（BasicAuth 兜底已在 middleware）。"""
-    cookie = request.cookies.get("ai_video_session")
-    if not cookie:
-        return False
-    s = _load_session()
-    return bool(s) and secrets.compare_digest(s["token"], cookie)
+    return _current_user(request) is not None
 
 
 def _prune_jobs() -> None:
@@ -109,47 +115,28 @@ def _prune_jobs() -> None:
 
 @app.middleware("http")
 async def basic_auth(request, call_next):
-    """认证链路（三级）：
-    1) cookie session → 有 token 直接过；
-    2) BasicAuth header → 对外隧道/局域网时用；
-    3) ADMIN_PASSWORD 根本没设 → 本地开发免登放行（返回 X-Auth: none 给前端展示「未设密码」）。
-
-    任何 /api/session、/api/login、静态资源（/adapter.js / 首页 HTML）不拦——没登录
-    时前端照样能开；只有 ADMIN_PASSWORD 设了才拦截未认证 API 写操作。
-    """
+    """认证：账号体系为准。/api/session、/api/login、/api/health 与静态资源不拦；
+    其余 /api/* 必须带有效 session cookie，或 BasicAuth（用户名+密码走账号校验）。"""
     path = request.url.path
-    # 免认证白名单
     if path in ("/api/session", "/api/login", "/api/health") or path.startswith("/static/") \
             or path.endswith((".html", ".js", ".css", ".svg", ".ico", ".png", ".jpg")) \
             or path == "/":
         return await call_next(request)
-
-    password = settings.admin_password
-    if not password:
-        # 没设密码 → 免登，前端知道这一点（靠 health / admin_password_configured=false）
-        return await call_next(request)
-
-    # 有密码但已 session 过 → 放行
     if _check_session(request):
         return await call_next(request)
-
-    # BasicAuth 兜底
     header = request.headers.get("authorization", "")
     if header.startswith("Basic "):
         try:
             raw = base64.b64decode(header[6:]).decode("utf-8", "replace")
-            _user, _, given = raw.partition(":")
+            user, _, given = raw.partition(":")
         except Exception:  # noqa: BLE001
-            given = ""
-        if secrets.compare_digest(given, password):
+            user, given = "", ""
+        if user and user_store.verify(user, given):
             return await call_next(request)
-
-    # 都没过 → 401
     if path.startswith("/api/"):
         return Response(status_code=401,
                         headers={"WWW-Authenticate": 'Basic realm="ai-video", charset="UTF-8"'},
                         content=json.dumps({"detail": "未登录"}).encode("utf-8"))
-    # 非 API（比如直接开首页）→ 返回登录 HTML 让前端接管
     return Response(status_code=401, content=b"login_required", media_type="text/plain")
 
 
@@ -252,7 +239,8 @@ def health():
         "stages": list(STAGES.keys()),
         "video_enabled": provider_ready(),
         "active_video_provider": active_provider(),
-        "admin_password_configured": bool(settings.admin_password),
+        "admin_password_configured": bool(user_store.load_users()),  # 账号体系已启用
+        "auth_mode": "accounts",
         "session_ttl_days": SESSION_TTL // 86400,
         # 媒体适配层已接：True 只代表「可生产」，真正发起计费仍要过 /produce 闸门
         "video": {
@@ -294,41 +282,99 @@ def health():
 
 @app.get("/api/session")
 def get_session(request: Request):
-    """当前登录状态：设了密码且 session 有效 → 已登录；没设密码 → always true（本地免登）。"""
-    password = settings.admin_password
-    if not password:
-        return {"authed": True, "reason": "no_password_set"}
-    return {"authed": _check_session(request), "reason": "cookie"}
+    """当前登录状态：authed + username + role（前端头像菜单据此显示账号管理）。"""
+    user = _current_user(request)
+    if user:
+        return {"authed": True, "username": user["username"], "role": user["role"]}
+    return {"authed": False}
 
 
 class LoginIn(BaseModel):
+    username: str = ""
     password: str
 
 
 @app.post("/api/login")
 def login(body: LoginIn, response: Response):
-    """密码登录：成功写 cookie session token。ADMIN_PASSWORD 没设时永远返回 200（免登）。"""
-    password = settings.admin_password
-    if not password:
-        return {"ok": True, "note": "未设置 ADMIN_PASSWORD，本地开发免登"}
-    if not secrets.compare_digest(body.password, password):
-        raise HTTPException(401, "密码错误")
+    """用户名+密码登录：校验通过写 cookie session（多 session 并存）。"""
+    user = user_store.verify(body.username.strip(), body.password)
+    if not user:
+        raise HTTPException(401, "用户名或密码错误")
     token = secrets.token_urlsafe(32)
-    _save_session(token)
+    sessions = _load_sessions()
+    sessions[token] = {"username": user["username"], "role": user["role"],
+                       "created_at": time.time()}
+    _save_sessions(sessions)
     response.set_cookie("ai_video_session", token, httponly=True, samesite="lax",
                         max_age=SESSION_TTL)
-    return {"ok": True}
+    return {"ok": True, "username": user["username"], "role": user["role"]}
 
 
 @app.post("/api/logout")
-def logout(response: Response):
-    """登出：删 cookie + session.json。"""
+def logout(request: Request, response: Response):
+    """登出：只删当前 session，不影响其他设备/账号。"""
     response.delete_cookie("ai_video_session")
+    cookie = request.cookies.get("ai_video_session")
+    if cookie:
+        sessions = _load_sessions()
+        sessions.pop(cookie, None)
+        _save_sessions(sessions)
+    return {"ok": True}
+
+
+def _require_admin(request: Request) -> dict:
+    user = _current_user(request)
+    if not user:
+        raise HTTPException(401, "未登录")
+    if user["role"] != "admin":
+        raise HTTPException(403, "只有管理员能管理账号")
+    return user
+
+
+class UserIn(BaseModel):
+    username: str
+    password: str
+    role: str = "user"
+
+
+class PasswordIn(BaseModel):
+    password: str
+
+
+@app.get("/api/admin/users")
+def admin_list_users(request: Request):
+    _require_admin(request)
+    return [user_store.public(u) for u in user_store.load_users()]
+
+
+@app.post("/api/admin/users")
+def admin_create_user(body: UserIn, request: Request):
+    _require_admin(request)
     try:
-        if _SESSION_FILE.exists():
-            _SESSION_FILE.unlink()
-    except Exception:  # noqa: BLE001
-        pass
+        return user_store.create_user(body.username, body.password, body.role)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/admin/users/{username}")
+def admin_delete_user(username: str, request: Request):
+    actor = _require_admin(request)
+    try:
+        user_store.delete_user(username, actor["username"])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    sessions = {t: v for t, v in _load_sessions().items() if v["username"] != username}
+    _save_sessions(sessions)
+    return {"ok": True}
+
+
+@app.post("/api/admin/users/{username}/password")
+def admin_reset_password(username: str, body: PasswordIn, request: Request):
+    _require_admin(request)
+    try:
+        user_store.reset_password(username, body.password)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return {"ok": True}
 
 

@@ -52,10 +52,9 @@ if hits:
     print("\n".join(hits), file=sys.stderr); fail("以上文件疑似含密钥或密钥文件，不能入库")
 
 # 4) Python 语法
-import py_compile
 for f in acm:
     if f.endswith(".py") and pathlib.Path(f).is_file():
-        try: py_compile.compile(f, doraise=True)
+        try: compile(pathlib.Path(f).read_text(encoding="utf-8"), f, "exec")
         except Exception: fail(f"Python 语法错误：{f}")
 
 # 5) 前端语法
