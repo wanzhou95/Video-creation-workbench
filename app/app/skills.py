@@ -37,6 +37,14 @@ class Skill:
         body = _FRONTMATTER.sub("", self._read(self.dir / "SKILL.md")).strip()
         parts = [f"# 技能说明：{self.name}\n\n{body}"]
         for ref in self.refs:
+            if ref.startswith("collection:"):
+                # 2.0 提示词全集第一批：按阶段选注小文件；与 vendor 规则冲突时以
+                # stage-contract / checker 硬规则为准，全集仅作质量增强层。
+                rel = ref.removeprefix("collection:")
+                p = settings.prompt_collection_root / rel
+                if p.exists():
+                    parts.append(f"\n\n# 参考资料（提示词全集·质量增强，冲突时以硬规则为准）：{rel}\n\n{self._read(p)}")
+                continue
             p = self.references_dir / ref
             if p.exists():
                 parts.append(f"\n\n# 参考资料：references/{ref}\n\n{self._read(p)}")
@@ -63,20 +71,20 @@ class Stage:
 
 
 # ========== 民宿已有（M1） ==========
-WRITE = Skill("short-drama-write", ("stage-contract.md", "screenplay-format.md"))
-ASSETS = Skill("short-drama-assets", ("stage-contract.md", "continuity-and-locks.md"))
-STORYBOARD = Skill("short-drama-storyboard", ())   # references 改为按需读一次，不再每轮重发
+WRITE = Skill("short-drama-write", ("stage-contract.md", "screenplay-format.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/templates__script-template.md"))
+ASSETS = Skill("short-drama-assets", ("stage-contract.md", "continuity-and-locks.md", "collection:02_影视分镜技能（film_storyboard）/02_Skills与模板/art-design-skill__SKILL.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/adapt-ops__characters.md"))
+STORYBOARD = Skill("short-drama-storyboard", ("collection:02_影视分镜技能（film_storyboard）/01_Agents角色/director.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/segment-plan-outline-rules.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/quality-gates.md"))
 
 # ========== 漫剧前置（M2 新增） ==========
-NOVEL_ANALYZE = Skill("short-drama-novel-analyze", ("stage-contract.md", "adaptation-triage.md"))
-DEVELOP = Skill("short-drama-develop", ("stage-contract.md", "episode-architecture.md"))
+NOVEL_ANALYZE = Skill("short-drama-novel-analyze", ("stage-contract.md", "adaptation-triage.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/manju-feasibility.md"))
+DEVELOP = Skill("short-drama-develop", ("stage-contract.md", "episode-architecture.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/market-story-amplification.md"))
 
 # ========== 商品短剧前置（M2.5 新增 · 自建） ==========
 PRODUCT_ANALYZE = Skill("product-analyze")
 
 # ========== M1 补漏 / M2 共用 ==========
-IMAGE_PROMPTS = Skill("short-drama-image-prompts", ("stage-contract.md", "format-spec.md"))
-VIDEO_PROMPTS = Skill("short-drama-video-prompts", ("stage-contract.md", "format-spec.md"))
+IMAGE_PROMPTS = Skill("short-drama-image-prompts", ("stage-contract.md", "format-spec.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/art-designer.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/director-aesthetic-bible.md"))
+VIDEO_PROMPTS = Skill("short-drama-video-prompts", ("stage-contract.md", "format-spec.md", "collection:02_影视分镜技能（film_storyboard）/04_Seedance2.5官方指南/06-camera-and-emotion.md", "collection:02_影视分镜技能（film_storyboard）/02_Skills与模板/animator-skill__motion-prompt-template.md"))
 
 
 STAGES: dict[str, Stage] = {
@@ -123,3 +131,13 @@ STAGES: dict[str, Stage] = {
 
 # 所有可用阶段集合（调度顺序由前端/CLI 控制，不是硬编码顺序）
 ORDER = tuple(STAGES.keys())
+
+
+# 节点生成可勾选的提示词模板片段（2.0 §五）：A/B 两套共用拼装，片段文本直接拼进 prompt
+NODE_TEMPLATE_FRAGMENTS: dict[str, str] = {
+    "push_closeup": "镜头缓慢推近至人物特写，落点锁定面部表情变化",
+    "action_lock": "动作起点与落点明确，中间过程连贯，不跳帧、不瞬移",
+    "continuity": "与上一镜人物造型、场景光线、道具位置保持一致",
+    "no_dialogue_voice": "人物张嘴说话但不生成台词声音，保留环境音、背景音与音效",
+    "stable_hands": "手部结构正常，五指清晰，不多指、不融合",
+}
