@@ -133,11 +133,12 @@ async def basic_auth(request, call_next):
             user, given = "", ""
         if user and user_store.verify(user, given):
             return await call_next(request)
-    if path.startswith("/api/"):
-        return Response(status_code=401,
-                        headers={"WWW-Authenticate": 'Basic realm="ai-video", charset="UTF-8"'},
-                        content=json.dumps({"detail": "未登录"}).encode("utf-8"))
-    return Response(status_code=401, content=b"login_required", media_type="text/plain")
+    # 未认证：只回 401 JSON，绝不带 WWW-Authenticate——否则浏览器弹原生
+    # BasicAuth 白框，与深色 UI 不搭；前端收到 401 后弹应用内登录卡。
+    # 带 Authorization: Basic 头的 API 客户端仍可在上面走账号校验兜底。
+    return Response(status_code=401, media_type="application/json",
+                    content=json.dumps({"error": "login_required", "detail": "未登录"},
+                                       ensure_ascii=False).encode("utf-8"))
 
 
 class ProjectIn(BaseModel):

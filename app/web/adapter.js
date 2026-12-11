@@ -16,6 +16,7 @@
   async function api(path, opts) {
     const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts));
     if (!res.ok) {
+      if (res.status === 401 && !/\/api\/(session|login|health)/.test(path)) showLoginGate();
       let msg = res.status + ' ' + res.statusText;
       try { const j = await res.json(); if (j.detail) msg = j.detail; } catch (e) {}
       throw new Error(msg);
@@ -721,6 +722,7 @@
       health = await api('/api/health');
       sess = await api('/api/session');
     } catch (e) {}
+    if (!sess.authed) showLoginGate();
     const bento = document.querySelector('#page-home .bento');
     if (bento && !document.getElementById('adminBar')) {
       const bar = document.createElement('div');
@@ -741,30 +743,79 @@
       const nb = bar.querySelector('#newProjBtn');
       if (nb) nb.onclick = newProjectDialog;
       const lb = bar.querySelector('#loginBtn'); if (lb) lb.onclick = () => loginDialog();
-      const ob = bar.querySelector('#logoutBtn'); if (ob) ob.onclick = () => logout().then(reload);
+      const ob = bar.querySelector('#logoutBtn'); if (ob) ob.onclick = () => logout().then(() => { const b2 = document.getElementById('adminBar'); if (b2) b2.remove(); showLoginGate(); });
     }
   }
 
-  /** 登录对话框：用户名 + 密码 → 后端 /api/login。 */
-  async function loginDialog() {
-    const v = await appForm({
-      icon: '🔑',
-      title: '登录',
-      sub: '使用管理员分配的账号登录',
-      fields: [
-        { key: 'username', label: '用户名', placeholder: '输入用户名' },
-        { key: 'pwd', label: '密码', type: 'password', placeholder: '输入后回车' }
-      ],
-      okText: '登录',
-      validate: x => (!x.username ? '请输入用户名' : (!x.pwd ? '请输入密码' : ''))
-    });
-    if (!v) return;
-    try {
-      await api('/api/login', { method: 'POST', body: JSON.stringify({ username: v.username, password: v.pwd }) });
-      notify('登录成功 ✓');
-      reload();
-    } catch (e) { notify('登录失败：' + e.message); }
+  /** 强制登录门：未登录时背景虚化暗化、不可交互，中央深色登录卡（与系统 UI 一致）。
+   *  密码错在卡片内提示不刷新；登录成功移除遮罩并 reload 数据。 */
+  function showLoginGate() {
+    if (document.getElementById('loginGate')) return;
+    if (!document.getElementById('loginGateStyle')) {
+      const st = document.createElement('style');
+      st.id = 'loginGateStyle';
+      st.textContent = `
+        #loginGate{position:fixed;inset:0;z-index:2000;display:grid;place-items:center;
+          background:rgba(8,10,14,.55);backdrop-filter:blur(14px) saturate(.8);
+          -webkit-backdrop-filter:blur(14px) saturate(.8)}
+        #loginGate .lg-card{width:min(380px,calc(100vw - 40px));box-sizing:border-box;
+          background:var(--panel,#171a21);border:1px solid var(--line,rgba(255,255,255,.12));
+          border-radius:16px;padding:28px 26px 24px;color:var(--txt,#e8eaf0);
+          box-shadow:0 24px 64px rgba(0,0,0,.55)}
+        #loginGate h3{margin:0 0 4px;font-size:17px}
+        #loginGate .lg-sub{font-size:12.5px;color:var(--txt2,#9aa3b2);margin-bottom:8px}
+        #loginGate label{display:block;font-size:11.5px;color:var(--txt2,#9aa3b2);margin:12px 0 5px}
+        #loginGate .input{width:100%;box-sizing:border-box;background:var(--panel2,#0f1216);
+          border:1px solid var(--line,rgba(255,255,255,.12));border-radius:9px;padding:10px 12px;
+          color:var(--txt,#e8eaf0);font-size:13.5px;font-family:inherit;outline:none}
+        #loginGate .input:focus{border-color:rgba(140,175,255,.55)}
+        #loginGate .lg-err{display:none;margin-top:12px;padding:8px 11px;border-radius:8px;font-size:12px;
+          background:rgba(226,105,95,.10);border:1px solid rgba(226,105,95,.35);color:#f0b6b0}
+        #loginGate .lg-btn{width:100%;margin-top:18px;padding:11px;border:0;border-radius:10px;
+          font-size:14px;cursor:pointer}
+        body.login-locked{overflow:hidden}
+      `;
+      document.head.appendChild(st);
+    }
+    const el = document.createElement('div');
+    el.id = 'loginGate';
+    el.innerHTML = `<div class="lg-card">
+        <h3>🔑 登录</h3>
+        <div class="lg-sub">AI 视频与漫剧工作台 · 使用管理员分配的账号登录</div>
+        <label for="lgUser">用户名</label>
+        <input class="input" id="lgUser" placeholder="输入用户名" autocomplete="username">
+        <label for="lgPwd">密码</label>
+        <input class="input" id="lgPwd" type="password" placeholder="输入密码" autocomplete="current-password">
+        <div class="lg-err" id="lgErr"></div>
+        <button class="btn btn-primary lg-btn" id="lgBtn">登录</button>
+      </div>`;
+    document.body.appendChild(el);
+    document.body.classList.add('login-locked');
+    const err = el.querySelector('#lgErr');
+    const submit = async () => {
+      const username = el.querySelector('#lgUser').value.trim();
+      const password = el.querySelector('#lgPwd').value;
+      if (!username || !password) { err.style.display = 'block'; err.textContent = '请输入用户名和密码'; return; }
+      const btn = el.querySelector('#lgBtn');
+      btn.disabled = true; btn.textContent = '登录中…';
+      try {
+        await api('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+        el.remove();
+        document.body.classList.remove('login-locked');
+        notify('登录成功 ✓');
+        const bar = document.getElementById('adminBar'); if (bar) bar.remove();
+        reload();
+      } catch (e) {
+        err.style.display = 'block';
+        err.textContent = '登录失败：' + e.message;
+        btn.disabled = false; btn.textContent = '登录';
+      }
+    };
+    el.querySelector('#lgBtn').onclick = submit;
+    el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+    setTimeout(() => { try { el.querySelector('#lgUser').focus(); } catch (e) {} }, 30);
   }
+  const loginDialog = showLoginGate;
 
   async function logout() { try { await api('/api/logout', { method: 'POST' }); } catch (e) {} }
 
@@ -787,7 +838,7 @@
     document.body.appendChild(m);
     const ab = m.querySelector('#acctAdminBtn');
     if (ab) ab.onclick = () => { m.remove(); accountAdminDialog(); };
-    m.querySelector('#acctLogoutBtn').onclick = () => { m.remove(); logout().then(reload); };
+    m.querySelector('#acctLogoutBtn').onclick = () => { m.remove(); logout().then(() => { const b2 = document.getElementById('adminBar'); if (b2) b2.remove(); showLoginGate(); }); };
     setTimeout(() => document.addEventListener('click', function h(ev) {
       if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('click', h); }
     }), 0);

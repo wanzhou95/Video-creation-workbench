@@ -29,7 +29,11 @@ def test_login_ok_and_fail(client):
 
 
 def test_unauthenticated_api_blocked(client):
-    assert client.get("/api/projects").status_code == 401
+    r = client.get("/api/projects")
+    assert r.status_code == 401
+    # 绝不发 WWW-Authenticate，否则浏览器弹原生 BasicAuth 白框
+    assert "www-authenticate" not in r.headers
+    assert r.json()["error"] == "login_required"
     assert client.get("/api/admin/users").status_code == 401
 
 
