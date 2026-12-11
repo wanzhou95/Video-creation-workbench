@@ -1,0 +1,25 @@
+# 统一换行符：仓库内一律 LF，检出时按平台
+* text=auto eol=lf
+
+# 二进制资源：不做换行转换、不做 diff
+*.jpg  binary
+*.jpeg binary
+*.png  binary
+*.webp binary
+*.gif  binary
+*.ico  binary
+*.mp4  binary
+*.mp3  binary
+*.wav  binary
+*.zip  binary
+*.pdf  binary
+
+# 可执行与脚本：显式 LF
+*.py   text eol=lf
+*.sh   text eol=lf
+*.ps1  text eol=crlf
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+
+# 锁文件与清单：避免无意义 diff 噪音
+*.md   text eol=lf

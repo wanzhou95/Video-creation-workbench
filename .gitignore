@@ -18,6 +18,11 @@ app/data/
 projects/**/.short-drama/
 projects/**/制作成果/
 
+# ===== 项目数据白名单：只跟踪示例项目 minsu_test，其余是本地试验不入库 =====
+projects/*
+!projects/minsu_test/
+!projects/.gitkeep
+
 # ===== 工具二进制 / 手工备份 =====
 tools/
 _bak/
@@ -28,3 +33,6 @@ _bak/
 .trae-html-share-packages/
 .workbuddy/
 .trae/
+
+# ===== 内网穿透（frpc 二进制与令牌，不进版本库）=====
+tunnel/
