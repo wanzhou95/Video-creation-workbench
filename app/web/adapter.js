@@ -726,7 +726,7 @@
      2.0 第一期：节点化工作台外壳（左导航 + 文本/分镜/参考图节点 + 双套选择器）
      旧工作室入口保留；视频工作树/素材库/音频/草稿箱为后续期占位。
      ========================================================= */
-  let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null };
+  let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [] };
   const NODE_VIEWS = [['texts', '项目文本'], ['assets', '图片创作'], ['shots', '分镜创作'],
     ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱']];
   const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
@@ -850,7 +850,8 @@
           '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
           '" style="width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;background:#111" onerror="this.style.display=\'none\'">' +
           '<div style="font-size:12px;margin-top:6px"><b>' + esc(a.name) + '</b> ' + esc(a.look || '') + '<br>' +
-          esc(a.ref) + ' · ' + CAT_LABEL[a.category] + ' · v' + a.version + ' · ' + esc(a.source) + (a.locked ? ' · 已锁定' : '') + '</div></div>').join('') +
+          esc(a.ref) + ' · ' + CAT_LABEL[a.category] + ' · v' + a.version + ' · ' + esc(a.source) + (a.locked ? ' · 已锁定' : '') +
+          ' <button class="btn btn-ghost btn-sm" data-asset-del="' + esc(a.ref) + '">删除</button></div></div>').join('') +
         (list.length ? '' : '<p style="color:var(--txt2)">暂无参考图节点，用下面上传或生成。</p>') + '</div>' +
         '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         '<select id="naCat" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
@@ -858,7 +859,11 @@
         inp('naName', '名称（人物/场景/道具）') + inp('naChar', '所属人物（道具时）') + inp('naLook', '造型（同人不同服装）') +
         '<input type="file" id="naFile" accept="image/*"><button class="btn btn-ghost btn-sm" id="naUpload">上传/替换</button></div>' +
         '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
-        inp('naPrompt', '文生图提示词') +
+        inp('naPrompt', '文生图/参考图生图提示词') +
+        '<select id="naMode" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<option value="text_to_image">文生图</option><option value="image_to_image">参考图生图（硅基Kontext/Muse）</option></select>' +
+        '<select id="naRef" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<option value="">选参考图</option>' + d.assets.map(a => '<option value="' + esc(a.path) + '">' + esc(a.name) + (a.look ? '/' + esc(a.look) : '') + '</option>').join('') + '</select>' +
         '<select id="naProvider" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
         '<option value="minimax">MiniMax Image</option><option value="siliconflow">硅基流动</option></select>' +
         '<select id="naModel" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></select>' +
@@ -891,13 +896,19 @@
             sg.versions.map(v => '<div style="font-size:12px;margin-top:4px">' + (v.selected ? '★' : '☆') +
               ' v' + v.version + ' ' + esc(v.suite || v.source || '') +
               (v.exists ? ' <button class="btn btn-ghost btn-sm" data-seg-play="' + esc(v.path) + '">预览</button>' +
-                (v.selected ? '' : '<button class="btn btn-ghost btn-sm" data-seg-select="' + esc(ep.episode) + '|' + esc(sg.seg) + '|' + v.version + '">选定</button>') : '（未回写）') +
+                (v.selected ? '' : '<button class="btn btn-ghost btn-sm" data-seg-select="' + esc(ep.episode) + '|' + esc(sg.seg) + '|' + v.version + '">选定</button>') +
+                '<button class="btn btn-ghost btn-sm" data-seg-compare="' + esc(v.path) + '">对比</button>' +
+                '<button class="btn btn-ghost btn-sm" data-seg-vdel="' + esc(ep.episode) + '|' + esc(sg.seg) + '|' + v.version + '">删除</button>' : '（未回写）') +
               '</div>').join('') +
             '<div style="margin-top:8px;display:flex;gap:4px;flex-wrap:wrap">' +
             '<label class="btn btn-ghost btn-sm">导入视频<input type="file" accept="video/*" style="display:none" data-seg-import="' + esc(ep.episode) + '|' + esc(sg.seg) + '"></label>' +
             '<button class="btn btn-ghost btn-sm" data-seg-dialogue="' + esc(ep.episode) + '|' + esc(sg.seg) + '">台词轨' +
             ((sg.dialogue || {}).overflow ? ' ⚠超长' : '') + '</button>' +
-            '<button class="btn btn-ghost btn-sm" data-seg-keyframe="' + esc(ep.episode) + '|' + esc(sg.seg) + '">关键帧→视频</button></div>' +
+            '<button class="btn btn-ghost btn-sm" data-seg-kf="' + esc(ep.episode) + '|' + esc(sg.seg) + '|generate">①关键帧</button>' +
+            '<button class="btn btn-ghost btn-sm" data-seg-kf="' + esc(ep.episode) + '|' + esc(sg.seg) + '|confirm">②确认关键帧</button>' +
+            '<button class="btn btn-ghost btn-sm" data-seg-kf="' + esc(ep.episode) + '|' + esc(sg.seg) + '|video">③生成视频</button>' +
+            '<button class="btn btn-ghost btn-sm" data-seg-del="' + esc(ep.episode) + '|' + esc(sg.seg) + '">删段</button></div>' +
+            (sg.keyframe ? '<div style="font-size:12px;color:var(--txt2)">关键帧：' + esc(sg.keyframe.status) + ' ' + esc(sg.keyframe.path || '') + '</div>' : '') +
             (NODE.seg === ep.episode + '|' + sg.seg ? dialogueHtml(ep.episode, sg) : '') +
             '</div>';
         }).join('');
@@ -956,10 +967,41 @@
         '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="nauConfirm"> 确认计费（原配置）</label>' +
         '<button class="btn btn-primary btn-sm" id="nauGen">生成配音节点</button>' +
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>' +
-        '<p style="color:var(--txt2);font-size:12px">台词轨界面随第三期视频工作树；此处可单独生成配音节点。</p>';
+        '<h3 style="margin:14px 0 8px">配音节点（试听/版本）</h3>' +
+        ((d.audio || []).length ? d.audio.map(a => '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+          '<span style="font-size:12px"><b>' + esc(a.name) + '</b>' + (a.version ? ' v' + a.version : '') +
+          (a.suite ? ' · ' + esc(a.suite) : '') + (a.status ? ' · ' + esc(a.status) : '') + '</span>' +
+          '<audio controls preload="none" src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+          encodeURIComponent(a.path) + '"></audio></div>').join('')
+          : '<p style="color:var(--txt2)">暂无配音产物，用上面表单或台词轨逐句导出生成。</p>');
     }
-    const later = { materials: '素材库聚合在第四期', drafts: '草稿箱在第四期' };
-    return '<p style="color:var(--txt2)">' + (later[NODE.view] || '') + '，外壳已预留。</p>';
+    if (NODE.view === 'materials') {
+      const mats = d.materials || [];
+      return '<h3 style="margin:4px 0 10px">素材库（本项目聚合，图片可引用到节点）</h3>' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">' +
+        mats.map(m => '<div style="border:1px solid var(--line);border-radius:12px;padding:8px">' +
+          (m.kind === 'image' ? '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+            encodeURIComponent(m.path) + '" style="width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:8px;background:#111" onerror="this.style.display=\'none\'">'
+            : m.kind === 'video' ? '<video preload="metadata" src="/api/projects/' + encodeURIComponent(PID) +
+              '/nodes/asset/file?path=' + encodeURIComponent(m.path) + '" style="width:100%;aspect-ratio:16/9;border-radius:8px;background:#111"></video>'
+            : '<div style="font-size:28px;padding:18px;text-align:center">🎧</div>') +
+          '<div style="font-size:12px;margin-top:6px"><b>' + esc(m.name) + '</b> · ' + esc(m.kind) + '<br>' +
+          '<span style="color:var(--txt2)">' + esc(m.path) + '</span>' +
+          (m.kind === 'image' ? '<br><button class="btn btn-ghost btn-sm" data-mat-ref="' + esc(m.path) + '">引用到场景节点</button>' : '') +
+          '</div></div>').join('') + '</div>' +
+        (mats.length ? '' : '<p style="color:var(--txt2)">暂无素材，先在图片/视频/音频节点生成或上传。</p>') +
+        '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
+    }
+    if (NODE.view === 'drafts') {
+      const items = d.trash || [];
+      return '<h3 style="margin:4px 0 10px">草稿箱（软删除，可恢复）</h3>' +
+        (items.length ? items.map(i => '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">' +
+          esc(i.kind) + ' · ' + esc(i.ref || (i.seg + (i.version ? ' v' + i.version : ''))) + ' · ' + esc(i.ep || '') +
+          ' <button class="btn btn-primary btn-sm" data-trash-restore="' + esc(i.id) + '">恢复</button></div>').join('')
+          : '<p style="color:var(--txt2)">草稿箱为空。删除资产/视频版本/整段会先到这里，可恢复。</p>') +
+        '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
+    }
+    return '<p style="color:var(--txt2)"></p>';
   }
 
   function bindNodeView() {
@@ -1006,7 +1048,8 @@
       try {
         const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate', { method: 'POST',
           body: JSON.stringify({ suite: document.getElementById('naSuite').value || null, kind: 'image',
-            mode: 'text_to_image', prompt: document.getElementById('naPrompt').value,
+            mode: document.getElementById('naMode').value, prompt: document.getElementById('naPrompt').value,
+            references: document.getElementById('naRef').value ? [{ path: document.getElementById('naRef').value, role: 'character' }] : [],
             category: document.getElementById('naCat').value, name: document.getElementById('naName').value,
             character: document.getElementById('naChar').value, look: document.getElementById('naLook').value,
             node_type: document.getElementById('naCat').value,
@@ -1143,13 +1186,51 @@
         msg('已导出 ' + r.tasks.length + ' 句配音任务到 Muse 队列');
       } catch (e) { msg('导出失败：' + e.message); }
     });
-    body.querySelectorAll('[data-seg-keyframe]').forEach(b => b.onclick = async () => {
-      const [ep, seg] = b.dataset.segKeyframe.split('|');
+    body.querySelectorAll('[data-seg-kf]').forEach(b => b.onclick = async () => {
+      const [ep, seg, action] = b.dataset.segKf.split('|');
       try {
-        await segApi('/keyframe?ep=' + ep + '&seg=' + seg + '&action=generate&suite=muse', { method: 'POST' });
-        msg('关键帧任务已建（Muse），回写后点确认再生成视频');
+        await segApi('/keyframe?ep=' + ep + '&seg=' + seg + '&action=' + action + '&suite=muse', { method: 'POST' });
+        msg({ generate: '关键帧任务已建（Muse），回写后点②确认', confirm: '关键帧已确认，可点③生成视频',
+              video: '视频任务已建（Muse，关键帧为首帧）' }[action]);
         setTimeout(openNodeWorkbench, 600);
-      } catch (e) { msg('关键帧失败：' + e.message); }
+      } catch (e) { msg('关键帧流程失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-seg-compare]').forEach(b => b.onclick = () => {
+      NODE.compare = [...new Set([...NODE.compare, b.dataset.segCompare])].slice(-2);
+      document.getElementById('segPlayer').innerHTML =
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">' +
+        NODE.compare.map(path => '<div><video controls style="width:100%;border-radius:12px" src="/api/projects/' +
+          encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(path) + '"></video>' +
+          '<p style="font-size:12px;color:var(--txt2)">' + esc(path) + '</p></div>').join('') + '</div>' +
+        (NODE.compare.length < 2 ? '<p style="font-size:12px;color:var(--txt2)">再点另一个版本的「对比」并排播放</p>' : '');
+    });
+    const trashDel = async payload => {
+      await api('/api/projects/' + encodeURIComponent(PID) + '/trash/delete',
+        { method: 'POST', body: JSON.stringify(payload) });
+      openNodeWorkbench();
+    };
+    body.querySelectorAll('[data-asset-del]').forEach(b => b.onclick = () =>
+      trashDel({ kind: 'asset', ref: b.dataset.assetDel }).catch(e => msg('删除失败：' + e.message)));
+    body.querySelectorAll('[data-seg-vdel]').forEach(b => b.onclick = () => {
+      const [ep, seg, v] = b.dataset.segVdel.split('|');
+      trashDel({ kind: 'video_version', ep, seg, version: parseInt(v) }).catch(e => msg('删除失败：' + e.message));
+    });
+    body.querySelectorAll('[data-seg-del]').forEach(b => b.onclick = () => {
+      const [ep, seg] = b.dataset.segDel.split('|');
+      trashDel({ kind: 'segment', ep, seg }).catch(e => msg('删除失败：' + e.message));
+    });
+    body.querySelectorAll('[data-trash-restore]').forEach(b => b.onclick = async () => {
+      await api('/api/projects/' + encodeURIComponent(PID) + '/trash/' +
+        encodeURIComponent(b.dataset.trashRestore) + '/restore', { method: 'POST' });
+      openNodeWorkbench();
+    });
+    body.querySelectorAll('[data-mat-ref]').forEach(b => b.onclick = async () => {
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/materials/reference',
+          { method: 'POST', body: JSON.stringify({ path: b.dataset.matRef, category: 'scene' }) });
+        msg('已引用为场景资产 ' + r.ref);
+        setTimeout(openNodeWorkbench, 600);
+      } catch (e) { msg('引用失败：' + e.message); }
     });
     body.querySelectorAll('[data-task-act]').forEach(b => b.onclick = async () => {
       try {
