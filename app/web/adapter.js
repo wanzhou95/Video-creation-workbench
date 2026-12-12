@@ -3045,8 +3045,7 @@
   (async function boot() {
     await reload();
     const d = window.__REAL__ || {};
-    if (d.live) notify('已载入项目：' + (d.meta ? d.meta.title : ''));
-    else if (!NEED_LOGIN) showBackendBanner();   // 未登录只显示登录卡，不误报后端未连接
+    if (!d.live && !NEED_LOGIN) showBackendBanner();   // 登录/载入不弹提示横幅；未登录只显示登录卡，不误报后端未连接
 
     // 单价唯一来源：后端 /produce/preview（= media.PRICE_PER_SECOND × .env 的模型/分辨率）。
     // 原型 index.html 里的 MODELS[*].price 只是离线演示兜底，联网时一律用后端真值覆盖，

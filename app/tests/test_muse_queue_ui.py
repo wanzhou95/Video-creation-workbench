@@ -34,3 +34,9 @@ def test_queue_polling_stops_off_view():
     assert "setInterval(refresh, 5000)" in JS
     assert "clearInterval(NODE.queueTimer)" in JS
     assert "NODE.view !== 'queue'" in JS
+
+
+def test_boot_does_not_notify_project_loaded():
+    # 登录/页面载入自动载入项目不弹「已载入项目」横幅，其他横幅不受影响
+    assert "已载入项目" not in JS
+    assert "if (!d.live && !NEED_LOGIN) showBackendBanner();" in JS
