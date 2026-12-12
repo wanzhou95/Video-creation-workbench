@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+from datetime import date
 import secrets
 import threading
 import time
@@ -456,10 +458,38 @@ def projects(request: Request):
     return [_meta(p) for p in list_projects() if _can_access(user, p.root.name)]
 
 
+_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+
+
+def _suggest_project_id(form: str = "") -> str:
+    """默认项目 ID：<工作室前缀>_<日期>_<序号>，查 projects/ 全部目录避重（隔离下也撞不上他人项目）。"""
+    f = form or ""
+    prefix = "product" if any(k in f for k in _PRODUCT_KEYS) else \
+        "manju" if any(k in f for k in _COMIC_KEYS) else "minsu"
+    base = f"{prefix}_{date.today():%Y%m%d}"
+    taken = {d.name for d in settings.projects_root.iterdir()} \
+        if settings.projects_root.exists() else set()
+    n = 1
+    while f"{base}_{n}" in taken:
+        n += 1
+    return f"{base}_{n}"
+
+
+@app.get("/api/projects/suggest-id")
+def suggest_project_id(form: str = ""):
+    """新建项目表单预填的默认 ID（可改）；只建议不占位，提交时再校验防重。"""
+    return {"id": _suggest_project_id(form)}
+
+
 @app.post("/api/projects", status_code=201)
 def create_project(body: ProjectIn, request: Request):
     """新建项目：vendor 的 project_tool.py init + EP001 骨架 + 实景目录。"""
-    root = settings.projects_root / body.id
+    pid = body.id.strip()
+    if not _PROJECT_ID_RE.match(pid):
+        raise HTTPException(400, "项目 ID 只能用英文/数字/下划线/短横线，且不能以符号开头")
+    if (settings.projects_root / pid).exists():
+        raise HTTPException(409, f"项目 ID「{pid}」已存在，换一个")
+    root = settings.projects_root / pid
     try:
         p = Project.init(root, title=body.title, aspect=body.aspect, target_seconds=body.target_seconds)
         creator = _auth_user(request) or {}

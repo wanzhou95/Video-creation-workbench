@@ -669,7 +669,8 @@
       </div>
       <div style="display:flex;flex-direction:column;gap:9px">
         ${isEdit ? `<div class="muted" style="font-size:11.5px">项目 ID：<b style="color:#9fe8d2">${esc(proj.id)}</b>（不可改）</div>`
-                 : `<input id="pfPid" placeholder="项目 ID（英文+下划线，如 minsu_test_2）" style="${FIELD_CSS}">`}
+                 : `<div><div class="muted" style="font-size:11.5px;margin-bottom:4px">项目 ID（已自动生成，可修改；英文/数字/下划线/短横线）</div>
+                    <input id="pfPid" placeholder="项目 ID（英文+下划线，如 minsu_test_2）" style="${FIELD_CSS}"></div>`}
         <input id="pfTitle" placeholder="项目标题" value="${esc(proj ? proj.title || '' : '')}" style="${FIELD_CSS}">
         <div>
           <div class="muted" style="font-size:11.5px;margin-bottom:4px">工作室类型（决定进入哪个工作室与阶段管线）</div>
@@ -689,6 +690,7 @@
           <div class="muted" style="font-size:11.5px;margin-bottom:4px">备注</div>
           <textarea id="pfNote" rows="3" placeholder="项目背景、客户要求、注意事项…" style="${FIELD_CSS};resize:vertical">${esc(proj ? proj.note || '' : '')}</textarea>
         </div>
+        <div id="pfErr" style="display:none;padding:10px 12px;border-radius:9px;font-size:13px;font-weight:600;background:rgba(226,105,95,.16);border:1px solid rgba(226,105,95,.55);color:#ffb4ab"></div>
         <div class="btn-row" style="margin-top:4px">
           <button class="btn btn-primary btn-sm" id="pfOk">${isEdit ? '保存' : '创建'}</button>
           <button class="btn btn-ghost btn-sm" onclick="closeGate()">取消</button>
@@ -696,7 +698,30 @@
       </div></div>`;
 
     const q = id => modal.querySelector('#' + id);
-    (isEdit ? q('pfTitle') : q('pfPid')).focus();
+    const pfErr = msg => { const e = q('pfErr'); e.textContent = msg || ''; e.style.display = msg ? 'block' : 'none'; if (msg) notify(msg); };
+    if (!isEdit) {
+      // 默认 ID：先按本地规则即时预填，再向后端要避重建议（查全部目录，隔离下也不撞他人项目）；
+      // 用户手动改过（dataset.auto 清除）后不再覆盖，切换工作室类型时未改过则重新生成。
+      const pidInput = q('pfPid');
+      const localId = () => {
+        const pre = studioOfForm(q('pfForm').value);
+        const d = new Date(), ymd = '' + d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+        const taken = new Set((_PROJECTS_CACHE || []).map(x => x.id));
+        let n = 1; while (taken.has(`${pre}_${ymd}_${n}`)) n++;
+        return `${pre}_${ymd}_${n}`;
+      };
+      const fillId = async () => {
+        pidInput.value = localId(); pidInput.dataset.auto = '1';
+        try {
+          const r = await api('/api/projects/suggest-id?form=' + encodeURIComponent(q('pfForm').value));
+          if (r && r.id && pidInput.dataset.auto) pidInput.value = r.id;
+        } catch (e) { /* 后端建议失败保留本地预填，提交时后端仍校验防重 */ }
+      };
+      pidInput.addEventListener('input', () => { delete pidInput.dataset.auto; pfErr(''); });
+      q('pfForm').addEventListener('change', () => { if (pidInput.dataset.auto) fillId(); });
+      fillId();
+    }
+    (isEdit ? q('pfTitle') : q('pfTitle')).focus();
     q('pfOk').onclick = async () => {
       const body = {
         title: q('pfTitle').value.trim(),
@@ -710,13 +735,14 @@
           await api('/api/projects/' + encodeURIComponent(proj.id), { method: 'PATCH', body: JSON.stringify(body) });
         } else {
           const pid = q('pfPid').value.trim();
-          if (!/^[A-Za-z0-9_\-]+$/.test(pid)) { notify('项目 ID 只能用英文/数字/下划线/短横线'); return; }
+          if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(pid)) { pfErr('⚠️ 项目 ID 只能用英文/数字/下划线/短横线，且不能以符号开头'); q('pfPid').focus(); return; }
+          if ((_PROJECTS_CACHE || []).some(x => x.id === pid)) { pfErr('⚠️ 项目 ID「' + pid + '」已存在，换一个'); q('pfPid').focus(); return; }
           if (!body.title) body.title = pid;
           await api('/api/projects', { method: 'POST', body: JSON.stringify(Object.assign({ id: pid }, body)) });
         }
         closeGate();
         showPage('projects');
-      } catch (e) { notify((isEdit ? '保存失败：' : '创建失败：') + e.message); }
+      } catch (e) { pfErr('⚠️ ' + (isEdit ? '保存失败：' : '创建失败：') + e.message); }
     };
   }
 
