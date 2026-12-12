@@ -838,6 +838,9 @@
         '<input type="file" id="naFile" accept="image/*"><button class="btn btn-ghost btn-sm" id="naUpload">上传/替换</button></div>' +
         '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         inp('naPrompt', '文生图提示词') +
+        '<select id="naProvider" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<option value="minimax">MiniMax Image</option><option value="siliconflow">硅基流动</option></select>' +
+        '<select id="naModel" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></select>' +
         '<select id="naSuite" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
         '<option value="">跟随项目套（' + (d.suite === 'muse' ? 'Muse' : '原配置') + '）</option><option value="api">原配置</option><option value="muse">Muse</option></select>' +
         '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="naConfirm"> 确认计费（原配置）</label>' +
@@ -845,13 +848,53 @@
     }
     if (NODE.view === 'video') {
       const tasks = d.muse_tasks || [];
-      return '<p style="color:var(--txt2)">视频工作树（集→段→镜头→版本）在第三期；当前先列 Muse 任务与分镜：</p>' +
+      const cap = d.capabilities || {};
+      const inp2 = (id, ph) => '<input id="' + id + '" placeholder="' + ph + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">';
+      const sel = (id, opts) => '<select id="' + id + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        opts.map(([v, l, dis]) => '<option value="' + v + '"' + (dis ? ' disabled' : '') + '>' + l + '</option>').join('') + '</select>';
+      const stLabel = { pending: '待认领', claimed: '已认领', generating: '生成中', written_back: '已回写',
+        awaiting_confirm: '待确认选定', done: '已完成', failed: '失败', cancelled: '已取消' };
+      return '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        inp2('nvShot', '镜头ID 如 SHOT-EP001-01') + inp2('nvPrompt', '视频提示词') +
+        sel('nvMode', [['text_to_video', '文生视频'], ['first_frame', '首帧生视频'],
+          ['reference_image', '参考图生视频（仅Wan3）'], ['first_last_frame', '首尾帧生视频（仅Wan3）']]) +
+        sel('nvProvider', [['wan3', 'Wan3'], ['minimax-h3', 'MiniMax-H3']]) +
+        sel('nvSuite', [['', '跟随项目套'], ['api', '原配置'], ['muse', 'Muse']]) +
+        inp2('nvChain', '连续上一镜ID（尾帧接力，可空）') +
+        '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="nvDialogue" checked> 台词声音</label>' +
+        '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="nvConfirm"> 确认计费（原配置）</label>' +
+        '<button class="btn btn-ghost btn-sm" id="nvPreview">Preview估价</button>' +
+        '<button class="btn btn-primary btn-sm" id="nvGen">生成视频节点</button>' +
+        '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>' +
+        '<p style="color:var(--txt2)">Muse 队列（链内串行、链间并行，一批最多6个；视频工作树在第三期）：</p>' +
         (tasks.length ? tasks.map(t => '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">' +
-          esc(t.task_id) + ' · ' + esc(t.kind) + '/' + esc(t.mode) + ' · <b>' + esc(t.status) + '</b> · ' +
-          esc((t.node || {}).id || '') + ' → ' + esc((t.target || {}).path || '') + '</div>').join('')
+          esc(t.task_id) + ' · ' + esc(t.kind) + '/' + esc(t.mode) + ' · <b>' + esc(stLabel[t.status] || t.status) + '</b>' +
+          (t.blocked_by && !t.claimable && t.status === 'pending' ? ' · ⛓ 等待 ' + esc(t.blocked_by) : '') +
+          (t.stale ? ' · ⚠ 首帧已过期' : '') + (t.dialogue_voice === false ? ' · 无台词声音' : '') +
+          ' · ' + esc((t.node || {}).id || '') + ' → ' + esc((t.target || {}).path || '') +
+          '<span style="margin-left:8px">' +
+          (t.claimable ? '<button class="btn btn-ghost btn-sm" data-task-act="claim" data-task="' + esc(t.task_id) + '">认领</button>' : '') +
+          (t.status === 'awaiting_confirm' ? '<button class="btn btn-primary btn-sm" data-task-act="confirm" data-task="' + esc(t.task_id) + '">确认选定</button>' : '') +
+          (['claimed', 'generating'].includes(t.status) ? '<button class="btn btn-ghost btn-sm" data-task-act="release" data-task="' + esc(t.task_id) + '">释放</button>' : '') +
+          (['failed', 'cancelled'].includes(t.status) ? '<button class="btn btn-ghost btn-sm" data-task-act="retry" data-task="' + esc(t.task_id) + '">重试</button>' : '') +
+          (t.status !== 'done' && t.status !== 'cancelled' ? '<button class="btn btn-ghost btn-sm" data-task-act="cancel" data-task="' + esc(t.task_id) + '">取消</button>' : '') +
+          '</span></div>').join('')
           : '<p style="color:var(--txt2)">暂无 Muse 任务。</p>');
     }
-    const later = { materials: '素材库聚合在第四期', audio: '音频节点在第四期（台词轨随第三期）', drafts: '草稿箱在第四期' };
+    if (NODE.view === 'audio') {
+      const inp3 = (id, ph) => '<input id="' + id + '" placeholder="' + ph + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">';
+      return '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        inp3('nauText', '配音文本') + inp3('nauShot', '镜头ID（可空）') +
+        '<select id="nauProvider" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<option value="minimax">MiniMax Speech</option><option value="siliconflow">硅基流动 CosyVoice2</option></select>' +
+        '<select id="nauSuite" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<option value="">跟随项目套</option><option value="api">原配置</option><option value="muse">Muse</option></select>' +
+        '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="nauConfirm"> 确认计费（原配置）</label>' +
+        '<button class="btn btn-primary btn-sm" id="nauGen">生成配音节点</button>' +
+        '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>' +
+        '<p style="color:var(--txt2);font-size:12px">台词轨界面随第三期视频工作树；此处可单独生成配音节点。</p>';
+    }
+    const later = { materials: '素材库聚合在第四期', drafts: '草稿箱在第四期' };
     return '<p style="color:var(--txt2)">' + (later[NODE.view] || '') + '，外壳已预留。</p>';
   }
 
@@ -903,11 +946,66 @@
             category: document.getElementById('naCat').value, name: document.getElementById('naName').value,
             character: document.getElementById('naChar').value, look: document.getElementById('naLook').value,
             node_type: document.getElementById('naCat').value,
+            params: { provider: document.getElementById('naProvider').value,
+                      model: document.getElementById('naModel').value || null },
             confirm: document.getElementById('naConfirm').checked }) });
         msg(r.suite === 'muse' ? '已加入 Muse 任务队列：' + r.task.task_id : '已生成并保存到项目');
         setTimeout(openNodeWorkbench, 600);
       } catch (e) { msg('生成失败：' + e.message); }
     };
+    const prov = document.getElementById('naProvider'), modelSel = document.getElementById('naModel');
+    if (prov && modelSel) {
+      const fillModels = () => {
+        const models = (((d.capabilities || {}).image || {})[prov.value] || {}).models || [];
+        modelSel.innerHTML = models.map(m => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('');
+      };
+      prov.onchange = fillModels; fillModels();
+    }
+    const nvBody = preview => ({ suite: document.getElementById('nvSuite').value || null,
+      kind: 'video', mode: document.getElementById('nvMode').value,
+      prompt: document.getElementById('nvPrompt').value,
+      node_type: 'shot', node_id: document.getElementById('nvShot').value,
+      params: { provider: document.getElementById('nvProvider').value, duration: 5,
+        dialogue_voice: document.getElementById('nvDialogue').checked,
+        chain_prev: document.getElementById('nvChain').value },
+      confirm: document.getElementById('nvConfirm').checked, preview });
+    const nvP = document.getElementById('nvPreview');
+    if (nvP) nvP.onclick = async () => {
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate',
+          { method: 'POST', body: JSON.stringify(nvBody(true)) });
+        msg('Preview：' + (r.provider || r.suite) + ' ' + (r.mode || '') + ' 预估 ¥' + (r.estimated_cost ?? 0));
+      } catch (e) { msg('Preview 失败：' + e.message); }
+    };
+    const nvG = document.getElementById('nvGen');
+    if (nvG) nvG.onclick = async () => {
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate',
+          { method: 'POST', body: JSON.stringify(nvBody(false)) });
+        msg(r.suite === 'muse' ? '已加入 Muse 任务队列：' + r.task.task_id : '已提交生成');
+        setTimeout(openNodeWorkbench, 600);
+      } catch (e) { msg('生成失败：' + e.message); }
+    };
+    const nauG = document.getElementById('nauGen');
+    if (nauG) nauG.onclick = async () => {
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate', { method: 'POST',
+          body: JSON.stringify({ suite: document.getElementById('nauSuite').value || null, kind: 'voice',
+            mode: 'tts', prompt: document.getElementById('nauText').value, node_type: 'audio',
+            node_id: document.getElementById('nauShot').value,
+            params: { provider: document.getElementById('nauProvider').value },
+            confirm: document.getElementById('nauConfirm').checked }) });
+        msg(r.suite === 'muse' ? '已加入 Muse 任务队列：' + r.task.task_id : '配音已生成');
+        setTimeout(openNodeWorkbench, 600);
+      } catch (e) { msg('配音失败：' + e.message); }
+    };
+    body.querySelectorAll('[data-task-act]').forEach(b => b.onclick = async () => {
+      try {
+        await api('/api/projects/' + encodeURIComponent(PID) + '/muse-tasks/' +
+          encodeURIComponent(b.dataset.task) + '/' + b.dataset.taskAct, { method: 'POST' });
+        openNodeWorkbench();
+      } catch (e) { msg('队列动作失败：' + e.message); }
+    });
   }
 
   ensureNodePage();
@@ -1750,7 +1848,7 @@
         body: JSON.stringify({
           prompt: `${place}, ${anchor}. Same room, alternate camera angle, photorealistic, no people, no text.`,
           aspect_ratio: META.aspect || '9:16',
-          anchor_label: refId
+          anchor_label: refId, confirm: true
         })
       });
       notify('已提交出图任务 ' + jid + '，等待结果…');
@@ -2352,7 +2450,7 @@
         if (m) prompt = m[1].trim().replace(/^>/gm, '').trim() || title;
       }
       const job = await api(`/api/projects/${encodeURIComponent(PID)}/produce/image?ep=${META.episode}`, {
-        method: 'POST', body: JSON.stringify({ prompt, aspect_ratio: '9:16', anchor_label: label })
+        method: 'POST', body: JSON.stringify({ prompt, aspect_ratio: '9:16', anchor_label: label, confirm: true })
       });
       notify(`已提交出图 ${label}（9:16 · image-01-live）`);
       let j = job;
@@ -2378,7 +2476,7 @@
       const firstLine = (doc?.content || '').match(/- (?:台词|旁白)\s*[：:]\s*(.+)/);
       const text = (firstLine?.[1] || '这是一段测试语音。').slice(0, 60);
       const job = await api(`/api/projects/${encodeURIComponent(PID)}/produce/voice?ep=${META.episode}`, {
-        method: 'POST', body: JSON.stringify({ text, voice_id: 'male-qn-qingse' })
+        method: 'POST', body: JSON.stringify({ text, voice_id: 'male-qn-qingse', confirm: true })
       });
       notify(`已提交配音（${text.length} 字 · speech-2.8-hd）`);
       let j = job;
