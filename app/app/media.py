@@ -512,6 +512,85 @@ def _instruction_prefix(user_instruction: str) -> str:
     return block + "\n" if block else ""
 
 
+def aspect_value(aspect: str) -> float | None:
+    """'16:9' → 1.777…；解析不了返回 None。"""
+    try:
+        a, b = (float(x) for x in str(aspect).split(":"))
+        return a / b if a > 0 and b > 0 else None
+    except (ValueError, AttributeError, ZeroDivisionError):
+        return None
+
+
+def fit_image_to_aspect(src: Path, aspect: str, out: Path,
+                        mode: str = "pad_blur") -> Path | None:
+    """首帧图画幅预处理：参考图宽高比与项目画幅不一致时生成项目画幅图。
+
+    默认 pad_blur：原图完整居中，两侧/上下用原图模糊放大填充，不裁切内容；
+    crop 预留（居中裁切到目标画幅）。画幅已一致（误差≤2%）、文件缺失、
+    Pillow 不可用或图片读不出时返回 None，调用方用原图（生成指令仍约束画幅）。
+    结果缓存：out 比 src 新则直接复用。
+    """
+    want = aspect_value(aspect)
+    if want is None or not src.is_file():
+        return None
+    try:
+        from PIL import Image, ImageFilter
+    except ImportError:
+        return None
+    try:
+        with Image.open(src) as im:
+            im = im.convert("RGB")
+            w, h = im.size
+            if not w or not h or abs(w / h - want) / want <= 0.02:
+                return None
+            if out.is_file() and out.stat().st_mtime >= src.stat().st_mtime:
+                return out
+            if want > w / h:            # 目标更横：高度不变，左右补边
+                cw, ch = round(h * want), h
+            else:                       # 目标更竖：宽度不变，上下补边
+                cw, ch = w, round(w / want)
+            scale = min(1.0, 2560 / max(cw, ch))
+            if scale < 1.0:
+                cw, ch = max(2, round(cw * scale)), max(2, round(ch * scale))
+                fg = im.resize((max(2, round(w * scale)), max(2, round(h * scale))),
+                               Image.LANCZOS)
+            else:
+                fg = im
+            if mode == "crop":
+                cover = max(cw / fg.width, ch / fg.height)
+                bg = fg.resize((round(fg.width * cover), round(fg.height * cover)),
+                               Image.LANCZOS)
+                x, y = (bg.width - cw) // 2, (bg.height - ch) // 2
+                canvas = bg.crop((x, y, x + cw, y + ch))
+            else:                       # pad_blur
+                cover = max(cw / fg.width, ch / fg.height)
+                bg = fg.resize((round(fg.width * cover), round(fg.height * cover)),
+                               Image.LANCZOS)
+                x, y = (bg.width - cw) // 2, (bg.height - ch) // 2
+                canvas = bg.crop((x, y, x + cw, y + ch)).filter(
+                    ImageFilter.GaussianBlur(radius=max(20, min(cw, ch) // 24)))
+                canvas.paste(fg, ((cw - fg.width) // 2, (ch - fg.height) // 2))
+            out.parent.mkdir(parents=True, exist_ok=True)
+            canvas.save(out, "JPEG", quality=92)
+            return out
+    except Exception:  # noqa: BLE001 读图失败不阻断生成，退回原图+画幅指令
+        return None
+
+
+def fitted_first_frame(project: Project, ep: str, rel_path: str, aspect: str,
+                       label: str, mode: str = "pad_blur") -> str | None:
+    """把项目内首帧图预处理到项目画幅，存 制作成果/首帧/，返回相对路径；无需处理返回 None。"""
+    if not rel_path:
+        return None
+    src = project.root / rel_path
+    if not src.is_file() or aspect_value(aspect) is None:
+        return None
+    safe = re.sub(r"[^0-9A-Za-z_\-]+", "_", label or src.stem)
+    out = (project.ep_dir(ep) / "制作成果" / "首帧"
+           / f"{safe}_{str(aspect).replace(':', 'x')}_{mode}.jpg")
+    fitted = fit_image_to_aspect(src, aspect, out, mode)
+    return fitted.relative_to(project.root).as_posix() if fitted else None
+
 def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
                     resolution: str, provider: str | None = None,
                     mode: str | None = None, first_frame: str | None = None,
@@ -597,6 +676,17 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
     m = job["parameters"]["mode"]
     if m in ("reference_image", "first_last_frame") and not cap.get(m):
         raise MediaError(f"供应商 {p} 不支持 {m} 模式（能力矩阵未确认），请切换 wan3 或改模式")
+    # 首/尾帧画幅预处理（A 套）：登记照片方向与项目画幅不一致时先模糊填充到项目画幅，
+    # 避免生成画幅跟随首帧方向、各镜宽高不一致。原图路径保留在 source_path。
+    ratio = job["parameters"]["ratio"]
+    for b in bindings:
+        if b.get("role") in ("first_frame", "last_frame"):
+            fitted = fitted_first_frame(project, ep, b["path"], ratio, plan.shot)
+            if fitted:
+                b["source_path"] = b["path"]
+                b["path"] = fitted
+                b["aspect_fit"] = "pad_blur"
+                job["parameters"]["aspect_fit"] = "pad_blur"
     if bindings:
         job["references"] = [b["path"] for b in bindings]
         job["reference_bindings"] = bindings

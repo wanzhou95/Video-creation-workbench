@@ -1006,11 +1006,25 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
             # 连贯镜头首帧只用上一段选定版尾帧，优先于场景登记图/手填首帧
             first = _selected_tail_frame(p, ep, params["chain_prev"]) or _chain_first_frame(
                 p, ep, params["chain_prev"])
+        ratio = str(params.get("ratio") or project_aspect(p))
+        fit_mode = str(params.get("first_frame_aspect_fit") or "pad_blur")
+        if first:
+            first = media.fitted_first_frame(p, ep, first, ratio,
+                                             node_id or "first", fit_mode) or first
+        refs_api = [dict(r) if isinstance(r, dict) else r for r in (references or [])]
+        for ref in refs_api:
+            if isinstance(ref, dict) and ref.get("role") == "first_frame" and ref.get("path"):
+                fitted = media.fitted_first_frame(p, ep, ref["path"], ratio,
+                                                  node_id or "first", fit_mode)
+                if fitted:
+                    ref["source_path"] = ref["path"]
+                    ref["path"] = fitted
+                    ref["aspect_fit"] = fit_mode
         spec = media.VideoJobSpec(
             prompt=prompt, duration=int(params.get("duration", 5)),
-            ratio=params.get("ratio", "9:16"), resolution=params.get("resolution"),
+            ratio=ratio, resolution=params.get("resolution"),
             provider=params.get("provider"), mode=mode, first_frame=first,
-            last_frame=params.get("last_frame"), references=references or [],
+            last_frame=params.get("last_frame"), references=refs_api,
             dialogue_voice=bool(dialogue_voice), node_id=node_id or "video")
         return {"suite": "api", "job": media.run_video_spec(p, spec, ep=ep)}
     if kind == "text":
@@ -1099,6 +1113,29 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
         params["continuous_with_prev"] = bool(params.get("chain_prev"))
         generation_instruction = _video_reference_instruction(
             references, str(params.get("chain_prev") or ""), first_frame_source)
+        # 画幅硬约束：Muse 生成画幅跟随首帧照片方向，登记照片有竖有横时各镜宽高不一致、
+        # 拼接要靠转码归一化兜底；生成侧先把首帧处理到项目画幅，从源头减少不一致。
+        ratio = str(params.get("ratio") or project_aspect(p))
+        params["ratio"] = ratio
+        params["aspect_ratio"] = ratio
+        fit_mode = str(params.get("first_frame_aspect_fit") or "pad_blur")
+        params["first_frame_aspect_fit"] = fit_mode
+        # 首帧参考图画幅预处理：登记照片方向与项目画幅不一致时，后端先生成项目画幅
+        # 首帧图（模糊填充不裁切），任务 references 指向预处理图、原图留 source_path。
+        for ref in references:
+            if ref.get("role") == "first_frame" and ref.get("path"):
+                fitted = media.fitted_first_frame(p, ep, ref["path"], ratio,
+                                                  node_id or "first", fit_mode)
+                if fitted:
+                    ref["source_path"] = ref["path"]
+                    ref["path"] = fitted
+                    ref["aspect_fit"] = fit_mode
+        aspect_instruction = (
+            f"【画幅硬约束】成片必须为项目画幅 {ratio}。首帧/参考图方向与项目画幅不一致时，"
+            f"先把首帧填充黑边或裁切到 {ratio} 再做图生视频，禁止输出与项目画幅不一致的"
+            "方向或比例（不要让生成画幅跟随首帧照片的竖横方向）。")
+        generation_instruction = (generation_instruction + "\n" + aspect_instruction
+                                  if generation_instruction else aspect_instruction)
         if generation_instruction and generation_instruction not in prompt:
             if prompt.startswith("# 【最高优先级】用户修改意见") and "\n\n" in prompt:
                 # 修改意见必须在 prompt 最顶部：首帧指令插到意见块之后
@@ -1145,6 +1182,7 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
         "asset": {"category": category, "name": name, "character": character, "look": look,
                   "slot": slot} if name else None,
         "prompt": prompt, "generation_instruction": generation_instruction,
+        "aspect_ratio": params.get("aspect_ratio") or params.get("ratio") or "",
         "negative_prompt": params.pop("negative_prompt", ""),
         "style": params.pop("style", None) or styles.project_style(p, ep),
         "params": params, "references": references,

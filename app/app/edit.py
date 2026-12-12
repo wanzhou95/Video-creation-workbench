@@ -50,8 +50,10 @@ def has_ffmpeg() -> bool:
 def _probe(path: Path) -> dict:
     """ffprobe 单个 mp4：时长/编码/宽高。读不出 = 文件损坏，禁止进拼接。"""
     r = subprocess.run(
-        [_exe("ffprobe"), "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=codec_name,width,height:format=duration",
+        [_exe("ffprobe"), "-v", "error",
+         "-show_entries",
+         "stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels"
+         ":format=duration",
          "-of", "json", str(path)],
         capture_output=True, text=True, timeout=_PROBE_TIMEOUT,
         encoding="utf-8", errors="replace")
@@ -59,14 +61,23 @@ def _probe(path: Path) -> dict:
         raise MediaError(f"ffprobe 失败 {path.name}: {r.stderr.strip()[-200:]}")
     try:
         data = json.loads(r.stdout or "{}")
-        st = (data.get("streams") or [{}])[0]
+        streams = data.get("streams") or []
+        st = next((x for x in streams if x.get("codec_type") == "video"), {})
+        au = next((x for x in streams if x.get("codec_type") == "audio"), None)
         dur = float((data.get("format") or {}).get("duration") or 0)
-    except (json.JSONDecodeError, ValueError):
-        st, dur = {}, 0.0
+        fps = 0.0
+        num, _, den = str(st.get("avg_frame_rate") or "0/1").partition("/")
+        if float(den or 1):
+            fps = float(num) / float(den or 1)
+    except (json.JSONDecodeError, ValueError, ZeroDivisionError):
+        st, au, dur, fps = {}, None, 0.0, 0.0
     if not st or not dur:
         raise MediaError(f"{path.name} 读不出视频信息（可能已损坏或不是 mp4）")
     return {"duration": dur, "codec": st.get("codec_name"),
-            "width": st.get("width"), "height": st.get("height")}
+            "width": st.get("width"), "height": st.get("height"),
+            "fps": round(fps, 3), "has_audio": au is not None,
+            "audio_codec": (au or {}).get("codec_name"),
+            "sample_rate": int((au or {}).get("sample_rate") or 0)}
 
 
 def edit_preview(project: Project, ep: str = "EP001") -> dict:
@@ -163,23 +174,86 @@ def _vendor_render(project: Project, ep: str, cuts_md: Path) -> dict:
             "cuts_count": len(cuts), "unused_notes": unused}
 
 
-def _concat_render(project: Project, ep: str, pv: dict) -> dict:
-    """fallback：concat 流复制（剪辑单.md 没写时走这里）。"""
-    clips = pv["clips"]
-    params = {(c["video"]["codec"], c["video"]["width"], c["video"]["height"]) for c in clips}
+def _target_size(aspect: str) -> tuple[int, int]:
+    """项目画幅 → 拼接目标分辨率（长边 1280，偶数尺寸）。16:9→1280x720，9:16→720x1280。"""
+    try:
+        a, b = (float(x) for x in str(aspect).split(":"))
+        if a <= 0 or b <= 0:
+            raise ValueError
+    except (ValueError, AttributeError):
+        a, b = 9.0, 16.0
+    long_side = 1280
+    if a >= b:
+        w, h = long_side, round(long_side * b / a)
+    else:
+        w, h = round(long_side * a / b), long_side
+    return max(2, w - w % 2), max(2, h - h % 2)
+
+
+def _project_aspect(project: Project) -> str:
+    try:
+        cfg = json.loads(project.config_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return "9:16"
+    return (cfg.get("format") or {}).get("aspect_ratio") or "9:16"
+
+
+def _needs_normalize(clips: list[dict], target: tuple[int, int]) -> bool:
+    """流复制快路径条件：各镜编码/宽高/fps/音频一致，且画幅与项目画幅一致。
+    Muse 生成画幅跟随首帧照片方向（登记照片有竖有横），不一致时必须转码归一化，
+    不能再让用户同一分辨率重新生产。"""
+    params = {(c["video"]["codec"], c["video"]["width"], c["video"]["height"],
+               round(c["video"].get("fps") or 0), c["video"].get("has_audio"),
+               c["video"].get("sample_rate")) for c in clips}
     if len(params) > 1:
-        detail = "、".join(f"{c['shot']}={c['video']['width']}x{c['video']['height']}/{c['video']['codec']}"
-                           for c in clips)
-        raise MediaError(f"镜头编码/宽高不一致，流复制拼接会花屏：{detail}（请用同一分辨率重新生产）")
+        return True
+    v = clips[0]["video"]
+    if v["codec"] != "h264" or not v["width"] or not v["height"]:
+        return True
+    want = target[0] / target[1]
+    return abs(v["width"] / v["height"] - want) / want > 0.02
+
+
+def _normalize_clip(src: Path, dst: Path, w: int, h: int, has_audio: bool) -> None:
+    """单镜转码归一化：等比缩放 + 黑边填充到目标画幅（保内容不裁切），
+    统一 30fps / h264 / yuv420p / AAC 48kHz 双声道；无音轨补静音。"""
+    vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+          f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p")
+    cmd = [_exe("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error", "-i", str(src)]
+    if has_audio:
+        cmd += ["-map", "0:v:0", "-map", "0:a:0"]
+    else:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                "-map", "0:v:0", "-map", "1:a:0", "-shortest"]
+    cmd += ["-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", str(dst)]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=_FF_TIMEOUT,
+                       encoding="utf-8", errors="replace")
+    if r.returncode != 0 or not dst.is_file():
+        raise MediaError(f"ffmpeg 归一化失败 {src.name}: {r.stderr.strip()[-300:]}")
+
+
+def _concat_render(project: Project, ep: str, pv: dict) -> dict:
+    """fallback（剪辑单.md 没写时走这里）：参数一致走 concat 流复制快路径；
+    编码/宽高/fps/音频不一致或画幅与项目不符时，先逐镜转码归一化到项目画幅再拼接。"""
+    clips = pv["clips"]
+    aspect = _project_aspect(project)
+    target = _target_size(aspect)
+    normalize = _needs_normalize(clips, target)
 
     tmp = settings.app_data_dir / "tmp" / f"concat-{uuid.uuid4().hex[:8]}"
     tmp.mkdir(parents=True, exist_ok=True)
     try:
-        lst = tmp / "list.txt"
         lines = []
-        for c in clips:
+        for i, c in enumerate(clips):
             src = project.root / c["path"] if c.get("path") else project.ep_dir(ep) / "制作成果" / "视频" / f"{c['shot']}.mp4"
+            if normalize:
+                dst = tmp / f"norm-{i:03d}.mp4"
+                _normalize_clip(src, dst, target[0], target[1],
+                                bool(c["video"].get("has_audio")))
+                src = dst
             lines.append(f"file '{src.as_posix()}'")
+        lst = tmp / "list.txt"
         lst.write_text("\n".join(lines) + "\n", encoding="utf-8")
         staging = tmp / f"{ep}.mp4"
         r = subprocess.run(
@@ -193,7 +267,7 @@ def _concat_render(project: Project, ep: str, pv: dict) -> dict:
 
         expect = sum(c["actual_seconds"] for c in clips)
         total = _probe(staging)["duration"]
-        if abs(total - expect) > 0.5:
+        if abs(total - expect) > (1.0 if normalize else 0.5):
             raise MediaError(f"成片时长 {total:.2f}s 与镜头之和 {expect:.2f}s 偏差过大，结果不可信")
 
         final = project.ep_dir(ep) / "制作成果" / "成片" / f"{ep}.mp4"
@@ -202,5 +276,8 @@ def _concat_render(project: Project, ep: str, pv: dict) -> dict:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return {"output": str(final), "seconds": round(total, 2),
-            "size": final.stat().st_size, "mode": "concat",
+            "size": final.stat().st_size,
+            "mode": "concat-normalize" if normalize else "concat",
+            "normalized": normalize, "aspect": aspect,
+            "target_size": f"{target[0]}x{target[1]}",
             "clips": [c["shot"] for c in clips]}
