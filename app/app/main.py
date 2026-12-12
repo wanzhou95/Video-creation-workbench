@@ -181,6 +181,17 @@ def _project(pid: str) -> Project:
     return Project(root)
 
 
+def _download_name(raw: str, fallback: Path) -> str:
+    """下载文件名清洗：去路径/控制字符，缺扩展名时补原文件扩展名。"""
+    name = Path(raw or "").name.strip().replace("\x00", "")
+    name = "".join(c for c in name if c not in '<>:"/\\|?*' and ord(c) >= 32)
+    if not name:
+        return fallback.name
+    if not Path(name).suffix and fallback.suffix:
+        name += fallback.suffix
+    return name
+
+
 def _doc_path(p: Project, name: str, ep: str = "EP001") -> Path:
     """把文档名解析成真实路径：输入类文档在 输入/，剧集类在 剧集/<ep>/。"""
     if name in INPUT_DOCS:
@@ -518,12 +529,15 @@ def list_assets(pid: str, category: str = "实景"):
 
 
 @app.get("/api/projects/{pid}/assets/{name}")
-def get_asset(pid: str, name: str, category: str = "实景"):
-    """按文件名取一张资产（category 路由到对应目录）。"""
+def get_asset(pid: str, name: str, category: str = "实景", download: int = 0, dl_name: str = ""):
+    """按文件名取一张资产（category 路由到对应目录）；download=1 时附件下载。"""
     p = _project(pid)
-    f = p.input_dir() / category / name
-    if not f.exists() or not f.is_file():
+    base = (p.input_dir() / category).resolve()
+    f = (base / name).resolve()
+    if base not in f.parents or not f.is_file():
         raise HTTPException(404, "素材不存在")
+    if download:
+        return FileResponse(f, filename=_download_name(dl_name, f))
     return FileResponse(f)
 
 
@@ -1046,8 +1060,8 @@ async def upload_node_asset(pid: str, file: UploadFile = File(...), category: st
 
 
 @app.get("/api/projects/{pid}/nodes/asset/file")
-def get_node_asset_file(pid: str, path: str):
-    """按项目相对路径取参考图（路径越界拦截）。"""
+def get_node_asset_file(pid: str, path: str, download: int = 0, dl_name: str = ""):
+    """按项目相对路径取媒体文件（路径越界拦截）；download=1 时附件下载原文件。"""
     p = _project(pid)
     try:
         f = p.resolve(path)
@@ -1055,6 +1069,8 @@ def get_node_asset_file(pid: str, path: str):
         raise HTTPException(400, "路径越界")
     if not f.is_file():
         raise HTTPException(404, "文件不存在")
+    if download:
+        return FileResponse(f, filename=_download_name(dl_name, f))
     return FileResponse(f)
 
 
@@ -1216,13 +1232,17 @@ def list_outputs(pid: str):
 
 
 @app.get("/api/projects/{pid}/outputs/{name}")
-def get_output(pid: str, name: str):
+def get_output(pid: str, name: str, download: int = 0, dl_name: str = ""):
     """取一个视频 mp4（前端播放 / 下载）：先找单镜目录再找成片目录。"""
     p = _project(pid)
     ep = _meta(p)["episode"]
     for sub in ("视频", "成片"):
-        f = p.ep_dir(ep) / "制作成果" / sub / name
-        if f.is_file():
+        base = (p.ep_dir(ep) / "制作成果" / sub).resolve()
+        f = (base / name).resolve()
+        if base in f.parents and f.is_file():
+            if download:
+                return FileResponse(f, media_type="video/mp4",
+                                    filename=_download_name(dl_name, f))
             return FileResponse(f, media_type="video/mp4")
     raise HTTPException(404, "视频不存在")
 

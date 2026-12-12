@@ -816,6 +816,9 @@
 
   function nodeViewHtml() {
     const d = NODE.data;
+    const dl = (path, name) => ' <a class="btn btn-ghost btn-sm" href="/api/projects/' + encodeURIComponent(PID) +
+      '/nodes/asset/file?path=' + encodeURIComponent(path) + '&download=1&dl_name=' +
+      encodeURIComponent(name) + '" download>下载</a>';
     if (NODE.view === 'texts') {
       const doc = d.texts.find(t => t.name === NODE.doc) || d.texts[0];
       return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
@@ -851,6 +854,7 @@
           '" style="width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;background:#111" onerror="this.style.display=\'none\'">' +
           '<div style="font-size:12px;margin-top:6px"><b>' + esc(a.name) + '</b> ' + esc(a.look || '') + '<br>' +
           esc(a.ref) + ' · ' + CAT_LABEL[a.category] + ' · v' + a.version + ' · ' + esc(a.source) + (a.locked ? ' · 已锁定' : '') +
+          dl(a.path, PID + '_' + a.name + (a.look ? '_' + a.look : '') + '_v' + a.version) +
           ' <button class="btn btn-ghost btn-sm" data-asset-del="' + esc(a.ref) + '">删除</button></div></div>').join('') +
         (list.length ? '' : '<p style="color:var(--txt2)">暂无参考图节点，用下面上传或生成。</p>') + '</div>' +
         '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
@@ -898,6 +902,7 @@
               (v.exists ? ' <button class="btn btn-ghost btn-sm" data-seg-play="' + esc(v.path) + '">预览</button>' +
                 (v.selected ? '' : '<button class="btn btn-ghost btn-sm" data-seg-select="' + esc(ep.episode) + '|' + esc(sg.seg) + '|' + v.version + '">选定</button>') +
                 '<button class="btn btn-ghost btn-sm" data-seg-compare="' + esc(v.path) + '">对比</button>' +
+                dl(v.path, PID + '_' + ep.episode + '_' + sg.seg + '_v' + v.version) +
                 '<button class="btn btn-ghost btn-sm" data-seg-vdel="' + esc(ep.episode) + '|' + esc(sg.seg) + '|' + v.version + '">删除</button>' : '（未回写）') +
               '</div>').join('') +
             '<div style="margin-top:8px;display:flex;gap:4px;flex-wrap:wrap">' +
@@ -908,7 +913,8 @@
             '<button class="btn btn-ghost btn-sm" data-seg-kf="' + esc(ep.episode) + '|' + esc(sg.seg) + '|confirm">②确认关键帧</button>' +
             '<button class="btn btn-ghost btn-sm" data-seg-kf="' + esc(ep.episode) + '|' + esc(sg.seg) + '|video">③生成视频</button>' +
             '<button class="btn btn-ghost btn-sm" data-seg-del="' + esc(ep.episode) + '|' + esc(sg.seg) + '">删段</button></div>' +
-            (sg.keyframe ? '<div style="font-size:12px;color:var(--txt2)">关键帧：' + esc(sg.keyframe.status) + ' ' + esc(sg.keyframe.path || '') + '</div>' : '') +
+            (sg.keyframe ? '<div style="font-size:12px;color:var(--txt2)">关键帧：' + esc(sg.keyframe.status) + ' ' + esc(sg.keyframe.path || '') +
+              (sg.keyframe.path ? dl(sg.keyframe.path, PID + '_' + ep.episode + '_' + sg.seg + '_关键帧') : '') + '</div>' : '') +
             (NODE.seg === ep.episode + '|' + sg.seg ? dialogueHtml(ep.episode, sg) : '') +
             '</div>';
         }).join('');
@@ -972,7 +978,8 @@
           '<span style="font-size:12px"><b>' + esc(a.name) + '</b>' + (a.version ? ' v' + a.version : '') +
           (a.suite ? ' · ' + esc(a.suite) : '') + (a.status ? ' · ' + esc(a.status) : '') + '</span>' +
           '<audio controls preload="none" src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
-          encodeURIComponent(a.path) + '"></audio></div>').join('')
+          encodeURIComponent(a.path) + '"></audio>' +
+          dl(a.path, PID + '_' + a.name + (a.version ? '_v' + a.version : '')) + '</div>').join('')
           : '<p style="color:var(--txt2)">暂无配音产物，用上面表单或台词轨逐句导出生成。</p>');
     }
     if (NODE.view === 'materials') {
@@ -987,7 +994,8 @@
             : '<div style="font-size:28px;padding:18px;text-align:center">🎧</div>') +
           '<div style="font-size:12px;margin-top:6px"><b>' + esc(m.name) + '</b> · ' + esc(m.kind) + '<br>' +
           '<span style="color:var(--txt2)">' + esc(m.path) + '</span>' +
-          (m.kind === 'image' ? '<br><button class="btn btn-ghost btn-sm" data-mat-ref="' + esc(m.path) + '">引用到场景节点</button>' : '') +
+          '<br>' + dl(m.path, PID + '_' + m.name) +
+          (m.kind === 'image' ? '<button class="btn btn-ghost btn-sm" data-mat-ref="' + esc(m.path) + '">引用到场景节点</button>' : '') +
           '</div></div>').join('') + '</div>' +
         (mats.length ? '' : '<p style="color:var(--txt2)">暂无素材，先在图片/视频/音频节点生成或上传。</p>') +
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
