@@ -148,7 +148,7 @@
         #appForm .cf-img .tick{position:absolute;top:4px;right:4px;width:16px;height:16px;border-radius:50%;
           background:#4a7dff;color:#fff;font-size:11px;display:none;place-items:center}
         #appForm .cf-img.on .tick{display:grid}
-        #appForm .cf-err{display:none;margin-top:12px;padding:8px 11px;border-radius:8px;font-size:12px;
+        #appForm .cf-err{display:none;position:sticky;bottom:56px;z-index:3;margin-top:12px;padding:8px 11px;border-radius:8px;font-size:12px;
           background:rgba(226,105,95,.10);border:1px solid rgba(226,105,95,.35);color:#f0b6b0}
         #appForm .cf-actions{position:sticky;bottom:-18px;background:#12151a;padding:12px 0 2px;
           margin-top:16px;z-index:2}
@@ -248,16 +248,19 @@
         note: (msg, isErr) => { errBox.style.display = msg ? 'block' : 'none'; errBox.textContent = msg || '';
           errBox.style.background = isErr ? 'rgba(226,105,95,.10)' : 'rgba(120,160,255,.10)';
           errBox.style.borderColor = isErr ? 'rgba(226,105,95,.35)' : 'rgba(120,160,255,.35)';
-          errBox.style.color = isErr ? '#f0b6b0' : '#bcd2ff'; },
+          errBox.style.color = isErr ? '#f0b6b0' : '#bcd2ff';
+          if (msg) { try { errBox.scrollIntoView({ block: 'nearest' }); } catch (e) {} } },
         alive: () => !settled
       };
       el.querySelectorAll('[data-cf]').forEach(b => {
         b.onclick = async () => {
           if (b.dataset.cf === 'extra') {
-            b.disabled = true;
+            const label = b.textContent;
+            b.disabled = true; b.textContent = '⏳ 生成中…';
             try { await o.extraAction.onClick(helpers); }
-            catch (e) { helpers.note('自动填写失败：' + e.message, true); }
-            b.disabled = false;
+            catch (e) { helpers.note('自动填写失败：' + e.message, true);
+              notify('自动填写失败：' + e.message); }
+            b.disabled = false; b.textContent = label;
           } else if (b.dataset.cf === '1') submit();
           else finish(null);
         };
@@ -2872,17 +2875,22 @@
       extraAction: { label: '✨ 根据照片自动填写', onClick: async (h) => {
         const file = h.collect().file;
         if (!file) return h.note('先选一张实景照片', true);
-        h.note('正在建看图任务，巡检生成中…（约 1 分钟，弹窗别关，填好会自动填入）');
+        h.note('正在建看图任务，巡检生成中…（约 1-3 分钟，弹窗别关，填好会自动填入）');
+        notify('正在根据照片生成地点/描述/锚点…');
         const r = await api(`/api/projects/${enc(PID)}/scenes/autofill`,
           { method: 'POST', body: JSON.stringify({ file }) });
         if (r.status === 'ready') { h.set('place', r.place); h.set('desc', r.desc); h.set('anchor', r.anchor);
-          return h.note('已根据照片填好，检查修改后再点「登记」'); }
+          h.note('已根据照片填好，检查修改后再点「登记」');
+            return notify('已根据照片填好，检查修改后再点登记'); }
         for (let i = 0; i < 40 && h.alive(); i++) {
           await new Promise(res => setTimeout(res, 3000));
           const st = await api(`/api/projects/${enc(PID)}/scenes/autofill?file=${enc(file)}`);
           if (st.status === 'ready') { h.set('place', st.place); h.set('desc', st.desc); h.set('anchor', st.anchor);
-            return h.note('已根据照片填好，检查修改后再点「登记」'); }
-          if (st.status === 'failed') return h.note('自动填写失败：' + (st.error || '任务失败，可重试或手动填写'), true);
+            h.note('已根据照片填好，检查修改后再点「登记」');
+            return notify('已根据照片填好，检查修改后再点登记'); }
+          if (st.status === 'failed') { h.note('自动填写失败：' + (st.error || '任务失败，可重试或手动填写'), true);
+            return notify('自动填写失败：' + (st.error || '任务失败，可重试或手动填写')); }
+          h.note('巡检生成中…已等 ' + ((i + 1) * 3) + ' 秒（任务 ' + (st.task_status || st.status) + '，弹窗别关）');
         }
         if (h.alive()) h.note('还在生成：可先关掉弹窗，稍后重新打开登记会自动填入已生成结果', true);
       } },

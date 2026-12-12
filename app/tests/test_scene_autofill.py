@@ -63,3 +63,12 @@ def test_frontend_autofill_button():
     form = js.split("function appForm", 1)[1].split("window.appForm", 1)[0]
     assert 'data-cf="extra"' in form and "o.extraAction.label" in form
     assert "#appForm .cf-actions{position:sticky" in js
+
+
+def test_frontend_autofill_immediate_feedback():
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    # 点击立刻反馈：按钮变生成中+禁用、顶部横幅、状态框 sticky 可见、轮询报已等秒数
+    assert "⏳ 生成中…" in js and "正在根据照片生成地点/描述/锚点" in js
+    assert "#appForm .cf-err{display:none;position:sticky" in js
+    assert "巡检生成中…已等" in js and "scrollIntoView" in js
+    assert "notify('自动填写失败：" in js
