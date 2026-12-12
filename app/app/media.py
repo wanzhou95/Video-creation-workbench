@@ -562,7 +562,19 @@ def run_shot(project: Project, *, ep: str, shot: str, resolution: str | None = N
     if provider == "wan3" and res == "768P":
         res = "720P"
     run_id = uuid.uuid4().hex[:12]
-    job = build_video_job(project, plan, ep=ep, run_id=run_id, resolution=res, provider=provider)
+    first_frame = None
+    if plan.chain_prev:  # 第三期遗留：run-batch/单镜接尾帧接力首帧
+        prev = project.ep_dir(ep) / "制作成果" / "视频" / f"{plan.chain_prev}.mp4"
+        if not prev.is_file():
+            raise MediaError(f"尾帧接力：上一镜 {plan.chain_prev} 还没有产物，先生产上一镜（链串行）")
+        tail = prev.with_name(prev.stem + "_尾帧.png")
+        if not tail.is_file():
+            tail = extract_tail_frame(prev)
+        if not tail:
+            raise MediaError(f"尾帧接力：无法从 {prev.name} 抽尾帧")
+        first_frame = tail.relative_to(project.root).as_posix()
+    job = build_video_job(project, plan, ep=ep, run_id=run_id, resolution=res, provider=provider,
+                          first_frame=first_frame)
     price = price_for(model, res)
     _record_job(id=run_id, pid=project.root.name, ep=ep, shot=shot,
                 provider=provider, model=model, resolution=res, seconds=plan.duration,
@@ -599,6 +611,7 @@ def run_shot(project: Project, *, ep: str, shot: str, resolution: str | None = N
     shutil.move(str(src), str(target))                   # 临时目录 → 制作成果/视频/
     shutil.rmtree(job["output_root"], ignore_errors=True)
     _update_job(run_id, status="succeeded", provider_job_id=payload.get("provider_job_id"), output_path=str(target))
+    extract_tail_frame(target)
     return get_job(run_id)
 
 

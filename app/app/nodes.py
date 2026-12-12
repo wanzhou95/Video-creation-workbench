@@ -567,3 +567,312 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
 def next_muse_batch(p: Project, ep: str = "EP001", limit: int = 6) -> list[dict]:
     """下一批可认领任务（链内串行由 blocked_by 保证，链间并行凑满一批）。"""
     return [t for t in sync_muse_tasks(p, ep) if t.get("claimable")][:limit]
+
+
+# ---- 第三期：视频工作树 项目→集→段→镜头→版本 ----
+
+def _ep_num(ep: str) -> int:
+    m = re.search(r"(\d+)", ep or "")
+    return int(m.group(1)) if m else 1
+
+
+def _seg_registry_path(p: Project, ep: str) -> Path:
+    return p.ep_dir(ep) / "视频" / "segments.json"
+
+
+def _load_segments(p: Project, ep: str) -> list[dict]:
+    f = _seg_registry_path(p, ep)
+    if f.exists():
+        try:
+            return json.loads(f.read_text(encoding="utf-8")).get("segments", [])
+        except ValueError:
+            return []
+    return []
+
+
+def _save_segments(p: Project, ep: str, segs: list[dict]) -> None:
+    f = _seg_registry_path(p, ep)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"episode": ep, "segments": segs}, ensure_ascii=False, indent=2) + "\n",
+                 encoding="utf-8")
+
+
+def _seg_sort_key(seg: str):
+    return tuple(int(x) if x.isdigit() else 0 for x in str(seg).split("-"))
+
+
+def _ensure_segments(p: Project, ep: str) -> list[dict]:
+    """无登记时按分镜自动建段（一镜一段，段号 集-序）；已有登记原样返回。"""
+    segs = _load_segments(p, ep)
+    if segs:
+        return segs
+    try:
+        plans = media.parse_shots(p.ep_dir(ep))
+    except media.MediaError:
+        plans = []
+    segs = [{"seg": f"{_ep_num(ep)}-{i}", "shots": [pl.shot], "prompt": pl.video_prompt,
+             "duration": pl.duration, "chain_prev": "", "selected_version": None,
+             "stale": False, "keyframe": None, "versions": []}
+            for i, pl in enumerate(plans, 1)]
+    # 链：分镜「连续」映射到段
+    shot_seg = {s["shots"][0]: s["seg"] for s in segs if s["shots"]}
+    for pl, s in zip(plans, segs):
+        if pl.chain_prev in shot_seg:
+            s["chain_prev"] = shot_seg[pl.chain_prev]
+    if segs:
+        _save_segments(p, ep, segs)
+    return segs
+
+
+def _scan_versions(p: Project, ep: str, seg: dict) -> list[dict]:
+    """合并登记版本与磁盘 v<n>.mp4 / 旧产物，标注来源套。"""
+    known = {v["version"]: dict(v) for v in seg.get("versions", [])}
+    d = p.ep_dir(ep) / "视频" / seg["seg"]
+    if d.exists():
+        for f in sorted(d.glob("v*.mp4")):
+            m = re.match(r"v(\d+)\.mp4$", f.name)
+            if m and int(m.group(1)) not in known:
+                known[int(m.group(1))] = {"version": int(m.group(1)),
+                    "path": f.relative_to(p.root).as_posix(), "source": "import", "suite": "import"}
+    for v in known.values():
+        f = p.root / v["path"]
+        v["exists"] = f.is_file()
+        v["size"] = f.stat().st_size if f.is_file() else 0
+        tail = f.with_name(f.stem + "_尾帧.png")
+        v["tail_frame"] = tail.relative_to(p.root).as_posix() if tail.is_file() else ""
+        v["selected"] = seg.get("selected_version") == v["version"]
+    return [known[k] for k in sorted(known)]
+
+
+def _seg_status(p: Project, ep: str, seg: dict, versions: list[dict], tasks: list[dict]) -> str:
+    if seg.get("stale"):
+        return "首帧过期"
+    node_ids = {seg["seg"], *seg.get("shots", [])}
+    rel = [t for t in tasks if (t.get("node") or {}).get("id") in node_ids]
+    if any(t["status"] == "awaiting_confirm" for t in rel):
+        return "待确认"
+    if any(t["status"] in ("pending", "claimed", "generating") for t in rel):
+        return "生成中"
+    if seg.get("selected_version") and any(v["exists"] for v in versions):
+        return "已选定"
+    if any(v["exists"] for v in versions):
+        return "待确认"
+    return "未生成"
+
+
+def video_tree(p: Project) -> dict:
+    eps = sorted(d.name for d in (p.root / "剧集").iterdir() if d.is_dir()) \
+        if (p.root / "剧集").exists() else ["EP001"]
+    out = []
+    for ep in eps:
+        tasks = sync_muse_tasks(p, ep)
+        segs = []
+        for seg in sorted(_ensure_segments(p, ep), key=lambda s: _seg_sort_key(s["seg"])):
+            versions = _scan_versions(p, ep, seg)
+            sel = next((v for v in versions if v["selected"] and v["exists"]), None)
+            segs.append({**seg, "versions": versions, "version_count": len(versions),
+                         "status": _seg_status(p, ep, seg, versions, tasks),
+                         "thumbnail": (sel or {}).get("tail_frame", ""),
+                         "dialogue": get_dialogue(p, ep, seg["seg"])})
+        out.append({"episode": ep, "suite": effective_suite(p, ep), "segments": segs,
+                    "playable": [next(v["path"] for v in s["versions"] if v["selected"] and v["exists"])
+                                 for s in segs if any(v["selected"] and v["exists"] for v in s["versions"])]})
+    return {"pid": p.root.name, "episodes": out}
+
+
+def create_segment(p: Project, ep: str, seg: str, shots: list[str] | None = None,
+                   prompt: str = "", duration: int = 5, insert: bool = False) -> dict:
+    """新建段；insert 时同集该段号及之后自动后移一位（目录同步改名）。"""
+    if not re.fullmatch(r"\d+-\d+", seg or ""):
+        raise NodeError("段号格式应为 集-段，如 1-2")
+    segs = _ensure_segments(p, ep)
+    if any(s["seg"] == seg for s in segs):
+        if not insert:
+            raise NodeError(f"段 {seg} 已存在（插入请传 insert=true 自动重排）")
+        head, num = seg.split("-"); num = int(num)
+        for s in sorted([s for s in segs if s["seg"].startswith(head + "-")
+                         and int(s["seg"].split("-")[1]) >= num],
+                        key=lambda s: -int(s["seg"].split("-")[1])):
+            old = s["seg"]; new = f"{head}-{int(old.split('-')[1]) + 1}"
+            od, nd = p.ep_dir(ep) / "视频" / old, p.ep_dir(ep) / "视频" / new
+            if od.exists() and not nd.exists():
+                od.rename(nd)
+            s["seg"] = new
+            for v in s.get("versions", []):
+                v["path"] = v["path"].replace(f"视频/{old}/", f"视频/{new}/")
+            if s.get("chain_prev") == old:
+                s["chain_prev"] = new
+            s["stale"] = True
+    entry = {"seg": seg, "shots": shots or [], "prompt": prompt, "duration": int(duration),
+             "chain_prev": "", "selected_version": None, "stale": False,
+             "keyframe": None, "versions": []}
+    segs.append(entry)
+    segs.sort(key=lambda s: _seg_sort_key(s["seg"]))
+    _save_segments(p, ep, segs)
+    return entry
+
+
+def _find_seg(p: Project, ep: str, seg: str) -> tuple[list[dict], dict]:
+    segs = _ensure_segments(p, ep)
+    entry = next((s for s in segs if s["seg"] == seg), None)
+    if not entry:
+        raise NodeError(f"段不存在: {ep}/{seg}")
+    return segs, entry
+
+
+def import_video(p: Project, ep: str, seg: str, data: bytes, filename: str = "import.mp4") -> dict:
+    """导入外部视频挂到集/段作新版本，抽尾帧，可选定参与剪辑/接力。"""
+    if Path(filename).suffix.lower() not in (".mp4", ".mov", ".webm"):
+        raise NodeError("只支持 mp4/mov/webm 导入")
+    segs, entry = _find_seg(p, ep, seg)
+    versions = _scan_versions(p, ep, entry)
+    version = max([v["version"] for v in versions], default=0) + 1
+    d = p.ep_dir(ep) / "视频" / seg
+    d.mkdir(parents=True, exist_ok=True)
+    target = d / f"v{version}.mp4"
+    target.write_bytes(data)
+    tail = media.extract_tail_frame(target)
+    rec = {"version": version, "path": target.relative_to(p.root).as_posix(),
+           "source": "import", "suite": "import",
+           "tail_frame": tail.relative_to(p.root).as_posix() if tail else ""}
+    entry.setdefault("versions", []).append(rec)
+    _save_segments(p, ep, segs)
+    return {**rec, "seg": seg, "episode": ep}
+
+
+def select_video_version(p: Project, ep: str, seg: str, version: int) -> dict:
+    segs, entry = _find_seg(p, ep, seg)
+    versions = _scan_versions(p, ep, entry)
+    if not any(v["version"] == version and v["exists"] for v in versions):
+        raise NodeError(f"版本不存在: {seg} v{version}")
+    entry["selected_version"] = version
+    entry["stale"] = False
+    for s in segs:  # 下游链首帧过期
+        if s.get("chain_prev") == seg:
+            s["stale"] = True
+    _save_segments(p, ep, segs)
+    return {"episode": ep, "seg": seg, "selected_version": version}
+
+
+def set_episode_suite(p: Project, ep: str, suite: str) -> dict:
+    if suite not in ("api", "muse"):
+        raise NodeError("suite 只能是 api / muse")
+    f = p.ep_dir(ep) / "episode.json"
+    meta = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    meta["generation_suite"] = suite
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"episode": ep, "suite": suite}
+
+
+def export_episode_muse(p: Project, ep: str) -> dict:
+    """整集导出 Muse 任务：未选定段逐段建任务，链串行 blocked_by，分批 6 个。"""
+    segs = sorted(_ensure_segments(p, ep), key=lambda s: _seg_sort_key(s["seg"]))
+    created = []
+    for seg in segs:
+        if seg.get("selected_version"):
+            continue
+        r = generate(p, ep=ep, suite="muse", kind="video", mode="first_frame" if seg.get("chain_prev") else "text_to_video",
+                     prompt=seg.get("prompt") or f"段 {seg['seg']}", node_type="segment",
+                     node_id=seg["seg"], label=f"{ep} {seg['seg']}",
+                     params={"duration": seg.get("duration", 5),
+                             "chain_prev": seg.get("chain_prev", "")})
+        created.append(r["task"]["task_id"])
+    batches = [created[i:i + 6] for i in range(0, len(created), 6)]
+    return {"episode": ep, "created": created, "batches": batches,
+            "next_batch": [t["task_id"] for t in next_muse_batch(p, ep)]}
+
+
+def keyframe_action(p: Project, ep: str, seg: str, action: str, *,
+                    prompt: str = "", suite: str | None = None, confirm: bool = False) -> dict:
+    """关键帧→确认→视频：generate 出关键帧图 / confirm 锁定 / video 以关键帧为首帧生成。"""
+    segs, entry = _find_seg(p, ep, seg)
+    if action == "generate":
+        r = generate(p, ep=ep, suite=suite, kind="image", mode="text_to_image",
+                     prompt=prompt or entry.get("prompt") or f"段 {seg} 关键帧",
+                     node_type="keyframe", node_id=f"{seg}-keyframe", confirm=confirm)
+        path = ((r.get("job") or {}).get("output_path") or
+                (p.root / (r.get("task") or {}).get("target", {}).get("path", "")).as_posix())
+        entry["keyframe"] = {"path": str(Path(path).relative_to(p.root)) if path and Path(path).is_absolute() else path,
+                             "status": "awaiting_confirm", "suite": r.get("suite")}
+        _save_segments(p, ep, segs)
+        return {"seg": seg, "keyframe": entry["keyframe"], "result": r}
+    if action == "confirm":
+        if not entry.get("keyframe"):
+            raise NodeError("尚无关键帧，先 generate")
+        entry["keyframe"]["status"] = "confirmed"
+        _save_segments(p, ep, segs)
+        return {"seg": seg, "keyframe": entry["keyframe"]}
+    if action == "video":
+        kf = entry.get("keyframe") or {}
+        if kf.get("status") != "confirmed":
+            raise NodeError("关键帧未确认，先审图 confirm 再生成视频")
+        return generate(p, ep=ep, suite=suite, kind="video", mode="first_frame",
+                        prompt=prompt or entry.get("prompt") or f"段 {seg}",
+                        node_type="segment", node_id=seg,
+                        params={"duration": entry.get("duration", 5), "first_frame": kf["path"]},
+                        confirm=confirm)
+    raise NodeError(f"未知关键帧动作: {action}")
+
+
+# ---- 台词轨（调整六）：段目录 台词.json ----
+
+def _dialogue_path(p: Project, ep: str, seg: str) -> Path:
+    return p.ep_dir(ep) / "视频" / seg / "台词.json"
+
+
+def get_dialogue(p: Project, ep: str, seg: str) -> dict:
+    f = _dialogue_path(p, ep, seg)
+    lines = []
+    if f.exists():
+        try:
+            lines = json.loads(f.read_text(encoding="utf-8")).get("lines", [])
+        except ValueError:
+            lines = []
+    segs = _load_segments(p, ep)
+    entry = next((s for s in segs if s["seg"] == seg), {})
+    total = round(sum(float(l.get("end", 0)) - float(l.get("start", 0)) for l in lines), 2)
+    dur = float(entry.get("duration", 0) or 0)
+    return {"episode": ep, "seg": seg, "lines": lines, "total_seconds": total,
+            "segment_duration": dur, "overflow": bool(dur and total > dur)}
+
+
+def save_dialogue(p: Project, ep: str, seg: str, lines: list[dict]) -> dict:
+    _find_seg(p, ep, seg)
+    clean = []
+    for i, l in enumerate(lines, 1):
+        clean.append({"index": i, "speaker": str(l.get("speaker", "")),
+                      "text": str(l.get("text", "")), "start": float(l.get("start", 0)),
+                      "end": float(l.get("end", 0)), "emotion": str(l.get("emotion", "")),
+                      "note": str(l.get("note", "")), "voiceover": bool(l.get("voiceover"))})
+    f = _dialogue_path(p, ep, seg)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"episode": ep, "seg": seg, "lines": clean},
+                            ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return get_dialogue(p, ep, seg)
+
+
+def export_dubbing(p: Project, ep: str, seg: str, suite: str | None = None) -> dict:
+    """逐句配音任务导出：每句一个 voice 节点任务（固定音色按说话人绑定名），带起止/情绪对齐信息。"""
+    track = get_dialogue(p, ep, seg)
+    tasks = []
+    for l in track["lines"]:
+        r = generate(p, ep=ep, suite=suite or "muse", kind="voice", mode="tts",
+                     prompt=l["text"], node_type="dialogue",
+                     node_id=f"{seg}-line{l['index']}", label=f"{l['speaker']} 第{l['index']}句",
+                     params={"speaker": l["speaker"], "start": l["start"], "end": l["end"],
+                             "emotion": l["emotion"], "voiceover": l["voiceover"],
+                             "align": "按 start 对齐混入保留的环境音轨"})
+        tasks.append({"index": l["index"], "speaker": l["speaker"],
+                      "task_id": (r.get("task") or {}).get("task_id"), "suite": r.get("suite")})
+    return {"episode": ep, "seg": seg, "tasks": tasks, "overflow": track["overflow"]}
+
+
+def selected_clip_path(p: Project, ep: str, shot: str) -> Path | None:
+    """剪辑取选定版本：段含该镜且有选定版 → 该版路径；否则 None 走旧产物。"""
+    for seg in _load_segments(p, ep):
+        if shot in seg.get("shots", []) and seg.get("selected_version"):
+            for v in _scan_versions(p, ep, seg):
+                if v["selected"] and v["exists"]:
+                    return p.root / v["path"]
+    return None

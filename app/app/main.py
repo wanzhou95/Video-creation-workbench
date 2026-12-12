@@ -1098,6 +1098,59 @@ def node_select_version(pid: str, ref: str, version: int):
     return _node_call(lambda: node_layer.select_version(_project(pid), ref, version))
 
 
+# ---- 第三期：视频工作树 ----
+class SegmentIn(BaseModel):
+    ep: str = "EP001"; seg: str; shots: list = []; prompt: str = ""
+    duration: int = 5; insert: bool = False
+
+class DialogueIn(BaseModel):
+    ep: str = "EP001"; seg: str; lines: list = []
+
+@app.get("/api/projects/{pid}/video-tree")
+def get_video_tree(pid: str):
+    return node_layer.video_tree(_project(pid))
+
+@app.post("/api/projects/{pid}/video-tree/segments", status_code=201)
+def create_video_segment(pid: str, body: SegmentIn):
+    return _node_call(lambda: node_layer.create_segment(
+        _project(pid), body.ep, body.seg, body.shots, body.prompt, body.duration, body.insert))
+
+@app.post("/api/projects/{pid}/video-tree/import", status_code=201)
+async def import_video_segment(pid: str, file: UploadFile = File(...), ep: str = "EP001", seg: str = ""):
+    data = await file.read()
+    return _node_call(lambda: node_layer.import_video(_project(pid), ep, seg, data, file.filename or "import.mp4"))
+
+@app.post("/api/projects/{pid}/video-tree/select")
+def select_video_segment(pid: str, ep: str = "EP001", seg: str = "", version: int = 1):
+    return _node_call(lambda: node_layer.select_video_version(_project(pid), ep, seg, version))
+
+@app.put("/api/projects/{pid}/video-tree/episode-suite")
+def put_episode_suite(pid: str, ep: str = "EP001", suite: str = "api"):
+    return _node_call(lambda: node_layer.set_episode_suite(_project(pid), ep, suite))
+
+@app.post("/api/projects/{pid}/video-tree/export-muse")
+def export_episode_muse(pid: str, ep: str = "EP001"):
+    return _node_call(lambda: node_layer.export_episode_muse(_project(pid), ep))
+
+@app.post("/api/projects/{pid}/video-tree/keyframe")
+def keyframe_segment(pid: str, ep: str = "EP001", seg: str = "", action: str = "generate",
+                     prompt: str = "", suite: str | None = None, confirm: bool = False):
+    return _node_call(lambda: node_layer.keyframe_action(
+        _project(pid), ep, seg, action, prompt=prompt, suite=suite, confirm=confirm))
+
+@app.get("/api/projects/{pid}/video-tree/dialogue")
+def get_dialogue_track(pid: str, ep: str = "EP001", seg: str = ""):
+    return node_layer.get_dialogue(_project(pid), ep, seg)
+
+@app.put("/api/projects/{pid}/video-tree/dialogue")
+def put_dialogue_track(pid: str, body: DialogueIn):
+    return _node_call(lambda: node_layer.save_dialogue(_project(pid), body.ep, body.seg, body.lines))
+
+@app.post("/api/projects/{pid}/video-tree/dubbing")
+def export_dubbing_track(pid: str, ep: str = "EP001", seg: str = "", suite: str | None = None):
+    return _node_call(lambda: node_layer.export_dubbing(_project(pid), ep, seg, suite))
+
+
 @app.get("/api/projects/{pid}/outputs")
 def list_outputs(pid: str):
     """已产出视频清单：制作成果/视频/ 的单镜 + 制作成果/成片/ 的整集成片。"""

@@ -74,9 +74,12 @@ def edit_preview(project: Project, ep: str = "EP001") -> dict:
     plans = parse_shots(project.ep_dir(ep))
     base = project.ep_dir(ep) / "制作成果"
     clips = []
+    from . import nodes as _nodes
     for pl in plans:
-        f = base / "视频" / f"{pl.shot}.mp4"
+        f = _nodes.selected_clip_path(project, ep, pl.shot) or base / "视频" / f"{pl.shot}.mp4"
         clip = {"shot": pl.shot, "title": pl.title, "seconds": pl.duration,
+                "path": f.relative_to(project.root).as_posix() if f.is_relative_to(project.root) else str(f),
+                "selected_version": f.name if "视频" in f.parts and f.name.startswith("v") else None,
                 "exists": f.is_file(), "size": f.stat().st_size if f.is_file() else 0}
         if f.is_file():
             try:
@@ -175,7 +178,7 @@ def _concat_render(project: Project, ep: str, pv: dict) -> dict:
         lst = tmp / "list.txt"
         lines = []
         for c in clips:
-            src = project.ep_dir(ep) / "制作成果" / "视频" / f"{c['shot']}.mp4"
+            src = project.root / c["path"] if c.get("path") else project.ep_dir(ep) / "制作成果" / "视频" / f"{c['shot']}.mp4"
             lines.append(f"file '{src.as_posix()}'")
         lst.write_text("\n".join(lines) + "\n", encoding="utf-8")
         staging = tmp / f"{ep}.mp4"

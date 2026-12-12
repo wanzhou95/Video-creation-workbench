@@ -363,6 +363,37 @@ def _ref_reachability_errors(project_root: Path, ep_dir: Path) -> list[str]:
     return errors
 
 
+def _dialogue_track_errors(ep_dir: Path) -> list[str]:
+    """第三期台词轨：台词总时长超段时长报警；起止倒置报错。"""
+    errors = []
+    reg = ep_dir / "视频" / "segments.json"
+    durations = {}
+    if reg.exists():
+        try:
+            for seg in json.loads(reg.read_text(encoding="utf-8")).get("segments", []):
+                durations[seg.get("seg", "")] = float(seg.get("duration", 0) or 0)
+        except (ValueError, OSError):
+            pass
+    vdir = ep_dir / "视频"
+    if vdir.exists():
+        for track in sorted(vdir.glob("*/台词.json")):
+            try:
+                lines = json.loads(track.read_text(encoding="utf-8")).get("lines", [])
+            except (ValueError, OSError):
+                errors.append(f"ERROR: 台词轨 {track.parent.name}/台词.json 不是合法 JSON")
+                continue
+            total = 0.0
+            for l in lines:
+                start, end = float(l.get("start", 0)), float(l.get("end", 0))
+                if end < start:
+                    errors.append(f"ERROR: 台词轨 {track.parent.name} 第{l.get('index')}句起止倒置")
+                total += max(0.0, end - start)
+            dur = durations.get(track.parent.name, 0)
+            if dur and total > dur:
+                errors.append(f"ERROR: 台词轨 {track.parent.name} 台词总时长 {total:.1f}s 超段时长 {dur:.0f}s，请删减或加长段")
+    return errors
+
+
 def run_check(
     ep_dir: Path,
     project_root: Path,
@@ -395,6 +426,7 @@ def run_check(
     if run_product:
         extras.extend(_product_errors(project_root, ep_dir))
     extras.extend(_ref_reachability_errors(project_root, ep_dir))
+    extras.extend(_dialogue_track_errors(ep_dir))
     if extras:
         output = "\n".join(filter(None, [output, *extras]))
         ok = False
