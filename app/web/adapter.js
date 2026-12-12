@@ -773,10 +773,101 @@
      2.0 第一期：节点化工作台外壳（左导航 + 文本/分镜/参考图节点 + 双套选择器）
      旧工作室入口保留；视频工作树/素材库/音频/草稿箱为后续期占位。
      ========================================================= */
-  let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [] };
+  let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [],
+    qKind: 'all', qStatus: 'all', museAuto: null, queueTasks: null, queueTimer: null, queueSig: '' };
   const NODE_VIEWS = [['texts', '项目文本'], ['characters', '人物保存区'], ['assets', '图片创作'], ['shots', '分镜创作'],
-    ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱']];
+    ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱'], ['queue', '🤖 Muse 队列']];
   const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
+  const MUSE_KIND_LABEL = { text: '文本', image: '图片', video: '视频', voice: '配音' };
+  const MUSE_STATUS_LABEL = { pending: '待认领', claimed: '已认领生成中', generating: '已认领生成中',
+    written_back: '待确认', awaiting_confirm: '待确认', done: '已完成', failed: '失败可重试', cancelled: '已取消' };
+
+  /* Muse 队列单项：队列视图与视频页共用。自动运行开时不给手动认领，避免和巡检抢任务。 */
+  function museTaskHtml(t) {
+    const kind = MUSE_KIND_LABEL[t.kind] || t.kind || '任务';
+    const stage = t.kind === 'text' && t.stage_label ? '·' + t.stage_label : '';
+    const node = t.node || {};
+    const where = [t.episode || '', node.label && node.label !== t.stage_label ? node.label : '', node.id || '']
+      .filter(Boolean).join(' · ');
+    const created = String(t.created_at || '').replace('T', ' ').slice(0, 19);
+    const claim = !t.claimable ? '' : NODE.museAuto
+      ? '<button class="btn btn-ghost btn-sm" disabled title="自动运行已开启，巡检约每1分钟自动认领，无需手动点">自动巡检认领中</button>'
+      : '<button class="btn btn-ghost btn-sm" data-task-act="claim" data-task="' + esc(t.task_id) +
+        '" data-task-ep="' + esc(t.episode || '') + '" title="手动认领后到旁聊生成：认领只是标记由你接手，页面不会自己生成">认领</button>';
+    const act = (action, label, cls) => '<button class="btn ' + (cls || 'btn-ghost') + ' btn-sm" data-task-act="' +
+      action + '" data-task="' + esc(t.task_id) + '" data-task-ep="' + esc(t.episode || '') + '">' + label + '</button>';
+    return '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;font-size:13px">' +
+      '<b>' + esc(kind + stage) + '</b> · <b>' + esc(MUSE_STATUS_LABEL[t.status] || t.status) + '</b>' +
+      (where ? ' · ' + esc(where) : '') +
+      (t.blocked_by && !t.claimable && t.status === 'pending' ? ' · ⛓ 等待 ' + esc(t.blocked_by) : '') +
+      (t.stale ? ' · ⚠ 首帧已过期' : '') + (t.dialogue_voice === false ? ' · 无台词声音' : '') +
+      '<br><span style="color:var(--txt2)">' + esc(t.task_id) + ' → ' + esc((t.target || {}).path || '') +
+      (created ? ' · 创建 ' + esc(created) : '') + '</span>' +
+      '<span style="margin-left:8px;display:inline-flex;gap:4px;flex-wrap:wrap">' + claim +
+      (['awaiting_confirm', 'written_back'].includes(t.status) ? act('confirm', '确认选定', 'btn-primary') : '') +
+      (['claimed', 'generating'].includes(t.status) ? act('release', '释放') : '') +
+      (['failed', 'cancelled'].includes(t.status) ? act('retry', '重试') : '') +
+      (t.status !== 'done' && t.status !== 'cancelled' ? act('cancel', '取消') : '') +
+      '</span></div>';
+  }
+
+  /* Muse 队列独立视图：全部类型统一列，按类型/状态筛选。 */
+  function museQueueHtml() {
+    const tasks = NODE.queueTasks || NODE.data.muse_tasks || [];
+    const inStatus = t => NODE.qStatus === 'all' || t.status === NODE.qStatus ||
+      (NODE.qStatus === 'active' && ['claimed', 'generating'].includes(t.status)) ||
+      (NODE.qStatus === 'confirm' && ['written_back', 'awaiting_confirm'].includes(t.status));
+    const list = tasks.filter(t => (NODE.qKind === 'all' || t.kind === NODE.qKind) && inStatus(t));
+    const kindBtn = ([v, label]) => '<button class="btn btn-sm ' + (NODE.qKind === v ? 'btn-primary' : 'btn-ghost') +
+      '" data-qkind="' + v + '">' + label + '（' +
+      (v === 'all' ? tasks.length : tasks.filter(t => t.kind === v).length) + '）</button>';
+    const statusBtn = ([v, label]) => '<button class="btn btn-sm ' + (NODE.qStatus === v ? 'btn-primary' : 'btn-ghost') +
+      '" data-qstatus="' + v + '">' + label + '</button>';
+    return '<h3 style="margin:4px 0 6px">Muse 队列（全部任务）</h3>' +
+      '<p style="color:var(--txt2);font-size:12px;line-height:1.7">文本、图片、视频、配音任务都在这里统一看，不再混在视频创作页。' +
+      (NODE.museAuto
+        ? '自动运行已开启：巡检约每 1 分钟自动认领待认领任务，所以这里不显示手动认领按钮。'
+        : '自动运行未开启：「认领」是手动接手标记——点认领后到旁聊让 Muse 生成并回写，页面本身不会生成；不想手动就到左导航「Muse 自动运行」开启巡检。') +
+      '本页每 5 秒自动刷新状态。</p>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
+      [['all', '全部'], ['text', '文本'], ['image', '图片'], ['video', '视频'], ['voice', '配音']].map(kindBtn).join('') + '</div>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">' +
+      [['all', '全部状态'], ['pending', '待认领'], ['active', '已认领生成中'], ['confirm', '待确认'],
+       ['done', '已完成'], ['failed', '失败可重试'], ['cancelled', '已取消']].map(statusBtn).join('') +
+      '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>' +
+      (list.length ? list.map(museTaskHtml).join('')
+        : '<p style="color:var(--txt2)">当前筛选下暂无 Muse 任务。切到「全部 / 全部状态」看完整队列。</p>');
+  }
+
+  /* 队列轮询：只在队列视图且节点页可见时跑，离开即停；状态没变不重绘防闪烁。 */
+  function ensureMuseQueuePoll() {
+    const on = NODE.view === 'queue';
+    if (!on) { if (NODE.queueTimer) { clearInterval(NODE.queueTimer); NODE.queueTimer = null; } return; }
+    const refresh = async () => {
+      const page = document.getElementById('page-nodes');
+      if (NODE.view !== 'queue' || !page || !page.classList.contains('active')) { ensureMuseQueuePoll(); return; }
+      if (document.hidden || !NODE.data) return;
+      try {
+        const eps = (NODE.data.episodes && NODE.data.episodes.length) ? NODE.data.episodes : [NODE.data.episode];
+        const [perEp, auto] = await Promise.all([
+          Promise.all(eps.map(ep => api('/api/projects/' + encodeURIComponent(PID) +
+            '/muse-tasks?ep=' + encodeURIComponent(ep)).catch(() => []))),
+          api('/api/muse-auto').catch(() => null)]);
+        const tasks = perEp.flat().sort((a, b) =>
+          String(b.created_at || '').localeCompare(String(a.created_at || '')) ||
+          String(b.task_id).localeCompare(String(a.task_id)));
+        if (auto) NODE.museAuto = !!auto.enabled;
+        const sig = JSON.stringify([NODE.museAuto, tasks.map(t =>
+          [t.task_id, t.status, t.claimable, t.stale, t.blocked_by])]);
+        NODE.queueTasks = tasks;
+        if (sig === NODE.queueSig) return;
+        NODE.queueSig = sig;
+        const view = document.getElementById('nodeView');
+        if (view && NODE.view === 'queue') { view.innerHTML = museQueueHtml(); bindNodeView(); }
+      } catch (e) { /* 轮询失败静默，下个周期重试 */ }
+    };
+    if (!NODE.queueTimer) { NODE.queueSig = ''; refresh(); NODE.queueTimer = setInterval(refresh, 5000); }
+  }
 
   function ensureNodePage() {
     if (!document.getElementById('page-nodes')) {
@@ -820,6 +911,7 @@
   }
 
   async function openMuseAuto() {
+    if (NODE.queueTimer) { clearInterval(NODE.queueTimer); NODE.queueTimer = null; }
     ensureMuseAutoPage();
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-muse-auto'));
     document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.nav === 'muse-auto'));
@@ -899,6 +991,8 @@
       if (!_PROJECTS_CACHE.length) _PROJECTS_CACHE = await api('/api/projects').catch(() => []);
       NODE.data = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes');
       NODE.tree = await api('/api/projects/' + encodeURIComponent(PID) + '/video-tree').catch(() => null);
+      const auto = await api('/api/muse-auto').catch(() => null);
+      NODE.museAuto = auto ? !!auto.enabled : null; NODE.queueTasks = null; NODE.queueSig = '';
       renderNodeWorkbench();
     } catch (e) { body.innerHTML = '<p>加载失败：' + esc(e.message) + '</p>'; }
   }
@@ -933,6 +1027,7 @@
     });
     body.querySelectorAll('[data-nview]').forEach(b => b.onclick = () => { NODE.view = b.dataset.nview; renderNodeWorkbench(); });
     bindNodeView();
+    ensureMuseQueuePoll();
   }
 
   function dialogueHtml(ep, sg) {
@@ -960,6 +1055,7 @@
     const dl = (path, name) => ' <a class="btn btn-ghost btn-sm" href="/api/projects/' + encodeURIComponent(PID) +
       '/nodes/asset/file?path=' + encodeURIComponent(path) + '&download=1&dl_name=' +
       encodeURIComponent(name) + '" download>下载</a>';
+    if (NODE.view === 'queue') return museQueueHtml();
     if (NODE.view === 'texts') {
       const doc = d.texts.find(t => t.name === NODE.doc) || d.texts[0];
       const stageLabel = { 'novel-analyze': '原著分析', develop: '分集大纲', 'product-analyze': '商品分析',
@@ -1038,13 +1134,11 @@
         '<button class="btn btn-primary btn-sm" id="naGen">生成参考图</button><span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>';
     }
     if (NODE.view === 'video') {
-      const tasks = d.muse_tasks || [];
+      const tasks = (d.muse_tasks || []).filter(t => t.kind === 'video');
       const cap = d.capabilities || {};
       const inp2 = (id, ph) => '<input id="' + id + '" placeholder="' + ph + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">';
       const sel = (id, opts) => '<select id="' + id + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
         opts.map(([v, l, dis]) => '<option value="' + v + '"' + (dis ? ' disabled' : '') + '>' + l + '</option>').join('') + '</select>';
-      const stLabel = { pending: '待认领', claimed: '已认领', generating: '生成中', written_back: '已回写',
-        awaiting_confirm: '待确认选定', done: '已完成', failed: '失败', cancelled: '已取消' };
       const tree = NODE.tree || { episodes: [] };
       const stColor = { '未生成': '#8a8f98', '生成中': '#f5c542', '待确认': '#4fa3f5', '已选定': '#4ff1a1', '首帧过期': '#f56c6c' };
       const treeHtml = tree.episodes.map(ep => {
@@ -1108,21 +1202,11 @@
         '<button class="btn btn-ghost btn-sm" id="nvPreview">Preview估价</button>' +
         '<button class="btn btn-primary btn-sm" id="nvGen">生成视频节点</button>' +
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>' +
-        '<p style="color:var(--txt2)">Muse 队列（链内串行、链间并行，一批最多6个）：</p>' +
-        (tasks.length ? tasks.map(t => '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">' +
-          esc(t.task_id) + ' · ' + esc(t.kind === 'text' && t.stage_label ? '文本阶段·' + t.stage_label : t.kind + '/' + t.mode) +
-          ' · <b>' + esc(stLabel[t.status] || t.status) + '</b>' +
-          (t.blocked_by && !t.claimable && t.status === 'pending' ? ' · ⛓ 等待 ' + esc(t.blocked_by) : '') +
-          (t.stale ? ' · ⚠ 首帧已过期' : '') + (t.dialogue_voice === false ? ' · 无台词声音' : '') +
-          ' · ' + esc((t.node || {}).id || '') + ' → ' + esc((t.target || {}).path || '') +
-          '<span style="margin-left:8px">' +
-          (t.claimable ? '<button class="btn btn-ghost btn-sm" data-task-act="claim" data-task="' + esc(t.task_id) + '">认领</button>' : '') +
-          (t.status === 'awaiting_confirm' ? '<button class="btn btn-primary btn-sm" data-task-act="confirm" data-task="' + esc(t.task_id) + '">确认选定</button>' : '') +
-          (['claimed', 'generating'].includes(t.status) ? '<button class="btn btn-ghost btn-sm" data-task-act="release" data-task="' + esc(t.task_id) + '">释放</button>' : '') +
-          (['failed', 'cancelled'].includes(t.status) ? '<button class="btn btn-ghost btn-sm" data-task-act="retry" data-task="' + esc(t.task_id) + '">重试</button>' : '') +
-          (t.status !== 'done' && t.status !== 'cancelled' ? '<button class="btn btn-ghost btn-sm" data-task-act="cancel" data-task="' + esc(t.task_id) + '">取消</button>' : '') +
-          '</span></div>').join('')
-          : '<p style="color:var(--txt2)">暂无 Muse 任务。</p>');
+        '<p style="color:var(--txt2)">本页只显示视频任务（链内串行、链间并行，一批最多6个）；' +
+        '文本/图片/配音任务在左侧「🤖 Muse 队列」统一看。 ' +
+        '<button class="btn btn-ghost btn-sm" data-goto-queue="1">打开 Muse 队列（全部类型）</button></p>' +
+        (tasks.length ? tasks.map(museTaskHtml).join('')
+          : '<p style="color:var(--txt2)">暂无视频 Muse 任务。</p>');
     }
     if (NODE.view === 'audio') {
       const inp3 = (id, ph) => '<input id="' + id + '" placeholder="' + ph + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">';
@@ -1234,6 +1318,9 @@
       runStage(stage, label, b).then(() => openNodeWorkbench());
     });
     body.querySelectorAll('[data-ncat]').forEach(b => b.onclick = () => { NODE.cat = b.dataset.ncat; renderNodeWorkbench(); });
+    body.querySelectorAll('[data-qkind]').forEach(b => b.onclick = () => { NODE.qKind = b.dataset.qkind; renderNodeWorkbench(); });
+    body.querySelectorAll('[data-qstatus]').forEach(b => b.onclick = () => { NODE.qStatus = b.dataset.qstatus; renderNodeWorkbench(); });
+    body.querySelectorAll('[data-goto-queue]').forEach(b => b.onclick = () => { NODE.view = 'queue'; renderNodeWorkbench(); });
     body.querySelectorAll('[data-char-save]').forEach(b => b.onclick = async () => {
       const fields = {};
       body.querySelectorAll('[data-char="' + b.dataset.charSave + '"]').forEach(i => { fields[i.dataset.cfield] = i.value; });
@@ -1506,7 +1593,9 @@
     body.querySelectorAll('[data-task-act]').forEach(b => b.onclick = async () => {
       try {
         await api('/api/projects/' + encodeURIComponent(PID) + '/muse-tasks/' +
-          encodeURIComponent(b.dataset.task) + '/' + b.dataset.taskAct, { method: 'POST' });
+          encodeURIComponent(b.dataset.task) + '/' + b.dataset.taskAct +
+          (b.dataset.taskEp ? '?ep=' + encodeURIComponent(b.dataset.taskEp) : ''), { method: 'POST' });
+        if (b.dataset.taskAct === 'claim') notify('已手动认领：到旁聊让 Muse 生成并回写，页面不会自己生成');
         openNodeWorkbench();
       } catch (e) { msg('队列动作失败：' + e.message); }
     });
