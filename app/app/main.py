@@ -623,7 +623,7 @@ def cost_dashboard(pid: str | None = None, days: int = 30):
         where = ["created_at >= ?"]; args: list = [cutoff]
         if pid:
             where.append("pid = ?"); args.append(pid)
-        q = "SELECT status, model, resolution, seconds, cost FROM media_jobs WHERE " + " AND ".join(where)
+        q = "SELECT status, model, resolution, seconds, cost, suite FROM media_jobs WHERE " + " AND ".join(where)
         rows = conn.execute(q, args).fetchall()
     total_cost = sum(r["cost"] or 0 for r in rows)
     total_sec = sum(r["seconds"] or 0 for r in rows)
@@ -636,7 +636,12 @@ def cost_dashboard(pid: str | None = None, days: int = 30):
         by_model[m]["seconds"] += r["seconds"] or 0
         by_model[m]["cost"] += r["cost"] or 0
         by_model[m]["count"] += 1
+    by_suite: dict[str, dict] = {}
+    for r in rows:
+        d = by_suite.setdefault(r["suite"] or "api", {"cost": 0, "count": 0, "seconds": 0})
+        d["cost"] += r["cost"] or 0; d["count"] += 1; d["seconds"] += r["seconds"] or 0
     return {
+        "by_suite": {k: {**v, "cost": round(v["cost"], 2)} for k, v in by_suite.items()},
         "range_days": days,
         "total_cost": round(total_cost, 2),
         "total_seconds": total_sec,
@@ -844,12 +849,17 @@ class VoiceIn(BaseModel):
     text: str
     voice_id: str = "male-qn-qingse"
     shot: str | None = None
+    confirm: bool = False
+    provider: str | None = None
+    model: str | None = None
 
 
 @app.post("/api/projects/{pid}/produce/voice", status_code=202)
 def produce_voice(pid: str, body: VoiceIn, ep: str = "EP001"):
-    """单镜/单句配音（同步 HTTP → 落库）。Speech 按字符计费，不强制 confirm 闸门。"""
-    if not settings.minimax_speech_configured:
+    """单镜/单句配音。2.0 第二期：confirm 闸门 + 供应商/模型选择（minimax|siliconflow）。"""
+    if not body.confirm:
+        raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+    if (body.provider or settings.speech_provider) == "minimax" and not settings.minimax_speech_configured:
         raise HTTPException(400, "MINIMAX_SPEECH_URL 未配置")
     jid = uuid.uuid4().hex[:12]
     JOBS[jid] = {"id": jid, "kind": "voice", "stage": "voice", "episode": ep,
@@ -857,7 +867,8 @@ def produce_voice(pid: str, body: VoiceIn, ep: str = "EP001"):
 
     def _run():
         try:
-            res = run_voice(body.text, pid=pid, ep=ep, voice_id=body.voice_id, shot=body.shot)
+            res = run_voice(body.text, pid=pid, ep=ep, voice_id=body.voice_id, shot=body.shot,
+                        provider=body.provider, model=body.model)
             JOBS[jid]["status"] = res["status"]
             JOBS[jid]["output_path"] = res.get("output_path")
             JOBS[jid]["seconds"] = res.get("seconds")
@@ -879,12 +890,16 @@ class ImageIn(BaseModel):
     image_model: str | None = None
     shot: str | None = None
     anchor_label: str | None = None
+    confirm: bool = False
+    provider: str | None = None
 
 
 @app.post("/api/projects/{pid}/produce/image", status_code=202)
 def produce_image(pid: str, body: ImageIn, ep: str = "EP001"):
-    """单张出图（同步 HTTP → 下载落库）。Image 按张计费。"""
-    if not settings.minimax_image_configured:
+    """单张出图。2.0 第二期：confirm 闸门 + 供应商选择（minimax|siliconflow）。"""
+    if not body.confirm:
+        raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+    if (body.provider or settings.image_provider) == "minimax" and not settings.minimax_image_configured:
         raise HTTPException(400, "MINIMAX_IMAGE_URL 未配置")
     jid = uuid.uuid4().hex[:12]
     JOBS[jid] = {"id": jid, "kind": "image", "stage": "image", "episode": ep,
@@ -893,7 +908,8 @@ def produce_image(pid: str, body: ImageIn, ep: str = "EP001"):
     def _run():
         try:
             res = run_image(body.prompt, pid=pid, ep=ep, aspect_ratio=body.aspect_ratio,
-                            image_model=body.image_model, shot=body.shot, anchor_label=body.anchor_label)
+                            image_model=body.image_model, shot=body.shot, anchor_label=body.anchor_label,
+                            provider=body.provider)
             JOBS[jid]["status"] = res["status"]
             JOBS[jid]["output_path"] = res.get("output_path")
         except MediaError as e:
@@ -982,6 +998,7 @@ class NodeGenerateIn(BaseModel):
     name: str = ""
     character: str = ""
     look: str = ""
+    preview: bool = False
 
 
 def _node_call(fn):
@@ -1049,12 +1066,31 @@ def node_generate(pid: str, body: NodeGenerateIn, ep: str = "EP001"):
         prompt=body.prompt, node_type=body.node_type, node_id=body.node_id, label=body.label,
         params=dict(body.params), references=body.references, fragments=body.fragments,
         confirm=body.confirm, category=body.category, name=body.name,
-        character=body.character, look=body.look))
+        character=body.character, look=body.look, preview=body.preview))
 
 
 @app.get("/api/projects/{pid}/muse-tasks")
 def get_muse_tasks(pid: str, ep: str = "EP001"):
-    return node_layer.list_muse_tasks(_project(pid), ep)
+    """Muse 队列：同步回写状态后返回（含 claimable/blocked_by/stale）。"""
+    return node_layer.sync_muse_tasks(_project(pid), ep)
+
+
+@app.get("/api/projects/{pid}/muse-tasks/next-batch")
+def get_muse_next_batch(pid: str, ep: str = "EP001", limit: int = 6):
+    return node_layer.next_muse_batch(_project(pid), ep, limit)
+
+
+@app.post("/api/projects/{pid}/muse-tasks/{task_id}/{action}")
+def muse_task_action(pid: str, task_id: str, action: str, ep: str = "EP001"):
+    """队列动作 claim/generating/release/retry/cancel/fail/confirm。"""
+    return _node_call(lambda: node_layer.muse_task_action(_project(pid), ep, task_id, action))
+
+
+@app.get("/api/capabilities")
+def get_capabilities():
+    """供应商能力矩阵（前端下拉/灰化）：视频模式、图片/配音供应商与模型、单价。"""
+    from .media import capabilities
+    return capabilities()
 
 
 @app.post("/api/projects/{pid}/nodes/select-version")
