@@ -431,7 +431,7 @@ def _manju_rule_warnings(project_root: Path, ep_dir: Path) -> list[str]:
                 pass
         if not locked:
             warns.append("WARN: 视觉设定已有人物，但人物保存区（设定集/人物/）尚无锁定的人物设定图，"
-                         "请先生成/上传三视图并锁定再批量生成")
+                         "请先生成/上传三视图+4表情设定图并锁定再批量生成")
     return warns
 
 

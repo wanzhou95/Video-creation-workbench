@@ -139,7 +139,7 @@
         #appForm .cf-imgs{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
         #appForm .cf-img{position:relative;aspect-ratio:4/3;border-radius:8px;overflow:hidden;
           border:2px solid transparent;background:#0f1216;cursor:pointer}
-        #appForm .cf-img img{width:100%;height:100%;object-fit:cover;display:block}
+        #appForm .cf-img img{width:100%;height:100%;object-fit:contain;display:block}
         #appForm .cf-img.on{border-color:rgba(140,175,255,.9)}
         #appForm .cf-img span{position:absolute;left:0;right:0;bottom:0;font-size:10px;padding:2px 4px;
           background:rgba(0,0,0,.66);color:#cfd6e0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -803,7 +803,7 @@
     let preview = '';
     if (pv.exists && t.kind === 'image') {
       preview = '<div style="margin-top:8px"><a href="' + fileUrl + '" target="_blank" title="点击看大图">' +
-        '<img src="' + fileUrl + '" style="max-width:320px;width:100%;border-radius:8px;display:block" onerror="this.parentNode.style.display=\'none\'"></a>' +
+        '<img src="' + fileUrl + '" title="点击打开原图大图" style="max-width:520px;width:100%;max-height:420px;object-fit:contain;border-radius:8px;display:block;background:#111;cursor:zoom-in" onerror="this.parentNode.style.display=\'none\'"></a>' +
         '<a href="' + fileUrl + '&download=1" style="font-size:12px">⬇ 下载原图</a></div>';
     } else if (pv.exists && t.kind === 'video') {
       preview = '<div style="margin-top:8px"><video controls preload="metadata" src="' + fileUrl +
@@ -1126,8 +1126,9 @@
           '<button class="btn btn-sm ' + (NODE.cat === v ? 'btn-primary' : 'btn-ghost') + '" data-ncat="' + v + '">' + l + '</button>').join('') + '</div>' +
         '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">' +
         list.map(a => '<div style="border:1px solid var(--line);border-radius:12px;padding:8px">' +
-          '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
-          '" style="width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;background:#111" onerror="this.style.display=\'none\'">' +
+          '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
+          '" target="_blank" title="点击打开原图大图"><img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
+          '" style="width:100%;aspect-ratio:3/2;object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in" onerror="this.style.display=\'none\'"></a>' +
           '<div style="font-size:12px;margin-top:6px"><b>' + esc(a.name) + '</b> ' + esc(a.look || '') + '<br>' +
           esc(a.ref) + ' · ' + CAT_LABEL[a.category] + ' · v' + a.version + ' · ' + esc(a.source) + (a.locked ? ' · 已锁定' : '') +
           dl(a.path, PID + '_' + a.name + (a.look ? '_' + a.look : '') + '_v' + a.version) +
@@ -1140,7 +1141,7 @@
         Object.keys(CAT_LABEL).map(c => '<option value="' + c + '">' + CAT_LABEL[c] + '</option>').join('') + '</select>' +
         inp('naName', '名称（人物/场景/道具）') + inp('naChar', '所属人物（道具时）') + inp('naLook', '造型（同人不同服装）') +
         '<select id="naSlot" title="人物设定图槽位" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
-        '<option value="">槽位（人物）</option><option value="turnaround">三视图</option><option value="expression">表情</option>' +
+        '<option value="">槽位（人物）</option><option value="turnaround">三视图+4表情</option><option value="expression">表情（补充）</option>' +
         '<option value="closeup">特写</option><option value="identity">身份图</option><option value="look">造型图</option></select>' +
         '<input type="file" id="naFile" accept="image/*"><button class="btn btn-ghost btn-sm" id="naUpload">上传/替换</button></div>' +
         '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
@@ -1169,8 +1170,9 @@
         const cards = ep.segments.map(sg => {
           const sel = sg.versions.find(v => v.selected);
           return '<div style="border:1px solid var(--line);border-radius:12px;padding:10px;min-width:190px;flex:1">' +
-            (sg.thumbnail ? '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
-              encodeURIComponent(sg.thumbnail) + '" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px">' : '') +
+            (sg.thumbnail ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+              encodeURIComponent(sg.thumbnail) + '" target="_blank" title="点击打开原图大图"><img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+              encodeURIComponent(sg.thumbnail) + '" style="width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in"></a>' : '') +
             '<div style="margin-top:6px"><b>' + esc(sg.seg) + '</b> ' + esc((sg.shots || []).join(',')) +
             ' <span style="color:' + (stColor[sg.status] || '#fff') + '">● ' + esc(sg.status) + '</span></div>' +
             '<div style="font-size:12px;color:var(--txt2)">版本 ' + sg.version_count +
@@ -1257,22 +1259,24 @@
       return '<h3 style="margin:4px 0 10px">素材库（本项目聚合，图片可引用到节点）</h3>' +
         '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">' +
         mats.map(m => '<div style="border:1px solid var(--line);border-radius:12px;padding:8px">' +
-          (m.kind === 'image' ? '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
-            encodeURIComponent(m.path) + '" style="width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:8px;background:#111" onerror="this.style.display=\'none\'">'
+          (m.kind === 'image' ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+            encodeURIComponent(m.path) + '" target="_blank" title="点击打开原图大图"><img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+            encodeURIComponent(m.path) + '" style="width:100%;aspect-ratio:4/3;object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in" onerror="this.style.display=\'none\'"></a>'
             : m.kind === 'video' ? '<video preload="metadata" src="/api/projects/' + encodeURIComponent(PID) +
               '/nodes/asset/file?path=' + encodeURIComponent(m.path) + '" style="width:100%;aspect-ratio:16/9;border-radius:8px;background:#111"></video>'
             : '<div style="font-size:28px;padding:18px;text-align:center">🎧</div>') +
           '<div style="font-size:12px;margin-top:6px"><b>' + esc(m.name) + '</b> · ' + esc(m.kind) + '<br>' +
           '<span style="color:var(--txt2)">' + esc(m.path) + '</span>' +
+          (m.suspect ? '<br><span style="color:#f5c542">⚠ 疑似错图待处理：' + esc(m.suspect_reason || '') + '</span>' : '') +
           '<br>' + dl(m.path, PID + '_' + m.name) +
-          (m.kind === 'image' ? '<button class="btn btn-ghost btn-sm" data-mat-ref="' + esc(m.path) + '">引用到场景节点</button>' : '') +
+          (m.kind === 'image' ? '<button class="btn btn-ghost btn-sm" data-mat-ref="' + esc(m.path) + '">引用登记…</button>' : '') +
           '</div></div>').join('') + '</div>' +
         (mats.length ? '' : '<p style="color:var(--txt2)">暂无素材，先在图片/视频/音频节点生成或上传。</p>') +
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
     }
     if (NODE.view === 'characters') {
       const chars = d.characters || [];
-      const SLOT = { turnaround: '三视图', expression: '表情', closeup: '特写', identity: '身份图', look: '造型图' };
+      const SLOT = { turnaround: '三视图+4表情', expression: '表情（补充）', closeup: '特写', identity: '身份图', look: '造型图' };
       const FIELDS = ['不变特征', '识别标记', '正向提示词块', '负向提示词块', '固定音色（A套）', '固定音色（B套）'];
       const inp3 = (id, ph, val) => '<input id="' + id + '" placeholder="' + ph + '" value="' + esc(val || '') +
         '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px;min-width:180px">';
@@ -1290,9 +1294,11 @@
           const imgs = (c.slots || {})[s] || [];
           return '<div style="margin-top:10px"><b style="font-size:13px">' + SLOT[s] + '</b>' +
             (imgs.length ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">' + imgs.map(a =>
-              '<div style="width:130px"><img src="/api/projects/' + encodeURIComponent(PID) +
+              '<div style="width:' + (s === 'turnaround' ? '300px;max-width:100%' : '180px') + '">' +
+              '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
+              '" target="_blank" title="点击打开原图大图"><img src="/api/projects/' + encodeURIComponent(PID) +
               '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
-              '" style="width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;background:#111">' +
+              '" style="width:100%;aspect-ratio:' + (s === 'turnaround' ? '3/2' : '1/1') + ';object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in"></a>' +
               '<div style="font-size:12px">' + esc(a.ref) + ' v' + a.version + ' ' + esc(a.source) +
               (a.locked ? ' · 🔒已锁定' : '') + '<br><button class="btn btn-ghost btn-sm" data-asset-lock="' +
               esc(a.ref) + '|' + (a.locked ? '0' : '1') + '">' + (a.locked ? '解锁' : '选定锁定') + '</button>' +
@@ -1303,15 +1309,15 @@
         '<select id="chSlot-' + esc(c.name) + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' + slotOpts + '</select>' +
         '<input type="file" id="chFile-' + esc(c.name) + '" accept="image/*">' +
         '<button class="btn btn-ghost btn-sm" data-char-upload="' + esc(c.name) + '">上传设定图</button>' +
-        inp3('chPrompt-' + esc(c.name), '生成提示词（如：三视图+表情，固定识别标记）') +
+        inp3('chPrompt-' + esc(c.name), '生成提示词（主设定图默认三视图+4表情同图，填人物特征/识别标记）') +
         '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="chConfirm-' + esc(c.name) + '"> 确认计费（原配置）</label>' +
         '<button class="btn btn-primary btn-sm" data-char-gen="' + esc(c.name) + '">生成设定图（' +
         (d.suite === 'muse' ? 'Muse建任务' : '原配置') + '）</button></div></div>';
       return '<h3 style="margin:4px 0 6px">人物保存区</h3>' +
         '<p style="color:var(--txt2);font-size:12px">人物设定图统一保存在项目 设定集/人物/&lt;角色&gt;/，登记 REF-CHAR；' +
-        '选定锁定后，分镜/视频生成提及人名或指定人物时自动挂锁定设定图作参考。先锁资产再生成，前4镜先测一致性。</p>' +
+        '主设定图统一一张图含三视图+4表情（喜/怒/哀/惊），表情槽仅作补充上传。选定锁定后，分镜/视频生成提及人名或指定人物时自动挂锁定设定图作参考。先锁资产再生成，前4镜先测一致性。</p>' +
         (chars.length ? chars.map(card).join('')
-          : '<p style="color:var(--txt2)">还没有人物。先在下面新建人物，填识别标记，再上传/生成三视图并锁定。</p>') +
+          : '<p style="color:var(--txt2)">还没有人物。先在下面新建人物，填识别标记，再上传/生成三视图+4表情设定图并锁定。</p>') +
         '<div style="border:1px dashed var(--line);border-radius:12px;padding:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         inp3('chNewName', '新人物名') + inp3('chNewMark', '识别标记（如黑框眼镜+左手腕旧手表）') +
         inp3('chNewVoice', '固定音色（B套）') +
@@ -1607,12 +1613,72 @@
       openNodeWorkbench();
     });
     body.querySelectorAll('[data-mat-ref]').forEach(b => b.onclick = async () => {
+      // 引用确认框：大预览+来源+推断类别（人物图不默认场景）+登记名/REF预览+去向+锁定，确认才执行
+      const path = b.dataset.matRef;
+      const fileUrl = '/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(path);
+      const ask = async extra => api('/api/projects/' + encodeURIComponent(PID) + '/materials/reference/preview',
+        { method: 'POST', body: JSON.stringify({ path, ...extra }) });
       try {
-        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/materials/reference',
-          { method: 'POST', body: JSON.stringify({ path: b.dataset.matRef, category: 'scene' }) });
-        msg('已引用为场景资产 ' + r.ref);
-        setTimeout(openNodeWorkbench, 600);
-      } catch (e) { msg('引用失败：' + e.message); }
+        let pv = await ask({});
+        const ov = document.createElement('div');
+        ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9998;display:flex;align-items:center;justify-content:center;padding:16px';
+        const selStyle = 'background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px';
+        ov.innerHTML = '<div style="background:var(--bg,#16181d);border:1px solid var(--line);border-radius:14px;max-width:640px;width:100%;max-height:92vh;overflow:auto;padding:16px">' +
+          '<h3 style="margin:0 0 10px">引用登记确认</h3>' +
+          '<a href="' + fileUrl + '" target="_blank" title="点击打开原图大图"><img src="' + fileUrl + '" style="width:100%;max-height:360px;object-fit:contain;border-radius:10px;background:#111;cursor:zoom-in"></a>' +
+          '<div style="font-size:12px;color:var(--txt2);margin:8px 0">来源：' + esc(path) + '<br>推断依据：<span id="mrFrom"></span></div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+          '<label style="font-size:12px">登记为 <select id="mrCat" style="' + selStyle + '">' +
+          [['character', '人物'], ['scene', '场景'], ['prop', '道具'], ['product', '商品']].map(([v, l]) =>
+            '<option value="' + v + '">' + l + '</option>').join('') + '</select></label>' +
+          '<label style="font-size:12px">登记名 <input id="mrName" style="' + selStyle + '"></label>' +
+          '<label style="font-size:12px" id="mrSlotWrap">槽位 <select id="mrSlot" style="' + selStyle + '">' +
+          [['turnaround', '三视图+4表情'], ['expression', '表情（补充）'], ['closeup', '特写'], ['identity', '身份图'], ['look', '造型图']].map(([v, l]) =>
+            '<option value="' + v + '">' + l + '</option>').join('') + '</select></label>' +
+          '<label style="font-size:12px"><input type="checkbox" id="mrLocked"> 引用后锁定（分镜自动挂载）</label></div>' +
+          '<div id="mrInfo" style="font-size:13px;margin:10px 0;line-height:1.7"></div>' +
+          '<div style="display:flex;gap:8px;justify-content:flex-end">' +
+          '<button class="btn btn-ghost btn-sm" id="mrCancel">取消</button>' +
+          '<button class="btn btn-primary btn-sm" id="mrOk">确认引用登记</button></div></div>';
+        document.body.appendChild(ov);
+        const $ = id => ov.querySelector('#' + id);
+        const paint = () => {
+          $('mrCat').value = pv.category; $('mrName').value = pv.name;
+          if (pv.slot) $('mrSlot').value = pv.slot;
+          $('mrSlotWrap').style.display = pv.category === 'character' ? '' : 'none';
+          $('mrFrom').textContent = pv.inferred_from || '';
+          $('mrInfo').innerHTML = '将登记为 <b>' + esc({ character: '人物', scene: '场景', prop: '道具', product: '商品' }[pv.category] || pv.category) +
+            '「' + esc(pv.name) + '」</b>，REF 编号预览 <b>' + esc(pv.ref_preview) + '</b>' +
+            (pv.existing ? '（已有同槽位登记，将更新为新版本）' : '（新登记）') +
+            '<br>引用后出现于：' + esc((pv.appears_in || []).join('、')) +
+            '<br>锁定状态：' + ($('mrLocked').checked ? '锁定' : '不锁定（之后可在人物保存区/图片创作锁定）');
+        };
+        paint();
+        const refresh = async () => {
+          pv = await ask({ category: $('mrCat').value, name: $('mrName').value,
+            slot: pv.category === 'character' || $('mrCat').value === 'character' ? $('mrSlot').value : '',
+            locked: $('mrLocked').checked });
+          paint();
+        };
+        $('mrCat').onchange = refresh; $('mrSlot').onchange = refresh;
+        $('mrName').onchange = refresh; $('mrLocked').onchange = paint;
+        $('mrCancel').onclick = () => ov.remove();
+        ov.onclick = e => { if (e.target === ov) ov.remove(); };
+        $('mrOk').onclick = async () => {
+          try {
+            const r = await api('/api/projects/' + encodeURIComponent(PID) + '/materials/reference',
+              { method: 'POST', body: JSON.stringify({ path, category: $('mrCat').value,
+                name: $('mrName').value, slot: $('mrCat').value === 'character' ? $('mrSlot').value : '',
+                locked: $('mrLocked').checked }) });
+            ov.remove();
+            NODE.view = r.category === 'character' ? 'characters' : 'assets';
+            if (r.category !== 'character') NODE.cat = r.category;
+            await openNodeWorkbench();
+            msg('✅ 已引用登记为 ' + r.ref + '「' + r.name + '」' + (r.locked ? '（已锁定）' : '') +
+              '，已跳转到' + (r.category === 'character' ? '人物保存区' : '图片创作') + '查看');
+          } catch (e) { msg('引用失败：' + e.message); }
+        };
+      } catch (e) { msg('引用预览失败：' + e.message); }
     });
     body.querySelectorAll('[data-task-doc]').forEach(b => b.onclick = async () => {
       const pre = b.parentElement.querySelector('[data-task-doc-body]');
@@ -2336,7 +2402,7 @@
     list.forEach(a => {
       const img = document.createElement('img');
       img.src = a.url || `/api/projects/${encodeURIComponent(PID)}/assets/${encodeURIComponent(a.name)}?category=%E5%95%86%E5%93%81%E5%9B%BE`;
-      img.style.cssText = 'width:80px;height:80px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,.1)';
+      img.style.cssText = 'width:80px;height:80px;object-fit:contain;border-radius:6px;border:1px solid rgba(255,255,255,.1)';
       gallery.appendChild(img);
     });
   }
@@ -2394,7 +2460,7 @@
           const holder = box.parentElement || card;
           const img = document.createElement('img');
           img.src = hit.url; img.alt = name;
-          img.style.cssText = 'width:64px;height:64px;object-fit:cover;border-radius:8px;flex:0 0 auto';
+          img.style.cssText = 'width:64px;height:64px;object-fit:contain;border-radius:8px;flex:0 0 auto';
           holder.replaceChild(img, box);
         }
       });
@@ -3106,13 +3172,17 @@
           const muse = anch.suite === 'muse';
           const stTxt = a => a.registered ? ' · 已登记' + (a.asset_ref ? ' ' + a.asset_ref : '')
             : a.task_id ? ' · 任务' + ({pending:'待认领',claimed:'生成中',generating:'生成中',written_back:'待确认',awaiting_confirm:'待确认',done:'已完成'}[a.task_status] || a.task_status) : '';
-          imageBtns = `<div style="margin-top:10px"><b>🎨 出图锚点</b>（${list.length} 个 · ${esc(anch.aspect || '')} · ${muse ? 'Muse 半自动 ¥0' : '原配置出图'}）
+          imageBtns = `<div style="margin-top:10px"><b>🎨 出图锚点</b>（${list.length} 个 · 画幅按类别：人物主设定图3:2/表情道具1:1/特写4:5/场景${esc(anch.aspect || '')} · ${muse ? 'Muse 半自动 ¥0' : '原配置出图'}）
             <button class="btn btn-primary btn-sm" id="anchorAll" style="margin-left:8px">${muse ? '一键建 Muse 出图任务（全部）' : '一键出图（全部，计费确认）'}</button>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${list.map(a =>
               `<button class="btn btn-ghost btn-sm imgAnchorBtn" data-label="${esc(a.label)}" data-title="${esc(a.title)}"${(a.registered || a.task_id) ? ' disabled style="opacity:.55"' : ''}>${esc(a.label)}${esc(stTxt(a))}</button>`
-            ).join('')}</div><div class="sub muted">${muse
-              ? `点击锚点 → 建 Muse 出图任务（${esc(anch.aspect || '')}，巡检自动生成回写，确认后登记参考图）`
-              : `点击锚点 → 计费确认后调 ${esc(anch.image_provider || '图片供应商')} 出 ${esc(anch.aspect || '')} 图并登记参考图`}</div></div>`;
+            ).join('')}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">${list.filter(a => a.registered && a.asset_path).map(a => {
+              const u = '/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.asset_path);
+              return `<div style="width:240px;max-width:100%"><a href="${u}" target="_blank" title="点击打开原图大图"><img src="${u}" style="width:100%;aspect-ratio:3/2;object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in"></a><div class="sub muted">${esc(a.label)} · ${esc(a.aspect || '')} <a href="${u}&download=1">⬇下载</a></div></div>`;
+            }).join('')}</div><div class="sub muted">${muse
+              ? `点击锚点 → 建 Muse 出图任务（画幅按类别，巡检自动生成回写，确认后登记参考图；预览完整显示，点击看原图）`
+              : `点击锚点 → 计费确认后调 ${esc(anch.image_provider || '图片供应商')} 按类别画幅出图并登记参考图`}</div></div>`;
         } else if (anch) {
           imageBtns = `<div style="margin-top:10px" class="muted">🎨 先跑完图片提示词阶段生成 IMG-* 条目再出图锚点</div>`;
         }

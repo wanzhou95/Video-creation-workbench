@@ -1585,8 +1585,8 @@ def export_dubbing_track(pid: str, ep: str = "EP001", seg: str = "", suite: str 
 
 # ---- 第四期：素材库 / 音频聚合 / 草稿箱 ----
 class MaterialRefIn(BaseModel):
-    source_pid: str = ""; path: str; category: str = "scene"
-    name: str = ""; character: str = ""; look: str = ""
+    source_pid: str = ""; path: str; category: str = ""  # 空=按来源推断，人物图不默认场景
+    name: str = ""; character: str = ""; look: str = ""; slot: str = ""; locked: bool = False
 
 class TrashIn(BaseModel):
     kind: str; ep: str = "EP001"; ref: str = ""; seg: str = ""; version: int = 0
@@ -1618,7 +1618,19 @@ def reference_material(pid: str, body: MaterialRefIn, request: Request):
     src = _project(body.source_pid) if body.source_pid else _project(pid)
     return _node_call(lambda: node_layer.reference_material(
         _project(pid), source=src, path=body.path, category=body.category,
-        name=body.name, character=body.character, look=body.look))
+        name=body.name, character=body.character, look=body.look,
+        slot=body.slot, locked=body.locked))
+
+@app.post("/api/projects/{pid}/materials/reference/preview")
+def preview_reference_material(pid: str, body: MaterialRefIn, request: Request):
+    """引用确认框预览：推断类别/登记名/REF/去向，不落盘。"""
+    if body.source_pid and not _can_access(_auth_user(request) or {}, body.source_pid):
+        raise HTTPException(404, "项目不存在")
+    src = _project(body.source_pid) if body.source_pid else _project(pid)
+    return _node_call(lambda: node_layer.preview_material_reference(
+        _project(pid), source=src, path=body.path, category=body.category,
+        name=body.name, character=body.character, look=body.look,
+        slot=body.slot, locked=body.locked))
 
 @app.get("/api/projects/{pid}/trash")
 def get_trash(pid: str):

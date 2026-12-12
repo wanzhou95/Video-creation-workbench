@@ -35,9 +35,16 @@ SHOT_FIELDS = ("标题", "时长", "运镜", "起点", "动作", "终点", "台�
 ASSET_CATEGORIES = ("character", "scene", "prop", "product")
 _REF_PREFIX = {"character": "REF-CHAR", "scene": "REF-SCENE", "prop": "REF-PROP", "product": "REF-PROD"}
 _IMG_EXT = {".jpg", ".jpeg", ".png", ".webp"}
-# 人物设定图槽位（人物保存区）：三视图/表情/特写/身份图/造型图
-CHARACTER_SLOTS = {"turnaround": "三视图", "expression": "表情", "closeup": "特写",
+# 人物设定图槽位（人物保存区）：主设定图统一「三视图+4表情」一张图；
+# expression 槽保留兼容旧登记/上传补充，锚点出图默认合并进主设定图不再单独出图。
+CHARACTER_SLOTS = {"turnaround": "三视图+4表情", "expression": "表情（补充）", "closeup": "特写",
                    "identity": "身份图", "look": "造型图"}
+CHARACTER_SHEET_PROMPT = (
+    "人物设定图统一模式：横版宽幅 3:2（不跟视频画幅），一张图上排正面/侧面/背面三视图"
+    "（全身、同一姿态基准），下排 4个表情特写（喜/怒/哀/惊，或按角色性格等价替换并注明）；"
+    "同一人物、同一服装、同一发型、同一画风，识别标记（痣/眼镜/配饰等）每格一致；"
+    "干净纯色背景、格与格清晰分隔、无文字无标签无水印；"
+    "与上文布局描述冲突时以本模式为准。")
 CHARACTER_FIELDS = ("不变特征", "识别标记", "正向提示词块", "负向提示词块", "固定音色（A套）", "固定音色（B套）")
 
 
@@ -441,7 +448,33 @@ def parse_image_anchors(p: Project, ep: str = "EP001") -> list[dict]:
             a["name"] = next(iter(chars))
         if a["category"] == "character" and not a["name"]:
             a["name"] = a["look"] or a["title"]
-    return anchors
+    # 三视图+4表情合并：同人物已有 SHEET 主设定图时，EXPRESSIONS 不再单独建任务，
+    # 表情并入主设定图 prompt（兼容旧图片提示词，避免重复出图）；只有表情条目时
+    # 升级为主设定图槽位，按合并模式出图。特写/造型仍可单独出。
+    sheets = {a["name"]: a for a in anchors
+              if a["category"] == "character" and a["slot"] == "turnaround"}
+    merged = []
+    for a in anchors:
+        if a["category"] == "character" and a["slot"] == "expression":
+            sheet = sheets.get(a["name"])
+            if sheet is not None:
+                sheet.setdefault("merged_labels", []).append(a["label"])
+                continue
+            a["slot"] = "turnaround"
+            a["title"] = re.sub(r"表情组$", "三视图+4表情设定图", a["title"])
+        merged.append(a)
+    return merged
+
+
+def anchor_aspect(a: dict, video_aspect: str) -> str:
+    """锚点画幅按类别，不统一跟视频：主设定图横版宽幅、表情/道具方图、
+    特写竖幅、场景锚点跟视频画幅（作首帧/场景参考）。"""
+    if a["category"] == "character":
+        return {"turnaround": "3:2", "expression": "1:1", "closeup": "4:5",
+                "look": "3:4"}.get(a.get("slot", ""), "1:1")
+    if a["category"] == "scene":
+        return video_aspect
+    return "1:1"  # prop / product
 
 
 def anchor_status(p: Project, ep: str = "EP001") -> dict:
@@ -458,6 +491,8 @@ def anchor_status(p: Project, ep: str = "EP001") -> dict:
                      if (t.get("node") or {}).get("id") == a["label"]
                      and t.get("status") not in ("cancelled", "failed")), None)
         out.append({**{k: a[k] for k in ("label", "title", "category", "name", "look", "slot", "ref_hint")},
+                    "merged_labels": a.get("merged_labels", []),
+                    "aspect": anchor_aspect(a, project_aspect(p)),
                     "registered": bool(entry), "asset_ref": (entry or {}).get("ref", ""),
                     "asset_path": (entry or {}).get("path", ""),
                     "task_id": (task or {}).get("task_id", ""),
@@ -479,6 +514,9 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
     if not anchors:
         raise NodeError("图片提示词.md 里没有 IMG-* 锚点条目，先跑完图片提示词阶段")
     if labels:
+        # 旧 EXPRESSIONS 标签已合并进同人物 SHEET：映射过去，不报未知、不重复出图
+        alias = {m: a["label"] for a in anchors for m in a.get("merged_labels", [])}
+        labels = [alias.get(x, x) for x in labels]
         known = {a["label"] for a in anchors}
         unknown = [x for x in labels if x not in known]
         if unknown:
@@ -500,8 +538,12 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
                             "task_status": st.get("task_status", "")})
             continue
         prompt = a["prompt"]
+        a_aspect = anchor_aspect(a, aspect)
+        if a["category"] == "character" and a["slot"] == "turnaround" \
+                and "三视图+4表情" not in prompt and "4个表情" not in prompt:
+            prompt += "\n" + CHARACTER_SHEET_PROMPT
         if suite == "muse":
-            prompt += (f"\n画幅 {aspect}；锚点 {a['label']}《{a['title']}》；"
+            prompt += (f"\n画幅 {a_aspect}；锚点 {a['label']}《{a['title']}》；"
                        f"登记归属 {a['category']}/{a['name']}"
                        + (f" 造型 {a['look']}" if a["look"] else "")
                        + (f" 槽位 {a['slot']}" if a["slot"] else "")
@@ -510,7 +552,7 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
         try:
             r = generate(p, ep=ep, suite=suite, kind="image", mode="text_to_image",
                          prompt=prompt, node_type="anchor", node_id=a["label"], label=a["title"],
-                         params={"aspect_ratio": aspect, "anchor_label": a["label"],
+                         params={"aspect_ratio": a_aspect, "anchor_label": a["label"],
                                  "ref_hint": a["ref_hint"], "provider": provider, "model": model},
                          confirm=confirm, category=a["category"], name=a["name"],
                          character=a["character"], look=a["look"], slot=a["slot"])
@@ -559,6 +601,14 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
     if kind == "video" and not dialogue_voice and "no_dialogue_voice" not in (fragments or []):
         fragments = list(fragments or []) + ["no_dialogue_voice"]
     prompt = _assemble_prompt(prompt, fragments)
+    if kind == "image" and category == "character" and slot == "turnaround" \
+            and "4个表情" not in prompt:
+        prompt += "\n" + CHARACTER_SHEET_PROMPT
+    if kind == "image" and category in ("character", "prop", "product") \
+            and not params.get("aspect_ratio"):
+        # 人物/道具图画幅按槽位/类别，不默认跟视频画幅
+        params["aspect_ratio"] = anchor_aspect(
+            {"category": category, "slot": slot}, project_aspect(p))
     if kind in ("image", "video"):
         # 人物保存区：已锁定设定图自动挂参考（params.characters 指定或 prompt 提及人名）
         have = {r.get("path") for r in (references or [])}
@@ -1542,9 +1592,14 @@ def list_materials(p: Project) -> list[dict]:
             if rel in seen or ".muse-tasks" in rel or "_尾帧" in f.name:
                 continue
             seen.add(rel)
+            # 疑似错图标记（不删文件）：旧锚点按钮把 IMG-* 图出到制作成果/图片，
+            # 未登记进设定集的这类文件多为修复前 MiniMax 误出，标注待用户处理。
+            suspect = ("制作成果/图片/" in rel and f.stem.startswith("IMG-"))
             out.append({"kind": _MEDIA_EXT[f.suffix.lower()], "pid": p.root.name,
                         "name": f.stem, "path": rel, "origin": "file",
-                        "size": f.stat().st_size, "updated_at": f.stat().st_mtime})
+                        "size": f.stat().st_size, "updated_at": f.stat().st_mtime,
+                        "suspect": suspect,
+                        "suspect_reason": "未登记的旧锚点出图（修复前误出可能），疑似错图待处理" if suspect else ""})
     return out
 
 
@@ -1567,14 +1622,103 @@ def list_audio(p: Project) -> list[dict]:
     return out
 
 
-def reference_material(p: Project, *, source: Project, path: str, category: str = "scene",
-                       name: str = "", character: str = "", look: str = "") -> dict:
-    """把素材库任意图片引用到本项目节点：复制进三层资产目录并登记 REF（跨项目亦可）。"""
-    src = (source.root / path)
+def infer_material_reference(source: Project, path: str) -> dict:
+    """按来源推断引用登记类别/名称/槽位：已登记资产 > 设定集路径 > IMG 标签。
+    人物图（IMG-CHAR/SHEET/EXPRESSIONS/CLOSEUP/OUTFIT）绝不默认成场景。"""
+    stem = Path(path).stem
+    for a in list_assets(source):
+        if a.get("path") == path:
+            return {"category": a["category"], "name": a["name"],
+                    "character": a.get("character", ""), "look": a.get("look", ""),
+                    "slot": a.get("slot", ""), "inferred_from": "已登记资产 " + a.get("ref", "")}
+    parts = Path(path).parts
+    if "人物" in parts:
+        i = parts.index("人物")
+        name = parts[i + 1] if i + 1 < len(parts) else stem
+        slot = ("turnaround" if "SHEET" in stem else "expression" if "EXPRESSIONS" in stem
+                else "closeup" if "CLOSEUP" in stem else "look" if "造型" in parts else "identity")
+        return {"category": "character", "name": name, "character": "", "look": "",
+                "slot": slot, "inferred_from": "设定集/人物 路径"}
+    if "场景" in parts:
+        i = parts.index("场景")
+        return {"category": "scene", "name": parts[i + 1] if i + 1 < len(parts) else stem,
+                "character": "", "look": "", "slot": "", "inferred_from": "设定集/场景 路径"}
+    if "道具" in parts:
+        i = parts.index("道具")
+        return {"category": "prop", "name": parts[i + 1] if i + 1 < len(parts) else stem,
+                "character": "", "look": "", "slot": "", "inferred_from": "设定集/道具 路径"}
+    up = stem.upper()
+    if "-CHAR-" in up or "SHEET" in up or "EXPRESSIONS" in up or "CLOSEUP" in up or "OUTFIT" in up:
+        slot = ("turnaround" if "SHEET" in up else "expression" if "EXPRESSIONS" in up
+                else "closeup" if "CLOSEUP" in up else "look" if "OUTFIT" in up else "identity")
+        chars = [a["name"] for a in list_assets(source) if a["category"] == "character"]
+        return {"category": "character", "name": chars[0] if len(set(chars)) == 1 else stem,
+                "character": "", "look": "", "slot": slot,
+                "inferred_from": "IMG 人物锚点标签"}
+    if "-SCENE-" in up:
+        return {"category": "scene", "name": stem, "character": "", "look": "",
+                "slot": "", "inferred_from": "IMG 场景锚点标签"}
+    if "-PROP-" in up:
+        return {"category": "prop", "name": stem, "character": "", "look": "",
+                "slot": "", "inferred_from": "IMG 道具锚点标签"}
+    return {"category": "prop", "name": stem, "character": "", "look": "",
+            "slot": "", "inferred_from": "无法推断，默认道具（可在确认框改）"}
+
+
+def _reference_appears_in(category: str, locked: bool) -> list[str]:
+    base = {"character": ["人物保存区", "图片创作（角色）"],
+            "scene": ["图片创作（场景）"], "prop": ["图片创作（道具）"],
+            "product": ["图片创作（商品）"]}.get(category, ["图片创作"])
+    return base + (["分镜/视频生成提及人名时自动挂载（已锁定）"] if locked and category == "character"
+                   else ["锁定后分镜/视频生成可自动挂载"] if category == "character"
+                   else ["分镜参考图可选挂载"])
+
+
+def preview_material_reference(p: Project, *, source: Project, path: str,
+                               category: str = "", name: str = "", character: str = "",
+                               look: str = "", slot: str = "", locked: bool = False) -> dict:
+    """引用确认框预览：推断类别/登记名/REF 编号/去向，不落盘。"""
+    src = source.root / path
     if not src.is_file() or src.suffix.lower() not in _IMG_EXT:
         raise NodeError(f"素材不存在或不是图片: {path}")
-    return upload_asset(p, src.read_bytes(), src.name, category=category,
-                        name=name or src.stem, character=character, look=look)
+    inf = infer_material_reference(source, path)
+    cat = category or inf["category"]
+    if cat not in ASSET_CATEGORIES:
+        raise NodeError(f"未知资产类别: {cat}")
+    nm = name or inf["name"]
+    sl = slot or (inf["slot"] if cat == inf["category"] else "")
+    assets = list_assets(p)
+    existing = next((a for a in assets if (a["category"], a["name"], a.get("character", ""),
+                     a.get("look", ""), a.get("slot", "")) ==
+                     (cat, nm, character or inf["character"], look or inf["look"], sl)), None)
+    ref = existing["ref"] if existing else \
+        f"{_REF_PREFIX[cat]}-{sum(1 for a in assets if a['category'] == cat) + 1:02d}"
+    return {"source_path": path, "category": cat, "name": nm, "slot": sl,
+            "character": character or inf["character"], "look": look or inf["look"],
+            "ref_preview": ref, "existing": bool(existing), "locked": locked,
+            "inferred_from": inf["inferred_from"],
+            "appears_in": _reference_appears_in(cat, locked)}
+
+
+def reference_material(p: Project, *, source: Project, path: str, category: str = "",
+                       name: str = "", character: str = "", look: str = "",
+                       slot: str = "", locked: bool = False) -> dict:
+    """把素材库图片引用登记为三层资产：类别缺省按来源推断（人物图不默认场景）。"""
+    pv = preview_material_reference(p, source=source, path=path, category=category,
+                                    name=name, character=character, look=look,
+                                    slot=slot, locked=locked)
+    src = source.root / path
+    entry = upload_asset(p, src.read_bytes(), src.name, category=pv["category"],
+                         name=pv["name"], character=pv["character"], look=pv["look"],
+                         slot=pv["slot"])
+    if locked and not entry.get("locked"):
+        assets = list_assets(p)
+        for a in assets:
+            if a["ref"] == entry["ref"]:
+                a["locked"] = True
+                entry = a
+        _save_registry(p, assets)
+    return {**entry, "appears_in": pv["appears_in"], "source_path": path}
 
 
 def _trash_registry(p: Project) -> Path:

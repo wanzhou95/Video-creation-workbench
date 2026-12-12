@@ -49,17 +49,36 @@ def proj(tmp_path, monkeypatch):
 
 def test_muse_anchors_create_tasks_dedupe_and_slots(proj):
     st = nodes.anchor_status(proj, "EP001")
-    assert st["suite"] == "muse" and st["aspect"] == "16:9" and len(st["anchors"]) == 3
+    # 三视图+4表情合并：EXPRESSIONS 并入 SHEET 主设定图，不再单独建任务
+    assert st["suite"] == "muse" and st["aspect"] == "16:9" and len(st["anchors"]) == 2
+    assert st["anchors"][0]["merged_labels"] == ["IMG-CHAR-01-QIXU-EXPRESSIONS"]
     out = nodes.create_anchor_image_tasks(proj, "EP001")
-    assert len(out["created"]) == 3 and not out["failures"]
+    assert len(out["created"]) == 2 and not out["failures"]
     targets = [c["target"] for c in out["created"]]
-    assert len(set(targets)) == 3  # 三视图/表情不撞同一目标文件
+    assert len(set(targets)) == 2
     assert any("设定集/人物/戚许/身份" in t for t in targets)
     assert any("设定集/场景/出租屋" in t for t in targets)
     tasks = nodes.list_muse_tasks(proj, "EP001")
-    assert all("16:9" in t["prompt"] and t["kind"] == "image" for t in tasks)
+    assert all(t["kind"] == "image" for t in tasks)
+    # 画幅按类别：人物主设定图 3:2 不跟视频 16:9，场景锚点跟视频画幅
+    scene = next(t for t in tasks if t["node"]["id"].startswith("IMG-SCENE"))
+    assert scene["params"]["aspect_ratio"] == "16:9" and "画幅 16:9" in scene["prompt"]
+    sheet = next(t for t in tasks if t["node"]["id"].endswith("-SHEET"))
+    assert "正面/侧面/背面三视图" in sheet["prompt"] and "4个表情" in sheet["prompt"]
+    assert "喜/怒/哀/惊" in sheet["prompt"] and "同一服装" in sheet["prompt"]
+    assert sheet["params"]["aspect_ratio"] == "3:2" and "画幅 3:2" in sheet["prompt"]
+    assert "上排" in sheet["prompt"] and "下排" in sheet["prompt"]
+    aspects = {a["label"]: a["aspect"] for a in st["anchors"]}
+    assert aspects["IMG-CHAR-01-QIXU-SHEET"] == "3:2"
+    assert aspects["IMG-SCENE-01-RENTAL-ROOM"] == "16:9"
+    assert nodes.anchor_aspect({"category": "prop", "slot": ""}, "16:9") == "1:1"
+    assert nodes.anchor_aspect({"category": "character", "slot": "closeup"}, "16:9") == "4:5"
+    assert nodes.anchor_aspect({"category": "character", "slot": "expression"}, "16:9") == "1:1"
     again = nodes.create_anchor_image_tasks(proj, "EP001")
-    assert not again["created"] and len(again["skipped"]) == 3  # 去重已建任务
+    assert not again["created"] and len(again["skipped"]) == 2  # 去重已建任务
+    # 旧 EXPRESSIONS 标签映射到合并后的主设定图，不报未知、不重复出图
+    alias = nodes.create_anchor_image_tasks(proj, "EP001", ["IMG-CHAR-01-QIXU-EXPRESSIONS"])
+    assert not alias["created"] and alias["skipped"][0]["label"].endswith("-SHEET")
 
 
 def test_registered_anchors_clear_missing_refs(proj):
@@ -91,7 +110,7 @@ def test_api_suite_requires_confirm_and_registers(proj, monkeypatch):
     out = nodes.create_anchor_image_tasks(
         proj, "EP001", ["IMG-SCENE-01-RENTAL-ROOM"], confirm=True)
     assert len(out["created"]) == 1 and calls[0]["aspect_ratio"] == "16:9"
-    assert nodes.anchor_status(proj, "EP001")["anchors"][2]["registered"] is True
+    assert nodes.anchor_status(proj, "EP001")["anchors"][1]["registered"] is True
 
 
 def test_frontend_anchor_copy_and_error_detail():
@@ -99,4 +118,42 @@ def test_frontend_anchor_copy_and_error_detail():
     assert "一键建 Muse 出图任务（全部）" in js
     assert "调 MiniMax image 出 9:16" not in js
     assert "produce/anchors" in js
+    assert "三视图+4表情" in js  # 人物保存区主设定图槽位文案
+    assert "object-fit:cover" not in js  # 预览完整显示不裁切
+    assert js.count("object-fit:contain") >= 5
+    assert "点击打开原图大图" in js  # 人物/队列/素材/锚点预览可点开
     assert "(j.error || '')" not in js  # 空错误已修
+
+
+def test_material_reference_inference_preview_and_suspect(proj):
+    # 旧锚点误出文件：素材库标注疑似错图，不删文件
+    old = proj.ep_dir("EP001") / "制作成果" / "图片"
+    old.mkdir(parents=True)
+    (old / "IMG-CHAR-01-QIXU-SHEET_v2.jpeg").write_bytes(b"jpg")
+    mats = nodes.list_materials(proj)
+    suspect = next(m for m in mats if m["name"].endswith("SHEET_v2"))
+    assert suspect["suspect"] is True and "疑似错图" in suspect["suspect_reason"]
+    # 人物图引用推断为人物，绝不默认场景；预览不落盘
+    pv = nodes.preview_material_reference(proj, source=proj, path=suspect["path"])
+    assert pv["category"] == "character" and pv["slot"] == "turnaround"
+    assert pv["ref_preview"].startswith("REF-CHAR-")
+    assert "人物保存区" in pv["appears_in"]
+    assert not nodes.list_assets(proj)
+    ref = nodes.reference_material(proj, source=proj, path=suspect["path"], locked=True)
+    assert ref["category"] == "character" and ref["locked"] is True
+    assert ref["ref"].startswith("REF-CHAR-")
+    # 场景/道具标签各自推断
+    (old / "IMG-SCENE-01-X_v1.png").write_bytes(b"png")
+    (old / "IMG-PROP-01-Y_v1.png").write_bytes(b"png")
+    assert nodes.infer_material_reference(
+        proj, "剧集/EP001/制作成果/图片/IMG-SCENE-01-X_v1.png")["category"] == "scene"
+    assert nodes.infer_material_reference(
+        proj, "剧集/EP001/制作成果/图片/IMG-PROP-01-Y_v1.png")["category"] == "prop"
+
+
+def test_frontend_material_reference_confirm_dialog():
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    assert "引用到场景节点" not in js
+    assert "引用登记确认" in js and "materials/reference/preview" in js
+    assert "REF 编号预览" in js and "引用后出现于" in js
+    assert "疑似错图待处理" in js
