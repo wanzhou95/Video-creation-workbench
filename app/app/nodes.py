@@ -278,16 +278,25 @@ def register_asset(p: Project, *, category: str, name: str, file_path: Path, ver
     existing = next((a for a in assets if (a["category"], a["name"], a.get("character", ""),
                      a.get("look", ""), a.get("slot", "")) == key), None)
     if existing:
+        hist = existing.setdefault("versions", [])
+        if existing.get("path") and not any(v.get("path") == existing["path"] for v in hist):
+            hist.append({"version": existing.get("version", 1), "path": existing["path"],
+                         "source": existing.get("source", "")})
         existing.update(path=file_path.relative_to(p.root).as_posix(), version=version,
                         source=source, locked=locked or existing.get("locked", False), slot=slot,
                         updated_at=time.time())
+        if not any(v.get("path") == existing["path"] for v in hist):
+            hist.append({"version": version, "path": existing["path"], "source": source})
         entry = existing
     else:
         n = sum(1 for a in assets if a["category"] == category) + 1
         entry = {"ref": f"{_REF_PREFIX[category]}-{n:02d}", "category": category, "name": name,
                  "character": character, "look": look, "slot": slot,
                  "path": file_path.relative_to(p.root).as_posix(), "version": version,
-                 "source": source, "locked": locked, "updated_at": time.time()}
+                 "source": source, "locked": locked, "updated_at": time.time(),
+                 "versions": [{"version": version,
+                               "path": file_path.relative_to(p.root).as_posix(),
+                               "source": source}]}
         assets.append(entry)
     _save_registry(p, assets)
     _skeleton(p, category, name, character, look)
@@ -491,10 +500,12 @@ def anchor_status(p: Project, ep: str = "EP001") -> dict:
                      if (t.get("node") or {}).get("id") == a["label"]
                      and t.get("status") not in ("cancelled", "failed")), None)
         out.append({**{k: a[k] for k in ("label", "title", "category", "name", "look", "slot", "ref_hint")},
-                    "merged_labels": a.get("merged_labels", []),
+                    "merged_labels": a.get("merged_labels", []), "prompt": a["prompt"],
                     "aspect": anchor_aspect(a, project_aspect(p)),
                     "registered": bool(entry), "asset_ref": (entry or {}).get("ref", ""),
                     "asset_path": (entry or {}).get("path", ""),
+                    "asset_version": (entry or {}).get("version", 0),
+                    "versions": (entry or {}).get("versions", []),
                     "task_id": (task or {}).get("task_id", ""),
                     "task_status": (task or {}).get("status", "")})
     return {"suite": effective_suite(p, ep), "aspect": project_aspect(p),
@@ -504,12 +515,17 @@ def anchor_status(p: Project, ep: str = "EP001") -> dict:
 
 def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] | None = None,
                               *, confirm: bool = False, provider: str | None = None,
-                              model: str | None = None) -> dict:
+                              model: str | None = None, regenerate: bool = False,
+                              prompt_override: str = "", note: str = "") -> dict:
     """锚点出图按项目套件分流。
 
     Muse 套：逐锚点建图片队列任务（巡检生成回写、页面确认登记 REF），去重已登记/已建任务。
     原配置套：confirm=true 才调 MiniMax/SiliconFlow 出图并登记资产（计费闸门不绕）。
+    regenerate=True（单张）：已登记也建新版本任务（v2/v3 不覆盖旧版，旧图保留可回退），
+    prompt_override 替换原提示词，note 作为修改意见追加；一键全部只建未登记的。
     """
+    if regenerate and (not labels or len(labels) != 1):
+        raise NodeError("重新生成需指定单个锚点")
     anchors = parse_image_anchors(p, ep)
     if not anchors:
         raise NodeError("图片提示词.md 里没有 IMG-* 锚点条目，先跑完图片提示词阶段")
@@ -530,14 +546,17 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
     created, skipped, failures = [], [], []
     for a in anchors:
         st = status.get(a["label"], {})
-        if st.get("registered"):
+        if st.get("registered") and not regenerate:
             skipped.append({"label": a["label"], "reason": "已登记", "asset_ref": st.get("asset_ref", "")})
             continue
-        if suite == "muse" and st.get("task_id"):
-            skipped.append({"label": a["label"], "reason": "任务已建", "task_id": st["task_id"],
+        if suite == "muse" and st.get("task_status") in (
+                "pending", "claimed", "generating", "written_back", "awaiting_confirm"):
+            skipped.append({"label": a["label"], "reason": "任务进行中", "task_id": st.get("task_id", ""),
                             "task_status": st.get("task_status", "")})
             continue
-        prompt = a["prompt"]
+        prompt = (prompt_override or "").strip() or a["prompt"]
+        if note.strip():
+            prompt += "\n修改意见：" + note.strip()
         a_aspect = anchor_aspect(a, aspect)
         if a["category"] == "character" and a["slot"] == "turnaround" \
                 and "三视图+4表情" not in prompt and "4个表情" not in prompt:
@@ -553,7 +572,10 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
             r = generate(p, ep=ep, suite=suite, kind="image", mode="text_to_image",
                          prompt=prompt, node_type="anchor", node_id=a["label"], label=a["title"],
                          params={"aspect_ratio": a_aspect, "anchor_label": a["label"],
-                                 "ref_hint": a["ref_hint"], "provider": provider, "model": model},
+                                 "ref_hint": a["ref_hint"], "provider": provider, "model": model,
+                                 "regenerate": regenerate, "note": note.strip(),
+                                 "previous_version": st.get("asset_version", 0),
+                                 "previous_path": st.get("asset_path", "")},
                          confirm=confirm, category=a["category"], name=a["name"],
                          character=a["character"], look=a["look"], slot=a["slot"])
         except (NodeError, media.MediaError) as e:
@@ -561,7 +583,8 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
             continue
         if suite == "muse":
             created.append({"label": a["label"], "task_id": r["task"]["task_id"],
-                            "target": r["task"]["target"]["path"]})
+                            "target": r["task"]["target"]["path"],
+                            "version": r["task"]["target"].get("version", 1)})
         else:
             created.append({"label": a["label"], "asset": r.get("asset"),
                             "output_path": (r.get("job") or {}).get("output_path", "")})
@@ -805,11 +828,68 @@ def list_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
     return out
 
 
+def regenerate_asset(p: Project, ep: str, ref: str, *, prompt: str = "", note: str = "",
+                     confirm: bool = False, provider: str | None = None,
+                     model: str | None = None) -> dict:
+    """参考图资产单张重新生成（人物保存区/图片创作卡）：新版本不覆盖旧版。
+
+    Muse 套建队列任务（巡检回写、队列预览确认后登记新版，旧版保留可回退）；
+    原配置套 confirm=true 才计费出图登记。prompt 留空用资产名/槽位默认提示词。
+    """
+    entry = next((a for a in list_assets(p) if a["ref"] == ref), None)
+    if not entry:
+        raise NodeError(f"资产不存在: {ref}")
+    suite = effective_suite(p, ep)
+    if suite != "muse" and not confirm:
+        raise NodeError("原配置套重新生成需 confirm=true（计费闸门）")
+    for t in sync_muse_tasks(p, ep):
+        ta = t.get("asset") or {}
+        if (t.get("kind") == "image" and ta.get("category") == entry["category"]
+                and ta.get("name") == entry["name"] and ta.get("look", "") == entry.get("look", "")
+                and ta.get("slot", "") == entry.get("slot", "")
+                and t.get("status") in ("pending", "claimed", "generating",
+                                        "written_back", "awaiting_confirm")):
+            raise NodeError(f"该图已有进行中的生成任务 {t['task_id']}，等它回写确认后再重生")
+    slot_label = {"turnaround": "三视图+4表情设定图", "expression": "表情组",
+                  "closeup": "面部特写", "identity": "身份图", "look": "造型图"}.get(
+                      entry.get("slot", ""), "参考图")
+    text = (prompt or "").strip() or (
+        f"{entry['name']}" + (f" {entry['look']}" if entry.get("look") else "")
+        + f" {slot_label}，画风跟随视觉设定，识别标记与既有设定一致，干净背景，"
+          "画面文字后期叠加，图内不生成可读文字/水印。")
+    if note.strip():
+        text += "\n修改意见：" + note.strip()
+    stem = re.sub(r"_v\d+$", "", Path(entry.get("path", "")).stem)
+    node_id = stem if stem.startswith("IMG-") else ref
+    aspect = anchor_aspect({"category": entry["category"], "slot": entry.get("slot", "")},
+                           project_aspect(p))
+    r = generate(p, ep=ep, suite=suite, kind="image", mode="text_to_image", prompt=text,
+                 node_type="anchor" if node_id.startswith("IMG-") else entry["category"],
+                 node_id=node_id, label=f"{entry['name']} {slot_label}（重新生成）",
+                 params={"aspect_ratio": aspect, "provider": provider, "model": model,
+                         "regenerate": True, "note": note.strip(), "asset_ref": ref,
+                         "previous_version": entry.get("version", 0),
+                         "previous_path": entry.get("path", "")},
+                 confirm=confirm, category=entry["category"], name=entry["name"],
+                 character=entry.get("character", ""), look=entry.get("look", ""),
+                 slot=entry.get("slot", ""))
+    return {**r, "ref": ref, "previous_version": entry.get("version", 0)}
+
+
 def select_version(p: Project, ref: str, version: int) -> dict:
+    """选定/回退资产版本：登记路径切到该版本文件并锁定，旧版文件不删。"""
     assets = list_assets(p)
     entry = next((a for a in assets if a["ref"] == ref), None)
     if not entry:
         raise NodeError(f"资产不存在: {ref}")
+    hist = entry.get("versions") or []
+    ver = next((v for v in hist if v.get("version") == version), None)
+    if ver is None and entry.get("version") == version:
+        ver = {"version": version, "path": entry.get("path", ""), "source": entry.get("source", "")}
+    if ver is None or not (p.root / ver.get("path", "")).is_file():
+        raise NodeError(f"版本不存在或文件已缺失: {ref} v{version}")
+    entry["path"] = ver["path"]
+    entry["version"] = version
     entry["selected_version"] = version
     entry["locked"] = True
     _save_registry(p, assets)

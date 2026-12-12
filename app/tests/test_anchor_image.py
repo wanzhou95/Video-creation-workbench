@@ -115,7 +115,7 @@ def test_api_suite_requires_confirm_and_registers(proj, monkeypatch):
 
 def test_frontend_anchor_copy_and_error_detail():
     js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
-    assert "一键建 Muse 出图任务（全部）" in js
+    assert "一键建 Muse 出图任务（全部未登记）" in js
     assert "调 MiniMax image 出 9:16" not in js
     assert "produce/anchors" in js
     assert "三视图+4表情" in js  # 人物保存区主设定图槽位文案
@@ -157,3 +157,75 @@ def test_frontend_material_reference_confirm_dialog():
     assert "引用登记确认" in js and "materials/reference/preview" in js
     assert "REF 编号预览" in js and "引用后出现于" in js
     assert "疑似错图待处理" in js
+
+
+def test_anchor_regenerate_new_version_keeps_old_and_rollback(proj):
+    # 先登记 v1（模拟已确认锚点图，文件名带 IMG 标签）
+    v1 = proj.root / "设定集/人物/戚许/身份/IMG-CHAR-01-QIXU-SHEET_v1.png"
+    v1.parent.mkdir(parents=True, exist_ok=True)
+    v1.write_bytes(b"v1")
+    nodes.register_asset(proj, category="character", name="戚许", file_path=v1,
+                         version=1, slot="turnaround", source="muse")
+    st = nodes.anchor_status(proj, "EP001")["anchors"][0]
+    assert st["registered"] and st["asset_version"] == 1 and st["prompt"]
+    # 一键全部只建未登记的（场景），已登记主设定图跳过
+    out = nodes.create_anchor_image_tasks(proj, "EP001")
+    assert [c["label"] for c in out["created"]] == ["IMG-SCENE-01-RENTAL-ROOM"]
+    assert out["skipped"][0]["reason"] == "已登记"
+    # 单张重新生成：建新版本任务，prompt 可编辑 + 修改意见，目标 v2 不覆盖 v1
+    regen = nodes.create_anchor_image_tasks(
+        proj, "EP001", ["IMG-CHAR-01-QIXU-SHEET"], regenerate=True,
+        prompt_override="edited sheet prompt", note="去掉耳钉")
+    assert len(regen["created"]) == 1 and regen["created"][0]["version"] == 2
+    assert regen["created"][0]["target"].endswith("_v2.png")
+    task = next(t for t in nodes.list_muse_tasks(proj, "EP001")
+                if t["task_id"] == regen["created"][0]["task_id"])
+    assert "edited sheet prompt" in task["prompt"] and "修改意见：去掉耳钉" in task["prompt"]
+    assert task["params"]["regenerate"] is True and task["params"]["previous_version"] == 1
+    # 进行中不重复建
+    again = nodes.create_anchor_image_tasks(
+        proj, "EP001", ["IMG-CHAR-01-QIXU-SHEET"], regenerate=True)
+    assert not again["created"] and again["skipped"][0]["reason"] == "任务进行中"
+    # 巡检回写后队列确认登记新版，旧版保留可回退
+    target = proj.root / task["target"]["path"]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"v2")
+    nodes.muse_task_action(proj, "EP001", task["task_id"], "confirm")
+    entry = next(a for a in nodes.list_assets(proj) if a["category"] == "character")
+    assert entry["version"] == 2 and entry["path"].endswith("_v2.png")
+    assert [v["version"] for v in entry["versions"]] == [1, 2]
+    back = nodes.select_version(proj, entry["ref"], 1)
+    assert back["version"] == 1 and back["locked"] is True
+    assert (proj.root / back["path"]).read_bytes() == b"v1"
+    assert (proj.root / entry["versions"][1]["path"]).read_bytes() == b"v2"  # 新版不删
+
+
+def test_asset_regenerate_and_api_confirm_gate(proj, monkeypatch):
+    entry = nodes.upload_asset(proj, b"v1", "a.png", category="scene", name="出租屋")
+    r = nodes.regenerate_asset(proj, "EP001", entry["ref"], note="换干净浅灰背景")
+    assert r["suite"] == "muse" and r["task"]["target"]["version"] >= 2
+    assert "修改意见：换干净浅灰背景" in r["task"]["prompt"]
+    with pytest.raises(nodes.NodeError, match="进行中"):
+        nodes.regenerate_asset(proj, "EP001", entry["ref"])
+    # 原配置套无 confirm 拒绝，confirm 后 mock 出新版登记（不真计费）
+    nodes.muse_task_action(proj, "EP001", r["task"]["task_id"], "cancel")
+    nodes.set_project_suite(proj, "api")
+    with pytest.raises(nodes.NodeError, match="confirm"):
+        nodes.regenerate_asset(proj, "EP001", entry["ref"])
+    def fake_run_image(prompt, **kw):
+        out = kw["out_dir"] / "fake_v9.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"png")
+        return {"status": "succeeded", "output_path": str(out), "version": 9}
+    monkeypatch.setattr(media, "run_image", fake_run_image)
+    r2 = nodes.regenerate_asset(proj, "EP001", entry["ref"], confirm=True)
+    assert r2["asset"]["version"] == 9 and len(r2["asset"]["versions"]) >= 2
+
+
+def test_frontend_regenerate_entry_copy():
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    assert "一键建 Muse 出图任务（全部未登记）" in js
+    assert "anchorRegenBtn" in js and "data-asset-regen" in js
+    assert "重新生成锚点图" in js and "重新生成参考图" in js
+    assert "旧图保留可回退" in js and "修改意见" in js
+    assert "nodes/asset/regenerate" in js and "data-asset-version" in js

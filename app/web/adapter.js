@@ -168,6 +168,9 @@
                 '<div class="tick">✓</div>' +
                 '<span>' + esc(op.label || op.value) + '</span>' +
               '</div>').join('') + '</div>';
+        } else if (f.type === 'textarea') {
+          ctrl = '<textarea class="input" id="' + id + '" rows="5" placeholder="' +
+            esc(f.placeholder || '') + '">' + esc(f.value || '') + '</textarea>';
         } else if (f.type === 'select') {
           ctrl = '<select id="' + id + '">' + (f.options || []).map(op =>
             '<option value="' + esc(op.value) + '"' + (op.value === f.value ? ' selected' : '') + '>' + esc(op.label) + '</option>'
@@ -1134,6 +1137,10 @@
           dl(a.path, PID + '_' + a.name + (a.look ? '_' + a.look : '') + '_v' + a.version) +
           ' <button class="btn btn-ghost btn-sm" data-asset-lock="' + esc(a.ref) + '|' + (a.locked ? '0' : '1') + '">' +
           (a.locked ? '解锁' : '选定锁定') + '</button>' +
+          ' <button class="btn btn-ghost btn-sm" data-asset-regen="' + esc(a.ref) + '" title="图片有问题时重新生成新版本，旧图保留可回退">重新生成</button>' +
+          ((a.versions || []).length > 1 ? (a.versions || []).filter(v => v.version !== a.version).map(v =>
+            ' <button class="btn btn-ghost btn-sm" data-asset-version="' + esc(a.ref) + '|' + v.version +
+            '" title="回退到旧版本 v' + v.version + '（不删新版）">回退 v' + v.version + '</button>').join('') : '') +
           ' <button class="btn btn-ghost btn-sm" data-asset-del="' + esc(a.ref) + '">删除</button></div></div>').join('') +
         (list.length ? '' : '<p style="color:var(--txt2)">暂无参考图节点，用下面上传或生成。</p>') + '</div>' +
         '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
@@ -1302,6 +1309,11 @@
               '<div style="font-size:12px">' + esc(a.ref) + ' v' + a.version + ' ' + esc(a.source) +
               (a.locked ? ' · 🔒已锁定' : '') + '<br><button class="btn btn-ghost btn-sm" data-asset-lock="' +
               esc(a.ref) + '|' + (a.locked ? '0' : '1') + '">' + (a.locked ? '解锁' : '选定锁定') + '</button>' +
+              ' <button class="btn btn-ghost btn-sm" data-asset-regen="' + esc(a.ref) +
+              '" title="图片有问题时重新生成新版本，旧图保留可回退">重新生成</button>' +
+              ((a.versions || []).length > 1 ? (a.versions || []).filter(v => v.version !== a.version).map(v =>
+                ' <button class="btn btn-ghost btn-sm" data-asset-version="' + esc(a.ref) + '|' + v.version +
+                '" title="回退到旧版本 v' + v.version + '（不删新版）">回退 v' + v.version + '</button>').join('') : '') +
               dl(a.path, PID + '_' + c.name + '_' + SLOT[s] + '_v' + a.version) + '</div></div>').join('') + '</div>'
               : ' <span style="color:var(--txt2);font-size:12px">暂无，用下面上传/生成</span>') + '</div>';
         }).join('') +
@@ -1371,6 +1383,40 @@
       try { await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/lock?ref=' +
         encodeURIComponent(ref) + '&locked=' + (locked === '1'), { method: 'POST' });
         openNodeWorkbench(); } catch (e) { msg('锁定失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-asset-regen]').forEach(b => b.onclick = async () => {
+      const a = (d.assets || []).find(x => x.ref === b.dataset.assetRegen) || {};
+      const v = await appForm({ icon: '🎨', title: '重新生成参考图', okText: '重新生成',
+        sub: (a.name || b.dataset.assetRegen) + ' · 当前 v' + (a.version || 1) +
+          ' · 新版不覆盖旧图，旧图保留可回退' + (d.suite === 'muse' ? ' · Muse 建任务 ¥0，队列预览确认后登记' : ' · 原配置计费'),
+        fields: [
+          { key: 'prompt', label: '提示词（可编辑，留空用默认）', type: 'textarea',
+            placeholder: '留空则按资产名/槽位与视觉设定生成' },
+          { key: 'note', label: '修改意见（可选）', placeholder: '如：眼镜框改细一点、背景换干净浅灰' }] });
+      if (!v) return;
+      let confirm = false;
+      if (d.suite !== 'muse') {
+        confirm = await appConfirm({ icon: '🎨', title: '原配置套重新生成',
+          message: '将计费生成新版本参考图，旧图保留可回退。', okText: '确认出图' });
+        if (!confirm) return;
+      }
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/nodes/asset/regenerate?ep=' + encodeURIComponent(d.episode || 'EP001'),
+          { method: 'POST', body: JSON.stringify({ ref: b.dataset.assetRegen,
+            prompt: v.prompt, note: v.note, confirm }) });
+        msg(r.suite === 'muse' ? '已建重新生成任务 ' + r.task.task_id + '（目标 v' +
+          r.task.target.version + '），巡检回写后到 Muse 队列预览确认，旧图保留'
+          : '已重新生成新版本并登记，旧图保留可回退');
+        setTimeout(openNodeWorkbench, 600);
+      } catch (e) { msg('重新生成失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-asset-version]').forEach(b => b.onclick = async () => {
+      const [ref, version] = b.dataset.assetVersion.split('|');
+      try { await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/select-version?ref=' +
+        encodeURIComponent(ref) + '&version=' + version, { method: 'POST' });
+        msg('已回退到 v' + version + ' 并锁定（其他版本保留）'); openNodeWorkbench(); }
+      catch (e) { msg('回退失败：' + e.message); }
     });
     body.querySelectorAll('[data-char-upload]').forEach(b => b.onclick = async () => {
       const name = b.dataset.charUpload, file = document.getElementById('chFile-' + name).files[0];
@@ -3173,16 +3219,16 @@
           const stTxt = a => a.registered ? ' · 已登记' + (a.asset_ref ? ' ' + a.asset_ref : '')
             : a.task_id ? ' · 任务' + ({pending:'待认领',claimed:'生成中',generating:'生成中',written_back:'待确认',awaiting_confirm:'待确认',done:'已完成'}[a.task_status] || a.task_status) : '';
           imageBtns = `<div style="margin-top:10px"><b>🎨 出图锚点</b>（${list.length} 个 · 画幅按类别：人物主设定图3:2/表情道具1:1/特写4:5/场景${esc(anch.aspect || '')} · ${muse ? 'Muse 半自动 ¥0' : '原配置出图'}）
-            <button class="btn btn-primary btn-sm" id="anchorAll" style="margin-left:8px">${muse ? '一键建 Muse 出图任务（全部）' : '一键出图（全部，计费确认）'}</button>
+            <button class="btn btn-primary btn-sm" id="anchorAll" style="margin-left:8px">${muse ? '一键建 Muse 出图任务（全部未登记）' : '一键出图（全部未登记，计费确认）'}</button>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${list.map(a =>
-              `<button class="btn btn-ghost btn-sm imgAnchorBtn" data-label="${esc(a.label)}" data-title="${esc(a.title)}"${(a.registered || a.task_id) ? ' disabled style="opacity:.55"' : ''}>${esc(a.label)}${esc(stTxt(a))}</button>`
+              `<button class="btn btn-ghost btn-sm imgAnchorBtn" data-label="${esc(a.label)}" data-title="${esc(a.title)}"${(a.registered || ['pending','claimed','generating','written_back','awaiting_confirm'].includes(a.task_status)) ? ' disabled style="opacity:.55"' : ''}>${esc(a.label)}${esc(stTxt(a))}</button>`
             ).join('')}</div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">${list.filter(a => a.registered && a.asset_path).map(a => {
               const u = '/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.asset_path);
-              return `<div style="width:240px;max-width:100%"><a href="${u}" target="_blank" title="点击打开原图大图"><img src="${u}" style="width:100%;aspect-ratio:3/2;object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in"></a><div class="sub muted">${esc(a.label)} · ${esc(a.aspect || '')} <a href="${u}&download=1">⬇下载</a></div></div>`;
+              return `<div style="width:240px;max-width:100%"><a href="${u}" target="_blank" title="点击打开原图大图"><img src="${u}" style="width:100%;aspect-ratio:3/2;object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in"></a><div class="sub muted">${esc(a.label)} · ${esc(a.aspect || '')}${a.asset_version ? ' · v' + a.asset_version : ''} <a href="${u}&download=1">⬇下载</a> <button class="btn btn-ghost btn-sm anchorRegenBtn" data-label="${esc(a.label)}" data-title="${esc(a.title)}" title="图片有问题时重新生成新版本，旧图保留可回退">重新生成</button></div></div>`;
             }).join('')}</div><div class="sub muted">${muse
-              ? `点击锚点 → 建 Muse 出图任务（画幅按类别，巡检自动生成回写，确认后登记参考图；预览完整显示，点击看原图）`
-              : `点击锚点 → 计费确认后调 ${esc(anch.image_provider || '图片供应商')} 按类别画幅出图并登记参考图`}</div></div>`;
+              ? `点击未登记锚点 → 建 Muse 出图任务（画幅按类别，巡检自动生成回写，确认后登记参考图）；图片有问题点卡片「重新生成」建新版本任务，可改提示词/填修改意见，队列预览确认后登记，旧图保留可回退（一键全部只建未登记的）`
+              : `点击未登记锚点 → 计费确认后调 ${esc(anch.image_provider || '图片供应商')} 按类别画幅出图并登记参考图；图片有问题点卡片「重新生成」计费出新版本，旧图保留可回退（一键全部只建未登记的）`}</div></div>`;
         } else if (anch) {
           imageBtns = `<div style="margin-top:10px" class="muted">🎨 先跑完图片提示词阶段生成 IMG-* 条目再出图锚点</div>`;
         }
@@ -3320,6 +3366,9 @@
       prodRoot.querySelectorAll('.imgAnchorBtn').forEach(btn => {
         btn.onclick = () => runImageAnchor(btn.dataset.label, btn.dataset.title);
       });
+      prodRoot.querySelectorAll('.anchorRegenBtn').forEach(btn => {
+        btn.onclick = () => runImageAnchor(btn.dataset.label, btn.dataset.title, true);
+      });
       const ab = prodRoot.querySelector('#anchorAll');
       if (ab) ab.onclick = () => runImageAnchor(null, '全部锚点');
       const vb = prodRoot.querySelector('#oneVoice');
@@ -3327,31 +3376,49 @@
     } catch (e) { }
   }
 
-  /** 锚点出图按套件分流：Muse 建队列任务（巡检回写）；原配置计费确认后出图登记。label=null 一键全部。 */
-  async function runImageAnchor(label, title) {
-    const btn = label ? document.querySelector(`.imgAnchorBtn[data-label="${CSS.escape(label)}"]`)
+  /** 锚点出图按套件分流：Muse 建队列任务（巡检回写）；原配置计费确认后出图登记。
+   * label=null 一键全部未登记；regen=true 单张重新生成新版本（旧图保留可回退）。 */
+  async function runImageAnchor(label, title, regen) {
+    const btn = regen ? document.querySelector(`.anchorRegenBtn[data-label="${CSS.escape(label)}"]`)
+      : label ? document.querySelector(`.imgAnchorBtn[data-label="${CSS.escape(label)}"]`)
                       : document.querySelector('#anchorAll');
     const btnText = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '处理中…'; }
     try {
       const anch = LAST_ANCHORS || await api(`/api/projects/${encodeURIComponent(PID)}/produce/anchors?ep=${META.episode}`);
+      let prompt = '', note = '';
+      if (regen) {
+        const a = (anch.anchors || []).find(x => x.label === label) || {};
+        const v = await appForm({ icon: '🎨', title: '重新生成锚点图', okText: '重新生成',
+          sub: label + '《' + (title || a.title || '') + '》· 当前 v' + (a.asset_version || 1) +
+            ' · 新版不覆盖旧图，旧图保留可回退' + (anch.suite === 'muse' ? ' · Muse 建任务 ¥0' : ' · 原配置计费'),
+          fields: [
+            { key: 'prompt', label: '提示词（可编辑）', type: 'textarea', value: a.prompt || '',
+              placeholder: '锚点原提示词，可直接修改' },
+            { key: 'note', label: '修改意见（可选）', placeholder: '如：人物再成熟一点、去掉耳钉' }],
+          validate: v => v.prompt ? '' : '提示词不能为空' });
+        if (!v) { if (btn) { btn.disabled = false; btn.textContent = btnText; } return; }
+        prompt = v.prompt; note = v.note;
+      }
       let confirm = false;
       if (anch.suite !== 'muse') {
         confirm = await appConfirm({
           icon: '🎨', title: '原配置套锚点出图',
           sub: '按张计费 · ' + (anch.aspect || ''),
-          message: '将调 ' + (anch.image_provider || '图片供应商') + ' 生成' + (label ? '锚点 ' + label : '全部未登记锚点') + '并登记参考图。',
+          message: '将调 ' + (anch.image_provider || '图片供应商') + ' 生成' + (regen ? '锚点 ' + label + ' 的新版本（旧图保留可回退）' : label ? '锚点 ' + label : '全部未登记锚点') + '并登记参考图。',
           okText: '确认出图'
         });
         if (!confirm) { if (btn) { btn.disabled = false; btn.textContent = btnText; } return; }
       }
       const job = await api(`/api/projects/${encodeURIComponent(PID)}/produce/anchors?ep=${META.episode}`, {
-        method: 'POST', body: JSON.stringify({ labels: label ? [label] : null, confirm })
+        method: 'POST', body: JSON.stringify({ labels: label ? [label] : null, confirm,
+          regenerate: !!regen, prompt: prompt || null, note: note || null })
       });
       if (anch.suite === 'muse') {
         const c = (job.created || []).length, sk = (job.skipped || []).length;
-        notify(c ? `✅ 已建 Muse 出图任务 ${c} 个（${anch.aspect || ''}），巡检自动生成回写，确认后登记参考图`
-                 : `ℹ️ 无新建任务：${sk} 个锚点已登记或任务已建`);
+        notify(c ? (regen ? `✅ 已建重新生成任务（目标 v${(job.created[0] || {}).version || ''}），巡检回写后到 Muse 队列预览确认登记，旧图保留可回退`
+                          : `✅ 已建 Muse 出图任务 ${c} 个（${anch.aspect || ''}），巡检自动生成回写，确认后登记参考图`)
+                 : `ℹ️ 无新建任务：${(job.skipped || []).map(x => x.label + ' ' + x.reason).join('；') || sk + ' 个锚点已登记或任务进行中'}`);
         if ((job.failures || []).length) notify('❌ 建任务失败：' + job.failures.map(f => f.label + ' ' + f.error).join('；'));
         renderProducePanel();
         return;

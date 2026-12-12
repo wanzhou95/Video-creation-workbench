@@ -1217,10 +1217,13 @@ def produce_image(pid: str, body: ImageIn, ep: str = "EP001"):
 
 
 class AnchorsIn(BaseModel):
-    labels: list[str] | None = None   # 空 = 全部锚点（一键建任务）
+    labels: list[str] | None = None   # 空 = 全部未登记锚点（一键建任务，已登记不重复）
     confirm: bool = False             # 原配置套计费确认；Muse 套忽略
     provider: str | None = None
     model: str | None = None
+    regenerate: bool = False          # 单张重新生成新版本（旧图保留可回退）
+    prompt: str | None = None         # 重生时可编辑的提示词（空=原锚点提示词）
+    note: str | None = None           # 重生修改意见，追加进提示词
 
 
 @app.get("/api/projects/{pid}/produce/anchors")
@@ -1235,7 +1238,8 @@ def produce_anchors_run(pid: str, body: AnchorsIn, ep: str = "EP001"):
     p = _project(pid)
     if node_layer.effective_suite(p, ep) == "muse":
         return _node_call(lambda: node_layer.create_anchor_image_tasks(
-            p, ep, body.labels, confirm=body.confirm, provider=body.provider, model=body.model))
+            p, ep, body.labels, confirm=body.confirm, provider=body.provider, model=body.model,
+            regenerate=body.regenerate, prompt_override=body.prompt or "", note=body.note or ""))
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：原配置套锚点出图必须显式 confirm=true")
     jid = uuid.uuid4().hex[:12]
@@ -1245,7 +1249,8 @@ def produce_anchors_run(pid: str, body: AnchorsIn, ep: str = "EP001"):
     def _run():
         try:
             out = node_layer.create_anchor_image_tasks(
-                p, ep, body.labels, confirm=True, provider=body.provider, model=body.model)
+                p, ep, body.labels, confirm=True, provider=body.provider, model=body.model,
+                regenerate=body.regenerate, prompt_override=body.prompt or "", note=body.note or "")
             JOBS[jid]["result"] = out
             if out["failures"] and not out["created"]:
                 JOBS[jid]["status"] = "failed"
@@ -1527,7 +1532,25 @@ def lock_node_asset(pid: str, ref: str, locked: bool = True):
 
 @app.post("/api/projects/{pid}/nodes/select-version")
 def node_select_version(pid: str, ref: str, version: int):
+    """选定/回退参考图版本（登记切到该版本并锁定，旧版文件保留）。"""
     return _node_call(lambda: node_layer.select_version(_project(pid), ref, version))
+
+
+class AssetRegenIn(BaseModel):
+    ref: str
+    prompt: str | None = None   # 可编辑提示词，空=按资产名/槽位默认
+    note: str | None = None     # 修改意见
+    confirm: bool = False       # 原配置套计费确认
+    provider: str | None = None
+    model: str | None = None
+
+
+@app.post("/api/projects/{pid}/nodes/asset/regenerate")
+def regenerate_node_asset(pid: str, body: AssetRegenIn, ep: str = "EP001"):
+    """参考图单张重新生成新版本：Muse 建队列任务待确认登记；原配置 confirm 后出图。旧图不删。"""
+    return _node_call(lambda: node_layer.regenerate_asset(
+        _project(pid), ep, body.ref, prompt=body.prompt or "", note=body.note or "",
+        confirm=body.confirm, provider=body.provider, model=body.model))
 
 
 # ---- 第三期：视频工作树 ----
