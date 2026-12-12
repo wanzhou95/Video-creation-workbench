@@ -314,9 +314,14 @@ textarea.input{resize:vertical;min-height:68px;line-height:1.6}
 .faces{display:flex;gap:3px;margin-top:6px}
 .faces i{width:20px;height:20px;border-radius:5px;background:var(--panel3);display:grid;place-items:center;font-size:11px;font-style:normal}
 
-/* toast */
-.toast{position:fixed;left:50%;bottom:34px;transform:translate(-50%,20px);background:#232b38;border:1px solid var(--line2);color:#fff;padding:10px 18px;border-radius:11px;font-size:13px;opacity:0;pointer-events:none;transition:.25s;z-index:999;box-shadow:0 8px 30px rgba(0,0,0,.5);max-width:80vw}
-.toast.show{opacity:1;transform:translate(-50%,0)}
+/* toast：顶部居中醒目横幅，错误红/成功绿/信息紫 */
+.toast{position:fixed;left:50%;top:22px;transform:translate(-50%,-16px);display:flex;align-items:center;gap:10px;background:#3b2d63;border:2px solid #8b7cf6;color:#fff;padding:14px 18px;border-radius:13px;font-size:15.5px;font-weight:700;line-height:1.45;opacity:0;pointer-events:none;transition:.25s;z-index:9999;box-shadow:0 14px 44px rgba(0,0,0,.65);max-width:min(760px,92vw)}
+.toast.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.toast.error{background:#5c1a1a;border-color:#ff5c5c}
+.toast.success{background:#123f2a;border-color:#2ecc8f}
+.toast .ticon{font-size:19px;flex:none}
+.toast .tclose{flex:none;background:rgba(255,255,255,.16);border:0;color:#fff;width:26px;height:26px;border-radius:50%;font-size:15px;cursor:pointer;line-height:1}
+.toast .tclose:hover{background:rgba(255,255,255,.32)}
 
 /* 进度遮罩 */
 .busy{display:flex;align-items:center;gap:9px;font-size:12.5px;color:var(--txt2);padding:10px 0}
@@ -696,7 +701,20 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const money = n => '¥' + n.toFixed(2);
 let tt = null;
-function toast(m){ const t=$('#toast'); t.textContent=m; t.classList.add('show'); clearTimeout(tt); tt=setTimeout(()=>t.classList.remove('show'),2200); }
+function toast(m, type){
+  const s = String(m == null ? '' : m);
+  if (!type) type = /失败|冲突|错误|未确认|未选择|未连接|不可用|不能为空|先选|先新建|还没有|找不到|❌/.test(s) ? 'error'
+    : /成功|已保存|已生成|已上传|已导入|已登记|已复制|已提交|已加入|已导出|已引用|已同步|已切换|已载入|已写回|已创建|完成|✓|✅/.test(s) ? 'success' : 'info';
+  const t = $('#toast'); t.className = 'toast show ' + (type === 'info' ? '' : type);
+  t.innerHTML = '';
+  const ic = document.createElement('span'); ic.className = 'ticon';
+  ic.textContent = type === 'error' ? '⚠️' : type === 'success' ? '✅' : 'ℹ️';
+  const tx = document.createElement('span'); tx.textContent = s;
+  const x = document.createElement('button'); x.className = 'tclose'; x.textContent = '×'; x.title = '关闭';
+  x.onclick = () => t.classList.remove('show');
+  t.append(ic, tx, x);
+  clearTimeout(tt); tt = setTimeout(() => t.classList.remove('show'), type === 'error' ? 9000 : 4500);
+}
 function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
 /* =========================================================

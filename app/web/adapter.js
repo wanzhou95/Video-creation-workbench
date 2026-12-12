@@ -1015,7 +1015,10 @@
 
   function bindNodeView() {
     const body = document.getElementById('nodesBody'), d = NODE.data;
-    const msg = t => { const el = document.getElementById('nodeMsg'); if (el) el.textContent = t; };
+    const msg = t => { const el = document.getElementById('nodeMsg');
+      if (el) { el.textContent = t; el.style.cssText = 'margin-left:10px;font-size:14px;font-weight:700;color:' +
+        (/失败|冲突|未确认|超段/.test(t) ? '#ff7b7b' : '#7ee2b8'); }
+      notify(t); };
     body.querySelectorAll('[data-ndoc]').forEach(b => b.onclick = () => { NODE.doc = b.dataset.ndoc; renderNodeWorkbench(); });
     body.querySelectorAll('[data-ncat]').forEach(b => b.onclick = () => { NODE.cat = b.dataset.ncat; renderNodeWorkbench(); });
     const save = document.getElementById('nodeTextSave');
