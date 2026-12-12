@@ -602,6 +602,124 @@ def shot_reference_status(p: Project, plan) -> dict:
     return {"satisfied": satisfied, "missing": missing,
             "ref_pending": bool(missing) if plan.ref_pending else False}
 
+def _scene_ref_maps(p: Project) -> tuple[dict, dict]:
+    """场景登记索引：{REF: 条目} 与 {照片路径/文件名: 条目}，供分镜 REF 补地点名/照片。"""
+    by_ref, by_file = {}, {}
+    try:
+        entries = parse_scene_registry(p)
+    except Exception:  # noqa: BLE001 登记文档异常不阻断建任务
+        entries = []
+    for e in entries:
+        if e.get("ref"):
+            by_ref[e["ref"]] = e
+        if e.get("file"):
+            by_file[e["file"]] = e
+            by_file[Path(e["file"]).name] = e
+    return by_ref, by_file
+
+
+def _registry_photo_path(p: Project, entry: dict | None) -> str:
+    """登记条目 → 项目内真实存在的照片相对路径（文件字段可能是全路径或纯文件名）。"""
+    f = ((entry or {}).get("file") or "").strip()
+    for cand in ([f, f"输入/实景/{Path(f).name}"] if f else []):
+        if cand and (p.root / cand).is_file():
+            return cand
+    return ""
+
+
+def _shot_plan_references(p: Project, plan, scene_by_ref: dict, scene_by_file: dict) -> list[dict]:
+    """单镜 Muse 视频 references：分镜 plan.refs 的实景/设定图 + 待补锚点已登记图，去重合并。
+
+    场景登记图（REF-SCENE/输入/实景/用途起始帧）第一张 role=first_frame，其余场景图
+    scene_reference；带 ref 编号与地点名（场景登记解析）。分镜只写 REF 编号没写照片
+    路径时，按场景登记补照片。文件不存在的绑定不进清单（不给巡检假路径）。
+    """
+    refs: list[dict] = []
+    seen: set[str] = set()
+    covered_refs: set[str] = set()
+    first_assigned = False
+
+    def add(path: str, role: str, ref: str = "", name: str = "") -> None:
+        nonlocal first_assigned
+        if not path or path in seen or not (p.root / path).is_file():
+            return
+        seen.add(path)
+        if ref:
+            covered_refs.add(ref)
+        if role == "first_frame":
+            first_assigned = True
+        refs.append({"path": path, "role": role, "ref": ref, "name": name or ref})
+
+    def is_scene(ref: str, role: str, usage: str, path: str) -> bool:
+        return (ref.startswith("REF-SCENE") or role in ("scene", "scene_reference", "first_frame")
+                or usage == "first_frame" or path.startswith("输入/实景/"))
+
+    plan_refs = list(getattr(plan, "refs", None) or [])
+    ordered = [r for _, r in sorted(
+        enumerate(plan_refs),
+        key=lambda x: (0 if is_scene(x[1].get("ref", ""), x[1].get("role", ""),
+                                     x[1].get("usage", ""), x[1].get("path", "")) else 1, x[0]))]
+    for r in ordered:
+        ref, path = r.get("ref", ""), r.get("path", "")
+        entry = scene_by_ref.get(ref) or scene_by_file.get(path) or scene_by_file.get(Path(path).name)
+        if not (path and (p.root / path).is_file()):
+            path = _registry_photo_path(p, entry) or path
+        scene = is_scene(ref, r.get("role", ""), r.get("usage", ""), path)
+        role = ("first_frame" if scene and not first_assigned else
+                "scene_reference" if scene else
+                r.get("role") or "reference_image")
+        add(path, role, ref, (entry or {}).get("place") or r.get("name") or ref)
+    # 分镜只写 REF-SCENE 编号（照片路径被解析漏掉/没写）→ 按场景登记补图
+    for ref in re.findall(r"(?<![\w/.-])REF-SCENE-[A-Z0-9-]+", getattr(plan, "ref_line", "") or ""):
+        if ref in covered_refs:
+            continue
+        entry = scene_by_ref.get(ref)
+        add(_registry_photo_path(p, entry),
+            "first_frame" if not first_assigned else "scene_reference",
+            ref, (entry or {}).get("place") or ref)
+    # 待补锚点已登记图合并（与分镜绑定同路径去重；场景类无首帧时升级为首帧）
+    for s in shot_reference_status(p, plan)["satisfied"]:
+        if s["path"] in seen:
+            hit = next(r for r in refs if r["path"] == s["path"])
+            hit["ref"] = hit["ref"] or s.get("ref", "")
+            hit["name"] = hit["name"] or s.get("name", "")
+            if s.get("category") == "scene" and not first_assigned:
+                hit["role"] = "first_frame"
+                first_assigned = True
+            continue
+        role = ("first_frame" if s.get("category") == "scene" and not first_assigned
+                else s.get("category") or "reference_image")
+        add(s["path"], role, s.get("ref", ""), s.get("name", ""))
+    refs.sort(key=lambda r: 0 if r["role"] == "first_frame" else 1)  # 首帧排第一（稳定排序）
+    return refs
+
+
+def _video_reference_instruction(references: list[dict], chain_prev: str = "") -> str:
+    """视频任务首帧/场景参考硬指令（巡检只读 prompt 也能执行）；无场景/首帧图返回空串。"""
+    first = next((r for r in references if r.get("role") == "first_frame"), None)
+    scenes = [r for r in references
+              if r.get("role") in ("scene", "scene_reference", "scene_photo")
+              or str(r.get("ref", "")).startswith("REF-SCENE")]
+    if not first and not scenes:
+        return ""
+
+    def desc(r: dict) -> str:
+        return " ".join(x for x in (r.get("ref", ""), r.get("name", ""), r.get("path", "")) if x)
+
+    keep = ("保持场景构图、建筑/陈设、朝向与光线不变，只按 prompt 推进动作与运镜；"
+            "禁止纯文生视频，禁止忽略登记图另造场景。")
+    if chain_prev:
+        scene_txt = "、".join(desc(r) for r in scenes) or (desc(first) if first else "")
+        return (f"【首帧硬指令·尾帧接力优先】本镜 chain_prev={chain_prev}：必须先读取上一镜"
+                f"选定版的尾帧并以该尾帧为视频首帧做图生视频；references 中的场景登记图"
+                f"（{scene_txt}）必须同时读取/下载，作为场景参考核对。{keep}")
+    anchor = first or scenes[0]
+    return (f"【首帧硬指令】必须先读取/下载 references 中 role=first_frame 的图片"
+            f"（{desc(anchor)}），以该图为视频首帧做图生视频（first_frame），"
+            f"第一帧画面须与该图一致。{keep}"
+            "references 中其它参考图（如人物/道具）一并读取，保持其一致性。")
+
+
 # ---- 双套节点生成入口 ----
 
 def _assemble_prompt(prompt: str, fragments: list[str] | None) -> str:
@@ -778,6 +896,26 @@ def _chain_first_frame(p: Project, ep: str, prev_node: str) -> str:
 def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str, node_type: str,
                       node_id: str, label: str, params: dict, references: list[dict],
                       category: str, name: str, character: str, look: str, slot: str = "") -> dict:
+    references = [dict(r) if isinstance(r, dict) else {"path": str(r)} for r in (references or [])]
+    generation_instruction = ""
+    if kind == "video":
+        first_path = params.get("first_frame") or ""
+        if first_path and first_path not in {r.get("path") for r in references}:
+            references.insert(0, {"path": first_path, "role": "first_frame", "ref": "", "name": "首帧"})
+        if not any(r.get("role") == "first_frame" for r in references) \
+                and mode not in ("reference_image", "first_last_frame"):
+            for r in references:  # 场景登记图未标首帧时提升第一张为首帧（节点单镜生成也受益）
+                if r.get("role") in ("scene", "scene_reference", "scene_photo") \
+                        or str(r.get("ref", "")).startswith("REF-SCENE"):
+                    r["role"] = "first_frame"
+                    break
+        references.sort(key=lambda r: 0 if r.get("role") == "first_frame" else 1)
+        if any(r.get("role") == "first_frame" for r in references) and mode == "text_to_video":
+            mode = "first_frame"
+        generation_instruction = _video_reference_instruction(
+            references, str(params.get("chain_prev") or ""))
+        if generation_instruction and generation_instruction not in prompt:
+            prompt = generation_instruction + "\n\n" + prompt
     task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
     ext = {"video": ".mp4", "image": ".png", "voice": ".mp3", "text": ".md"}.get(kind, ".bin")
     if kind == "image" and name:
@@ -816,7 +954,8 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
         "node": {"type": node_type, "id": node_id, "label": label or name},
         "asset": {"category": category, "name": name, "character": character, "look": look,
                   "slot": slot} if name else None,
-        "prompt": prompt, "negative_prompt": params.pop("negative_prompt", ""),
+        "prompt": prompt, "generation_instruction": generation_instruction,
+        "negative_prompt": params.pop("negative_prompt", ""),
         "style": params.pop("style", None) or styles.project_style(p, ep),
         "params": params, "references": references,
         "dialogue_voice": params.get("dialogue_voice", True),
@@ -1753,6 +1892,7 @@ def export_episode_muse(p: Project, ep: str, *, regenerate: bool = False,
         if t.get("kind") == "video" and t.get("status") in (
                 "pending", "claimed", "generating", "written_back", "awaiting_confirm"):
             active.setdefault((t.get("node") or {}).get("id", ""), t["task_id"])
+    scene_by_ref, scene_by_file = _scene_ref_maps(p)
     created, skipped = [], []
     for seg in segs:
         if shots and not (set(seg.get("shots", [])) & set(shots)):
@@ -1763,17 +1903,24 @@ def export_episode_muse(p: Project, ep: str, *, regenerate: bool = False,
             skipped.append({"seg": seg["seg"], "task_id": active[seg["seg"]],
                             "reason": "已有进行中的生成任务"})
             continue
-        refs = []
+        refs, seen_paths = [], set()
         for shot in seg.get("shots", []):
-            if shot in plans:
-                refs += [{"path": s["path"], "role": s["category"] or "reference_image",
-                          "ref": s["ref"], "name": s["name"]}
-                         for s in shot_reference_status(p, plans[shot])["satisfied"]]
+            if shot not in plans:
+                continue
+            for r in _shot_plan_references(p, plans[shot], scene_by_ref, scene_by_file):
+                if r["path"] in seen_paths:
+                    continue
+                seen_paths.add(r["path"])
+                if r["role"] == "first_frame" and any(x["role"] == "first_frame" for x in refs):
+                    r = {**r, "role": "scene_reference"}  # 一段只留一张首帧，其余场景图作参考
+                refs.append(r)
+        refs.sort(key=lambda r: 0 if r["role"] == "first_frame" else 1)
         fresh = "\n".join(plans[s].video_prompt for s in seg.get("shots", [])
                            if s in plans and plans[s].video_prompt)
         r = generate(p, ep=ep, suite="muse", kind="video",
-                     mode="first_frame" if seg.get("chain_prev") else
-                          ("reference_image" if refs else "text_to_video"),
+                     mode="first_frame" if (seg.get("chain_prev")
+                                            or any(r["role"] == "first_frame" for r in refs))
+                          else ("reference_image" if refs else "text_to_video"),
                      prompt=fresh or seg.get("prompt") or f"段 {seg['seg']}",
                      node_type="segment",
                      node_id=seg["seg"], label=f"{ep} {seg['seg']}",

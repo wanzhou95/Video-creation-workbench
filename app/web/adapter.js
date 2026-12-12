@@ -957,6 +957,31 @@
         'border-radius:8px;padding:10px">⏳ ' + (t.status === 'pending' ? '待认领' : '生成中') +
         '，生成回写后这里会显示' + (t.kind === 'image' ? '图片预览' : t.kind === 'video' ? '视频预览' : t.kind === 'text' ? '文档摘要' : '预览') + '，看清再确认。</div>';
     }
+    /* 所用参考图：视频任务显示 references 第一张图（首帧优先）缩略图供核对；无图明确警告纯文生。 */
+    const refImgs = (Array.isArray(t.references) ? t.references : [])
+      .filter(r => r && r.path && /\.(png|jpe?g|webp)$/i.test(r.path));
+    const refFirst = refImgs.find(r => r.role === 'first_frame') || refImgs[0];
+    let refHtml = '';
+    if (t.kind === 'video' && refFirst) {
+      const refUrl = '/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+        encodeURIComponent(refFirst.path);
+      const roleLabel = { first_frame: '首帧', scene_reference: '场景参考', scene: '场景参考',
+        scene_photo: '场景参考', character: '人物参考', prop: '道具参考', product: '商品参考',
+        style_reference: '画风参考', reference_image: '参考图' }[refFirst.role] || refFirst.role || '参考图';
+      const refLabel = [refFirst.ref || '', refFirst.name || '', roleLabel].filter(Boolean).join(' · ');
+      refHtml = '<div style="margin-top:8px"><div style="font-size:12px;color:var(--txt2)">所用参考图：' +
+        esc(refLabel) + (refImgs.length > 1 ? '（共 ' + refImgs.length + ' 张参考图）' : '') + '</div>' +
+        '<a href="' + refUrl + '" target="_blank" title="点击打开参考图原图">' +
+        '<img src="' + refUrl + '" title="点击打开参考图原图" style="max-width:260px;width:100%;max-height:200px;' +
+        'object-fit:contain;border-radius:8px;display:block;background:#111;cursor:zoom-in;margin-top:4px" ' +
+        'onerror="this.parentNode.style.display=\'none\'"></a>' +
+        '<div style="font-size:12px;color:var(--txt2)">' + esc(refFirst.path) + '</div></div>';
+    } else if (t.kind === 'video' && t.chain_prev) {
+      refHtml = '<div style="margin-top:8px;font-size:12px;color:var(--txt2)">⛓ 尾帧接力：以 ' +
+        esc(t.chain_prev) + ' 选定版尾帧为首帧（无场景登记图）</div>';
+    } else if (t.kind === 'video') {
+      refHtml = '<div style="margin-top:8px;font-size:12px;color:#e5484d">⚠ 无参考图（纯文生）</div>';
+    }
     return '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;font-size:13px">' +
       '<b>' + esc(kind + stage) + '</b> · <b>' + esc(MUSE_STATUS_LABEL[t.status] || t.status) + '</b>' +
       (where ? ' · ' + esc(where) : '') +
@@ -972,7 +997,7 @@
       (['claimed', 'generating'].includes(t.status) ? act('release', '释放') : '') +
       (['failed', 'cancelled'].includes(t.status) ? act('retry', '重试') : '') +
       (t.status !== 'done' && t.status !== 'cancelled' ? act('cancel', '取消') : '') +
-      '</span>' + preview + '</div>';
+      '</span>' + refHtml + preview + '</div>';
   }
 
   /* Muse 队列独立视图：全部类型统一列，按类型/状态筛选。 */
@@ -1025,7 +1050,8 @@
           String(b.task_id).localeCompare(String(a.task_id)));
         if (auto) NODE.museAuto = !!auto.enabled;
         const sig = JSON.stringify([NODE.museAuto, tasks.map(t =>
-          [t.task_id, t.status, t.claimable, t.stale, t.blocked_by, !!(t.preview && t.preview.exists)])]);
+          [t.task_id, t.status, t.claimable, t.stale, t.blocked_by, !!(t.preview && t.preview.exists),
+           (t.references || []).map(r => (r.path || '') + ':' + (r.role || '')).join(',')])]);
         NODE.queueTasks = tasks;
         if (sig === NODE.queueSig) return;
         NODE.queueSig = sig;

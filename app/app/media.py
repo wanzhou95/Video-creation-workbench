@@ -122,7 +122,50 @@ def available_resolutions(provider: str | None = None) -> list[str]:
 # 分镜解析：按 "^## " 切块后，块首行即 "SHOT-xxx · 标题"；「- 字段：值」行 / ### 首帧提示词 下的 > 引用行
 _SHOT_HEAD = re.compile(r"^(SHOT-[\w-]+)\s*·\s*(.+)$")
 _REF_BIND = re.compile(r"(REF-[A-Z0-9][A-Z0-9-]*)（顺序：\d+）·\s*([^\s（《]+\.(?:png|jpe?g|webp))")
+_REF_TOKEN = re.compile(r"(?<![\w/.-])REF-[A-Z0-9][A-Z0-9-]*")  # 路径文件名里的 REF- 不算绑定
+_IMG_PATH = re.compile(r"[^\s；;｜|）》\"'，。、：:·《（`]+?\.(?:png|jpe?g|webp)", re.I)
 _REF_ROLE = {"CHAR": "character", "SCENE": "scene", "PROP": "prop", "PROD": "product"}
+
+
+def _parse_ref_bindings(ref_line: str) -> list[dict]:
+    """解析「输入参考图」行的全部 REF 绑定（新旧格式都认，多 REF 不丢）。
+
+    旧：REF-CHAR-01（顺序：1）· 设定集/.../x.png《名》
+    新：REF-SCENE-04（用途：起始帧，控制：…）｜照片：输入/实景/x.jpg
+    无「照片：」字段时，取该 REF 段内出现的图片路径。返回 [{ref,path,role[,usage]}]。
+    """
+    line = ref_line or ""
+    tokens = list(_REF_TOKEN.finditer(line))
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(ref: str, path: str, seg: str) -> None:
+        path = (path or "").strip().strip("`'\"，。；;｜|）》").lstrip("·-—")
+        if not path or (ref, path) in seen:
+            return
+        seen.add((ref, path))
+        entry = {"ref": ref, "path": path,
+                 "role": _REF_ROLE.get(ref.split("-")[1] if ref.count("-") >= 2 else "",
+                                       "scene" if not ref else "reference_image")}
+        usage_m = re.search(r"用途[：:]\s*([^，,；;）]+)", seg)
+        if usage_m and any(k in usage_m.group(1) for k in ("起始帧", "首帧")):
+            entry["usage"] = "first_frame"
+        out.append(entry)
+
+    for i, tok in enumerate(tokens):
+        seg = line[tok.start():(tokens[i + 1].start() if i + 1 < len(tokens) else len(line))]
+        photo_m = re.search(r"照片[：:]\s*`?(" + _IMG_PATH.pattern + ")", seg, re.I)
+        old_m = _REF_BIND.search(seg)
+        any_m = _IMG_PATH.search(seg)
+        path = (photo_m.group(1) if photo_m else
+                old_m.group(2) if old_m else
+                any_m.group(0) if any_m else "")
+        add(tok.group(0), path, seg)
+    if not out:  # 无 REF 编号但行内写了照片路径：仍绑定，避免实景镜被当文生
+        photo_m = re.search(r"照片[：:]\s*`?(" + _IMG_PATH.pattern + ")", line, re.I)
+        if photo_m:
+            add("", photo_m.group(1), line)
+    return out
 _REF_PENDING_MARK = "待补参考图"
 # 从输入参考图行末的「（...）」里抽出 控制 / 不得控制 段（adapter 的 reference_bindings 会拼进 prompt）
 _CONTROL_PATTERN = re.compile(r"控制：(.+?)(?:；不得控制：|）)")
@@ -219,11 +262,11 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
             continue
         body = block.split("\n", 1)[1] if "\n" in block else ""
         ref_line = _field(body, "输入参考图")
-        ref_hits = _REF_BIND.findall(ref_line)
-        ref_hit = ref_hits[0] if ref_hits else None
-        refs = [{"ref": r, "path": path,
-                 "role": _REF_ROLE.get(r.split("-")[1] if "-" in r else "", "reference_image")}
-                for r, path in ref_hits]
+        refs = _parse_ref_bindings(ref_line)
+        # ref_path = 实景/首帧绑定优先（场景登记图），否则第一条绑定
+        ref_hit = next((r for r in refs if r.get("usage") == "first_frame"
+                        or r["role"] == "scene" or r["path"].startswith("输入/实景/")),
+                       refs[0] if refs else None)
         duration_m = re.search(r"([\d.]+)", _field(body, "时长"))
         duration = int(float(duration_m.group(1))) if duration_m else 0
         prompt_m = re.search(r"### 首帧提示词\s*\n+((?:>.*(?:\n|$))+)", block)
@@ -241,7 +284,7 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
             action=_field(body, "动作"),
             end=_field(body, "终点"),
             first_frame_prompt=first_frame,
-            ref_path=ref_hit[1] if ref_hit else None,
+            ref_path=ref_hit["path"] if ref_hit else None,
             refs=refs,
             chain_prev=(_field(body, "连续") or "").strip(),
             dialogue_voice=_field(body, "台词声音").strip() not in ("关", "否", "off", "false"),
