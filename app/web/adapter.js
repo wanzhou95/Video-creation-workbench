@@ -961,11 +961,17 @@
     const refImgs = (Array.isArray(t.references) ? t.references : [])
       .filter(r => r && r.path && /\.(png|jpe?g|webp)$/i.test(r.path));
     const refFirst = refImgs.find(r => r.role === 'first_frame') || refImgs[0];
+    const ffSource = { tail_frame: '尾帧接力（上一段选定版尾帧）', tail_frame_pending: '尾帧接力·等待上一段选定版尾帧',
+      scene_registry: '场景登记图', none: '无（未涉及登记场景且非连贯）',
+      manual_first_frame: '指定首帧图' }[t.first_frame_source] || '';
     let refHtml = '';
+    if (t.kind === 'video' && ffSource) {
+      refHtml += '<div style="margin-top:8px;font-size:12px;color:var(--txt2)">首帧来源：' + esc(ffSource) + '</div>';
+    }
     if (t.kind === 'video' && refFirst) {
       const refUrl = '/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
         encodeURIComponent(refFirst.path);
-      const roleLabel = { first_frame: '首帧', scene_reference: '场景参考', scene: '场景参考',
+      const roleLabel = { first_frame: (refFirst.source === 'tail_frame' ? '尾帧首帧' : '首帧'), scene_reference: '场景参考', scene: '场景参考',
         scene_photo: '场景参考', character: '人物参考', prop: '道具参考', product: '商品参考',
         style_reference: '画风参考', reference_image: '参考图' }[refFirst.role] || refFirst.role || '参考图';
       const refLabel = [refFirst.ref || '', refFirst.name || '', roleLabel].filter(Boolean).join(' · ');
@@ -977,9 +983,9 @@
         'onerror="this.parentNode.style.display=\'none\'"></a>' +
         '<div style="font-size:12px;color:var(--txt2)">' + esc(refFirst.path) + '</div></div>';
     } else if (t.kind === 'video' && t.chain_prev) {
-      refHtml = '<div style="margin-top:8px;font-size:12px;color:var(--txt2)">⛓ 尾帧接力：以 ' +
-        esc(t.chain_prev) + ' 选定版尾帧为首帧（无场景登记图）</div>';
-    } else if (t.kind === 'video') {
+      refHtml += '<div style="margin-top:8px;font-size:12px;color:var(--txt2)">⛓ 尾帧接力：等待 ' +
+        esc(t.chain_prev) + ' 选定版尾帧为首帧（场景登记图不冒充首帧）</div>';
+    } else if (t.kind === 'video' && !ffSource) {
       refHtml = '<div style="margin-top:8px;font-size:12px;color:#e5484d">⚠ 无参考图（纯文生）</div>';
     }
     return '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;font-size:13px">' +

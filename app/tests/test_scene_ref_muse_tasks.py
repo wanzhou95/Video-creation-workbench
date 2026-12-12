@@ -75,15 +75,20 @@ def test_regenerate_export_carries_scene_first_frame(proj):
     t1 = tasks["1-1"]
     assert t1["mode"] == "first_frame"
     assert t1["references"][0] == {"path": SLOPE, "role": "first_frame",
-                                   "ref": "REF-SCENE-04", "name": "海边坡道"}
-    assert "【首帧硬指令】" in t1["prompt"] and "禁止纯文生视频" in t1["prompt"]
+                                   "ref": "REF-SCENE-04", "name": "海边坡道",
+                                   "source": "scene_registry"}
+    assert "【首帧来源：场景登记】" in t1["prompt"] and "禁止纯文生视频" in t1["prompt"]
     assert "以该图为视频首帧做图生视频" in t1["prompt"]
     assert t1["generation_instruction"] and t1["generation_instruction"] in t1["prompt"]
-    # 尾帧接力优先不变，场景登记图仍带上作场景参考
+    # 连贯镜头：上一段已选定但尾帧未生成 → blocked 等待，场景图只作参考不冒充首帧
     t2 = tasks["1-2"]
     assert t2["mode"] == "first_frame" and t2["chain_prev"] == "1-1"
+    assert t2["first_frame_source"] == "tail_frame_pending"
+    assert t2["blocked_by"] and t2["claimable"] is False
+    assert not any(r["role"] == "first_frame" for r in t2["references"])
     assert t2["references"][0]["path"] == TERRACE
-    assert "尾帧接力优先" in t2["prompt"] and "禁止纯文生视频" in t2["prompt"]
+    assert t2["references"][0]["role"] == "scene_reference"
+    assert "首帧来源：尾帧接力" in t2["prompt"] and "禁止" in t2["prompt"]
 
 
 def test_single_shot_regenerate_and_node_generate_benefit(proj):
@@ -104,13 +109,15 @@ def test_single_shot_regenerate_and_node_generate_benefit(proj):
     t = r["task"]
     assert t["mode"] == "first_frame"
     assert t["references"][0]["role"] == "first_frame"
-    assert "【首帧硬指令】" in t["prompt"] and "禁止纯文生视频" in t["prompt"]
+    assert "【首帧来源：场景登记】" in t["prompt"] and "禁止纯文生视频" in t["prompt"]
 
 
 def test_queue_card_shows_reference_thumbnail():
     js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
         encoding="utf-8")
     assert "所用参考图：" in js and "⚠ 无参考图（纯文生）" in js
+    assert "首帧来源：" in js and "尾帧接力（上一段选定版尾帧）" in js
+    assert "场景登记图" in js and "未涉及登记场景且非连贯" in js
     assert "refFirst" in js and "object-fit:contain" in js
     assert "/nodes/asset/file?path=' +\n        encodeURIComponent(refFirst.path)" in js
     assert "点击打开参考图原图" in js

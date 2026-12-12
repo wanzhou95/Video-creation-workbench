@@ -208,6 +208,7 @@ class ShotPlan:
     avoid_text: str = ""               # 分镜输入参考图里的「不得控制：...」段
     refs: list = None                  # 2.0: [{ref,path,role}] 多参考图（角色/场景/道具/商品/实景）
     chain_prev: str = ""               # 2.0 尾帧接力：上一镜 SHOT id（分镜「连续」字段）
+    continuous_with_prev: bool = False  # 连贯画面：首帧必须用上一段选定版尾帧，优先于场景登记图
     dialogue_voice: bool = True        # 2.0 台词声音开关（分镜「台词声音：关」）
     ref_line: str = ""                 # 输入参考图原行（待补锚点名解析用）
     motion_prompt: str = ""            # 视频提示词.md MOTION 可复制提示词（重跑后以此为准）
@@ -247,6 +248,30 @@ def motion_prompts(ep_dir: Path) -> dict:
     return out
 
 
+def _parse_continuity(body: str) -> tuple[str, bool]:
+    """解析连贯标注：- 连续：SHOT-* / - continuous_with_prev: true / - 连贯：是（同场景连续动作）。
+
+    返回 (chain_prev, continuous_with_prev)。明确写否/换场景/不连续 → ("", False)；
+    只写是/连续但没写上一镜号 → ("", True)，由 parse_shots 按顺序补上一镜。
+    """
+    raw = ""
+    for key in ("continuous_with_prev", "连续", "连贯", "是否连贯", "与上一镜连贯"):
+        raw = _field(body, key)
+        if raw:
+            break
+    if not raw:
+        return "", False
+    low = raw.strip().lower()
+    if any(k in low for k in ("否", "false", "no", "不连续", "不连贯", "换场景", "切场景", "独立")):
+        return "", False
+    m = re.search(r"SHOT-[\w-]+", raw)
+    if m:
+        return m.group(0), True
+    if any(k in low for k in ("true", "yes", "是", "连续", "连贯", "接上一", "同场景连续")):
+        return "", True
+    return "", False
+
+
 def parse_shots(ep_dir: Path) -> list[ShotPlan]:
     """把 分镜.md 解析成 ShotPlan 列表（不含「整集汇总」等非 SHOT 段）。"""
     board = ep_dir / "分镜.md"
@@ -273,6 +298,7 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
         first_frame = "\n".join(
             ln.lstrip("> ").strip() for ln in (prompt_m.group(1).splitlines() if prompt_m else [])
         ).strip()
+        chain_prev, continuous = _parse_continuity(body)
         control_m = _CONTROL_PATTERN.search(ref_line)
         avoid_m = _AVOID_PATTERN.search(ref_line)
         plans.append(ShotPlan(
@@ -286,7 +312,8 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
             first_frame_prompt=first_frame,
             ref_path=ref_hit["path"] if ref_hit else None,
             refs=refs,
-            chain_prev=(_field(body, "连续") or "").strip(),
+            chain_prev=chain_prev,
+            continuous_with_prev=continuous,
             dialogue_voice=_field(body, "台词声音").strip() not in ("关", "否", "off", "false"),
             ref_pending=_REF_PENDING_MARK in ref_line,   # 写了「待补参考图」= 实景镜缺照片，禁止生产
             control_text=control_m.group(1).strip() if control_m else "",
@@ -294,6 +321,9 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
             ref_line=ref_line,
             motion_prompt=motions.get(m.group(1).strip(), ""),
         ))
+    for i, pl in enumerate(plans):
+        if pl.continuous_with_prev and not pl.chain_prev and i > 0:
+            pl.chain_prev = plans[i - 1].shot
     return plans
 
 
