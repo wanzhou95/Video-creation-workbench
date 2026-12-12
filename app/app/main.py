@@ -287,7 +287,9 @@ def _meta(p: Project) -> dict:
         "id": p.root.name,
         "title": cfg.get("title", p.root.name),
         "aspect": fmt.get("aspect_ratio", "9:16"),
-        "seconds": fmt.get("target_seconds_per_episode"),
+        "seconds": fmt.get("target_seconds_per_episode") or 22,
+        "generation_suite": cfg.get("generation_suite") or "",
+        "video_provider": cfg.get("video_provider") or "",
         "note": cfg.get("note", "") or "",
         "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员
         "form": p.form(),
@@ -814,11 +816,13 @@ def produce_preview(pid: str, ep: str = "EP001"):
         plans = parse_shots(p.ep_dir(ep))
     except MediaError as e:
         raise HTTPException(400, str(e))
-    model = active_model()
+    suite = node_layer.effective_suite(p, ep)
+    provider = node_layer.project_provider(p) or active_provider()
+    model = "Muse（半自动）" if suite == "muse" else active_model(provider)
     res = settings.produce_resolution.strip().upper()
-    if active_provider() == "wan3" and res == "768P":
+    if provider == "wan3" and res == "768P":
         res = "720P"
-    price = price_for(model, res)
+    price = 0.0 if suite == "muse" else price_for(model, res)
     items = [{
         "shot": pl.shot, "title": pl.title, "seconds": pl.duration,
         "ref_file": pl.ref_path, "ref_pending": pl.ref_pending,
@@ -829,13 +833,16 @@ def produce_preview(pid: str, ep: str = "EP001"):
     } for pl in plans]
     total_seconds = sum(i["seconds"] for i in items)
     return {
+        "suite": suite,
         "model": model or None,
-        "provider": active_provider(),
+        "provider": "muse" if suite == "muse" else provider,
         "resolution": res,
         "price_per_second": price,
         "price_note": (
+            "Muse 半自动：不产生 API 费用，生产只建任务清单，到旁聊让 Muse 生成回写（文本阶段仍走原配置）"
+            if suite == "muse" else
             "百炼官方价：wan3.0-video 480P 0.3 / 720P 0.6 / 1080P 1.2 元/秒"
-            if active_provider() == "wan3" else
+            if provider == "wan3" else
             "MiniMax 官方价：768P 0.50 元/秒 · Lite 480P 0.16；未登记模型按 0 显示"
         ),
         "shot_count": len(items),
@@ -843,20 +850,27 @@ def produce_preview(pid: str, ep: str = "EP001"):
         "estimated_cost": round(price * total_seconds, 2),
         "shots": items,
         "ready": bool(items) and all(i["ready"] for i in items),
-        "video_configured": provider_ready(),
+        "video_configured": True if suite == "muse" else provider_ready(provider),
     }
 
 
 @app.post("/api/projects/{pid}/produce/run", status_code=202)
 def produce_run(pid: str, body: ProduceIn, ep: str = "EP001"):
-    """花钱闸门 · 确认生产单镜：confirm=false 直接 400；过闸后后台线程提交 H3 任务并轮询下载。"""
+    """花钱闸门 · 确认生产单镜：api 套 confirm=false 直接 400；muse 套只建任务清单不计费。"""
+    p = _project(pid)
+    if node_layer.effective_suite(p, ep) == "muse":
+        out = _node_call(lambda: node_layer.export_episode_muse(p, ep))
+        return {"id": "muse-" + uuid.uuid4().hex[:8], "kind": "produce", "stage": "produce",
+                "episode": ep, "status": "done", "ok": True, "suite": "muse",
+                "pid": pid, "shot": body.shot, "muse_tasks": out["created"],
+                "media_job": {"cost": 0}}
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
-    p = _project(pid)
-    if not provider_ready():
-        need = ("DASHSCOPE_API_KEY" if active_provider() == "wan3"
+    provider = node_layer.project_provider(p) or active_provider()
+    if not provider_ready(provider):
+        need = ("DASHSCOPE_API_KEY" if provider == "wan3"
                 else "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL")
-        raise HTTPException(400, f"{need} 未配置（当前 provider={active_provider()}）")
+        raise HTTPException(400, f"{need} 未配置（当前 provider={provider}）")
     _prune_jobs()
     jid = uuid.uuid4().hex[:12]
     JOBS[jid] = {"id": jid, "kind": "produce", "stage": "produce", "episode": ep,
@@ -871,22 +885,30 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
     """花钱闸门 · 批量生产：一次 confirm 后顺序跑整集未出片的镜头。
     only_missing=true（默认）只生产 status!=succeeded 的镜头；false 强制重抽全部。
     返回 batch job + 将要生产的 shots 清单 + 预估总额（只读预览里已算过，这里复算一次避免前后不一致）。"""
+    p = _project(pid)
+    if node_layer.effective_suite(p, ep) == "muse":
+        out = _node_call(lambda: node_layer.export_episode_muse(p, ep))
+        return {"id": "muse-batch-" + uuid.uuid4().hex[:8], "kind": "batch_produce",
+                "stage": "produce", "episode": ep, "status": "done", "ok": True,
+                "suite": "muse", "shots": [], "total": len(out["created"]),
+                "done": len(out["created"]), "total_cost": 0,
+                "muse_tasks": out["created"], "batches": out["batches"]}
     if not confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
-    p = _project(pid)
-    if not provider_ready():
-        need = ("DASHSCOPE_API_KEY" if active_provider() == "wan3"
+    provider = node_layer.project_provider(p) or active_provider()
+    if not provider_ready(provider):
+        need = ("DASHSCOPE_API_KEY" if provider == "wan3"
                 else "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL")
-        raise HTTPException(400, f"{need} 未配置（当前 provider={active_provider()}）")
+        raise HTTPException(400, f"{need} 未配置（当前 provider={provider}）")
     _prune_jobs()
 
     try:
         plans = parse_shots(p.ep_dir(ep))
     except MediaError as e:
         raise HTTPException(400, str(e))
-    model = active_model()
+    model = active_model(provider)
     res = settings.produce_resolution.strip().upper()
-    if active_provider() == "wan3" and res == "768P":
+    if provider == "wan3" and res == "768P":
         res = "720P"
     price = price_for(model, res)
 
@@ -917,15 +939,15 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
         "status": "running", "started": time.time(), "pid": pid,
         "shots": [s["shot"] for s in to_run], "total": len(to_run), "done": 0,
         "total_cost": round(total_cost, 2), "model": model, "price": price,
-        "provider": active_provider(), "resolution": res,
+        "provider": provider, "resolution": res,
     }
     threading.Thread(target=_batch_produce_job,
-                     args=(batch_jid, pid, ep, [s["shot"] for s in to_run]),
+                     args=(batch_jid, pid, ep, [s["shot"] for s in to_run], provider),
                      daemon=True).start()
     return JOBS[batch_jid]
 
 
-def _batch_produce_job(batch_jid: str, pid: str, ep: str, shots: list[str]) -> None:
+def _batch_produce_job(batch_jid: str, pid: str, ep: str, shots: list[str], provider: str | None = None) -> None:
     """批量后台线程：顺序生产，每完成一个镜头更新 batch job 的 done 计数。"""
     job = JOBS[batch_jid]
     lock = _LOCKS.setdefault(pid + ":" + ep, threading.Lock())
@@ -942,7 +964,7 @@ def _batch_produce_job(batch_jid: str, pid: str, ep: str, shots: list[str]) -> N
                              "batch_id": batch_jid}
             try:
                 p = Project(settings.projects_root / pid)
-                res = run_shot(p, ep=ep, shot=shot)
+                res = run_shot(p, ep=ep, shot=shot, provider=provider)
                 JOBS[sub_jid]["status"] = res["status"]
                 JOBS[sub_jid]["output_path"] = res.get("output_path")
             except MediaError as e:
@@ -1102,6 +1124,7 @@ class NodeShotIn(BaseModel):
 
 class NodeSuiteIn(BaseModel):
     suite: str
+    provider: str | None = None
 
 
 class NodeGenerateIn(BaseModel):
@@ -1152,8 +1175,10 @@ def put_node_shot(pid: str, body: NodeShotIn, ep: str = "EP001"):
 
 @app.put("/api/projects/{pid}/nodes/suite")
 def put_node_suite(pid: str, body: NodeSuiteIn):
-    """项目级双套选择（存 short-drama.json generation_suite）。"""
-    return _node_call(lambda: {"suite": node_layer.set_project_suite(_project(pid), body.suite)})
+    """项目级双套选择（存 short-drama.json generation_suite + video_provider）。"""
+    p = _project(pid)
+    return _node_call(lambda: {"suite": node_layer.set_project_suite(p, body.suite, body.provider),
+                               "provider": node_layer.project_provider(p)})
 
 
 @app.post("/api/projects/{pid}/nodes/asset/upload", status_code=201)
@@ -1369,7 +1394,8 @@ def _produce_job(jid: str, pid: str, ep: str, shot: str, resolution: str | None)
         job.update(status="error", error="该项目已有任务在运行，请稍后再试", finished=time.time())
         return
     try:
-        r = run_shot(p, ep=ep, shot=shot, resolution=resolution)
+        r = run_shot(p, ep=ep, shot=shot, resolution=resolution,
+                     provider=node_layer.project_provider(p) or None)
         job.update(status="done", ok=r["status"] in ("succeeded", "collected"),
                    media_job=r, finished=time.time())
     except MediaError as e:

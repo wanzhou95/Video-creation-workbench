@@ -48,11 +48,22 @@ def project_suite(p: Project) -> str:
     return cfg.get("generation_suite") or settings.default_suite or "api"
 
 
-def set_project_suite(p: Project, suite: str) -> str:
+def project_provider(p: Project) -> str:
+    """项目级视频 provider（旧工作室顶部选择器写入）；空 = 跟随全局 .env。"""
+    cfg = json.loads(p.config_path.read_text(encoding="utf-8"))
+    v = cfg.get("video_provider") or ""
+    return v if v in ("wan3", "minimax-h3") else ""
+
+
+def set_project_suite(p: Project, suite: str, provider: str | None = None) -> str:
     if suite not in ("api", "muse"):
         raise NodeError("suite 只能是 api / muse")
+    if provider is not None and provider not in ("wan3", "minimax-h3"):
+        raise NodeError("provider 只能是 wan3 / minimax-h3")
     cfg = json.loads(p.config_path.read_text(encoding="utf-8"))
     cfg["generation_suite"] = suite
+    if provider is not None:
+        cfg["video_provider"] = provider
     p.config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return suite
 
@@ -100,7 +111,7 @@ def aggregate(p: Project, ep: str = "EP001") -> dict:
                           "ref_path": pl.ref_path, "first_frame_prompt": pl.first_frame_prompt})
     eps = sorted(d.name for d in (p.root / "剧集").iterdir() if d.is_dir()) if (p.root / "剧集").exists() else [ep]
     return {"pid": p.root.name, "episode": ep, "episodes": eps,
-            "suite": effective_suite(p, ep), "project_suite": project_suite(p),
+            "suite": effective_suite(p, ep), "project_suite": project_suite(p), "video_provider": project_provider(p),
             "texts": texts, "shots": shots, "assets": list_assets(p),
             "muse_tasks": sync_muse_tasks(p, ep),
             "materials": list_materials(p), "audio": list_audio(p),

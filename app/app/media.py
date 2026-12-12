@@ -88,8 +88,8 @@ def capabilities() -> dict:
             "image_price": IMAGE_PRICE, "speech_price_per_1k": SPEECH_PRICE_PER_1K}
 
 
-def active_provider() -> str:
-    provider = settings.video_provider
+def active_provider(provider: str | None = None) -> str:
+    provider = provider or settings.video_provider
     return provider if provider in PROVIDERS else "minimax-h3"
 
 
@@ -100,8 +100,8 @@ def provider_ready(provider: str | None = None) -> bool:
     return bool(settings.minimax_configured and settings.minimax_video_model)
 
 
-def active_model() -> str:
-    p = active_provider()
+def active_model(provider: str | None = None) -> str:
+    p = active_provider(provider)
     return settings.wan3_model.strip() if p == "wan3" else (settings.minimax_video_model or "").strip()
 
 
@@ -538,16 +538,17 @@ def extract_tail_frame(video: Path) -> Path | None:
     return out if r.returncode == 0 and out.is_file() else None
 
 
-def run_shot(project: Project, *, ep: str, shot: str, resolution: str | None = None) -> dict:
+def run_shot(project: Project, *, ep: str, shot: str, resolution: str | None = None,
+             provider: str | None = None) -> dict:
     """生产一镜（调用前必须过闸门：界面确认按钮 / CLI --confirm）。
 
     返回落库后的任务行；失败抛 MediaError（submitted=True 时钱已花，用 collect 找回）。
     """
-    provider = active_provider()
+    provider = active_provider(provider)
     script = _WAN3_ADAPTER if provider == "wan3" else _ADAPTER
     if not script.exists():
         raise MediaError(f"视频适配器缺失: {script}")
-    model = active_model()
+    model = active_model(provider)
     if not provider_ready(provider):
         need = ("DASHSCOPE_API_KEY" if provider == "wan3"
                 else "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL")
