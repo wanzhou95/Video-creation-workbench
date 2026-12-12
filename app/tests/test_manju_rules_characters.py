@@ -25,6 +25,9 @@ def test_manju_rules_injected_all_stages():
         prompt = STAGES[stage].skill.system_prompt()
         assert "小说改漫剧规则" in prompt and "检查清单" in prompt
     assert "后期叠加" in MANJU_STAGE_RULES["short-drama-storyboard"]
+    sb = MANJU_STAGE_RULES["short-drama-storyboard"]
+    assert "无（待补参考图：《戚许设定图》" in sb and "缺口之间只用、分隔" in sb
+    assert "；画外：<人物|造型|地点|道具>「<名称>」" in sb and "不得再列画外" in sb
     assert "设定集/人物" in MANJU_STAGE_RULES["short-drama-assets"]
     for frag in ("system_overlay", "short_dialogue_fixed_voice", "asset_first",
                  "hook_ending", "one_action_shot"):
