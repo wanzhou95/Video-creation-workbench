@@ -711,22 +711,24 @@ function toast(m, type){
   const ic = document.createElement('span'); ic.className = 'ticon';
   ic.textContent = type === 'error' ? '⚠️' : type === 'success' ? '✅' : 'ℹ️';
   const tx = document.createElement('span');
+  /* 图标只留横幅自带的一个：文案开头自带的 ✅/✓/⚠️ 等去掉，避免两个✔ */
+  const display = s.replace(/^\s*(?:✅|✔️|✔|✓|⚠️|❌|ℹ️)\s*/, '');
   /* 长错误摘要化：只显示前 3 条 + 共 N 条，详情点展开看全文，不再整屏红字 */
-  const items = s.split(/；|\n/).map(v => v.trim()).filter(Boolean);
+  const items = display.split(/；|\n/).map(v => v.trim()).filter(Boolean);
   const errN = (s.match(/ERROR:/g) || []).length;
-  if (s.length > 220 && items.length > 3) {
+  if (display.length > 220 && items.length > 3) {
     tx.textContent = items.slice(0, 3).join('；') + ' …（共 ' + (errN || items.length) + ' 条）';
     const more = document.createElement('button'); more.className = 'tclose';
     more.textContent = '展开详情'; more.style.width = 'auto'; more.style.fontSize = '12px';
     const full = document.createElement('div');
-    full.textContent = s;
+    full.textContent = display;
     full.style.cssText = 'display:none;max-height:180px;overflow:auto;white-space:pre-wrap;' +
       'font-size:12px;font-weight:400;margin-top:6px;text-align:left';
     more.onclick = () => { const open = full.style.display !== 'none';
       full.style.display = open ? 'none' : 'block';
       more.textContent = open ? '展开详情' : '收起详情'; };
     tx.append(document.createElement('br'), more, full);
-  } else tx.textContent = s;
+  } else tx.textContent = display;
   const x = document.createElement('button'); x.className = 'tclose'; x.textContent = '×'; x.title = '关闭';
   x.onclick = () => t.classList.remove('show');
   t.append(ic, tx, x);

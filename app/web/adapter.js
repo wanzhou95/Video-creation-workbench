@@ -911,7 +911,8 @@
      旧工作室入口保留；视频工作树/素材库/音频/草稿箱为后续期占位。
      ========================================================= */
   let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [],
-    qKind: 'all', qStatus: 'all', museAuto: null, queueTasks: null, queueTimer: null, queueSig: '' };
+    qKind: 'all', qStatus: 'all', museAuto: null, queueTasks: null, queueTimer: null, queueSig: '',
+    queueCardSig: {} };
   const NODE_VIEWS = [['texts', '项目文本'], ['characters', '人物保存区'], ['assets', '图片创作'], ['shots', '分镜创作'],
     ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱'], ['queue', '🤖 Muse 队列']];
   const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
@@ -988,7 +989,7 @@
     } else if (t.kind === 'video' && !ffSource) {
       refHtml = '<div style="margin-top:8px;font-size:12px;color:#e5484d">⚠ 无参考图（纯文生）</div>';
     }
-    return '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;font-size:13px">' +
+    return '<div data-task-card="' + esc(t.task_id) + '" style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;font-size:13px">' +
       '<b>' + esc(kind + stage) + '</b> · <b>' + esc(MUSE_STATUS_LABEL[t.status] || t.status) + '</b>' +
       (where ? ' · ' + esc(where) : '') +
       (t.blocked_by && !t.claimable && t.status === 'pending' ? ' · ⛓ 等待 ' + esc(t.blocked_by) : '') +
@@ -1006,16 +1007,94 @@
       '</span>' + refHtml + preview + '</div>';
   }
 
-  /* Muse 队列独立视图：全部类型统一列，按类型/状态筛选。 */
-  function museQueueHtml() {
-    /* 按创建时间稳定排序（新→旧）：确认只改状态，顺序不跳动 */
-    const tasks = (NODE.queueTasks || NODE.data.muse_tasks || []).slice().sort((a, b) =>
+  /* 队列局部更新：签名不变不重绘；有变化只 patch 变化的卡片，
+     未变化卡片的 DOM（视频/图片/已展开文档摘要）原地保留，不闪不跳。 */
+  function museTaskSig(t) {
+    return JSON.stringify([NODE.museAuto, t.task_id, t.kind, t.status, t.claimable, t.stale,
+      t.blocked_by, t.chain_prev, t.first_frame_source, !!(t.preview && t.preview.exists),
+      (t.preview || {}).path || (t.target || {}).path || '',
+      (t.references || []).map(r => [(r.path || ''), (r.role || ''), (r.ref || ''), (r.name || '')].join(':')).join(',')]);
+  }
+  function museQueueSig(tasks) {
+    return JSON.stringify([NODE.museAuto, (tasks || []).map(museTaskSig)]);
+  }
+  function museQueueSorted(tasks) {
+    return (tasks || []).slice().sort((a, b) =>
       String(b.created_at || '').localeCompare(String(a.created_at || '')) ||
       String(b.task_id).localeCompare(String(a.task_id)));
+  }
+  function museQueueFiltered(tasks) {
     const inStatus = t => NODE.qStatus === 'all' || t.status === NODE.qStatus ||
       (NODE.qStatus === 'active' && ['claimed', 'generating'].includes(t.status)) ||
       (NODE.qStatus === 'confirm' && ['written_back', 'awaiting_confirm'].includes(t.status));
-    const list = tasks.filter(t => (NODE.qKind === 'all' || t.kind === NODE.qKind) && inStatus(t));
+    return museQueueSorted(tasks).filter(t =>
+      (NODE.qKind === 'all' || t.kind === NODE.qKind) && inStatus(t));
+  }
+  function museTaskCardEl(t) {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = museTaskHtml(t);
+    return wrap.firstElementChild;
+  }
+  function patchMuseQueue() {
+    const listEl = document.getElementById('museQueueList');
+    if (!listEl || NODE.view !== 'queue') return false;
+    const scrollY = window.scrollY;
+    const tasks = NODE.queueTasks || (NODE.data && NODE.data.muse_tasks) || [];
+    const list = museQueueFiltered(tasks);
+    /* 类型计数就地更新，不重绘筛选区 */
+    document.querySelectorAll('[data-qkind]').forEach(b => {
+      const label = { all: '全部', text: '文本', image: '图片', video: '视频', voice: '配音' }[b.dataset.qkind];
+      if (label) b.textContent = label + '（' +
+        (b.dataset.qkind === 'all' ? tasks.length : tasks.filter(t => t.kind === b.dataset.qkind).length) + '）';
+    });
+    const existing = {};
+    listEl.querySelectorAll('[data-task-card]').forEach(el => { existing[el.dataset.taskCard] = el; });
+    const wanted = new Set(list.map(t => String(t.task_id)));
+    Object.keys(existing).forEach(id => {
+      if (!wanted.has(id)) { existing[id].remove(); delete NODE.queueCardSig[id]; }
+    });
+    list.forEach((t, i) => {
+      const id = String(t.task_id), sig = museTaskSig(t);
+      let card = existing[id];
+      if (!card || NODE.queueCardSig[id] !== sig) {
+        const fresh = museTaskCardEl(t);
+        if (card) {
+          /* 变化卡片若文档摘要已展开，保留展开状态与已加载文本 */
+          const oldPre = card.querySelector('[data-task-doc-body]');
+          const newPre = fresh.querySelector('[data-task-doc-body]');
+          if (oldPre && newPre && oldPre.style.display !== 'none') {
+            newPre.style.display = 'block';
+            newPre.textContent = oldPre.textContent;
+            newPre.scrollTop = oldPre.scrollTop;
+          }
+          card.replaceWith(fresh);
+        } else listEl.appendChild(fresh);
+        card = fresh;
+        NODE.queueCardSig[id] = sig;
+      }
+      const at = listEl.children[i];
+      if (at !== card) listEl.insertBefore(card, at || null);
+    });
+    let empty = document.getElementById('museQueueEmpty');
+    if (!list.length && !empty) {
+      empty = document.createElement('p');
+      empty.id = 'museQueueEmpty';
+      empty.style.color = 'var(--txt2)';
+      empty.textContent = '当前筛选下暂无 Muse 任务。切到「全部 / 全部状态」看完整队列。';
+      listEl.appendChild(empty);
+    } else if (list.length && empty) empty.remove();
+    bindNodeView();
+    if (window.scrollY !== scrollY) window.scrollTo(0, scrollY);
+    return true;
+  }
+
+  /* Muse 队列独立视图：全部类型统一列，按类型/状态筛选。 */
+  function museQueueHtml() {
+    /* 按创建时间稳定排序（新→旧）：确认只改状态，顺序不跳动 */
+    const tasks = museQueueSorted(NODE.queueTasks || NODE.data.muse_tasks || []);
+    const list = museQueueFiltered(tasks);
+    NODE.queueCardSig = {};
+    list.forEach(t => { NODE.queueCardSig[String(t.task_id)] = museTaskSig(t); });
     const kindBtn = ([v, label]) => '<button class="btn btn-sm ' + (NODE.qKind === v ? 'btn-primary' : 'btn-ghost') +
       '" data-qkind="' + v + '">' + label + '（' +
       (v === 'all' ? tasks.length : tasks.filter(t => t.kind === v).length) + '）</button>';
@@ -1033,8 +1112,8 @@
       [['all', '全部状态'], ['pending', '待认领'], ['active', '已认领生成中'], ['confirm', '待确认'],
        ['done', '已完成'], ['failed', '失败可重试'], ['cancelled', '已取消']].map(statusBtn).join('') +
       '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>' +
-      (list.length ? list.map(museTaskHtml).join('')
-        : '<p style="color:var(--txt2)">当前筛选下暂无 Muse 任务。切到「全部 / 全部状态」看完整队列。</p>');
+      '<div id="museQueueList">' + (list.length ? list.map(museTaskHtml).join('')
+        : '<p id="museQueueEmpty" style="color:var(--txt2)">当前筛选下暂无 Muse 任务。切到「全部 / 全部状态」看完整队列。</p>') + '</div>';
   }
 
   /* 队列轮询：只在队列视图且节点页可见时跑，离开即停；状态没变不重绘防闪烁。 */
@@ -1051,18 +1130,17 @@
           Promise.all(eps.map(ep => api('/api/projects/' + encodeURIComponent(PID) +
             '/muse-tasks?ep=' + encodeURIComponent(ep)).catch(() => []))),
           api('/api/muse-auto').catch(() => null)]);
-        const tasks = perEp.flat().sort((a, b) =>
-          String(b.created_at || '').localeCompare(String(a.created_at || '')) ||
-          String(b.task_id).localeCompare(String(a.task_id)));
+        const tasks = museQueueSorted(perEp.flat());
         if (auto) NODE.museAuto = !!auto.enabled;
-        const sig = JSON.stringify([NODE.museAuto, tasks.map(t =>
-          [t.task_id, t.status, t.claimable, t.stale, t.blocked_by, !!(t.preview && t.preview.exists),
-           (t.references || []).map(r => (r.path || '') + ':' + (r.role || '')).join(',')])]);
+        const sig = museQueueSig(tasks);
         NODE.queueTasks = tasks;
-        if (sig === NODE.queueSig) return;
+        if (sig === NODE.queueSig) return;  /* 无变化不重渲染 */
         NODE.queueSig = sig;
-        const view = document.getElementById('nodeView');
-        if (view && NODE.view === 'queue') { view.innerHTML = museQueueHtml(); bindNodeView(); }
+        /* 有变化也只 patch 变化卡片，保留滚动位置与展开状态 */
+        if (!patchMuseQueue()) {
+          const view = document.getElementById('nodeView');
+          if (view && NODE.view === 'queue') { view.innerHTML = museQueueHtml(); bindNodeView(); }
+        }
       } catch (e) { /* 轮询失败静默，下个周期重试 */ }
     };
     if (!NODE.queueTimer) { NODE.queueSig = ''; refresh(); NODE.queueTimer = setInterval(refresh, 5000); }
@@ -1916,19 +1994,38 @@
       } catch (e) { pre.textContent = '文档读取失败：' + e.message; }
     });
     body.querySelectorAll('[data-task-act]').forEach(b => b.onclick = async () => {
+      const label = b.textContent;
+      b.disabled = true; b.textContent = '处理中…';
       try {
-        const scrollY = window.scrollY;
         const r = await api('/api/projects/' + encodeURIComponent(PID) + '/muse-tasks/' +
           encodeURIComponent(b.dataset.task) + '/' + b.dataset.taskAct +
           (b.dataset.taskEp ? '?ep=' + encodeURIComponent(b.dataset.taskEp) : ''), { method: 'POST' });
         if (b.dataset.taskAct === 'claim') notify('已手动认领：到旁聊让 Muse 生成并回写，页面不会自己生成');
         if (b.dataset.taskAct === 'confirm') notify(r && r.next_task
-          ? '✅ 已确认；已自动建下一阶段任务：' + (r.next_task.stage_label || r.next_task.stage || '') +
+          ? '已确认；已自动建下一阶段任务：' + (r.next_task.stage_label || r.next_task.stage || '') +
             '（' + r.next_task.task_id + '），巡检会自动生成回写'
-          : '✅ 已确认选定');
-        await openNodeWorkbench();
-        window.scrollTo(0, scrollY);  // 确认后留在原位置，不跳回顶部
-      } catch (e) { msg('队列动作失败：' + e.message); }
+          : '已确认选定');
+        /* 局部更新该任务状态，不整表重渲染：合并接口返回的任务，
+           队列视图只 patch 变化卡片；视频页只替换这一张卡。 */
+        const updated = (r && r.task_id) ? r : null;
+        const mergeInto = arr => {
+          if (!Array.isArray(arr) || !updated) return;
+          const i = arr.findIndex(t => String(t.task_id) === String(updated.task_id));
+          if (i >= 0) arr[i] = Object.assign({}, arr[i], updated);
+        };
+        mergeInto(NODE.queueTasks);
+        if (NODE.data) mergeInto(NODE.data.muse_tasks);
+        if (NODE.queueTasks) NODE.queueSig = museQueueSig(NODE.queueTasks);
+        if (!patchMuseQueue() && updated) {
+          const card = body.querySelector('[data-task-card="' + CSS.escape(String(updated.task_id)) + '"]');
+          if (card) { card.replaceWith(museTaskCardEl(
+            (NODE.data.muse_tasks || []).find(t => String(t.task_id) === String(updated.task_id)) || updated));
+            bindNodeView(); }
+        }
+      } catch (e) {
+        b.disabled = false; b.textContent = label;
+        msg('队列动作失败：' + e.message);
+      }
     });
   }
 
