@@ -108,7 +108,7 @@
         else if (e.key === 'Enter') { e.preventDefault(); finish(true); }
       };
       el.querySelectorAll('[data-cf]').forEach(b => {
-        b.onclick = () => finish(b.dataset.cf === '1');
+        b.onclick = () => finish(b.dataset.cf === 'extra' ? 'extra' : b.dataset.cf === '1');
       });
       el.onclick = (e) => { if (e.target === el) finish(false); };
       document.addEventListener('keydown', onKey, true);
@@ -921,6 +921,34 @@
     written_back: '待确认', awaiting_confirm: '待确认', done: '已完成', failed: '失败可重试', cancelled: '已取消' };
 
   /* Muse 队列单项：队列视图与视频页共用。自动运行开时不给手动认领，避免和巡检抢任务。 */
+  /* 上游确认联动：已有下游产物时让用户选一键重生下游 / 只确认不重生。
+     返回 true=重生，false=只确认，null=取消确认。无下游直接 true（旧 auto_next）。 */
+  const STAGE_CHAIN_JS = ['novel-analyze', 'product-analyze', 'develop', 'write', 'assets',
+    'storyboard', 'image-prompts', 'video-prompts'];
+  const STAGE_DOC_JS = { write: '剧本.md', assets: '视觉设定.md', storyboard: '分镜.md',
+    'image-prompts': '图片提示词.md', 'video-prompts': '视频提示词.md' };
+  const STAGE_LABEL_JS = { write: '剧本', assets: '视觉设定', storyboard: '分镜',
+    'image-prompts': '图片提示词', 'video-prompts': '视频提示词', develop: '分集大纲' };
+  function downstreamExisting(stage) {
+    const i = STAGE_CHAIN_JS.indexOf(stage);
+    if (i < 0 || !META || !Array.isArray(META.docs)) return [];
+    return STAGE_CHAIN_JS.slice(i + 1).filter(st => {
+      const doc = STAGE_DOC_JS[st];
+      return doc && META.docs.some(d => d.name === doc && d.exists && d.size > 0);
+    });
+  }
+  async function askRegenDownstream(stage) {
+    const down = downstreamExisting(stage);
+    if (!down.length) return true;
+    const names = down.map(st => STAGE_LABEL_JS[st] || st).join(' → ');
+    const r = await appConfirm({ title: '确认后下游需重生', icon: '⚠️',
+      message: '上游已变更，下游「' + names + '」是旧版本，已标记过期。\n' +
+        '一键重生下游：按顺序建任务链（逐个确认推进）；只确认不重生：下游保留旧版并显示过期。',
+      okText: '一键重生下游', cancelText: '取消',
+      extraAction: { label: '只确认不重生' } });
+    return r === true ? true : (r === 'extra' ? false : null);
+  }
+
   function museTaskHtml(t) {
     const kind = MUSE_KIND_LABEL[t.kind] || t.kind || '任务';
     const stage = t.kind === 'text' && t.stage_label ? '·' + t.stage_label : '';
@@ -1995,16 +2023,31 @@
     });
     body.querySelectorAll('[data-task-act]').forEach(b => b.onclick = async () => {
       const label = b.textContent;
+      let regenQs = '';
+      if (b.dataset.taskAct === 'confirm') {
+        const all = NODE.queueTasks || (NODE.data && NODE.data.muse_tasks) || [];
+        const t = all.find(x => String(x.task_id) === String(b.dataset.task));
+        const stage = t && t.kind === 'text' && ((t.params || {}).stage || t.stage);
+        if (stage) {
+          const regen = await askRegenDownstream(stage);
+          if (regen === null) return;
+          regenQs = '&regen_downstream=' + regen;
+        }
+      }
       b.disabled = true; b.textContent = '处理中…';
       try {
         const r = await api('/api/projects/' + encodeURIComponent(PID) + '/muse-tasks/' +
           encodeURIComponent(b.dataset.task) + '/' + b.dataset.taskAct +
-          (b.dataset.taskEp ? '?ep=' + encodeURIComponent(b.dataset.taskEp) : ''), { method: 'POST' });
+          '?ep=' + encodeURIComponent(b.dataset.taskEp || (META && META.episode) || 'EP001') + regenQs,
+          { method: 'POST' });
         if (b.dataset.taskAct === 'claim') notify('已手动认领：到旁聊让 Muse 生成并回写，页面不会自己生成');
         if (b.dataset.taskAct === 'confirm') notify(r && r.next_task
           ? '已确认；已自动建下一阶段任务：' + (r.next_task.stage_label || r.next_task.stage || '') +
             '（' + r.next_task.task_id + '），巡检会自动生成回写'
-          : '已确认选定');
+          : (r && r.downstream_stale && r.downstream_stale.length
+            ? '已确认；下游「' + r.downstream_stale.map(d => d.stage_label).join('、') +
+              '」已标记过期需重生（未自动重生）'
+            : '已确认选定'));
         /* 局部更新该任务状态，不整表重渲染：合并接口返回的任务，
            队列视图只 patch 变化卡片；视频页只替换这一张卡。 */
         const updated = (r && r.task_id) ? r : null;
@@ -2503,10 +2546,18 @@
     bar.textContent = `🟣 ${label}：${stLabel[t.status] || t.status}（${t.task_id} → ${(t.target || {}).path || ''}）`;
     head.appendChild(bar);
     const act = async (action, okMsg) => {
+      let regenQs = '';
+      if (action === 'confirm') {
+        const regen = await askRegenDownstream(stage);
+        if (regen === null) return;
+        regenQs = '&regen_downstream=' + regen;
+      }
       try {
-        const r = await api(`/api/projects/${encodeURIComponent(PID)}/muse-tasks/${t.task_id}/${action}?ep=${META.episode}`,
+        const r = await api(`/api/projects/${encodeURIComponent(PID)}/muse-tasks/${t.task_id}/${action}?ep=${META.episode}${regenQs}`,
           { method: 'POST' });
-        notify(okMsg + (r.next_task ? `；已自动建下一阶段任务 ${r.next_task.task_id}` : ''));
+        notify(okMsg + (r.next_task ? `；已自动建下一阶段任务 ${r.next_task.task_id}` :
+          (r.downstream_stale && r.downstream_stale.length
+            ? `；下游「${r.downstream_stale.map(d => d.stage_label).join('、')}」已标记过期需重生` : '')));
         await reload();
       } catch (e) { notify('操作失败：' + e.message); }
     };
@@ -3831,6 +3882,9 @@
           (blocked ? ` · <span style="color:#f5a524">${blocked} 镜缺参考图</span>` : '') + `</div>`;
       } catch (e) {}
 
+      if (LAST_PREVIEW && LAST_PREVIEW.stale_stages && LAST_PREVIEW.stale_stages.length) {
+        costLine += `<div class="sub" style="margin-top:6px;color:#f5a524">⚠ 下游已过期需重生：${LAST_PREVIEW.stale_stages.map(s => esc(s.stage_label) + '（上游「' + esc(s.upstream_label) + '」已变更）').join('、')}。先按顺序重生下游再生产，避免用旧分镜/提示词出片</div>`;
+      }
       if (LAST_PREVIEW && LAST_PREVIEW.prompt_newer_count) {
         costLine += `<div class="sub" style="margin-top:6px;color:#f5a524">⚠ 视频提示词已更新（比已出片新 ${LAST_PREVIEW.prompt_newer_count} 镜），已出片仍是旧提示词版本，可点「重新生成全部」或单镜「重新生成本镜」按新提示词出新版（不覆盖旧片）</div>`;
       }

@@ -976,9 +976,19 @@ function studioHead(k, steps, step){
     '<div class="steps">'+steps.map((n,i)=>{
       const s=i+1; const locked = s > maxStep;
       const cls = s===step?'on':(done[i]?'done':'');
+      // 下游过期黄点：上游文档比本步产物新（后端 stage_stale 按文档时间判定）
+      const staleMap = (window.__REAL__ && window.__REAL__.meta && window.__REAL__.meta.stage_stale) || {};
+      const stepStages = k==='minsu'
+        ? [null,null,'write','assets','storyboard','video-prompts',null]
+        : [null,'develop','write','assets','storyboard','video-prompts',null];
+      const stg = stepStages[i];
+      const stale = stg && staleMap[stg] && staleMap[stg].stale ||
+        (n==='提示词' && staleMap['image-prompts'] && staleMap['image-prompts'].stale);
+      const staleTitle = stale ? ' title="已过期需重生：上游已变更，下游仍是旧版本"' : '';
       return '<div class="st '+cls+'" '+(locked
         ? 'style="opacity:.38;cursor:pointer" title="先完成「'+steps[maxStep-1]+'」，点击跳到待完成步" onclick="jump(\''+k+'\','+s+')"'
-        : 'onclick="jump(\''+k+'\','+s+')"')+'><span class="n">'+(done[i]?'✓':s)+'</span>'+n+'</div>';
+        : staleTitle+' onclick="jump(\''+k+'\','+s+')"')+'><span class="n">'+(done[i]?'✓':s)+'</span>'+n+
+        (stale ? '<span style="color:#f5b301;font-weight:700">●过期</span>' : '')+'</div>';
     }).join('')+'</div>'+
     '<div class="sact">'+
       '<select class="select" title="生成套：Muse 全流程半自动不计费（文本/图片/视频/配音都建任务旁聊回写）；H3/Wan3 走原配置计费" style="width:auto;padding:5px 8px;font-size:12.5px" onchange="setModel(this.value)">'+

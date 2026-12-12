@@ -489,16 +489,25 @@ _STAGE_DOC = {
 
 def stage_relevant_errors(stage: str, errors: list[str]) -> list[str]:
     """从全量 ERROR 行里挑出属于本阶段文档的那些。"""
+    # 下游文档名出现在错误行里 = 下游旧文档的跨文档错误（如改剧本后旧分镜
+    # 「场景 EP001-SC007 没有对应镜头」），属分镜阶段，不拦上游确认。
+    downstream = ("分镜.md", "分镜：", "分镜:", "图片提示词", "视频提示词", "SHOT-", "MOTION-")
     if stage == "write":
-        # 剧本自身错误；SHOT-/MOTION- 开头的是分镜/视频提示词的跨文档旧错，不拦剧本确认
         return [e for e in errors
-                if ("剧本" in e or re.search(r"EP\d+-SC\d+", e))
-                and not re.search(r"SHOT-|MOTION-", e)]
+                if ("剧本.md" in e or re.search(r"EP\d+-SC\d+", e))
+                and not any(k in e for k in downstream)]
     if stage == "assets":
-        # 视觉设定自身格式/条目错误；分镜指向不存在条目是分镜的旧错（SHOT- 前缀），不拦
         return [e for e in errors
-                if ("视觉设定" in e or re.search(r"LOCK-|IMG-", e))
-                and not re.search(r"SHOT-|MOTION-", e)]
+                if ("视觉设定.md" in e or re.search(r"LOCK-|IMG-", e))
+                and not any(k in e for k in downstream)]
+    if stage == "image-prompts":
+        return [e for e in errors
+                if ("图片提示词" in e or "IMG-" in e)
+                and not re.search(r"SHOT-|MOTION-|视频提示词|分镜\.md", e)]
+    if stage == "video-prompts":
+        return [e for e in errors
+                if ("视频提示词" in e or "MOTION-" in e)
+                and not re.search(r"SHOT-|分镜\.md", e)]
     if stage == "storyboard":
         return [e for e in errors
                 if "MOTION-" not in e and "视频提示词" not in e

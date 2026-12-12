@@ -1435,7 +1435,8 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
     return tasks
 
 
-def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
+def muse_task_action(p: Project, ep: str, task_id: str, action: str,
+                     regen_downstream: bool | None = None) -> dict:
     """队列动作：claim/release/retry/cancel/fail/confirm（选定版本+下游 stale）。"""
     tasks = {t["task_id"]: t for t in sync_muse_tasks(p, ep)}
     t = tasks.get(task_id)
@@ -1491,10 +1492,16 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
     if action == "confirm":
         if st not in ("awaiting_confirm", "written_back"):
             raise NodeError(f"任务状态 {st} 不可确认选定（需先回写产物）")
-        if t.get("kind") == "text" and (t.get("params") or {}).get("stage"):
+        stage_id = (t.get("params") or {}).get("stage", "")
+        if t.get("kind") == "text" and stage_id:
             _confirm_stage_task(p, ep, t)   # 文档存在/非空 + checker 软门禁，不过抛错不标 done
+            # 上游变更联动：已有下游产物全部标记过期（按文档时间判定，见 stage_stale_map），
+            # 供前端横幅/步骤条提示；是否重生由用户在确认弹窗选择（regen_downstream）。
+            t["downstream_stale"] = downstream_stages(p, ep, stage_id)
+            t["regen_downstream"] = regen_downstream
         move("done")
-        if t.get("kind") == "text" and (t.get("params") or {}).get("auto_next"):
+        if (t.get("kind") == "text" and (t.get("params") or {}).get("auto_next")
+                and regen_downstream is not False):
             nxt = _next_stage_id(p, (t.get("params") or {}).get("stage", ""))
             if nxt and effective_suite(p, ep) == "muse":
                 created = create_stage_task(p, ep=ep, stage=nxt, auto_next=True)
@@ -1566,6 +1573,60 @@ def _next_stage_id(p: Project, stage: str) -> str:
         return chain[i + 1] if i + 1 < len(chain) else ""
     order = tuple(STAGES.keys())
     return order[order.index(stage) + 1] if stage in order and order.index(stage) + 1 < len(order) else ""
+
+
+def downstream_stages(p: Project, ep: str, stage: str) -> list[dict]:
+    """stage 之后链上已有产物的下游阶段（改上游后这些都需要重生）。"""
+    chain = _stage_chain(p)
+    if stage not in chain:
+        return []
+    out = []
+    for nxt in chain[chain.index(stage) + 1:]:
+        f = p.root / stage_target_rel(ep, nxt)
+        if f.is_file() and f.stat().st_size > 0:
+            out.append({"stage": nxt, "stage_label": STAGE_LABELS.get(nxt, nxt)})
+    return out
+
+
+def stage_stale_map(p: Project, ep: str = "EP001") -> dict:
+    """下游过期判定：下游产物存在且任一上游文档比它新（>1s）→ 已过期需重生。
+
+    覆盖确认上游、一句话改稿、节点工作台手改、重新打开项目等所有变更路径，
+    不依赖任务状态。返回 {stage: {stale, stage_label, upstream_label}}。
+    """
+    chain = _stage_chain(p)
+    mtimes = {}
+    for st in chain:
+        f = p.root / stage_target_rel(ep, st)
+        mtimes[st] = f.stat().st_mtime if f.is_file() and f.stat().st_size > 0 else 0
+    out = {}
+    for i, st in enumerate(chain):
+        stale_by = ""
+        if mtimes[st]:
+            for up in chain[:i]:
+                if mtimes[up] > mtimes[st] + 1:
+                    stale_by = up
+        out[st] = {"stale": bool(stale_by), "stage_label": STAGE_LABELS.get(st, st),
+                   "upstream": stale_by,
+                   "upstream_label": STAGE_LABELS.get(stale_by, stale_by)}
+    return out
+
+
+def regen_downstream(p: Project, ep: str, stage: str) -> dict:
+    """一键重生下游：Muse 套按顺序建第一下游任务（auto_next 链式推进，逐个确认）；
+    原配置套不建 Muse 任务，返回下游清单由前端走原阶段运行流程。"""
+    down = downstream_stages(p, ep, stage)
+    nxt = _next_stage_id(p, stage)
+    if not nxt:
+        raise NodeError("已是最后阶段，没有下游可重生")
+    if effective_suite(p, ep) == "muse":
+        created = create_stage_task(p, ep=ep, stage=nxt, auto_next=True)
+        return {"suite": "muse", "downstream": down,
+                "next_task": {"stage": nxt, "stage_label": STAGE_LABELS.get(nxt, nxt),
+                              "task_id": created["task"]["task_id"],
+                              "created": created["created"]}}
+    return {"suite": "api", "downstream": down,
+            "next_stage": nxt, "next_stage_label": STAGE_LABELS.get(nxt, nxt)}
 
 
 def stage_target_rel(ep: str, stage: str) -> str:

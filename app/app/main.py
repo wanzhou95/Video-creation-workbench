@@ -381,6 +381,7 @@ def _meta(p: Project) -> dict:
         "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员
         "form": p.form(),
         "style": styles.style_payload(p, ep),
+        "stage_stale": node_layer.stage_stale_map(p, ep),
         "prompt_language": fmt.get("prompt_language", "en"),
         "episode": ep,
         "docs": docs,
@@ -1171,6 +1172,7 @@ def produce_preview(pid: str, ep: str = "EP001"):
         "estimated_cost": round(price * total_seconds, 2),
         "shots": items,
         "prompt_newer_count": sum(1 for i in items if i["prompt_newer"]),
+        "stale_stages": [v for v in node_layer.stage_stale_map(p, ep).values() if v["stale"]],
         "ready": bool(items) and all(i["ready"] for i in items),
         "video_configured": True if suite == "muse" else provider_ready(provider),
     }
@@ -1644,9 +1646,23 @@ def get_stage_task(pid: str, stage: str, ep: str = "EP001"):
 
 
 @app.post("/api/projects/{pid}/muse-tasks/{task_id}/{action}")
-def muse_task_action(pid: str, task_id: str, action: str, ep: str = "EP001"):
-    """队列动作 claim/generating/written_back/release/retry/cancel/fail/confirm。"""
-    return _node_call(lambda: node_layer.muse_task_action(_project(pid), ep, task_id, action))
+def muse_task_action(pid: str, task_id: str, action: str, ep: str = "EP001",
+                     regen_downstream: bool | None = None):
+    """队列动作 claim/generating/written_back/release/retry/cancel/fail/confirm。
+
+    confirm 文本阶段时 regen_downstream：true=一键重生下游（建下一阶段任务链），
+    false=只确认不重生（下游标记过期），不传=旧行为 auto_next。
+    """
+    return _node_call(lambda: node_layer.muse_task_action(
+        _project(pid), ep, task_id, action, regen_downstream=regen_downstream))
+
+
+@app.post("/api/projects/{pid}/stages/{stage}/regen-downstream")
+def regen_downstream(pid: str, stage: str, ep: str = "EP001"):
+    """上游改后一键重生下游：Muse 套建任务链，原配置套返回清单走原流程。"""
+    if stage not in STAGES:
+        raise HTTPException(400, f"未知阶段: {stage}")
+    return _node_call(lambda: node_layer.regen_downstream(_project(pid), ep, stage))
 
 
 class SceneAutofillIn(BaseModel):
