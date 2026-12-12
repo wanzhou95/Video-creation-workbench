@@ -92,3 +92,44 @@ def test_edit_preview_uses_selected_version(proj, monkeypatch):
     pv = edit.edit_preview(proj, "EP001")
     assert pv["clips"][0]["path"].endswith("视频/1-1/v1.mp4")
     assert pv["clips"][0]["exists"] is True and pv["missing"] == ["SHOT-EP001-02"]
+
+
+def _legacy(proj, name, data=b"legacy-mp4"):
+    d = proj.ep_dir("EP001") / "制作成果" / "视频"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_bytes(data)
+    return d / name
+
+
+def test_legacy_videos_auto_registered(proj):
+    _legacy(proj, "SHOT-EP001-01.mp4")
+    _legacy(proj, "SHOT-EP001-02.mp4", b"legacy-2")
+    _legacy(proj, "EP001.mp4", b"full-episode")
+    tree = nodes.video_tree(proj)
+    s1, s2 = tree["episodes"][0]["segments"]
+    assert s1["status"] == "已选定" and s1["selected_version"] == 1
+    assert s1["versions"][0]["source"] == "legacy"
+    assert s1["versions"][0]["source_path"].endswith("制作成果/视频/SHOT-EP001-01.mp4")
+    assert (proj.root / s1["versions"][0]["path"]).read_bytes() == b"legacy-mp4"
+    assert s2["status"] == "已选定"
+    assert len(tree["episodes"][0]["playable"]) == 2
+    assert (proj.ep_dir("EP001") / "制作成果" / "视频" / "SHOT-EP001-01.mp4").exists()
+
+
+def test_legacy_registration_idempotent(proj):
+    _legacy(proj, "SHOT-EP001-01.mp4")
+    nodes.video_tree(proj)
+    tree = nodes.video_tree(proj)
+    s1 = tree["episodes"][0]["segments"][0]
+    assert s1["version_count"] == 1 and s1["selected_version"] == 1
+
+
+def test_legacy_does_not_override_selected(proj):
+    nodes.video_tree(proj)
+    nodes.import_video(proj, "EP001", "1-1", b"newer", "a.mp4")
+    nodes.select_video_version(proj, "EP001", "1-1", 1)
+    _legacy(proj, "SHOT-EP001-01.mp4")
+    tree = nodes.video_tree(proj)
+    s1 = tree["episodes"][0]["segments"][0]
+    assert s1["version_count"] == 2 and s1["selected_version"] == 1
+    assert s1["versions"][1]["source"] == "legacy"

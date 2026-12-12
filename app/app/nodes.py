@@ -621,10 +621,59 @@ def _seg_sort_key(seg: str):
     return tuple(int(x) if x.isdigit() else 0 for x in str(seg).split("-"))
 
 
+def _register_legacy_videos(p: Project, ep: str, segs: list[dict]) -> bool:
+    """旧流水线产物自动登记：制作成果/视频/<SHOT>.mp4 按镜头号挂到对应段作版本。
+
+    复制进段目录 v<n>.mp4（源文件保留），无选定版时自动选定并抽尾帧；
+    按 source_path 判重幂等，已有选定版不覆盖。整集文件（EP001.mp4）不挂段。
+    返回登记表是否有变化。
+    """
+    src_dir = p.ep_dir(ep) / "制作成果" / "视频"
+    if not src_dir.exists() or not segs:
+        return False
+    shot_seg = {shot: s for s in segs for shot in s.get("shots", [])}
+    changed = False
+    for f in sorted(src_dir.iterdir()):
+        if not f.is_file() or f.suffix.lower() not in (".mp4", ".mov", ".webm"):
+            continue
+        m = re.fullmatch(r"(SHOT-[A-Za-z0-9-]+?)(?:_v\d+)?", f.stem)
+        seg = shot_seg.get(m.group(1)) if m else None
+        if seg is None:
+            continue
+        rel = f.relative_to(p.root).as_posix()
+        known = next((v for v in seg.get("versions", [])
+                      if v.get("source_path") == rel or v.get("path") == rel), None)
+        if known is not None:
+            target = p.root / known["path"]
+            if not target.is_file() and known["path"] != rel:  # 版本文件丢失则从源恢复
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(f, target)
+                media.extract_tail_frame(target)
+                changed = True
+            continue
+        version = max([v["version"] for v in _scan_versions(p, ep, seg)], default=0) + 1
+        d = p.ep_dir(ep) / "视频" / seg["seg"]
+        d.mkdir(parents=True, exist_ok=True)
+        target = d / f"v{version}.mp4"
+        shutil.copyfile(f, target)
+        tail = media.extract_tail_frame(target)
+        seg.setdefault("versions", []).append(
+            {"version": version, "path": target.relative_to(p.root).as_posix(),
+             "source": "legacy", "suite": "api", "source_path": rel,
+             "tail_frame": tail.relative_to(p.root).as_posix() if tail else ""})
+        if not seg.get("selected_version"):
+            seg["selected_version"] = version
+            seg["stale"] = False
+        changed = True
+    return changed
+
+
 def _ensure_segments(p: Project, ep: str) -> list[dict]:
     """无登记时按分镜自动建段（一镜一段，段号 集-序）；已有登记原样返回。"""
     segs = _load_segments(p, ep)
     if segs:
+        if _register_legacy_videos(p, ep, segs):
+            _save_segments(p, ep, segs)
         return segs
     try:
         plans = media.parse_shots(p.ep_dir(ep))
@@ -640,6 +689,7 @@ def _ensure_segments(p: Project, ep: str) -> list[dict]:
         if pl.chain_prev in shot_seg:
             s["chain_prev"] = shot_seg[pl.chain_prev]
     if segs:
+        _register_legacy_videos(p, ep, segs)
         _save_segments(p, ep, segs)
     return segs
 
