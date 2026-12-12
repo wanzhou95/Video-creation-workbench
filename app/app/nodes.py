@@ -783,7 +783,14 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
     else:
         sub = {"video": "制作成果/视频", "image": "制作成果/图片", "voice": "制作成果/语音"}.get(kind, "制作成果")
         d = p.ep_dir(ep) / sub
-        target, version = media.versioned_output_path(d, node_id or task_id, ext)
+        base = node_id or task_id
+        target, version = media.versioned_output_path(d, base, ext)
+        # 进行中任务的目标文件尚未落盘，版本递增避开已占用目标，防重生覆盖/串版
+        used = {(t.get("target") or {}).get("path") for t in list_muse_tasks(p, ep)
+                if t.get("status") not in ("cancelled", "failed")}
+        while target.relative_to(p.root).as_posix() in used:
+            version += 1
+            target = d / f"{base}_v{version}{ext}"
         target_rel = target.relative_to(p.root).as_posix()
     task_dir = p.ep_dir(ep) / ".muse-tasks"
     task_dir.mkdir(parents=True, exist_ok=True)
@@ -1490,16 +1497,32 @@ def set_episode_suite(p: Project, ep: str, suite: str) -> dict:
     return {"episode": ep, "suite": suite}
 
 
-def export_episode_muse(p: Project, ep: str) -> dict:
-    """整集导出 Muse 任务：未选定段逐段建任务，链串行 blocked_by，分批 6 个。"""
+def export_episode_muse(p: Project, ep: str, *, regenerate: bool = False,
+                        shots: list[str] | None = None) -> dict:
+    """整集导出 Muse 任务：默认只建未选定段；regenerate/shots 时已出片段也建新版本任务。
+
+    新版本目标文件递增不覆盖旧片，确认后登记选定、旧版保留；进行中任务去重跳过。
+    提示词每次从当前分镜/视频提示词解析（pl.video_prompt），重跑提示词后重生用新词。
+    """
     segs = sorted(_ensure_segments(p, ep), key=lambda s: _seg_sort_key(s["seg"]))
     try:
         plans = {pl.shot: pl for pl in media.parse_shots(p.ep_dir(ep))}
     except media.MediaError:
         plans = {}
-    created = []
+    active = {}
+    for t in sync_muse_tasks(p, ep):
+        if t.get("kind") == "video" and t.get("status") in (
+                "pending", "claimed", "generating", "written_back", "awaiting_confirm"):
+            active.setdefault((t.get("node") or {}).get("id", ""), t["task_id"])
+    created, skipped = [], []
     for seg in segs:
-        if seg.get("selected_version"):
+        if shots and not (set(seg.get("shots", [])) & set(shots)):
+            continue
+        if seg.get("selected_version") and not regenerate and not shots:
+            continue
+        if seg["seg"] in active:
+            skipped.append({"seg": seg["seg"], "task_id": active[seg["seg"]],
+                            "reason": "已有进行中的生成任务"})
             continue
         refs = []
         for shot in seg.get("shots", []):
@@ -1507,17 +1530,23 @@ def export_episode_muse(p: Project, ep: str) -> dict:
                 refs += [{"path": s["path"], "role": s["category"] or "reference_image",
                           "ref": s["ref"], "name": s["name"]}
                          for s in shot_reference_status(p, plans[shot])["satisfied"]]
+        fresh = "\n".join(plans[s].video_prompt for s in seg.get("shots", [])
+                           if s in plans and plans[s].video_prompt)
         r = generate(p, ep=ep, suite="muse", kind="video",
                      mode="first_frame" if seg.get("chain_prev") else
                           ("reference_image" if refs else "text_to_video"),
-                     prompt=seg.get("prompt") or f"段 {seg['seg']}", node_type="segment",
+                     prompt=fresh or seg.get("prompt") or f"段 {seg['seg']}",
+                     node_type="segment",
                      node_id=seg["seg"], label=f"{ep} {seg['seg']}",
                      params={"duration": seg.get("duration", 5), "ratio": project_aspect(p),
-                             "chain_prev": seg.get("chain_prev", "")},
+                             "chain_prev": seg.get("chain_prev", ""),
+                             "regenerate": bool(regenerate or shots),
+                             "previous_version": seg.get("selected_version")},
                      references=refs)
         created.append(r["task"]["task_id"])
     batches = [created[i:i + 6] for i in range(0, len(created), 6)]
-    return {"episode": ep, "created": created, "batches": batches,
+    return {"episode": ep, "created": created, "skipped": skipped, "batches": batches,
+            "regenerate": bool(regenerate or shots),
             "next_batch": [t["task_id"] for t in next_muse_batch(p, ep)]}
 
 

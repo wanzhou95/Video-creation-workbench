@@ -3287,6 +3287,7 @@
             ${s.line ? `<div style="color:var(--txt2);margin-top:6px">「${esc(s.line)}」</div>` : ''}
             ${s.first ? `<div style="color:var(--txt3);font-size:11.5px;margin-top:5px">首帧 ${esc(s.first)}</div>` : ''}
             ${j && j.cost ? `<div style="color:#ffd08a;font-size:11.5px;margin-top:4px">实扣 ¥${j.cost}</div>` : ''}
+            <div style="margin-top:7px"><button class="btn btn-ghost btn-sm shotRegenBtn" data-shot="${esc(s.id)}" title="新版本不覆盖旧片，确认后选定，旧片保留">${done ? '重新生成本镜' : '生成本镜'}</button></div>
           </div>
         </div>`;
       }).join('');
@@ -3307,15 +3308,21 @@
         LAST_PREVIEW = pv;
         const list = pv.shots || [];
         const shotCost = it => (it.estimated_cost != null ? it.estimated_cost : pv.price_per_second * (it.seconds || 0));
-        const pending = list.filter(i => !i.ready || !outs.find(o => o.name === i.shot + '.mp4'));
+        const pending = list.filter(i => !outs.find(o => o.name === i.shot + '.mp4'));
         const pendingCost = pending.reduce((s, i) => s + shotCost(i), 0);
-        const batchBtn = pending.length && !pending.some(i => !i.ready)
-          ? (pv.suite === 'muse'
-            ? `<button class="btn btn-primary btn-sm" id="realBatch">建 Muse 任务 ${pending.length} 镜 · ¥0（旁聊生成回写）</button>`
-            : `<button class="btn btn-primary btn-sm" id="realBatch">批量生产未出片 ${pending.length} 镜 ≈ ¥${pendingCost.toFixed(2)}</button>`)
-          : pending.length
-            ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5">有 ${pending.filter(i=>!i.ready).length} 镜缺参考图</button>`
-            : '';
+        const allCost = list.reduce((s, i) => s + shotCost(i), 0);
+        const blockedN = (pending.length ? pending : list).filter(i => !i.ready).length;
+        // 主按钮始终在：未出片→生产未出片；全部已出片→重新生成全部（新版本不覆盖旧片）
+        const batchBtn = !list.length ? ''
+          : blockedN
+            ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5">有 ${blockedN} 镜缺参考图</button>`
+            : pending.length
+              ? (pv.suite === 'muse'
+                ? `<button class="btn btn-primary btn-sm realBatchBtn">建 Muse 任务 ${pending.length} 镜 · ¥0（旁聊生成回写）</button>`
+                : `<button class="btn btn-primary btn-sm realBatchBtn">生产 ${pending.length} 镜 ≈ ¥${pendingCost.toFixed(2)}（计费确认）</button>`)
+              : (pv.suite === 'muse'
+                ? `<button class="btn btn-primary btn-sm realBatchBtn" data-regen="1" title="新版本不覆盖旧片，确认后选定，旧片保留">重新生成全部 ${list.length} 镜 · 建 Muse 任务 ¥0</button>`
+                : `<button class="btn btn-primary btn-sm realBatchBtn" data-regen="1" title="新版本不覆盖旧片">重新生成全部 ${list.length} 镜 ≈ ¥${allCost.toFixed(2)}（计费确认）</button>`);
         batchHtml = batchBtn;
         // 费用行：单价 / 整集 / 待生产金额全部来自后端，页面不再自己硬算
         const blocked = pending.filter(i => !i.ready).length;
@@ -3328,6 +3335,9 @@
           (blocked ? ` · <span style="color:#f5a524">${blocked} 镜缺参考图</span>` : '') + `</div>`;
       } catch (e) {}
 
+      if (LAST_PREVIEW && LAST_PREVIEW.prompt_newer_count) {
+        costLine += `<div class="sub" style="margin-top:6px;color:#f5a524">⚠ 视频提示词已更新（比已出片新 ${LAST_PREVIEW.prompt_newer_count} 镜），已出片仍是旧提示词版本，可点「重新生成全部」或单镜「重新生成本镜」按新提示词出新版（不覆盖旧片）</div>`;
+      }
       const episodePlayer = episodeVideo
         ? `<div style="margin-top:14px;padding:12px;border:1px solid rgba(79,241,193,.25);border-radius:10px;background:rgba(79,241,193,.06)">
           <div class="row" style="justify-content:space-between"><b>🎬 ${META.episode} 成片</b><span class="muted">${(episodeVideo.size/1024/1024).toFixed(1)} MB</span></div>
@@ -3338,6 +3348,7 @@
         ${tabNote}
         <div class="sub">后端真实产物 · 共 ${shots.length} 镜 · 已出片 ${outs.filter(o=>o.kind==='shot').length} 镜</div>
         ${costLine}
+        <div class="btn-row" style="margin-top:10px">${batchHtml}</div>
         <div style="margin-top:10px">${qRows || '<div class="muted">分镜为空</div>'}</div>
         <div class="btn-row" style="margin-top:14px">${batchHtml} ${concatBtn} <button class="btn btn-ghost btn-sm" onclick="renderProducePanel()">🔄 刷新</button></div>
         ${episodePlayer}
@@ -3346,8 +3357,12 @@
 
       const cb = prodRoot.querySelector('#realConcat');
       if (cb) cb.onclick = () => concatEpisode(cb);
-      const bb = prodRoot.querySelector('#realBatch');
-      if (bb) bb.onclick = () => batchProduce(bb);
+      prodRoot.querySelectorAll('.realBatchBtn').forEach(bb => {
+        bb.onclick = () => batchProduce(bb);
+      });
+      prodRoot.querySelectorAll('.shotRegenBtn').forEach(bb => {
+        bb.onclick = () => batchProduce(bb, bb.dataset.shot);
+      });
 
       // 右侧栏：生产参数全部取后端预览，不再留空白 aside
       const side = page.querySelector('#prodSide');
@@ -3488,20 +3503,27 @@
   }
 
   /** 批量生产：confirm gate → POST run-batch → 轮询 done/total → 刷新面板。 */
-  async function batchProduce(btn) {
+  async function batchProduce(btn, shot) {
     const origText = btn.textContent;
     if (!(LAST_PREVIEW && LAST_PREVIEW.suite === 'muse')) {
-      const confirmed = await confirmGate(btn.textContent, '批量');
+      const confirmed = await confirmGate(btn.textContent, shot ? '单镜' : '批量');
       if (!confirmed) return;
     }
     btn.disabled = true; btn.textContent = '提交中…';
     try {
-      const job = await api(
-        `/api/projects/${encodeURIComponent(PID)}/produce/run-batch?ep=${META.episode}&confirm=true`,
-        { method: 'POST' });
+      const regen = btn.dataset.regen === '1';
+      const job = shot
+        ? await api(`/api/projects/${encodeURIComponent(PID)}/produce/run?ep=${META.episode}`,
+            { method: 'POST', body: JSON.stringify({ shot, confirm: true }) })
+        : await api(
+            `/api/projects/${encodeURIComponent(PID)}/produce/run-batch?ep=${META.episode}&confirm=true&only_missing=${regen ? 'false' : 'true'}`,
+            { method: 'POST' });
+      const skipped = (job.skipped || []).length;
       notify(job.suite === 'muse'
-        ? `已建 ${job.total} 个 Muse 任务（¥0），到旁聊说「生成队列里的任务」`
-        : `已提交批量生产：${job.total} 镜 ≈ ¥${job.total_cost}`);
+        ? (job.total
+            ? `已建 ${job.total} 个 Muse 任务（¥0，新版本不覆盖旧片），巡检自动生成回写后到队列确认选定`
+            : `未新建任务${skipped ? `：${skipped} 镜已有进行中的生成任务` : ''}`)
+        : `已提交生产：${shot || (job.total + ' 镜')} ≈ ¥${job.total_cost ?? ''}`);
       let j = job;
       while (j.status === 'running') {
         btn.textContent = `生产中 ${j.done}/${j.total}`;

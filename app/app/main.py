@@ -966,9 +966,18 @@ def produce_preview(pid: str, ep: str = "EP001"):
     if provider == "wan3" and res == "768P":
         res = "720P"
     price = 0.0 if suite == "muse" else price_for(model, res)
+    prompt_file = p.ep_dir(ep) / "视频提示词.md"
+    prompt_mtime = prompt_file.stat().st_mtime if prompt_file.is_file() else 0
     def _item(pl):
         ref = node_layer.shot_reference_status(p, pl)
+        legacy = p.ep_dir(ep) / "制作成果" / "视频" / f"{pl.shot}.mp4"
+        selected = node_layer.selected_clip_path(p, ep, pl.shot)
+        out_file = selected if selected and selected.is_file() else legacy
+        has_output = out_file.is_file()
         return {
+        "has_output": has_output,
+        # 提示词文档比已出片新（重跑过提示词）→ 前端提示可重新生成
+        "prompt_newer": bool(has_output and prompt_mtime > out_file.stat().st_mtime + 1),
         "shot": pl.shot, "title": pl.title, "seconds": pl.duration,
         "ref_file": pl.ref_path, "ref_pending": ref["ref_pending"],
         "missing_refs": ref["missing"], "anchor_refs": ref["satisfied"],
@@ -997,6 +1006,7 @@ def produce_preview(pid: str, ep: str = "EP001"):
         "total_seconds": total_seconds,
         "estimated_cost": round(price * total_seconds, 2),
         "shots": items,
+        "prompt_newer_count": sum(1 for i in items if i["prompt_newer"]),
         "ready": bool(items) and all(i["ready"] for i in items),
         "video_configured": True if suite == "muse" else provider_ready(provider),
     }
@@ -1007,10 +1017,13 @@ def produce_run(pid: str, body: ProduceIn, ep: str = "EP001"):
     """花钱闸门 · 确认生产单镜：api 套 confirm=false 直接 400；muse 套只建任务清单不计费。"""
     p = _project(pid)
     if node_layer.effective_suite(p, ep) == "muse":
-        out = _node_call(lambda: node_layer.export_episode_muse(p, ep))
+        # 单镜生产=该镜（重新）生成：已出片也建新版本任务，不覆盖旧片
+        out = _node_call(lambda: node_layer.export_episode_muse(
+            p, ep, regenerate=True, shots=[body.shot]))
         return {"id": "muse-" + uuid.uuid4().hex[:8], "kind": "produce", "stage": "produce",
                 "episode": ep, "status": "done", "ok": True, "suite": "muse",
                 "pid": pid, "shot": body.shot, "muse_tasks": out["created"],
+                "skipped": out.get("skipped", []), "total": len(out["created"]),
                 "media_job": {"cost": 0}}
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
@@ -1035,11 +1048,14 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
     返回 batch job + 将要生产的 shots 清单 + 预估总额（只读预览里已算过，这里复算一次避免前后不一致）。"""
     p = _project(pid)
     if node_layer.effective_suite(p, ep) == "muse":
-        out = _node_call(lambda: node_layer.export_episode_muse(p, ep))
+        # only_missing=false = 重新生成全部（含已出片，新版本不覆盖旧片）
+        out = _node_call(lambda: node_layer.export_episode_muse(
+            p, ep, regenerate=not only_missing))
         return {"id": "muse-batch-" + uuid.uuid4().hex[:8], "kind": "batch_produce",
                 "stage": "produce", "episode": ep, "status": "done", "ok": True,
                 "suite": "muse", "shots": [], "total": len(out["created"]),
                 "done": len(out["created"]), "total_cost": 0,
+                "skipped": out.get("skipped", []),
                 "muse_tasks": out["created"], "batches": out["batches"]}
     if not confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
@@ -1584,8 +1600,9 @@ def put_episode_suite(pid: str, ep: str = "EP001", suite: str = "api"):
     return _node_call(lambda: node_layer.set_episode_suite(_project(pid), ep, suite))
 
 @app.post("/api/projects/{pid}/video-tree/export-muse")
-def export_episode_muse(pid: str, ep: str = "EP001"):
-    return _node_call(lambda: node_layer.export_episode_muse(_project(pid), ep))
+def export_episode_muse(pid: str, ep: str = "EP001", regenerate: bool = False):
+    return _node_call(lambda: node_layer.export_episode_muse(
+        _project(pid), ep, regenerate=regenerate))
 
 @app.post("/api/projects/{pid}/video-tree/keyframe")
 def keyframe_segment(pid: str, ep: str = "EP001", seg: str = "", action: str = "generate",

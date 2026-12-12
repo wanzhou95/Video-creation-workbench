@@ -166,15 +166,41 @@ class ShotPlan:
     chain_prev: str = ""               # 2.0 尾帧接力：上一镜 SHOT id（分镜「连续」字段）
     dialogue_voice: bool = True        # 2.0 台词声音开关（分镜「台词声音：关」）
     ref_line: str = ""                 # 输入参考图原行（待补锚点名解析用）
+    motion_prompt: str = ""            # 视频提示词.md MOTION 可复制提示词（重跑后以此为准）
 
     @property
     def video_prompt(self) -> str:
         """视频生成 prompt：锚定首帧后描述运动。中文运动段落，H3 支持中文提示词。"""
+        if self.motion_prompt:
+            return self.motion_prompt
         parts = []
         if self.move:
             parts.append(f"镜头运动：{self.move.rstrip('。')}")
         parts.extend(p.rstrip("。") for p in (self.start, self.action, self.end) if p)
         return "。".join(parts) + "。"
+
+
+def motion_prompts(ep_dir: Path) -> dict:
+    """解析 视频提示词.md：MOTION 条目「- 分镜：SHOT-*」+ ### 可复制提示词 > 引用 → {shot: prompt}。"""
+    f = ep_dir / "视频提示词.md"
+    if not f.is_file():
+        return {}
+    out = {}
+    for block in re.split(r"^#{2,3} (?=MOTION-)", f.read_text(encoding="utf-8"), flags=re.M)[1:]:
+        if "MOTION-" not in block.split("\n", 1)[0]:
+            continue
+        shot = _field(block, "分镜")
+        if not shot:
+            m = re.search(r"SHOT-[\w-]+", block)
+            shot = m.group(0) if m else ""
+        pm = re.search(r"### 可复制提示词\s*\n+((?:>.*(?:\n|$))+)", block)
+        if not pm:
+            pm = re.search(r"((?:^>.*(?:\n|$))+)", block, flags=re.M)
+        prompt = "\n".join(ln.lstrip("> ").strip()
+                            for ln in (pm.group(1).splitlines() if pm else [])).strip()
+        if shot and prompt:
+            out[shot.strip()] = prompt
+    return out
 
 
 def parse_shots(ep_dir: Path) -> list[ShotPlan]:
@@ -183,6 +209,7 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
     if not board.exists():
         raise MediaError("分镜.md 不存在，请先跑过分镜阶段")
     text = board.read_text(encoding="utf-8")
+    motions = motion_prompts(ep_dir)
     plans: list[ShotPlan] = []
     parts = re.split(r"^## ", text, flags=re.M)
     for block in parts[1:]:
@@ -221,6 +248,7 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
             control_text=control_m.group(1).strip() if control_m else "",
             avoid_text=avoid_m.group(1).strip() if avoid_m else "",
             ref_line=ref_line,
+            motion_prompt=motions.get(m.group(1).strip(), ""),
         ))
     return plans
 
