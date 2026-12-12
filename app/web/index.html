@@ -726,7 +726,7 @@ const emptyStage = (title, desc, btns) => '<div class="panel-box" style="text-al
 /* 视频模型档位。price 只是离线演示兜底值——联网运行时由 adapter.js 用
    /produce/preview 返回的后端真值覆盖，避免网页估算与实际扣费不一致。 */
 const MODELS = {
-  muse:    {name:'Muse 半自动', short:'Muse', price:0, builtin:true, res:['9:16','16:9'], note:'不产生 API 费用 · 只建任务清单，旁聊生成回写；文本阶段仍走原配置'},
+  muse:    {name:'Muse 半自动', short:'Muse', price:0, builtin:true, res:['9:16','16:9'], note:'全流程半自动 · 不产生 API 费用 · 文本/图片/视频/配音都只建任务清单，旁聊生成回写后回页面确认'},
   h3:      {name:'MiniMax H3', short:'H3', price:0.16, builtin:true,  res:['480p','720p'],        note:'首帧驱动 · 单镜 · 原生音频'},
   wan3:    {name:'Wan 3.0',    short:'Wan3', price:0.3, builtin:true, res:['480p','720p','1080p'], note:'多图参考 · 首尾帧 · 中文友好'}
 };
@@ -906,7 +906,23 @@ function render(){
   if(state.page==='assets') paintAssets();
   if(state.page==='history') paintHistory(true);
 }
-window.jump = function(k, step){ showPage(k); state.step[k]=step; render(); };
+window.jump = function(k, step){
+  // 步骤门禁（与 studioHead 同口径）：后续步骤未解锁时拦截并提示先完成上一步
+  const p = PROJ[k];
+  if(p && step > 1){
+    const has = name => !!(realDoc(name) && realDoc(name).trim().length > 10);
+    const done = k==='minsu'
+      ? [!!(p.brief && p.brief.trim()), has('场景登记'), has('剧本.md'), has('视觉设定.md'),
+         has('分镜.md'), has('视频提示词.md'), false]
+      : [!!(p.brief && p.brief.trim()),
+         has('项目开发/creative-brief.md') || has('项目开发/source-analysis/triage.md') || has('项目开发/product-brief.md'),
+         has('剧本.md'), has('视觉设定.md'), has('分镜.md'), has('视频提示词.md'), false];
+    const frontier = done.findIndex(x=>!x);
+    const maxStep = frontier === -1 ? 7 : frontier + 1;
+    if(step > maxStep){ toast('先完成上一步，产物生成/确认后再进入后续步骤'); step = maxStep; }
+  }
+  showPage(k); state.step[k]=step; render();
+};
 window.toggleRail = function(){ $('#sidebar').classList.toggle('mini'); };
 window.toggleSide = function(){ state.sideOpen = state.sideOpen===false; paintStudio(pKey()); };
 
@@ -917,14 +933,26 @@ function studioHead(k, steps, step){
   const p = PROJ[k];
   const g = runGate(p);
   const errs = g.filter(x=>x.lv==='ERROR').length;
+  // 步骤门禁：按真实产物判定完成，未到前沿的后续步骤置灰不可点；已完成/当前前沿可进可回看
+  const has = name => !!(realDoc(name) && realDoc(name).trim().length > 10);
+  const done = k==='minsu'
+    ? [!!(p.brief && p.brief.trim()), has('场景登记'), has('剧本.md'), has('视觉设定.md'),
+       has('分镜.md'), has('视频提示词.md'), false]
+    : [!!(p.brief && p.brief.trim()),
+       has('项目开发/creative-brief.md') || has('项目开发/source-analysis/triage.md') || has('项目开发/product-brief.md'),
+       has('剧本.md'), has('视觉设定.md'), has('分镜.md'), has('视频提示词.md'), false];
+  const frontier = done.findIndex(x=>!x); const maxStep = (frontier === -1 ? steps.length : frontier + 1);
   return '<div class="studio-head"><button class="back" onclick="showPage(\'home\')">←</button>'+
     '<div class="sname">'+p.meta.title+'<span>'+p.meta.name+' · '+p.meta.aspect+' · '+p.meta.dur+'s</span></div>'+
     '<div class="steps">'+steps.map((n,i)=>{
-      const s=i+1; const cls = s===step?'on':(s<step?'done':'');
-      return '<div class="st '+cls+'" onclick="jump(\''+k+'\','+s+')"><span class="n">'+(s<step?'✓':s)+'</span>'+n+'</div>';
+      const s=i+1; const locked = s > maxStep;
+      const cls = s===step?'on':(done[i]?'done':'');
+      return '<div class="st '+cls+'" '+(locked
+        ? 'style="opacity:.38;cursor:not-allowed" title="先完成上一步（'+steps[maxStep-1]+'）" onclick="toast(\'先完成上一步：'+steps[maxStep-1]+'，产物生成/确认后再进入'+n+'\')"'
+        : 'onclick="jump(\''+k+'\','+s+')"')+'><span class="n">'+(done[i]?'✓':s)+'</span>'+n+'</div>';
     }).join('')+'</div>'+
     '<div class="sact">'+
-      '<select class="select" title="生成套/视频模型：Muse 半自动不计费；H3/Wan3 走原配置计费。文本阶段始终走原配置" style="width:auto;padding:5px 8px;font-size:12.5px" onchange="setModel(this.value)">'+
+      '<select class="select" title="生成套：Muse 全流程半自动不计费（文本/图片/视频/配音都建任务旁聊回写）；H3/Wan3 走原配置计费" style="width:auto;padding:5px 8px;font-size:12.5px" onchange="setModel(this.value)">'+
         ['muse','h3','wan3'].map(x=>'<option value="'+x+'" '+(state.model===x?'selected':'')+'>'+MODELS[x].short+' · '+(x==='muse'?'¥0 半自动':mPrice(x))+'</option>').join('')+'</select>'+
       '<span class="cost" style="'+(errs?'color:#ff8a8e':'')+'" onclick="openGate()">'+(errs? '⚠ '+errs+' ERROR':'✓ 门禁通过')+'</span>'+
     '</div></div>';
@@ -1207,6 +1235,7 @@ function s6Motion(p){
   if(!p.motions.length){
     h += emptyStage('还没有视频提示词','视频提示词.md 尚无 MOTION 条目。分镜确认后生成视频提示词（video-prompts 阶段）。',
       '<button class="btn btn-ghost btn-sm" onclick="jump(\''+p.key+'\',5)">回分镜</button>'+
+      '<button class="btn btn-ghost btn-sm" onclick="__runStage(\'image-prompts\',\'图片提示词\',this)">生成图片提示词</button>'+
       '<button class="btn btn-primary btn-sm" onclick="__runStage(\'video-prompts\',\'视频提示词\',this)">生成视频提示词</button>');
   }
   h += '<div class="panel-box"><h3>MOTION 列表 <span class="r">'+p.motions.length+' 条 · 可整段复制</span></h3>';

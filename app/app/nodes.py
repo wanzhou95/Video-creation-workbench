@@ -21,6 +21,16 @@ from .project import Project
 from .skills import NODE_TEMPLATE_FRAGMENTS, STAGES
 
 TEXT_DOCS = ("剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
+# 项目根阶段产物也进项目文本：显示名 -> (相对路径, 产出阶段)
+ROOT_TEXT_DOCS = {
+    "原著分析.md": ("项目开发/source-analysis/triage.md", "novel-analyze"),
+    "分集大纲.md": ("项目开发/creative-brief.md", "develop"),
+    "商品分析.md": ("项目开发/product-brief.md", "product-analyze"),
+}
+# 文本文档 -> 产出阶段（空状态说明/建任务按钮用）
+TEXT_DOC_STAGE = {"剧本.md": "write", "视觉设定.md": "assets", "分镜.md": "storyboard",
+                  "图片提示词.md": "image-prompts", "视频提示词.md": "video-prompts",
+                  "剪辑单.md": ""}
 SHOT_FIELDS = ("标题", "时长", "运镜", "起点", "动作", "终点", "台词", "输入参考图", "备注")
 ASSET_CATEGORIES = ("character", "scene", "prop", "product")
 _REF_PREFIX = {"character": "REF-CHAR", "scene": "REF-SCENE", "prop": "REF-PROP", "product": "REF-PROD"}
@@ -92,7 +102,19 @@ def aggregate(p: Project, ep: str = "EP001") -> dict:
     texts = []
     for name in TEXT_DOCS:
         f = ep_dir / name
-        texts.append({"type": "text", "id": name, "name": name, "exists": f.exists(),
+        texts.append({"type": "text", "id": name, "name": name,
+                      "path": f"剧集/{ep}/{name}", "stage": TEXT_DOC_STAGE.get(name, ""),
+                      "exists": f.exists() and f.stat().st_size > 0,
+                      "mtime": int(f.stat().st_mtime) if f.exists() else 0,
+                      "content": f.read_text(encoding="utf-8") if f.exists() else ""})
+    for name, (rel, stage) in ROOT_TEXT_DOCS.items():
+        f = p.root / rel
+        # 旧路径兼容：分集大纲可能落在 分集地图.md
+        if not f.exists() and stage == "develop" and (p.root / "分集地图.md").exists():
+            f = p.root / "分集地图.md"
+            rel = "分集地图.md"
+        texts.append({"type": "text", "id": name, "name": name, "path": rel, "stage": stage,
+                      "exists": f.exists() and f.stat().st_size > 0,
                       "mtime": int(f.stat().st_mtime) if f.exists() else 0,
                       "content": f.read_text(encoding="utf-8") if f.exists() else ""})
     shots = []
@@ -129,9 +151,12 @@ def _check_mtime(f: Path, expected: int | None) -> None:
 
 
 def save_text(p: Project, ep: str, name: str, content: str, expected_mtime: int | None = None) -> dict:
-    if name not in TEXT_DOCS:
+    if name in ROOT_TEXT_DOCS:
+        f = p.root / ROOT_TEXT_DOCS[name][0]
+    elif name in TEXT_DOCS:
+        f = p.ep_dir(ep) / name
+    else:
         raise NodeError(f"未知文本节点: {name}")
-    f = p.ep_dir(ep) / name
     _check_mtime(f, expected_mtime)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(content, encoding="utf-8")

@@ -96,6 +96,23 @@ def test_cancel_retry_and_rerun_baseline(env):
     assert tasks[0]["status"] == "awaiting_confirm"
 
 
+def test_root_stage_docs_readable_and_in_node_texts(env):
+    """②页/节点文本读 creative-brief/triage 的路径与阶段产物一致（曾因白名单缺失恒空）。"""
+    c, proj = env
+    brief = proj / "项目开发/creative-brief.md"
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    brief.write_text("# 分集大纲\n\n共 11 集。\n", encoding="utf-8")
+    got = c.get("/api/projects/manju_m/docs/项目开发/creative-brief.md").json()
+    assert got["exists"] and "11 集" in got["content"]
+    assert c.get("/api/projects/manju_m/docs/分集地图.md").json()["exists"]
+    nodes = c.get("/api/projects/manju_m/nodes").json()
+    texts = {t["name"]: t for t in nodes["texts"]}
+    assert texts["分集大纲.md"]["exists"] and "11 集" in texts["分集大纲.md"]["content"]
+    assert texts["分集大纲.md"]["stage"] == "develop"
+    assert texts["原著分析.md"]["stage"] == "novel-analyze"
+    assert texts["剧本.md"]["stage"] == "write" and not texts["剧本.md"]["exists"]
+
+
 def test_api_suite_stage_unchanged(env, monkeypatch):
     c, proj = env
     from app import main

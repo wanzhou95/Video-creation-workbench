@@ -311,12 +311,36 @@ def _download_name(raw: str, fallback: Path) -> str:
     return name
 
 
+# 项目根阶段产物（novel-analyze/develop/product-analyze）：读写路径必须与 skills.STAGES target 一致，
+# 之前白名单缺这组，②页读 creative-brief/triage 恒 404 显示空状态（产物其实已生成）。
+ROOT_DOCS = {
+    "项目开发/source-analysis/triage.md": "项目开发/source-analysis/triage.md",
+    "项目开发/creative-brief.md": "项目开发/creative-brief.md",
+    "项目开发/product-brief.md": "项目开发/product-brief.md",
+    "分集地图.md": "项目开发/creative-brief.md",
+}
+# 旧路径兼容读取：规范路径不存在时依次找这些位置（不搬用户数据）
+_ROOT_DOC_ALIASES = {
+    "项目开发/creative-brief.md": ("分集地图.md", "creative-brief.md", "项目开发/分集地图.md"),
+    "项目开发/source-analysis/triage.md": ("项目开发/triage.md", "triage.md"),
+    "项目开发/product-brief.md": ("product-brief.md",),
+}
+
+
 def _doc_path(p: Project, name: str, ep: str = "EP001") -> Path:
-    """把文档名解析成真实路径：输入类文档在 输入/，剧集类在 剧集/<ep>/。"""
+    """把文档名解析成真实路径：输入类在 输入/，剧集类在 剧集/<ep>/，阶段产物在项目根。"""
     if name in INPUT_DOCS:
         return p.resolve(INPUT_DOCS[name])
     if name in EP_DOCS:
         return p.ep_dir(ep) / name
+    if name in ROOT_DOCS:
+        f = p.resolve(ROOT_DOCS[name])
+        if not f.exists():
+            for alt in _ROOT_DOC_ALIASES.get(ROOT_DOCS[name], ()):
+                cand = p.resolve(alt)
+                if cand.exists():
+                    return cand
+        return f
     raise HTTPException(404, f"未知文档: {name}")
 
 
@@ -600,7 +624,7 @@ def set_project_form(pid: str, form: str):
     return {"pid": pid, "form": form, "is_comic": is_comic, "is_product": is_product}
 
 
-@app.get("/api/projects/{pid}/docs/{name}")
+@app.get("/api/projects/{pid}/docs/{name:path}")
 def read_doc(pid: str, name: str, ep: str = "EP001"):
     """读一份文档的全文 + 元信息；不存在时返回空串（前端按「未生成」处理）。"""
     p = _project(pid)
@@ -616,7 +640,7 @@ def read_doc(pid: str, name: str, ep: str = "EP001"):
     }
 
 
-@app.put("/api/projects/{pid}/docs/{name}")
+@app.put("/api/projects/{pid}/docs/{name:path}")
 def write_doc(pid: str, name: str, body: DocIn, ep: str = "EP001", expected_mtime: int | None = None):
     """md 写回：**白名单字段级**（分镜每镜的起点/动作/终点/运镜/时长/台词 等）+ mtime 比对防冲突。
 

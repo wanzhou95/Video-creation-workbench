@@ -809,8 +809,15 @@
       return;
     }
     PID = pid;
+    // 与工作室共享当前选中项目：同步 URL pid 与各工作室记忆，切换任一处另一处跟随
+    const qs = new URLSearchParams(location.search); qs.set('pid', PID);
+    history.replaceState(null, '', location.pathname + '?' + qs.toString());
+    if (typeof state !== 'undefined' && state.projects) {
+      Object.keys(state.projects).forEach(k => { state.projects[k] = PID; });
+    }
     body.innerHTML = '<p style="color:var(--txt2)">加载节点…</p>';
     try {
+      if (!_PROJECTS_CACHE.length) _PROJECTS_CACHE = await api('/api/projects').catch(() => []);
       NODE.data = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes');
       NODE.tree = await api('/api/projects/' + encodeURIComponent(PID) + '/video-tree').catch(() => null);
       renderNodeWorkbench();
@@ -821,8 +828,14 @@
     const d = NODE.data, body = document.getElementById('nodesBody');
     const suiteBtn = (v, label) => '<button class="btn btn-sm ' + (d.suite === v ? 'btn-primary' : 'btn-ghost') +
       '" data-suite="' + v + '">' + label + '</button>';
+    const projOpts = (_PROJECTS_CACHE.length ? _PROJECTS_CACHE : [{ id: PID, title: PID }])
+      .map(p => '<option value="' + esc(p.id) + '"' + (p.id === PID ? ' selected' : '') + '>' +
+        esc(p.title || p.id) + '（' + esc(p.id) + '）</option>').join('');
     let h = '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
-      '<h2 style="margin:0">节点工作台</h2><span style="color:var(--txt2)">' + esc(PID) + ' · ' + esc(d.episode) + '</span>' +
+      '<h2 style="margin:0">节点工作台</h2>' +
+      '<select id="nodePidSel" title="当前项目（与工作室共享，切换后工作室跟随）" ' +
+      'style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+      projOpts + '</select><span style="color:var(--txt2)">' + esc(d.episode) + '</span>' +
       '<span style="margin-left:auto;display:flex;gap:6px;align-items:center"><span style="color:var(--txt2);font-size:12px">生成套</span>' +
       suiteBtn('api', '原配置') + suiteBtn('muse', 'Muse') + '</span></div>' +
       (d.suite === 'muse' ? '<p style="color:var(--txt2);font-size:12px">Muse 套：不产生 API 费用，生成只建任务清单，需到旁聊让 Muse 生成回写。</p>' : '') +
@@ -832,6 +845,8 @@
         '" style="justify-content:flex-start;text-align:left" data-nview="' + v + '">' + label + '</button>').join('') +
       '</aside><div id="nodeView">' + nodeViewHtml() + '</div></div>';
     body.innerHTML = h;
+    const pidSel = document.getElementById('nodePidSel');
+    if (pidSel) pidSel.onchange = () => { PID = pidSel.value; NODE.doc = '剧本.md'; openNodeWorkbench(); };
     body.querySelectorAll('[data-suite]').forEach(b => b.onclick = async () => {
       await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/suite',
         { method: 'PUT', body: JSON.stringify({ suite: b.dataset.suite }) });
@@ -868,9 +883,24 @@
       encodeURIComponent(name) + '" download>下载</a>';
     if (NODE.view === 'texts') {
       const doc = d.texts.find(t => t.name === NODE.doc) || d.texts[0];
+      const stageLabel = { 'novel-analyze': '原著分析', develop: '分集大纲', 'product-analyze': '商品分析',
+        write: '剧本', assets: '视觉设定', storyboard: '分镜',
+        'image-prompts': '图片提示词', 'video-prompts': '视频提示词' }[doc.stage] || '';
+      const emptyHint = doc.exists ? '' :
+        '<div style="border:1px dashed var(--line);border-radius:12px;padding:16px;margin-bottom:10px;color:var(--txt2)">' +
+        '<b style="color:var(--txt)">' + esc(doc.name) + ' 还没有内容</b>（' + esc(doc.path || '') + '）<br>' +
+        (doc.stage
+          ? '它由「' + stageLabel + '」阶段（' + esc(doc.stage) + '）生成。当前生成套：' +
+            (d.suite === 'muse' ? 'Muse 半自动，点下面建任务后到旁聊喊「生成队列里的任务」，回写后回页面确认。'
+                                : '原配置，点下面直接跑文本 API 生成。') +
+            '<div style="margin-top:10px"><button class="btn btn-primary btn-sm" data-stage-gen="' +
+            esc(doc.stage) + '|' + esc(stageLabel) + '">' +
+            (d.suite === 'muse' ? '建 Muse 任务生成' : '生成') + stageLabel + '</button></div>'
+          : '它在生产剪辑阶段生成，或直接在下面编辑保存。') + '</div>';
       return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
         d.texts.map(t => '<button class="btn btn-sm ' + (t.name === doc.name ? 'btn-primary' : 'btn-ghost') +
           '" data-ndoc="' + esc(t.name) + '">' + esc(t.name) + (t.exists ? '' : '（未生成）') + '</button>').join('') + '</div>' +
+        emptyHint +
         '<textarea id="nodeText" style="width:100%;min-height:420px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:12px">' +
         esc(doc.content) + '</textarea>' +
         '<div style="margin-top:8px"><button class="btn btn-primary btn-sm" id="nodeTextSave">保存回 ' + esc(doc.name) + '</button>' +
@@ -996,7 +1026,8 @@
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>' +
         '<p style="color:var(--txt2)">Muse 队列（链内串行、链间并行，一批最多6个）：</p>' +
         (tasks.length ? tasks.map(t => '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">' +
-          esc(t.task_id) + ' · ' + esc(t.kind) + '/' + esc(t.mode) + ' · <b>' + esc(stLabel[t.status] || t.status) + '</b>' +
+          esc(t.task_id) + ' · ' + esc(t.kind === 'text' && t.stage_label ? '文本阶段·' + t.stage_label : t.kind + '/' + t.mode) +
+          ' · <b>' + esc(stLabel[t.status] || t.status) + '</b>' +
           (t.blocked_by && !t.claimable && t.status === 'pending' ? ' · ⛓ 等待 ' + esc(t.blocked_by) : '') +
           (t.stale ? ' · ⚠ 首帧已过期' : '') + (t.dialogue_voice === false ? ' · 无台词声音' : '') +
           ' · ' + esc((t.node || {}).id || '') + ' → ' + esc((t.target || {}).path || '') +
@@ -1066,6 +1097,10 @@
         (/失败|冲突|未确认|超段/.test(t) ? '#ff7b7b' : '#7ee2b8'); }
       notify(t); };
     body.querySelectorAll('[data-ndoc]').forEach(b => b.onclick = () => { NODE.doc = b.dataset.ndoc; renderNodeWorkbench(); });
+    body.querySelectorAll('[data-stage-gen]').forEach(b => b.onclick = () => {
+      const [stage, label] = b.dataset.stageGen.split('|');
+      runStage(stage, label, b).then(() => openNodeWorkbench());
+    });
     body.querySelectorAll('[data-ncat]').forEach(b => b.onclick = () => { NODE.cat = b.dataset.ncat; renderNodeWorkbench(); });
     const save = document.getElementById('nodeTextSave');
     if (save) save.onclick = async () => {
@@ -1583,10 +1618,13 @@
     const btn = document.createElement('button');
     btn.id = 'genBtn';
     btn.className = 'btn btn-primary btn-sm';
-    btn.textContent = (exists ? '重新生成' : '生成') + label;
+    const isMuse = META && META.generation_suite === 'muse';
+    btn.textContent = isMuse ? '建 Muse 任务 · ' + label + '（¥0）'
+                             : (exists ? '重新生成' : '生成') + label;
     btn.onclick = () => runStage(stage, label, btn);
     head.insertBefore(btn, head.firstChild);
     checkRunLock(btn, head);
+    if (isMuse) checkMuseStageTask(btn, head, stage, label);
   }
 
   /** 运行锁可见化：有阶段在跑时禁用生成、显示阶段/已运行时长/取消按钮，结束自动刷新。 */
@@ -1600,7 +1638,10 @@
     bar.id = 'runLockBar';
     bar.style.cssText = 'margin-left:8px;font-size:13px;font-weight:600;color:#f0b429';
     const mins = Math.floor((info.elapsed || 0) / 60);
-    bar.textContent = `⏳ ${info.stage} 运行中（已 ${mins} 分钟）`;
+    const tail = (info.events_tail || []).slice(-1)[0];
+    bar.textContent = `⏳ ${info.stage_label || info.stage}（${info.stage}）运行中 · 模型 ${info.model || ''}` +
+      ` · 已 ${mins} 分钟${tail ? ' · ' + tail.chunk : ''}` +
+      (info.elapsed > 300 ? ' · ⚠ 超过 5 分钟，建议取消重试或查文本 API' : '');
     const cancel = document.createElement('button');
     cancel.className = 'btn btn-ghost btn-sm';
     cancel.textContent = '取消运行';
@@ -1623,6 +1664,56 @@
         if (!now.locked) { clearInterval(timer); notify('阶段运行结束'); await reload(); }
       } catch (e) { clearInterval(timer); }
     }, 3000);
+  }
+
+  /** Muse 文本阶段任务状态条：待认领/生成中/待确认流转可见，可确认/取消/重试，轮询刷新。 */
+  async function checkMuseStageTask(btn, head, stage, label) {
+    if (!LIVE || !PID || head.querySelector('#museStageBar')) return;
+    let info;
+    try {
+      info = await api(`/api/projects/${encodeURIComponent(PID)}/stage-task/${stage}?ep=${META.episode}`);
+    } catch (e) { return; }
+    const t = info && info.task;
+    if (!t || t.status === 'done') return;
+    const stLabel = { pending: '已建 Muse 任务，等旁聊生成回写（去旁聊喊「生成队列里的任务」）',
+      claimed: 'Muse 已认领，正在旁聊生成', generating: 'Muse 生成中，等回写',
+      written_back: '已回写，待确认', awaiting_confirm: '已回写，待确认',
+      failed: '任务失败，可重试', cancelled: '任务已取消，可重试' };
+    const bar = document.createElement('span');
+    bar.id = 'museStageBar';
+    bar.style.cssText = 'margin-left:8px;font-size:13px;font-weight:600;color:#c4b5fd';
+    bar.textContent = `🟣 ${label}：${stLabel[t.status] || t.status}（${t.task_id} → ${(t.target || {}).path || ''}）`;
+    head.appendChild(bar);
+    const act = async (action, okMsg) => {
+      try {
+        const r = await api(`/api/projects/${encodeURIComponent(PID)}/muse-tasks/${t.task_id}/${action}?ep=${META.episode}`,
+          { method: 'POST' });
+        notify(okMsg + (r.next_task ? `；已自动建下一阶段任务 ${r.next_task.task_id}` : ''));
+        await reload();
+      } catch (e) { notify('操作失败：' + e.message); }
+    };
+    const mk = (text, action, okMsg, primary) => {
+      const b = document.createElement('button');
+      b.className = 'btn btn-sm ' + (primary ? 'btn-primary' : 'btn-ghost');
+      b.textContent = text; b.onclick = () => act(action, okMsg); head.appendChild(b);
+    };
+    if (['written_back', 'awaiting_confirm'].includes(t.status)) mk('确认回写', 'confirm', label + '已确认', true);
+    if (['failed', 'cancelled'].includes(t.status)) mk('重试', 'retry', '已重试，等旁聊生成');
+    if (!['done', 'cancelled'].includes(t.status)) mk('取消任务', 'cancel', '已取消 Muse 任务');
+    if (['pending', 'claimed', 'generating'].includes(t.status)) btn.disabled = true;
+    // 轮询状态流转（最多约 10 分钟），变化即刷新页面
+    let tries = 0;
+    const timer = setInterval(async () => {
+      if (++tries > 120 || !document.body.contains(bar)) { clearInterval(timer); return; }
+      try {
+        const now = await api(`/api/projects/${encodeURIComponent(PID)}/stage-task/${stage}?ep=${META.episode}`);
+        if (!now.task || now.task.status !== t.status) {
+          clearInterval(timer);
+          notify(label + '任务状态更新：' + ((now.task || {}).status || '无'));
+          await reload();
+        }
+      } catch (e) { clearInterval(timer); }
+    }, 5000);
   }
 
   /** 提交阶段任务：先 SSE 实时推进度，轮询作兜底。 */
@@ -1650,6 +1741,14 @@
     try {
       if (stage === 'novel-analyze' && window.__saveNovel) await window.__saveNovel();
       const job = await api(`/api/projects/${encodeURIComponent(PID)}/run/${stage}?ep=${META.episode}`, { method: 'POST' });
+      if (job.suite === 'muse' || job.status === 'muse_task') {
+        // Muse 套：只建了任务，不调文本 API；状态条接管后续流转显示
+        notify(`已建 Muse 文本任务 ${job.id}（${label}，¥0）：去旁聊喊「生成队列里的任务」，回写后回本页确认`);
+        live.textContent = '🟣 已建 Muse 任务，等旁聊生成回写';
+        await reload();
+        return;
+      }
+      live.textContent = `⏳ ${job.stage_label || label}（${stage}）· 模型 ${job.model || ''}（原配置文本 API）· 已运行 0s`;
       // 建 SSE：EventSource 自动重连，失败不影响主流程
       try {
         stream = new EventSource(`/api/jobs/${job.id}/stream`);
@@ -1660,7 +1759,10 @@
             if (e.action === 'start' && e.turn) {
               turnsSeen = Math.max(turnsSeen, e.turn);
               const u = e.usage || {};
-              live.textContent = `T${e.turn} · prompt=${u.prompt || 0} · comp=${u.completion || 0}`;
+              live.textContent = `⏳ ${label}（${stage}）第 ${e.turn} 轮 · prompt=${u.prompt || 0} · comp=${u.completion || 0}` +
+                ` · 已运行 ${Math.round((Date.now() - t0) / 1000)}s`;
+            } else if (e.chunk) {
+              live.textContent = `⏳ ${label}：${e.chunk}`;
             }
           } catch (_) {}
         };
@@ -1668,7 +1770,12 @@
 
       let j = job;
       while (j.status === 'running') {
-        btn.textContent = `${turnsSeen ? 'T' + turnsSeen : '生成中'} ${Math.round((Date.now() - t0) / 1000)}s`;
+        const secs = Math.round((Date.now() - t0) / 1000);
+        btn.textContent = `${turnsSeen ? 'T' + turnsSeen : '生成中'} ${secs}s`;
+        const tail = (j.events_tail || []).slice(-1)[0] || (j.log_tail || []).slice(-1)[0];
+        live.textContent = `⏳ ${j.stage_label || label}（${stage}）· 模型 ${j.model || ''} · 已运行 ${secs}s` +
+          (tail ? ' · ' + (tail.chunk || tail) : '') +
+          (secs > 300 ? ' · ⚠ 超过 5 分钟，建议取消重试或查文本 API' : '');
         await sleep(2000);
         j = await api('/api/jobs/' + job.id);
       }
@@ -1755,7 +1862,7 @@
         { method: 'PUT', body: JSON.stringify(body) });
       if (META) { META.generation_suite = r.suite; META.video_provider = r.provider || META.video_provider; }
       notify(k === 'muse'
-        ? '已切换 Muse 半自动：视频生产只建任务不计费，旁聊生成回写；文本阶段仍走原配置'
+        ? '已切换 Muse 半自动（全流程）：文本阶段与图片/视频/配音都只建任务不计费，旁聊生成回写后回页面确认'
         : '已切换原配置 ' + (k === 'wan3' ? 'Wan3' : 'MiniMax H3') + '：生产按该 provider 计费');
     } catch (e) { notify('切换失败：' + e.message); }
     render(); enhance();
