@@ -41,6 +41,47 @@ _WAN3_PRICE = {
 }
 PROVIDERS = {"minimax-h3", "wan3"}
 
+# 2.0 第二期：供应商能力矩阵（前端灰化与后端校验共用；未确认能力不承诺）
+# wan3: 文生/首帧/多参考图/首尾帧均已由适配器支持；minimax-h3: 仅文生/首帧确认。
+VIDEO_CAPABILITIES = {
+    "wan3": {"text_to_video": True, "first_frame": True, "reference_image": True,
+             "first_last_frame": True, "dialogue_voice": False},
+    "minimax-h3": {"text_to_video": True, "first_frame": True, "reference_image": False,
+                   "first_last_frame": False, "dialogue_voice": False},
+}
+IMAGE_PROVIDERS = {
+    "minimax": {"models": ["image-01-live"], "reference_image": False},
+    "siliconflow": {"models": ["Kwai-Kolors/Kolors", "black-forest-labs/FLUX.1-schnell",
+                               "Tongyi-MAI/Z-Image-Turbo", "black-forest-labs/FLUX.1-dev"],
+                    "reference_image": False},
+}
+SPEECH_PROVIDERS = {
+    "minimax": {"models": ["speech-2.8-hd"], "voices": ["male-qn-qingse"]},
+    "siliconflow": {"models": ["FunAudioLLM/CosyVoice2-0.5B", "IndexTeam/IndexTTS-2",
+                               "fishaudio/fish-speech-1.5"],
+                    "voices": ["FunAudioLLM/CosyVoice2-0.5B:alex",
+                               "FunAudioLLM/CosyVoice2-0.5B:anna",
+                               "FunAudioLLM/CosyVoice2-0.5B:bella"]},
+}
+# 图片单价（元/张，登记值；Kolors/schnell 按计划核查为免费或极低价，先记 0，真实计费前以官网为准）
+IMAGE_PRICE = {"image-01-live": 0.0, "Kwai-Kolors/Kolors": 0.0,
+               "black-forest-labs/FLUX.1-schnell": 0.0, "Tongyi-MAI/Z-Image-Turbo": 0.036,
+               "black-forest-labs/FLUX.1-dev": 0.1}
+# 配音单价（元/千字，登记值；CosyVoice2 约 $7.15/百万UTF-8字节≈¥0.015/千字量级）
+SPEECH_PRICE_PER_1K = {"speech-2.8-hd": 0.0, "FunAudioLLM/CosyVoice2-0.5B": 0.015,
+                       "IndexTeam/IndexTTS-2": 0.015, "fishaudio/fish-speech-1.5": 0.03}
+
+def capabilities() -> dict:
+    """供应商/模型能力与默认选择（前端下拉与灰化的数据源）。"""
+    return {"video": VIDEO_CAPABILITIES, "video_provider": active_provider(),
+            "image": IMAGE_PROVIDERS, "image_provider": settings.image_provider,
+            "image_model": (settings.siliconflow_image_model if settings.image_provider == "siliconflow"
+                            else settings.minimax_image_model),
+            "speech": SPEECH_PROVIDERS, "speech_provider": settings.speech_provider,
+            "speech_model": (settings.siliconflow_speech_model if settings.speech_provider == "siliconflow"
+                             else settings.minimax_speech_model),
+            "image_price": IMAGE_PRICE, "speech_price_per_1k": SPEECH_PRICE_PER_1K}
+
 
 def active_provider() -> str:
     provider = settings.video_provider
@@ -74,7 +115,8 @@ def available_resolutions(provider: str | None = None) -> list[str]:
 
 # 分镜解析：按 "^## " 切块后，块首行即 "SHOT-xxx · 标题"；「- 字段：值」行 / ### 首帧提示词 下的 > 引用行
 _SHOT_HEAD = re.compile(r"^(SHOT-[\w-]+)\s*·\s*(.+)$")
-_REF_BIND = re.compile(r"REF-[A-Z0-9][A-Z0-9-]*（顺序：\d+）·\s*(输入/实景/[^\s（《]+)")
+_REF_BIND = re.compile(r"(REF-[A-Z0-9][A-Z0-9-]*)（顺序：\d+）·\s*([^\s（《]+\.(?:png|jpe?g|webp))")
+_REF_ROLE = {"CHAR": "character", "SCENE": "scene", "PROP": "prop", "PROD": "product"}
 _REF_PENDING_MARK = "待补参考图"
 # 从输入参考图行末的「（...）」里抽出 控制 / 不得控制 段（adapter 的 reference_bindings 会拼进 prompt）
 _CONTROL_PATTERN = re.compile(r"控制：(.+?)(?:；不得控制：|）)")
@@ -115,6 +157,9 @@ class ShotPlan:
     ref_pending: bool = False          # True = 分镜写的是「待补参考图」（实景镜缺照片）
     control_text: str = ""             # 分镜输入参考图里的「控制：...」段
     avoid_text: str = ""               # 分镜输入参考图里的「不得控制：...」段
+    refs: list = None                  # 2.0: [{ref,path,role}] 多参考图（角色/场景/道具/商品/实景）
+    chain_prev: str = ""               # 2.0 尾帧接力：上一镜 SHOT id（分镜「连续」字段）
+    dialogue_voice: bool = True        # 2.0 台词声音开关（分镜「台词声音：关」）
 
     @property
     def video_prompt(self) -> str:
@@ -140,7 +185,11 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
             continue
         body = block.split("\n", 1)[1] if "\n" in block else ""
         ref_line = _field(body, "输入参考图")
-        ref_hit = _REF_BIND.search(ref_line)
+        ref_hits = _REF_BIND.findall(ref_line)
+        ref_hit = ref_hits[0] if ref_hits else None
+        refs = [{"ref": r, "path": path,
+                 "role": _REF_ROLE.get(r.split("-")[1] if "-" in r else "", "reference_image")}
+                for r, path in ref_hits]
         duration_m = re.search(r"([\d.]+)", _field(body, "时长"))
         duration = int(float(duration_m.group(1))) if duration_m else 0
         prompt_m = re.search(r"### 首帧提示词\s*\n+((?:>.*(?:\n|$))+)", block)
@@ -158,7 +207,10 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
             action=_field(body, "动作"),
             end=_field(body, "终点"),
             first_frame_prompt=first_frame,
-            ref_path=ref_hit.group(1) if ref_hit else None,
+            ref_path=ref_hit[1] if ref_hit else None,
+            refs=refs,
+            chain_prev=(_field(body, "连续") or "").strip(),
+            dialogue_voice=_field(body, "台词声音").strip() not in ("关", "否", "off", "false"),
             ref_pending=_REF_PENDING_MARK in ref_line,   # 写了「待补参考图」= 实景镜缺照片，禁止生产
             control_text=control_m.group(1).strip() if control_m else "",
             avoid_text=avoid_m.group(1).strip() if avoid_m else "",
@@ -293,7 +345,10 @@ def _split_items(text: str) -> list[str]:
 
 
 def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
-                    resolution: str, provider: str | None = None) -> dict:
+                    resolution: str, provider: str | None = None,
+                    mode: str | None = None, first_frame: str | None = None,
+                    last_frame: str | None = None, references: list | None = None,
+                    dialogue_voice: bool | None = None) -> dict:
     """组装适配器的 stdin 任务单（契约见 adapter-contract.md §运行输入）。
 
     handle_path 指向 data/tmp/<run_id>/handle.json：适配器拿到远端任务号后、轮询前原子写入，
@@ -322,15 +377,160 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
         "output_root": str(tmp),
         "handle_path": str(tmp / "handle.json"),
     }
-    if refs:
-        job["references"] = refs
-        job["reference_bindings"] = [{
+    # 2.0 第二期：按 mode 组装绑定。mode 缺省推断：有首尾帧>首尾帧，有参考图>参考图，
+    # 有实景单图>首帧（兼容旧行为），否则文生视频。
+    bindings = []
+    dv = plan.dialogue_voice if dialogue_voice is None else dialogue_voice
+    if not dv:
+        job["prompt"] += "人物张嘴说话但不生成台词声音，保留环境音、背景音与音效，口型与台词节奏匹配。"
+    job["parameters"]["dialogue_voice"] = dv
+    if first_frame or last_frame or mode == "first_last_frame":
+        if first_frame:
+            bindings.append({"slot_id": "FIRST", "order": 1, "path": first_frame,
+                             "label": "首帧", "role": "first_frame",
+                             "may_control": ["首帧构图与画面起点"],
+                             "must_not_control": ["人物替换、场景重绘"]})
+        if last_frame:
+            bindings.append({"slot_id": "LAST", "order": len(bindings) + 1, "path": last_frame,
+                             "label": "尾帧", "role": "last_frame",
+                             "may_control": ["尾帧落点画面"],
+                             "must_not_control": ["人物替换、场景重绘"]})
+        job["parameters"]["mode"] = "first_last_frame" if last_frame else "first_frame"
+    elif references or (plan.refs and len(plan.refs) > 1) or mode == "reference_image":
+        src = references or plan.refs or []
+        for i, r in enumerate(src, 1):
+            path = r["path"] if isinstance(r, dict) else str(r)
+            role = (r.get("role") if isinstance(r, dict) else "") or "reference_image"
+            bindings.append({"slot_id": (r.get("ref") if isinstance(r, dict) else "") or f"REF-{i}",
+                             "order": i, "path": path, "label": role, "role": "reference_image",
+                             "asset_role": role,
+                             "may_control": _split_items(plan.control_text) or ["人物/场景/道具一致性"],
+                             "must_not_control": _split_items(plan.avoid_text) or ["人物替换、场景重绘"]})
+        job["parameters"]["mode"] = "reference_image"
+    elif refs:
+        bindings = [{
             "slot_id": "REF-1", "order": 1, "path": refs[0],
             "label": plan.title or "实景首帧", "role": "first_frame",
             "may_control": _split_items(plan.control_text) or ["首帧构图、光线与场景基调"],
             "must_not_control": _split_items(plan.avoid_text) or ["人物替换、场景重绘"],
         }]
+        job["parameters"]["mode"] = "first_frame"
+    else:
+        job["parameters"]["mode"] = "text_to_video"
+    # 能力矩阵校验：不支持的模式直接报错，不静默降级计费
+    cap = VIDEO_CAPABILITIES.get(p, {})
+    m = job["parameters"]["mode"]
+    if m in ("reference_image", "first_last_frame") and not cap.get(m):
+        raise MediaError(f"供应商 {p} 不支持 {m} 模式（能力矩阵未确认），请切换 wan3 或改模式")
+    if bindings:
+        job["references"] = [b["path"] for b in bindings]
+        job["reference_bindings"] = bindings
     return job
+
+
+@dataclass
+class VideoJobSpec:
+    """节点自由参数视频生成（不依赖分镜条目）。"""
+    prompt: str
+    duration: int = 5
+    ratio: str = "9:16"
+    resolution: str | None = None
+    provider: str | None = None
+    mode: str = "text_to_video"        # text_to_video/first_frame/reference_image/first_last_frame
+    first_frame: str | None = None
+    last_frame: str | None = None
+    references: list = None            # [{path,role,ref}]
+    dialogue_voice: bool = True
+    node_id: str = "video"
+
+
+def preview_video_spec(project: Project, spec: VideoJobSpec, *, ep: str = "EP001") -> dict:
+    """自由参数视频 preview：组装任务单+估价，绝不计费。"""
+    provider = spec.provider or active_provider()
+    if provider not in PROVIDERS:
+        raise MediaError(f"未知视频供应商: {provider}")
+    plan = ShotPlan(shot=spec.node_id, title=spec.node_id, duration=int(spec.duration),
+                    move="", start=spec.prompt, action="", end="", first_frame_prompt="",
+                    refs=spec.references or [], dialogue_voice=spec.dialogue_voice)
+    res = (spec.resolution or settings.produce_resolution).strip().upper()
+    if provider == "wan3" and res == "768P":
+        res = "720P"
+    job = build_video_job(project, plan, ep=ep, run_id="preview", resolution=res,
+                          provider=provider, mode=spec.mode, first_frame=spec.first_frame,
+                          last_frame=spec.last_frame, references=spec.references,
+                          dialogue_voice=spec.dialogue_voice)
+    model = settings.wan3_model if provider == "wan3" else settings.minimax_video_model
+    price = price_for(model, res)
+    return {"provider": provider, "model": model, "resolution": res, "mode": job["parameters"]["mode"],
+            "duration": plan.duration, "price_per_second": price,
+            "estimated_cost": round(price * plan.duration, 2),
+            "references": job.get("references", []),
+            "bindings": job.get("reference_bindings", []),
+            "dialogue_voice": spec.dialogue_voice, "prompt": job["prompt"],
+            "ready": provider_ready(provider)}
+
+
+def run_video_spec(project: Project, spec: VideoJobSpec, *, ep: str = "EP001") -> dict:
+    """自由参数视频生成（调用前必须过 confirm 闸门）。产物版本命名落 制作成果/视频。"""
+    prev = preview_video_spec(project, spec, ep=ep)
+    provider = prev["provider"]
+    if not prev["ready"]:
+        raise MediaError(f"供应商 {provider} 未配置，无法生产")
+    plan = ShotPlan(shot=spec.node_id, title=spec.node_id, duration=int(spec.duration),
+                    move="", start=spec.prompt, action="", end="", first_frame_prompt="",
+                    refs=spec.references or [], dialogue_voice=spec.dialogue_voice)
+    run_id = uuid.uuid4().hex[:12]
+    job = build_video_job(project, plan, ep=ep, run_id=run_id, resolution=prev["resolution"],
+                          provider=provider, mode=spec.mode, first_frame=spec.first_frame,
+                          last_frame=spec.last_frame, references=spec.references,
+                          dialogue_voice=spec.dialogue_voice)
+    out_dir = project.ep_dir(ep) / "制作成果" / "视频"
+    target, version = versioned_output_path(out_dir, spec.node_id, ".mp4")
+    _record_job(id=run_id, pid=project.root.name, ep=ep, shot=spec.node_id,
+                provider=provider, model=prev["model"], resolution=prev["resolution"],
+                seconds=plan.duration, price=prev["price_per_second"],
+                cost=prev["estimated_cost"], status="pending", version=version,
+                node_type="video", node_id=spec.node_id,
+                params_json=json.dumps({"mode": spec.mode, "dialogue_voice": spec.dialogue_voice},
+                                       ensure_ascii=False),
+                handle_path=job["handle_path"], output_path=str(target), created_at=time.time())
+    proc = subprocess.run(list(_adapter_cmd(provider)),
+                          input=json.dumps(job, ensure_ascii=False), capture_output=True,
+                          text=True, encoding="utf-8", errors="replace",
+                          timeout=_ADAPTER_TIMEOUT, cwd=str(project.root),
+                          env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+    try:
+        payload = json.loads(proc.stdout.strip() or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    if proc.returncode != 0 or "error" in payload:
+        err = payload.get("error") or {"code": "adapter_crash", "detail": (proc.stderr or proc.stdout)[-300:]}
+        _update_job(run_id, status="failed", error=json.dumps(err, ensure_ascii=False))
+        raise MediaError(f"适配器失败: {err.get('code') if isinstance(err, dict) else err}")
+    src = Path(payload["outputs"][0]["source"])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(target))
+    shutil.rmtree(job["output_root"], ignore_errors=True)
+    _update_job(run_id, status="succeeded", provider_job_id=payload.get("provider_job_id"),
+                output_path=str(target))
+    extract_tail_frame(target)
+    return get_job(run_id)
+
+
+def extract_tail_frame(video: Path) -> Path | None:
+    """抽尾帧到同目录 <stem>_尾帧.png（尾帧接力资产）；ffmpeg 不可用返回 None 不抛错。"""
+    video = Path(video)
+    if not video.is_file():
+        return None
+    out = video.with_name(video.stem + "_尾帧.png")
+    exe = str(Path(settings.ffmpeg_dir) / "ffmpeg") if str(settings.ffmpeg_dir) not in ("", ".") else "ffmpeg"
+    try:
+        r = subprocess.run([exe, "-y", "-sseof", "-0.1", "-i", str(video),
+                            "-frames:v", "1", str(out)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out if r.returncode == 0 and out.is_file() else None
 
 
 def run_shot(project: Project, *, ep: str, shot: str, resolution: str | None = None) -> dict:
@@ -471,13 +671,16 @@ def collect_shot(jid: str) -> dict:
 # ================================================================
 
 def run_voice(text: str, *, pid: str, ep: str = "EP001", voice_id: str = "male-qn-qingse",
-              shot: str | None = None) -> dict:
+              shot: str | None = None, provider: str | None = None,
+              model: str | None = None) -> dict:
     """单镜/单句配音（同步 HTTP，不存 handle_path / provider_job_id 因为接口无）。
 
     落库仍走 media_jobs 表（cost=0，MiniMax Speech 按字符计费，单价表未登记 — 留给未来）。
     output_path 统一落在 剧集/<EP>/制作成果/语音/<shot 或 "tts">.mp3
     """
     import requests
+    if (provider or settings.speech_provider) == "siliconflow":
+        return _run_voice_siliconflow(text, pid=pid, ep=ep, voice_id=voice_id, shot=shot, model=model)
     if not settings.minimax_speech_configured:
         raise MediaError("MINIMAX_SPEECH_URL 未配置")
     if not text.strip():
@@ -488,14 +691,16 @@ def run_voice(text: str, *, pid: str, ep: str = "EP001", voice_id: str = "male-q
 
     _record_job(
         id=run_id, pid=pid, ep=ep, shot=shot or "tts",
-        provider="minimax-speech", model=settings.minimax_speech_model,
-        seconds=0, price=0, cost=0, status="pending", version=version,
+        provider="minimax-speech", model=model or settings.minimax_speech_model,
+        seconds=0, price=SPEECH_PRICE_PER_1K.get(model or settings.minimax_speech_model, 0),
+        cost=round(SPEECH_PRICE_PER_1K.get(model or settings.minimax_speech_model, 0) * len(text) / 1000, 6),
+        status="pending", version=version,
         node_type="audio", node_id=shot or "tts",
         output_path=str(out_path), created_at=time.time(),
     )
 
     payload = {
-        "model": settings.minimax_speech_model,
+        "model": model or settings.minimax_speech_model,
         "text": text,
         "stream": False,
         "voice_setting": {"voice_id": voice_id, "speed": 1, "vol": 1, "pitch": 0},
@@ -531,7 +736,6 @@ def run_voice(text: str, *, pid: str, ep: str = "EP001", voice_id: str = "male-q
     _update_job(run_id, status="succeeded",
                 provider_job_id=data.get("trace_id", "")[:64],
                 seconds=round((extra.get("audio_length") or 0) / 1000, 2),
-                price=0, cost=0,
                 output_path=str(out_path))
     return get_job(run_id)
 
@@ -544,7 +748,7 @@ def run_voice(text: str, *, pid: str, ep: str = "EP001", voice_id: str = "male-q
 def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "9:16",
               image_model: str | None = None, shot: str | None = None,
               anchor_label: str | None = None, out_dir: Path | None = None,
-              node_type: str = "image") -> dict:
+              node_type: str = "image", provider: str | None = None) -> dict:
     """单张出图（同步 HTTP 返回 url）。
 
     落库仍走 media_jobs（provider="minimax-image", cost=0 — MiniMax Image 按张计费，未登记单价）。
@@ -552,6 +756,11 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
     anchor_label 用于命名锚点角色/场景（如 IMG-CHAR-01）；shot 用于命名某镜首帧图。
     """
     import requests
+    if (provider or settings.image_provider) == "siliconflow":
+        return _run_image_siliconflow(prompt, pid=pid, ep=ep, aspect_ratio=aspect_ratio,
+                                      image_model=image_model, shot=shot,
+                                      anchor_label=anchor_label, out_dir=out_dir,
+                                      node_type=node_type)
     if not settings.minimax_image_configured:
         raise MediaError("MINIMAX_IMAGE_URL 未配置")
     if not prompt.strip():
@@ -566,7 +775,8 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
         id=run_id, pid=pid, ep=ep, shot=shot or anchor_label or "image",
         provider="minimax-image", model=model, version=version,
         node_type=node_type, node_id=node_id,
-        seconds=0, price=0, cost=0, status="pending",
+        seconds=0, price=IMAGE_PRICE.get(model, 0), cost=IMAGE_PRICE.get(model, 0),
+        status="pending",
         output_path=str(out_path), created_at=time.time(),
     )
 
@@ -615,4 +825,92 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
     _update_job(run_id, status="succeeded",
                 provider_job_id=str(data.get("id", ""))[:64],
                 output_path=str(out_path))
+    return get_job(run_id)
+
+
+# ================================================================
+# 硅基流动第二通道（2.0 第二期）：图片 OpenAI 风格 / 配音 CosyVoice2
+# key 复用文本体系（SILICONFLOW_API_KEY 留空时用 LLM_API_KEY，见 config）
+# ================================================================
+
+def _sf_headers() -> dict:
+    if not settings.siliconflow_api_key:
+        raise MediaError("硅基流动 key 未配置（SILICONFLOW_API_KEY / LLM_API_KEY）")
+    return {"Authorization": f"Bearer {settings.siliconflow_api_key}",
+            "Content-Type": "application/json"}
+
+
+def _run_image_siliconflow(prompt, *, pid, ep, aspect_ratio, image_model, shot,
+                           anchor_label, out_dir, node_type) -> dict:
+    import requests
+    if not prompt.strip():
+        raise MediaError("prompt 不能为空")
+    model = (image_model or settings.siliconflow_image_model).strip()
+    node_id = shot or anchor_label or "image"
+    out_dir = out_dir or (settings.projects_root / pid / "剧集" / ep / "制作成果" / "图片")
+    out_path, version = versioned_output_path(out_dir, node_id, ".png")
+    run_id = uuid.uuid4().hex[:12]
+    price = IMAGE_PRICE.get(model, 0)
+    _record_job(id=run_id, pid=pid, ep=ep, shot=node_id, provider="siliconflow-image",
+                model=model, version=version, node_type=node_type, node_id=node_id,
+                seconds=0, price=price, cost=price, status="pending",
+                output_path=str(out_path), created_at=time.time())
+    size = {"9:16": "720x1280", "16:9": "1280x720", "1:1": "1024x1024",
+            "3:4": "768x1024", "4:3": "1024x768"}.get(aspect_ratio, "720x1280")
+    try:
+        r = requests.post(f"{settings.siliconflow_base_url}/images/generations",
+                          json={"model": model, "prompt": prompt, "image_size": size, "n": 1},
+                          headers=_sf_headers(), timeout=180)
+        data = r.json()
+    except Exception as e:  # noqa: BLE001
+        _update_job(run_id, status="failed", error=str(e)[:300])
+        raise MediaError(f"硅基流动图片请求异常: {e}", submitted=False)
+    imgs = data.get("images") or data.get("data") or []
+    url = None
+    if imgs and isinstance(imgs[0], dict):
+        url = imgs[0].get("url")
+    if not url:
+        _update_job(run_id, status="failed", error=json.dumps(data, ensure_ascii=False)[:300])
+        raise MediaError("硅基流动图片响应里没找到 url")
+    try:
+        rd = requests.get(url, timeout=60)
+        rd.raise_for_status()
+        out_path.write_bytes(rd.content)
+    except Exception as e:  # noqa: BLE001
+        _update_job(run_id, status="failed", error=str(e)[:300])
+        raise MediaError(f"硅基流动图片下载失败: {e}")
+    _update_job(run_id, status="succeeded", output_path=str(out_path))
+    return get_job(run_id)
+
+
+def _run_voice_siliconflow(text, *, pid, ep, voice_id, shot, model) -> dict:
+    import requests
+    if not text.strip():
+        raise MediaError("text 不能为空")
+    model = (model or settings.siliconflow_speech_model).strip()
+    voice = voice_id if ":" in (voice_id or "") else settings.siliconflow_speech_voice
+    out_dir = settings.projects_root / pid / "剧集" / ep / "制作成果" / "语音"
+    out_path, version = versioned_output_path(out_dir, shot or "tts", ".mp3")
+    run_id = uuid.uuid4().hex[:12]
+    price = SPEECH_PRICE_PER_1K.get(model, 0)
+    _record_job(id=run_id, pid=pid, ep=ep, shot=shot or "tts", provider="siliconflow-speech",
+                model=model, seconds=0, price=price,
+                cost=round(price * len(text) / 1000, 6), status="pending", version=version,
+                node_type="audio", node_id=shot or "tts",
+                output_path=str(out_path), created_at=time.time())
+    try:
+        r = requests.post(f"{settings.siliconflow_base_url}/audio/speech",
+                          json={"model": model, "input": text, "voice": voice,
+                                "response_format": "mp3"},
+                          headers=_sf_headers(), timeout=120)
+        if r.status_code != 200 or not r.content:
+            raise MediaError(f"硅基流动配音失败 HTTP {r.status_code}: {r.text[:200]}")
+        out_path.write_bytes(r.content)
+    except MediaError:
+        _update_job(run_id, status="failed", error="siliconflow speech failed")
+        raise
+    except Exception as e:  # noqa: BLE001
+        _update_job(run_id, status="failed", error=str(e)[:300])
+        raise MediaError(f"硅基流动配音请求异常: {e}", submitted=False)
+    _update_job(run_id, status="succeeded", output_path=str(out_path))
     return get_job(run_id)

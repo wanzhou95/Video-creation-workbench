@@ -319,6 +319,50 @@ def _product_errors(project_root: Path, ep_dir: Path) -> list[str]:
     return errors
 
 
+_REF_ANY = re.compile(r"(REF-[A-Z0-9][A-Z0-9-]*)（顺序：\d+）·\s*([^\s（《]+\.(?:png|jpe?g|webp))")
+_REF_CAT = {"CHAR": "character", "SCENE": "scene", "PROP": "prop", "PROD": "product"}
+
+
+def _ref_reachability_errors(project_root: Path, ep_dir: Path) -> list[str]:
+    """2.0 第二期：分镜 REF 绑定可达性——绑定的图文件必须存在，类别与登记一致。
+
+    覆盖角色/场景/道具/商品/实景全部 REF（不再只查实景）；登记表 设定集/assets.json
+    有该 REF 时核对 category 与路径，路径漂移给出 ERROR 提示重新绑定。
+    """
+    board = ep_dir / "分镜.md"
+    if not board.exists():
+        return []
+    registry = {}
+    reg_file = project_root / "设定集" / "assets.json"
+    if reg_file.exists():
+        try:
+            for a in json.loads(reg_file.read_text(encoding="utf-8")).get("assets", []):
+                registry[a.get("ref", "")] = a
+        except (ValueError, OSError):
+            pass
+    errors = []
+    text = board.read_text(encoding="utf-8")
+    parts = _SHOT_SPLIT.split(text)
+    for i in range(1, len(parts), 2):
+        shot = parts[i].strip().split("·")[0].strip()
+        body = parts[i + 1] if i + 1 < len(parts) else ""
+        for ref, path in _REF_ANY.findall(body):
+            if not (project_root / path).is_file():
+                errors.append(f"ERROR: {shot}: {ref} 绑定的参考图不存在：{path}（请上传/生成后重新绑定）")
+                continue
+            entry = registry.get(ref)
+            want = _REF_CAT.get(ref.split("-")[1] if "-" in ref else "")
+            if entry and want and entry.get("category") not in (want, None):
+                errors.append(f"ERROR: {shot}: {ref} 类别不一致（登记 {entry.get('category')}，REF 前缀应为 {want}）")
+            if entry and entry.get("path") and entry["path"] != path:
+                errors.append(f"ERROR: {shot}: {ref} 绑定路径与资产登记不一致（分镜 {path}，登记 {entry['path']}），请同步")
+        # 尾帧接力：连续字段指向的上一镜必须存在
+        m = re.search(r"^-\s*\**连续\**\s*[：:]\s*(SHOT-[\w-]+)", body, re.M)
+        if m and f"## {m.group(1)}" not in text:
+            errors.append(f"ERROR: {shot}: 连续指向的上一镜 {m.group(1)} 不存在，尾帧接力断链")
+    return errors
+
+
 def run_check(
     ep_dir: Path,
     project_root: Path,
@@ -350,6 +394,7 @@ def run_check(
         run_product = _is_product(project_root)
     if run_product:
         extras.extend(_product_errors(project_root, ep_dir))
+    extras.extend(_ref_reachability_errors(project_root, ep_dir))
     if extras:
         output = "\n".join(filter(None, [output, *extras]))
         ok = False

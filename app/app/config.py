@@ -69,6 +69,15 @@ class Settings:
     minimax_image_model: str = _env("MINIMAX_IMAGE_MODEL", "image-01-live")
     minimax_image_configured: bool = bool(_env("MINIMAX_API_KEY")) and bool(_env("MINIMAX_IMAGE_URL"))
 
+    # 2.0 第二期：A 套图片/配音供应商选择 + 硅基流动第二通道（key 默认复用文本 LLM_API_KEY 体系）
+    image_provider: str = _env("IMAGE_PROVIDER", "minimax").strip().lower()      # minimax | siliconflow
+    speech_provider: str = _env("SPEECH_PROVIDER", "minimax").strip().lower()    # minimax | siliconflow
+    siliconflow_api_key: str = _env("SILICONFLOW_API_KEY") or _env("LLM_API_KEY")
+    siliconflow_base_url: str = _env("SILICONFLOW_BASE_URL", "https://api.siliconflow.cn/v1")
+    siliconflow_image_model: str = _env("SILICONFLOW_IMAGE_MODEL", "Kwai-Kolors/Kolors")
+    siliconflow_speech_model: str = _env("SILICONFLOW_SPEECH_MODEL", "FunAudioLLM/CosyVoice2-0.5B")
+    siliconflow_speech_voice: str = _env("SILICONFLOW_SPEECH_VOICE", "FunAudioLLM/CosyVoice2-0.5B:alex")
+
     # ---- 媒体生产（M0-0.5 起；真正计费调用在 media.py，且必须显式 confirm）----
     produce_resolution: str = _env("PRODUCE_RESOLUTION", "480P")   # 480P 试片 / 768P 定稿
     app_data_dir: Path = APP_DIR / "data"       # SQLite 任务库 + 临时目录（运行产物，不进 git）
