@@ -35,6 +35,7 @@ from .media import (MediaError, active_model, active_provider, available_resolut
 from .project import Project, list_projects
 from . import nodes as node_layer
 from . import users as user_store
+from . import muse_auto
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
 WEB = APP_DIR / "web"                                      # 前端静态目录（唯一前端源，不再有生成产物）
@@ -1404,6 +1405,39 @@ def get_capabilities():
     """供应商能力矩阵（前端下拉/灰化）：视频模式、图片/配音供应商与模型、单价。"""
     from .media import capabilities
     return capabilities()
+
+
+class MuseAutoIn(BaseModel):
+    enabled: bool | None = None
+    last_check: str | None = None
+    last_result: str | None = None
+
+
+def _muse_auto_payload(user: dict) -> dict:
+    """自动运行状态 + 可见项目队列概览；普通用户只读，管理员可改开关。"""
+    payload = muse_auto.load_state()
+    payload.update(muse_auto.scan_queue(_visible_pids(user)))
+    payload["can_edit"] = user.get("role") == "admin"
+    return payload
+
+
+@app.get("/api/muse-auto")
+def get_muse_auto(request: Request):
+    """Muse 自动运行开关状态（默认关闭）：开关/巡检间隔/上次巡检/待处理数/最近完成。"""
+    return _muse_auto_payload(_auth_user(request) or {})
+
+
+@app.put("/api/muse-auto")
+def put_muse_auto(body: MuseAutoIn, request: Request):
+    """改开关（仅管理员；普通用户只读）。巡检 agent 也可经此回写 last_check/last_result。"""
+    user = _auth_user(request) or {}
+    if user.get("role") != "admin":
+        raise HTTPException(403, "只有管理员能修改 Muse 自动运行开关")
+    if body.enabled is None and body.last_check is None and body.last_result is None:
+        raise HTTPException(400, "没有要更新的字段")
+    muse_auto.update_state(enabled=body.enabled, last_check=body.last_check,
+                           last_result=body.last_result)
+    return _muse_auto_payload(user)
 
 
 class CharacterIn(BaseModel):

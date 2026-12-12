@@ -795,6 +795,84 @@
     }
   }
 
+  /* Muse 自动运行：左主导航同级入口 + 开关页（巡检约每1分钟读开关） */
+  function ensureMuseAutoPage() {
+    ensureNodePage();
+    if (!document.getElementById('page-muse-auto')) {
+      const sec = document.createElement('section');
+      sec.className = 'page'; sec.id = 'page-muse-auto';
+      sec.innerHTML = '<div id="museAutoBody"></div>';
+      document.getElementById('content').appendChild(sec);
+    }
+    if (!document.querySelector('.nav-item[data-nav="muse-auto"]')) {
+      const ref = document.querySelector('.nav-item[data-nav="nodes"]');
+      const el = document.createElement('div');
+      el.className = 'nav-item'; el.setAttribute('data-nav', 'muse-auto');
+      el.innerHTML = '<span class="ico">🤖</span><span class="lbl">Muse 自动运行</span>' +
+        '<span class="badge" id="museAutoBadge">关</span>';
+      el.addEventListener('click', openMuseAuto);
+      if (ref) ref.after(el);
+    }
+    api('/api/muse-auto').then(d => {
+      const b = document.getElementById('museAutoBadge');
+      if (b) b.textContent = d.enabled ? '开' : '关';
+    }).catch(() => {});
+  }
+
+  async function openMuseAuto() {
+    ensureMuseAutoPage();
+    document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-muse-auto'));
+    document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.nav === 'muse-auto'));
+    const body = document.getElementById('museAutoBody');
+    body.innerHTML = '<p style="color:var(--txt2)">加载自动运行状态…</p>';
+    try { renderMuseAuto(await api('/api/muse-auto')); }
+    catch (e) { body.innerHTML = '<p>加载失败：' + esc(e.message) + '</p>'; }
+  }
+
+  function renderMuseAuto(d) {
+    const body = document.getElementById('museAutoBody');
+    const badge = document.getElementById('museAutoBadge');
+    if (badge) badge.textContent = d.enabled ? '开' : '关';
+    const stLabel = { written_back: '已回写待确认', awaiting_confirm: '待确认', done: '已确认完成' };
+    const recent = (d.recent_completed || []).map(t =>
+      '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;font-size:13px">' +
+      esc(t.at || '') + ' · <b>' + esc(t.label) + '</b> · ' + esc(stLabel[t.status] || t.status) +
+      '<br><span style="color:var(--txt2)">' + esc(t.project) + ' / ' + esc(t.episode) + ' · ' +
+      esc(t.task_id) + ' → ' + esc(t.target) + '</span></div>').join('');
+    body.innerHTML =
+      '<h2 style="margin:8px 0">Muse 自动运行</h2>' +
+      '<div style="border:1px solid var(--line);border-radius:14px;padding:18px;max-width:760px">' +
+      '<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">' +
+      '<button id="museAutoToggle" class="btn ' + (d.enabled ? 'btn-primary' : 'btn-ghost') + '"' +
+      (d.can_edit ? '' : ' disabled title="只有管理员能修改"') + '>' +
+      (d.enabled ? '● 已开启（点击关闭）' : '○ 已关闭（点击开启）') + '</button>' +
+      '<span style="color:var(--txt2);font-size:13px">巡检间隔约 ' + esc(d.interval_minutes || 1) + ' 分钟</span>' +
+      '<button class="btn btn-ghost btn-sm" id="museAutoRefresh">刷新状态</button></div>' +
+      (d.can_edit ? '' : '<p style="color:var(--txt2);font-size:12px">当前账号只读，开关只能由管理员修改。</p>') +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:16px;font-size:13px">' +
+      '<div>待处理任务<br><b style="font-size:22px">' + esc(d.pending_count) + '</b></div>' +
+      '<div>待确认回写<br><b style="font-size:22px">' + esc(d.awaiting_confirm_count) + '</b></div>' +
+      '<div>上次巡检<br><b>' + esc(d.last_check || '尚未巡检') + '</b></div></div>' +
+      '<p style="font-size:13px;color:var(--txt2)">上次巡检结果：' + esc(d.last_result || '—') + '</p>' +
+      '<div style="border-top:1px solid var(--line);padding-top:12px;font-size:13px;line-height:1.8;color:var(--txt2)">' +
+      '开启后，巡检约每 1 分钟检查一次队列，pending 任务会被自动认领、生成并回写；' +
+      '回写后仍需你在页面点「确认」才算完成。关闭时巡检不处理任何任务。<br>' +
+      '使用条件：电脑开机、MuseLink 在线（Tailscale 已连接）；视频任务一批最多 6 个，链内串行。</div></div>' +
+      '<h3 style="margin:18px 0 10px">最近自动完成 / 已回写</h3>' +
+      (recent || '<p style="color:var(--txt2)">暂无已回写任务。</p>');
+    const tg = document.getElementById('museAutoToggle');
+    if (tg && d.can_edit) tg.onclick = async () => {
+      tg.disabled = true;
+      try {
+        const r = await api('/api/muse-auto', { method: 'PUT',
+          body: JSON.stringify({ enabled: !d.enabled }) });
+        notify(r.enabled ? 'Muse 自动运行已开启，约每1分钟巡检队列' : 'Muse 自动运行已关闭');
+        renderMuseAuto(r);
+      } catch (e) { notify('开关修改失败：' + e.message); tg.disabled = false; }
+    };
+    document.getElementById('museAutoRefresh').onclick = openMuseAuto;
+  }
+
   window.__openCharacters = () => { NODE.view = 'characters'; openNodeWorkbench(); };
   async function openNodeWorkbench() {
     ensureNodePage();
@@ -1435,6 +1513,7 @@
   }
 
   ensureNodePage();
+  ensureMuseAutoPage();
   bindAccountAvatar();
     // 登录条
     let sess = { authed: true, reason: 'no_password_set' };
