@@ -726,7 +726,7 @@
      2.0 第一期：节点化工作台外壳（左导航 + 文本/分镜/参考图节点 + 双套选择器）
      旧工作室入口保留；视频工作树/素材库/音频/草稿箱为后续期占位。
      ========================================================= */
-  let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [], studio: null };
+  let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [] };
   const NODE_VIEWS = [['texts', '项目文本'], ['assets', '图片创作'], ['shots', '分镜创作'],
     ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱']];
   const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
@@ -738,39 +738,20 @@
       sec.innerHTML = '<div id="nodesBody"></div>';
       document.getElementById('content').appendChild(sec);
     }
-    // 节点工作台不是独立工作室：不进左侧导航，只作工作室内视图切换（见 studioViewSwitchHtml）
-    const staleNav = document.querySelector('.nav-item[data-nav="nodes"]');
-    if (staleNav) staleNav.remove();
+    if (!document.querySelector('.nav-item[data-nav="nodes"]')) {
+      const ref = document.querySelector('.nav-item[data-nav="manju"]');
+      const el = document.createElement('div');
+      el.className = 'nav-item'; el.setAttribute('data-nav', 'nodes');
+      el.innerHTML = '<span class="ico">🧩</span><span class="lbl">节点工作台</span><span class="badge new">2.0</span>';
+      el.addEventListener('click', openNodeWorkbench);
+      if (ref) ref.after(el);
+    }
   }
 
-  /** 工作室内视图切换：流水线（原工作室）｜节点工作台。未选项目时节点侧禁用。 */
-  function studioViewSwitchHtml(active) {
-    const btn = (v, label) => '<button class="btn btn-sm ' + (active === v ? 'btn-primary' : 'btn-ghost') +
-      '" data-vswitch="' + v + '"' + (v === 'nodes' && !PID ? ' disabled title="先选一个项目"' : '') + '>' + label + '</button>';
-    return '<div style="display:flex;gap:6px;align-items:center;margin-bottom:12px">' +
-      '<span style="color:var(--txt2);font-size:12px">视图</span>' + btn('pipeline', '流水线') + btn('nodes', '节点工作台') +
-      (!PID ? '<span style="color:var(--txt2);font-size:12px">先选一个项目</span>' : '') + '</div>';
-  }
-
-  function bindStudioViewSwitch(root, studio) {
-    if (!root) return;
-    root.querySelectorAll('[data-vswitch]').forEach(b => b.onclick = () => {
-      if (b.disabled) return;
-      if (b.dataset.vswitch === 'nodes') { openNodeWorkbench(studio); return; }
-      const back = studio || NODE.studio || studioOfForm(META && META.form);
-      const qs = new URLSearchParams(location.search);
-      if (PID) qs.set('pid', PID);
-      qs.set('studio', back);
-      history.replaceState(null, '', location.pathname + '?' + qs.toString());
-      reload().then(() => showPage(back, { _skipPick: true }));
-    });
-  }
-
-  async function openNodeWorkbench(studio) {
-    if (studio) NODE.studio = studio;
+  async function openNodeWorkbench() {
     ensureNodePage();
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-nodes'));
-    document.querySelectorAll('.nav-item,.tabbar .tab').forEach(n => n.classList.toggle('active', n.dataset.nav === NODE.studio));
+    document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.nav === 'nodes'));
     const body = document.getElementById('nodesBody');
     const pid = PID || new URLSearchParams(location.search).get('pid');
     if (!pid) {
@@ -793,7 +774,7 @@
     const d = NODE.data, body = document.getElementById('nodesBody');
     const suiteBtn = (v, label) => '<button class="btn btn-sm ' + (d.suite === v ? 'btn-primary' : 'btn-ghost') +
       '" data-suite="' + v + '">' + label + '</button>';
-    let h = studioViewSwitchHtml('nodes') + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
+    let h = '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
       '<h2 style="margin:0">节点工作台</h2><span style="color:var(--txt2)">' + esc(PID) + ' · ' + esc(d.episode) + '</span>' +
       '<span style="margin-left:auto;display:flex;gap:6px;align-items:center"><span style="color:var(--txt2);font-size:12px">生成套</span>' +
       suiteBtn('api', '原配置') + suiteBtn('muse', 'Muse') + '</span></div>' +
@@ -804,7 +785,6 @@
         '" style="justify-content:flex-start;text-align:left" data-nview="' + v + '">' + label + '</button>').join('') +
       '</aside><div id="nodeView">' + nodeViewHtml() + '</div></div>';
     body.innerHTML = h;
-    bindStudioViewSwitch(body, NODE.studio);
     body.querySelectorAll('[data-suite]').forEach(b => b.onclick = async () => {
       await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/suite',
         { method: 'PUT', body: JSON.stringify({ suite: b.dataset.suite }) });
@@ -3024,8 +3004,7 @@
         if (step === 5) h += s5Board(p);
         if (step === 6) h += s6Motion(p);
         if (step === 7) h += s7Prod(p);
-        $('#' + k + 'Body').innerHTML = studioViewSwitchHtml('pipeline') + h;
-        bindStudioViewSwitch(document.getElementById(k + 'Body'), k);
+        $('#' + k + 'Body').innerHTML = h;
         // 给 .sact 追加「📁 换项目」按钮（显式换项目才弹选择器）
         const act = document.querySelector('#' + k + 'Body .sact');
         if (act && !act.querySelector('#changeProjBtn')) {
