@@ -726,7 +726,7 @@
      2.0 第一期：节点化工作台外壳（左导航 + 文本/分镜/参考图节点 + 双套选择器）
      旧工作室入口保留；视频工作树/素材库/音频/草稿箱为后续期占位。
      ========================================================= */
-  let NODE = { data: null, view: 'texts', doc: '剧本.md', cat: 'all' };
+  let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null };
   const NODE_VIEWS = [['texts', '项目文本'], ['assets', '图片创作'], ['shots', '分镜创作'],
     ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱']];
   const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
@@ -765,6 +765,7 @@
     body.innerHTML = '<p style="color:var(--txt2)">加载节点…</p>';
     try {
       NODE.data = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes');
+      NODE.tree = await api('/api/projects/' + encodeURIComponent(PID) + '/video-tree').catch(() => null);
       renderNodeWorkbench();
     } catch (e) { body.innerHTML = '<p>加载失败：' + esc(e.message) + '</p>'; }
   }
@@ -792,6 +793,26 @@
     body.querySelectorAll('[data-nview]').forEach(b => b.onclick = () => { NODE.view = b.dataset.nview; renderNodeWorkbench(); });
     bindNodeView();
   }
+
+  function dialogueHtml(ep, sg) {
+    const lines = ((sg.dialogue || {}).lines || []);
+    const row = (l, i) => '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">' +
+      ['speaker', 'text', 'start', 'end', 'emotion'].map(k =>
+        '<input data-dl="' + i + '" data-dk="' + k + '" value="' + esc(l[k] ?? '') + '" placeholder="' +
+        ({ speaker: '说话人', text: '台词', start: '起(s)', end: '止(s)', emotion: '情绪' }[k]) +
+        '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:5px;width:' +
+        (k === 'text' ? '180px' : '70px') + '">').join('') +
+      '<label style="font-size:12px"><input type="checkbox" data-dl="' + i + '" data-dk="voiceover"' +
+      (l.voiceover ? ' checked' : '') + '> 旁白</label></div>';
+    return '<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">' +
+      '<b style="font-size:13px">台词轨 ' + esc(sg.seg) + '</b>' +
+      ((sg.dialogue || {}).overflow ? ' <span style="color:#f56c6c;font-size:12px">⚠ 台词总时长超段时长</span>' : '') +
+      lines.map(row).join('') + row({}, lines.length) +
+      '<div style="margin-top:8px;display:flex;gap:6px">' +
+      '<button class="btn btn-primary btn-sm" data-dl-save="' + esc(ep) + '|' + esc(sg.seg) + '">保存台词轨</button>' +
+      '<button class="btn btn-ghost btn-sm" data-dl-dub="' + esc(ep) + '|' + esc(sg.seg) + '">逐句配音导出(Muse)</button></div></div>';
+  }
+
 
   function nodeViewHtml() {
     const d = NODE.data;
@@ -854,19 +875,62 @@
         opts.map(([v, l, dis]) => '<option value="' + v + '"' + (dis ? ' disabled' : '') + '>' + l + '</option>').join('') + '</select>';
       const stLabel = { pending: '待认领', claimed: '已认领', generating: '生成中', written_back: '已回写',
         awaiting_confirm: '待确认选定', done: '已完成', failed: '失败', cancelled: '已取消' };
-      return '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      const tree = NODE.tree || { episodes: [] };
+      const stColor = { '未生成': '#8a8f98', '生成中': '#f5c542', '待确认': '#4fa3f5', '已选定': '#4ff1a1', '首帧过期': '#f56c6c' };
+      const treeHtml = tree.episodes.map(ep => {
+        const cards = ep.segments.map(sg => {
+          const sel = sg.versions.find(v => v.selected);
+          return '<div style="border:1px solid var(--line);border-radius:12px;padding:10px;min-width:190px;flex:1">' +
+            (sg.thumbnail ? '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+              encodeURIComponent(sg.thumbnail) + '" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px">' : '') +
+            '<div style="margin-top:6px"><b>' + esc(sg.seg) + '</b> ' + esc((sg.shots || []).join(',')) +
+            ' <span style="color:' + (stColor[sg.status] || '#fff') + '">● ' + esc(sg.status) + '</span></div>' +
+            '<div style="font-size:12px;color:var(--txt2)">版本 ' + sg.version_count +
+            (sel ? ' · ★v' + sel.version + '（' + esc(sel.suite || sel.source || '') + '）' : '') +
+            (sg.chain_prev ? ' · ⛓接 ' + esc(sg.chain_prev) : '') + '</div>' +
+            sg.versions.map(v => '<div style="font-size:12px;margin-top:4px">' + (v.selected ? '★' : '☆') +
+              ' v' + v.version + ' ' + esc(v.suite || v.source || '') +
+              (v.exists ? ' <button class="btn btn-ghost btn-sm" data-seg-play="' + esc(v.path) + '">预览</button>' +
+                (v.selected ? '' : '<button class="btn btn-ghost btn-sm" data-seg-select="' + esc(ep.episode) + '|' + esc(sg.seg) + '|' + v.version + '">选定</button>') : '（未回写）') +
+              '</div>').join('') +
+            '<div style="margin-top:8px;display:flex;gap:4px;flex-wrap:wrap">' +
+            '<label class="btn btn-ghost btn-sm">导入视频<input type="file" accept="video/*" style="display:none" data-seg-import="' + esc(ep.episode) + '|' + esc(sg.seg) + '"></label>' +
+            '<button class="btn btn-ghost btn-sm" data-seg-dialogue="' + esc(ep.episode) + '|' + esc(sg.seg) + '">台词轨' +
+            ((sg.dialogue || {}).overflow ? ' ⚠超长' : '') + '</button>' +
+            '<button class="btn btn-ghost btn-sm" data-seg-keyframe="' + esc(ep.episode) + '|' + esc(sg.seg) + '">关键帧→视频</button></div>' +
+            (NODE.seg === ep.episode + '|' + sg.seg ? dialogueHtml(ep.episode, sg) : '') +
+            '</div>';
+        }).join('');
+        return '<div style="margin-bottom:16px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">' +
+          '<b>' + esc(ep.episode) + '</b><span style="font-size:12px;color:var(--txt2)">剧集级生成套</span>' +
+          ['api', 'muse'].map(v => '<button class="btn btn-sm ' + (ep.suite === v ? 'btn-primary' : 'btn-ghost') +
+            '" data-ep-suite="' + esc(ep.episode) + '|' + v + '">' + (v === 'api' ? '原配置' : 'Muse') + '</button>').join('') +
+          '<button class="btn btn-ghost btn-sm" data-ep-play="' + esc(ep.episode) + '">▶ 按集串看（' + ep.playable.length + '段）</button>' +
+          '<button class="btn btn-ghost btn-sm" data-ep-export="' + esc(ep.episode) + '">整集导出 Muse 任务</button>' +
+          '<input placeholder="新段号 如 1-2" id="newSeg-' + esc(ep.episode) + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:6px;width:110px">' +
+          '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="newSegInsert-' + esc(ep.episode) + '"> 插入重排</label>' +
+          '<button class="btn btn-ghost btn-sm" data-ep-newseg="' + esc(ep.episode) + '">新建视频段</button></div>' +
+          '<div style="display:flex;gap:10px;flex-wrap:wrap">' + (cards || '<p style="color:var(--txt2)">暂无段，先跑分镜或新建段。</p>') + '</div></div>';
+      }).join('');
+      return '<h3 style="margin:4px 0 10px">视频工作树（集→段→镜头→版本）</h3>' + treeHtml +
+        '<div id="segPlayer"></div>' +
+        '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         inp2('nvShot', '镜头ID 如 SHOT-EP001-01') + inp2('nvPrompt', '视频提示词') +
         sel('nvMode', [['text_to_video', '文生视频'], ['first_frame', '首帧生视频'],
           ['reference_image', '参考图生视频（仅Wan3）'], ['first_last_frame', '首尾帧生视频（仅Wan3）']]) +
         sel('nvProvider', [['wan3', 'Wan3'], ['minimax-h3', 'MiniMax-H3']]) +
         sel('nvSuite', [['', '跟随项目套'], ['api', '原配置'], ['muse', 'Muse']]) +
         inp2('nvChain', '连续上一镜ID（尾帧接力，可空）') +
+        '<span style="font-size:12px;color:var(--txt2)">参考图多选：' +
+        (d.assets.length ? d.assets.map(a => '<label style="margin-right:6px"><input type="checkbox" class="nvRef" value="' +
+          esc(a.path) + '" data-role="' + esc(a.category) + '"> ' + esc(a.name) + (a.look ? '/' + esc(a.look) : '') + '</label>').join('')
+          : '暂无资产') + '</span>' +
         '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="nvDialogue" checked> 台词声音</label>' +
         '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="nvConfirm"> 确认计费（原配置）</label>' +
         '<button class="btn btn-ghost btn-sm" id="nvPreview">Preview估价</button>' +
         '<button class="btn btn-primary btn-sm" id="nvGen">生成视频节点</button>' +
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>' +
-        '<p style="color:var(--txt2)">Muse 队列（链内串行、链间并行，一批最多6个；视频工作树在第三期）：</p>' +
+        '<p style="color:var(--txt2)">Muse 队列（链内串行、链间并行，一批最多6个）：</p>' +
         (tasks.length ? tasks.map(t => '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">' +
           esc(t.task_id) + ' · ' + esc(t.kind) + '/' + esc(t.mode) + ' · <b>' + esc(stLabel[t.status] || t.status) + '</b>' +
           (t.blocked_by && !t.claimable && t.status === 'pending' ? ' · ⛓ 等待 ' + esc(t.blocked_by) : '') +
@@ -968,6 +1032,7 @@
       params: { provider: document.getElementById('nvProvider').value, duration: 5,
         dialogue_voice: document.getElementById('nvDialogue').checked,
         chain_prev: document.getElementById('nvChain').value },
+      references: [...document.querySelectorAll('.nvRef:checked')].map(c => ({ path: c.value, role: c.dataset.role })),
       confirm: document.getElementById('nvConfirm').checked, preview });
     const nvP = document.getElementById('nvPreview');
     if (nvP) nvP.onclick = async () => {
@@ -999,6 +1064,93 @@
         setTimeout(openNodeWorkbench, 600);
       } catch (e) { msg('配音失败：' + e.message); }
     };
+    // 第三期视频工作树绑定
+    const segApi = (path, opts) => api('/api/projects/' + encodeURIComponent(PID) + '/video-tree' + path, opts);
+    body.querySelectorAll('[data-ep-suite]').forEach(b => b.onclick = async () => {
+      const [ep, suite] = b.dataset.epSuite.split('|');
+      await segApi('/episode-suite?ep=' + ep + '&suite=' + suite, { method: 'PUT' }); openNodeWorkbench();
+    });
+    body.querySelectorAll('[data-seg-select]').forEach(b => b.onclick = async () => {
+      const [ep, seg, v] = b.dataset.segSelect.split('|');
+      await segApi('/select?ep=' + ep + '&seg=' + seg + '&version=' + v, { method: 'POST' }); openNodeWorkbench();
+    });
+    body.querySelectorAll('[data-seg-play]').forEach(b => b.onclick = () => {
+      document.getElementById('segPlayer').innerHTML =
+        '<video controls autoplay style="width:100%;max-height:420px;border-radius:12px" src="/api/projects/' +
+        encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(b.dataset.segPlay) + '"></video>';
+    });
+    body.querySelectorAll('[data-ep-play]').forEach(b => b.onclick = () => {
+      const ep = (NODE.tree.episodes || []).find(e => e.episode === b.dataset.epPlay);
+      if (!ep || !ep.playable.length) { msg('本集还没有选定版本可串看'); return; }
+      let i = 0;
+      const box = document.getElementById('segPlayer');
+      const playNext = () => {
+        if (i >= ep.playable.length) { box.innerHTML = '<p style="color:var(--txt2)">串看结束</p>'; return; }
+        box.innerHTML = '<video controls autoplay style="width:100%;max-height:420px;border-radius:12px" src="/api/projects/' +
+          encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(ep.playable[i]) + '"></video>' +
+          '<p style="font-size:12px;color:var(--txt2)">串看 ' + (i + 1) + '/' + ep.playable.length + '</p>';
+        box.querySelector('video').onended = () => { i++; playNext(); };
+      };
+      playNext();
+    });
+    body.querySelectorAll('[data-ep-export]').forEach(b => b.onclick = async () => {
+      try {
+        const r = await segApi('/export-muse?ep=' + b.dataset.epExport, { method: 'POST' });
+        msg('已导出 ' + r.created.length + ' 个 Muse 任务，分 ' + r.batches.length + ' 批（链串行）');
+        setTimeout(openNodeWorkbench, 800);
+      } catch (e) { msg('导出失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-ep-newseg]').forEach(b => b.onclick = async () => {
+      const ep = b.dataset.epNewseg;
+      try {
+        await segApi('/segments', { method: 'POST', body: JSON.stringify({
+          ep, seg: document.getElementById('newSeg-' + ep).value.trim(),
+          insert: document.getElementById('newSegInsert-' + ep).checked }) });
+        openNodeWorkbench();
+      } catch (e) { msg('新建段失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-seg-import]').forEach(inp => inp.onchange = async () => {
+      const [ep, seg] = inp.dataset.segImport.split('|');
+      const fd = new FormData(); fd.append('file', inp.files[0]);
+      const res = await fetch('/api/projects/' + encodeURIComponent(PID) +
+        '/video-tree/import?ep=' + ep + '&seg=' + seg, { method: 'POST', body: fd });
+      if (!res.ok) { msg('导入失败：' + res.status); return; }
+      openNodeWorkbench();
+    });
+    body.querySelectorAll('[data-seg-dialogue]').forEach(b => b.onclick = () => {
+      NODE.seg = NODE.seg === b.dataset.segDialogue ? null : b.dataset.segDialogue;
+      renderNodeWorkbench();
+    });
+    body.querySelectorAll('[data-dl-save]').forEach(b => b.onclick = async () => {
+      const [ep, seg] = b.dataset.dlSave.split('|');
+      const rows = {};
+      body.querySelectorAll('[data-dl]').forEach(i => {
+        rows[i.dataset.dl] = rows[i.dataset.dl] || {};
+        rows[i.dataset.dl][i.dataset.dk] = i.type === 'checkbox' ? i.checked : i.value;
+      });
+      const lines = Object.values(rows).filter(l => (l.text || '').trim())
+        .map(l => ({ ...l, start: parseFloat(l.start) || 0, end: parseFloat(l.end) || 0 }));
+      try {
+        const r = await segApi('/dialogue', { method: 'PUT', body: JSON.stringify({ ep, seg, lines }) });
+        msg(r.overflow ? '已保存，但台词总时长超段时长' : '台词轨已保存');
+        setTimeout(openNodeWorkbench, 600);
+      } catch (e) { msg('保存失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-dl-dub]').forEach(b => b.onclick = async () => {
+      const [ep, seg] = b.dataset.dlDub.split('|');
+      try {
+        const r = await segApi('/dubbing?ep=' + ep + '&seg=' + seg, { method: 'POST' });
+        msg('已导出 ' + r.tasks.length + ' 句配音任务到 Muse 队列');
+      } catch (e) { msg('导出失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-seg-keyframe]').forEach(b => b.onclick = async () => {
+      const [ep, seg] = b.dataset.segKeyframe.split('|');
+      try {
+        await segApi('/keyframe?ep=' + ep + '&seg=' + seg + '&action=generate&suite=muse', { method: 'POST' });
+        msg('关键帧任务已建（Muse），回写后点确认再生成视频');
+        setTimeout(openNodeWorkbench, 600);
+      } catch (e) { msg('关键帧失败：' + e.message); }
+    });
     body.querySelectorAll('[data-task-act]').forEach(b => b.onclick = async () => {
       try {
         await api('/api/projects/' + encodeURIComponent(PID) + '/muse-tasks/' +
