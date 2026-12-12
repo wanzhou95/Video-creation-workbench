@@ -133,3 +133,28 @@ def test_api_suite_stage_unchanged(env, monkeypatch):
         time.sleep(0.05)
     assert j["status"] == "done" and j["events_tail"] and "log_tail" in j
     assert c.get("/api/projects/manju_m/muse-tasks").json() == []
+
+
+def test_stage_task_status_returns_newest_not_oldest(env):
+    """回归：任务列表新→旧排序，stage-task 必须返回最新任务。
+
+    曾误取最旧任务（已 done），重生剧本待确认时阶段页状态条不显示、
+    页面看不到重新生成内容。"""
+    c, proj = env
+    c.put("/api/projects/manju_m/nodes/suite", json={"suite": "muse"})
+    target = proj / "剧集/EP001/剧本.md"
+    target.write_text("# 旧剧本\n", encoding="utf-8")
+    old = c.post("/api/projects/manju_m/run/write").json()["muse_task"]
+    target.write_text("# 第一版剧本\n\n## SC001 公路\n", encoding="utf-8")
+    assert c.post(f"/api/projects/manju_m/muse-tasks/{old['task_id']}/cancel").json()["status"] == "cancelled"
+    # 重新生成：新建 write 任务并回写新版
+    new = c.post("/api/projects/manju_m/run/write").json()["muse_task"]
+    assert new["task_id"] != old["task_id"]
+    target.write_text("# 重新生成剧本\n\n## SC001 海边\n", encoding="utf-8")
+    st = c.get("/api/projects/manju_m/stage-task/write").json()
+    assert st["task"]["task_id"] == new["task_id"]
+    assert st["task"]["status"] == "awaiting_confirm"
+    # 前端防缓存 + 无任务时轮询等新任务出现（回写后自动刷新文档）
+    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    assert "cache: 'no-store'" in adapter
+    assert "museStageWatch" in adapter

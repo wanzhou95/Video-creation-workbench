@@ -16,7 +16,9 @@
   /* ---------------- 基础 ---------------- */
   /** 统一 fetch 封装：非 2xx 时把后端 detail 抽出来当错误消息抛出。 */
   async function api(path, opts) {
-    const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts));
+    // 文档/任务状态防缓存：回写后页面必须拿到最新内容，不吃浏览器缓存的旧文档
+    const res = await fetch(path, Object.assign(
+      { headers: { 'Content-Type': 'application/json' }, cache: 'no-store' }, opts));
     if (!res.ok) {
       if (res.status === 401 && !/\/api\/(session|login|health)/.test(path)) { NEED_LOGIN = true; showLoginGate(); }
       let msg = res.status + ' ' + res.statusText;
@@ -2535,14 +2537,34 @@
       info = await api(`/api/projects/${encodeURIComponent(PID)}/stage-task/${stage}?ep=${META.episode}`);
     } catch (e) { return; }
     const t = info && info.task;
-    if (!t || t.status === 'done') return;
+    if (!t || t.status === 'done' || t.status === 'cancelled') {
+      // 当前无进行中任务也轮询：别处建的任务（如确认上游一键重生下游）回写后，
+      // 本页要自动出现状态条并刷新文档，不用手动刷新页面。
+      if (head.dataset.museStageWatch) return;
+      head.dataset.museStageWatch = stage;
+      let tries = 0;
+      const timer = setInterval(async () => {
+        if (++tries > 240 || !document.body.contains(head)) { clearInterval(timer); return; }
+        try {
+          const now = await api(`/api/projects/${encodeURIComponent(PID)}/stage-task/${stage}?ep=${META.episode}`);
+          const nt = now && now.task;
+          if (nt && !['done', 'cancelled'].includes(nt.status) &&
+              (!t || nt.task_id !== t.task_id)) {
+            clearInterval(timer);
+            notify(label + '有新的 Muse 任务：' + nt.status);
+            await reload();
+          }
+        } catch (e) { clearInterval(timer); }
+      }, 5000);
+      return;
+    }
     const stLabel = { pending: '已建 Muse 任务，等旁聊生成回写（去旁聊喊「生成队列里的任务」）',
       claimed: 'Muse 已认领，正在旁聊生成', generating: 'Muse 生成中，等回写',
       written_back: '已回写，待确认', awaiting_confirm: '已回写，待确认',
       failed: '任务失败，可重试', cancelled: '任务已取消，可重试' };
     const bar = document.createElement('span');
     bar.id = 'museStageBar';
-    bar.style.cssText = 'margin-left:8px;font-size:13px;font-weight:600;color:#c4b5fd';
+    bar.style.cssText = 'flex:0 0 100%;order:99;text-align:right;font-size:13px;font-weight:600;color:#c4b5fd';
     bar.textContent = `🟣 ${label}：${stLabel[t.status] || t.status}（${t.task_id} → ${(t.target || {}).path || ''}）`;
     head.appendChild(bar);
     const act = async (action, okMsg) => {
@@ -2576,7 +2598,7 @@
       if (++tries > 120 || !document.body.contains(bar)) { clearInterval(timer); return; }
       try {
         const now = await api(`/api/projects/${encodeURIComponent(PID)}/stage-task/${stage}?ep=${META.episode}`);
-        if (!now.task || now.task.status !== t.status) {
+        if (!now.task || now.task.task_id !== t.task_id || now.task.status !== t.status) {
           clearInterval(timer);
           notify(label + '任务状态更新：' + ((now.task || {}).status || '无'));
           await reload();

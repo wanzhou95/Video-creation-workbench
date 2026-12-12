@@ -1810,7 +1810,17 @@ def stage_task_status(p: Project, ep: str, stage: str) -> dict | None:
     """某阶段最新 Muse 文本任务（页面状态条用）；无则 None。"""
     tasks = [t for t in sync_muse_tasks(p, ep)
              if t.get("kind") == "text" and (t.get("params") or {}).get("stage") == stage]
-    return tasks[-1] if tasks else None
+    if not tasks:
+        return None
+    # 最新任务：created_at 只有秒级精度，同秒建的两个任务靠任务文件 mtime 兜底。
+    # 曾误取最旧任务（往往已 done），导致重生任务待确认时阶段页状态条不显示。
+    d = p.ep_dir(ep) / ".muse-tasks"
+    def _mtime(t):
+        try:
+            return (d / f"{t.get('task_id')}.json").stat().st_mtime
+        except OSError:
+            return 0
+    return max(tasks, key=lambda t: (str(t.get("created_at") or ""), _mtime(t)))
 
 
 # ---- 第三期：视频工作树 项目→集→段→镜头→版本 ----
