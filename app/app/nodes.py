@@ -1380,9 +1380,14 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
         target = (t.get("target") or {}).get("path", "")
         # 文本阶段任务：目标文档建任务前可能已存在（重跑），只有内容相对基线变了才算回写，
         # 否则一建任务就误报 awaiting_confirm。媒体任务目标是版本化新文件，存在即回写。
-        written = bool(target and (p.root / target).is_file())
+        written = bool(target and (p.root / target).is_file()
+                       and (p.root / target).stat().st_size > 0)
         if written and t.get("kind") == "text" and (t.get("params") or {}).get("stage"):
-            written = _stage_target_changed(p, t)
+            # pending/claimed 靠基线变化自动识别回写（防目标预存时一建任务误报待确认）；
+            # 已显式标记 written_back/awaiting_confirm 的，状态即回写证据——重生结果与
+            # 基线完全相同说明已对齐，不因哈希没变误判未回写。
+            written = (_stage_target_changed(p, t)
+                       or t.get("status") in ("written_back", "awaiting_confirm"))
         # 场景自动填写回写即完成，无需页面确认（存量 awaiting 一并自动收尾）
         if _is_autofill_like(t) and written and t.get("status") in (
                 "pending", "claimed", "generating", "written_back", "awaiting_confirm"):
@@ -1469,11 +1474,11 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str,
         if st not in ("claimed", "generating", "pending"):
             raise NodeError(f"任务状态 {st} 不可标记回写")
         target = (t.get("target") or {}).get("path", "")
-        if not target or not (p.root / target).is_file():
-            raise NodeError(f"目标产物尚不存在: {target}，先写回再标记")
-        if t.get("kind") == "text" and (t.get("params") or {}).get("stage") \
-                and not _stage_target_changed(p, t):
-            raise NodeError("目标文档与建任务时基线无变化，未检测到回写")
+        if not target or not (p.root / target).is_file() \
+                or (p.root / target).stat().st_size == 0:
+            raise NodeError(f"目标产物尚不存在或为空: {target}，先写回再标记")
+        # 显式标记即回写证据：重生内容与建任务基线完全相同（已对齐）也允许标记，
+        # 不再以哈希必须变化判未回写。
         t["result"] = {"path": target, "version": (t.get("target") or {}).get("version")}
         # 场景自动填写回写即完成，不进待确认
         return move("done" if _is_autofill_like(t) else "written_back")
@@ -1491,7 +1496,7 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str,
         return move("failed")
     if action == "confirm":
         if st not in ("awaiting_confirm", "written_back"):
-            raise NodeError(f"任务状态 {st} 不可确认选定（需先回写产物）")
+            raise NodeError(f"任务尚未回写（状态 {st}），不能确认；等生成回写后再确认")
         stage_id = (t.get("params") or {}).get("stage", "")
         if t.get("kind") == "text" and stage_id:
             _confirm_stage_task(p, ep, t)   # 文档存在/非空 + checker 软门禁，不过抛错不标 done
@@ -1808,13 +1813,16 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
 
 
 def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
-    """文本阶段确认门禁：目标存在/非空/相对基线有变化 + checker 软门禁（有则 ERROR=0）。"""
+    """文本阶段确认门禁：目标存在/非空 + checker 软门禁（有则 ERROR=0）。
+
+    不要求内容相对建任务基线有变化：调用方已限定状态 written_back/
+    awaiting_confirm，回写证据靠状态；重生结果与基线相同即已对齐，
+    哈希没变不是未回写。未回写（pending/claimed）在动作层拦截。
+    """
     rel = (t.get("target") or {}).get("path", "")
     f = p.root / rel
     if not f.is_file() or f.stat().st_size == 0:
         raise NodeError(f"目标文档不存在或为空: {rel}，回写后再确认")
-    if not _stage_target_changed(p, t):
-        raise NodeError("目标文档与建任务时无变化，未检测到回写，不能确认")
     from .checker import instruction_errors, run_stage_check
     stage = (t.get("params") or {}).get("stage") or t.get("stage") or ""
     instr = ((t.get("params") or {}).get("user_instruction")
