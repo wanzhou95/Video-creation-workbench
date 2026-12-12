@@ -357,6 +357,21 @@
     const sc = parseScript(docs['剧本.md']);
     const shots = parseShots(docs['分镜.md']);
     const lk = parseLook(docs['视觉设定.md']);
+    const motions = [];
+    for (const b of blocksOf(docs['视频提示词.md'])) {
+      const head = b.split('\n')[0].trim();
+      const mm = head.match(/^(MOTION-[\w-]+)\s*(?:·\s*(.*))?$/);
+      if (!mm) continue;
+      const body = b.split('\n').slice(1).join('\n').trim();
+      motions.push({
+        id: mm[1],
+        shot: (body.match(/SHOT-[\w-]+/) || [''])[0],
+        dur: Math.round(parseFloat((field(b, '时长').match(/[\d.]+/) || [0])[0]) || 0),
+        group: (body.match(/GROUP-[\w-]+/) || [''])[0],
+        refs: body.match(/REF-[A-Z0-9][A-Z0-9-]*/g) || [],
+        text: body,
+      });
+    }
     const isManju = applied === 'manju';
     const isProduct = applied === 'product';
     const title = (isManju || isProduct) ? (meta.title + ' · EP001') : meta.title;
@@ -373,7 +388,7 @@
         : (productBrief || docs['卖点'] || docs['项目开发/creative-brief.md'] || base.brief || ''),
       refs: refs.length ? refs : [],
       shots: shots.length ? shots : [],
-      motions: [],
+      motions,
       chars: lk.chars, props: lk.props, locks: lk.locks,
       script: sc.scenes.length ? sc : { title: 'EP001', scenes: [] },
       applied,
@@ -395,7 +410,7 @@
   const COMIC_DOCS = ['图片提示词.md', '视频提示词.md', '剪辑单.md', '项目开发/creative-brief.md', '项目开发/source-analysis/triage.md', '项目开发/product-brief.md'];
   const DOC_NAMES = ['卖点', '原著', '场景登记', '剧本.md', '视觉设定.md', '分镜.md', ...COMIC_DOCS];
 
-  /** 从后端拉项目元数据 + 全部文档；失败则降级为 demo 快照（静态预览模式）。 */
+  /** 从后端拉项目元数据 + 全部文档；失败如实报错，不回落任何快照。 */
   async function fetchAll() {
     try {
       await api('/api/health');
@@ -444,7 +459,7 @@
     if (!data) { if (!NEED_LOGIN) showBackendBanner(); return; }
     NEED_LOGIN = false;
     const bb = document.getElementById('backendBanner'); if (bb) bb.remove();
-    LIVE = !data.demo;
+    LIVE = true;
     if (data.no_project_selected) {
       // 没选项目 → 设 window.__REAL__.pid = null，showPage 会拦截
       window.__REAL__ = { pid: null, meta: null, docs: {}, assets: data.assets || [], live: LIVE };
@@ -1513,8 +1528,8 @@
   /* ---------------- 未接线按钮 ----------------
    * 这几项是 vendor CLI 的独立子命令（分辨率档位试片 / 断点续跑 / 挂图工作单导出），
    * 后端目前没有对应 HTTP 接口，只能如实灰化并说明原因，不做假成功提示。 */
-  const MOCK_LABELS = ['先 480p 试构图', '断点续跑 audit', '导出挂图工作单'];
-  const MOCK_REASON = {
+  const NOT_WIRED_LABELS = ['先 480p 试构图', '断点续跑 audit', '导出挂图工作单'];
+  const NOT_WIRED_REASON = {
     '先 480p 试构图': '当前分辨率由后端 .env 的 MINIMAX_VIDEO_RESOLUTION 决定，界面暂不支持逐镜切换档位',
     '断点续跑 audit': '这是 vendor CLI 的 audit 子命令，后端尚未暴露接口；中断任务可在队列里重新提交',
     '导出挂图工作单': '这是 vendor CLI 的挂图计划导出，后端尚未暴露接口'
@@ -1525,11 +1540,11 @@
     root.querySelectorAll('button,.chip').forEach(el => {
       const t = (el.textContent || '').trim();
       if (!t) return;
-      const hit = MOCK_LABELS.filter(x => t.includes(x))[0];
+      const hit = NOT_WIRED_LABELS.filter(x => t.includes(x))[0];
       if (hit) {
         el.classList.add('not-wired');
         el.disabled = true;
-        el.title = '暂不可用：' + (MOCK_REASON[hit] || '该功能尚未接入后端');
+        el.title = '暂不可用：' + (NOT_WIRED_REASON[hit] || '该功能尚未接入后端');
       }
     });
   }
@@ -1537,11 +1552,11 @@
   /* ---------------- 第 1/2/3/4/5 步：生成按钮 ---------------- */
   /** 每个 tab 各自的 step→stage 映射：product 多了 product-analyze(step1) + develop(step2)。 */
   const STEP_STAGE = {
-    minsu: { 3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'] },
+    minsu: { 3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'], 6: ['video-prompts', '视频提示词.md', '视频提示词'] },
     manju: { 1: ['novel-analyze', '项目开发/source-analysis/triage.md', '原著分析'], 2: ['develop', '项目开发/creative-brief.md', '分集'],
-             3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'] },
+             3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'], 6: ['video-prompts', '视频提示词.md', '视频提示词'] },
     product: { 1: ['product-analyze', '项目开发/product-brief.md', '商品剧情分析'], 2: ['develop', '项目开发/creative-brief.md', '分集'],
-               3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'] },
+               3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'], 6: ['video-prompts', '视频提示词.md', '视频提示词'] },
   };
 
   /** 当前 tab + step → conf。 */
@@ -2598,7 +2613,7 @@
   }
 
   /* ---------------- 第 7 步生产面板覆盖 ---------------- */
-  /** 覆盖原型的 demo 版 renderProducePanel：拉真实 /outputs（CLI / 前端生产都在）+ /media/jobs 状态。
+  /** 生产面板：拉真实 /outputs（CLI / 前端生产都在）+ /media/jobs 状态。
    *  原型原生只在 startProd 闸门弹窗里渲染 outputs，CLI 生产的前端"视而不见"——这里补全。 */
   async function renderProducePanel() {
     await sleep(60);
@@ -2611,7 +2626,7 @@
       curPage === 'product' ? 'page-product' : curPage === 'manju' ? 'page-manju' : 'page-minsu'
     );
     if (!page) return;
-    // 第 7 步的宿主容器由 index.html 的 s7Prod() 提供（原型 demo 面板已删除）
+    // 第 7 步的宿主容器由 index.html 的 s7Prod() 提供（只留宿主容器）
     const prodRoot = page.querySelector('#prodHost');
     if (!prodRoot) return;
 
@@ -2653,7 +2668,7 @@
         }
       }
 
-      // 配音按钮：用剧本.md 第一句台词做 demo
+      // 配音按钮：用剧本.md 第一句台词试听
       let voiceBtn = '';
       if (speechOn) {
         const scriptDoc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('剧本.md')}?ep=${META.episode}`).catch(() => null);
@@ -2786,7 +2801,7 @@
         btn.onclick = () => runImageAnchor(btn.dataset.label, btn.dataset.title);
       });
       const vb = prodRoot.querySelector('#oneVoice');
-      if (vb) vb.onclick = () => runDemoVoice(vb);
+      if (vb) vb.onclick = () => runVoiceSample(vb);
     } catch (e) { }
   }
 
@@ -2822,7 +2837,7 @@
   }
 
   /** 一键配音：用剧本.md 第一句台词 → POST /produce/voice → 轮询 → 刷新 */
-  async function runDemoVoice(btn) {
+  async function runVoiceSample(btn) {
     btn.disabled = true; btn.textContent = '配音中…';
     try {
       const doc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('剧本.md')}?ep=${META.episode}`).catch(() => null);

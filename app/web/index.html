@@ -564,8 +564,7 @@ textarea.input{resize:vertical;min-height:68px;line-height:1.6}
             <div class="crow">
               <span class="cpill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.4"/><path d="M4 17l5-5 4 4 2.5-2.5L20 17"/></svg>视频生成</span>
               <span class="cpill" id="homeModel">模型 <b>MiniMax H3</b></span>
-              <span class="cpill">比例 <b>9:16</b></span>
-              <span class="cpill">时长 <b>22s</b></span>
+              <span class="cpill">比例 / 时长 <b>按项目配置</b></span>
               <span class="cpill" onclick="toast('先预览后花钱：produce 会把数量/秒数/单价列清，确认才调用')"><b>produce</b> 闸门</span>
               <button class="send-btn" title="开始" onclick="fromHome()">↑</button>
             </div>
@@ -593,7 +592,7 @@ textarea.input{resize:vertical;min-height:68px;line-height:1.6}
           </div>
           <div class="bcard-sm" data-nav="minsu">
             <div class="bt" id="bt1"></div>
-            <div><div class="bn">民宿工作室 <span class="tag hot">Hot</span></div><div class="bd">卖点 + 实景图 → 20s 片</div></div>
+            <div><div class="bn">民宿工作室 <span class="tag hot">Hot</span></div><div class="bd">卖点 + 实景图 → 宣传片</div></div>
           </div>
           <div class="bcard-sm" onclick="jump('minsu',3)">
             <div class="bt" id="bt2"></div>
@@ -716,6 +715,10 @@ function toast(m, type){
   clearTimeout(tt); tt = setTimeout(() => t.classList.remove('show'), type === 'error' ? 9000 : 4500);
 }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+/* 真实文档读取：阶段页只渲染当前项目文档，无文档=空状态，绝不显示样例剧情 */
+const realDoc = name => (window.__REAL__ && window.__REAL__.docs && window.__REAL__.docs[name]) || '';
+const docExcerpt = (md, max) => String(md||'').split('\n').map(x=>x.trim()).filter(x=>x && !/^[-|:\s]+$/.test(x)).slice(0, max||14).join('\n');
+const emptyStage = (title, desc, btns) => '<div class="panel-box" style="text-align:center;padding:34px 20px"><div style="font-size:15px;margin-bottom:8px">'+title+'</div><div class="hint">'+desc+'</div><div class="btn-row" style="justify-content:center">'+(btns||'')+'</div></div>';
 
 /* =========================================================
    1. 三个视频模型（沿用上一版，可切换）
@@ -725,8 +728,7 @@ function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;',
 const MODELS = {
   muse:    {name:'Muse 半自动', short:'Muse', price:0, builtin:true, res:['9:16','16:9'], note:'不产生 API 费用 · 只建任务清单，旁聊生成回写；文本阶段仍走原配置'},
   h3:      {name:'MiniMax H3', short:'H3', price:0.16, builtin:true,  res:['480p','720p'],        note:'首帧驱动 · 单镜 · 原生音频'},
-  seedance:{name:'Seedance',   short:'Seedance', price:0.24, builtin:true, res:['720p','1080p'], note:'首尾帧 · 多参考 · 运镜强'},
-  wan3:    {name:'Wan 3.0',    short:'Wan3', price:null, builtin:false, res:['720p','1080p'],     note:'多图参考 · 30s · 中文友好（produce 未内置，走挂图计划）'}
+  wan3:    {name:'Wan 3.0',    short:'Wan3', price:0.3, builtin:true, res:['480p','720p','1080p'], note:'多图参考 · 首尾帧 · 中文友好'}
 };
 /* price 为 null = 官方价未核，界面显示「待核价」，不参与费用估算。
    unit 缺省时只返回数字文本，避免 null 档位之外的模型拼出 "0.16undefined"。 */
@@ -782,7 +784,7 @@ function mdScript(p){
 }
 function mdLook(p){
   let s = '# 视觉设定 · '+p.meta.name+'\n\n## 人物\n';
-  p.chars.forEach(c=>{ s += '- '+c.id+'《'+c.name+'》：'+c.desc+'\n  连戏锁：'+c.lock+' · 声线：'+c.voice+'\n'; });
+  p.chars.forEach(c=>{ s += '- '+c.id+'《'+c.name+'》：'+c.desc+'\n  连戏锁：'+esc(c.lock||'')+' · 声线：'+c.voice+'\n'; });
   s += '\n## 场景（来自场景登记）\n';
   p.refs.forEach(r=>{ s += '- '+r.id+'《'+r.place+'》：'+r.anchor+'\n'; });
   s += '\n## 道具\n';
@@ -814,8 +816,7 @@ function mdMotion(p){
 }
 function promptOf(m){
   if(state.model==='wan3') return m.wan3;
-  if(state.model==='seedance') return m.seedance;
-  return m.h3;
+  return m.text || m.h3 || '';
 }
 function mdEdit(p){
   let s = '# 剪辑单 · '+p.meta.name+'\n\n';
@@ -884,7 +885,7 @@ function showPage(id){
   $$('.nav-item,.tabbar .tab').forEach(n=>n.classList.toggle('active', n.dataset.nav===id));
   const titles = {home:'', minsu:'民宿宣传工作室', manju:'漫剧工作室', canvas:'画布', assets:'视觉设定库', history:'历史'};
   $('#tbTitle').textContent = titles[id] || '';
-  // 顶栏项目名/画幅·时长：只显示真实项目（原来这里是写死的「厦门海景民宿 · 9:16 · 22s」）
+  // 顶栏项目名/画幅·时长：只显示真实项目（只读真实项目配置）
   const own = PROJ[id] && PROJ[id].meta && PROJ[id].meta.name ? PROJ[id].meta : null;
   const shared = (PROJ.minsu.meta.name && PROJ.minsu.meta) || (PROJ.manju.meta.name && PROJ.manju.meta) || null;
   const meta = own || ((id === 'canvas' || id === 'assets') ? shared : null);
@@ -956,7 +957,7 @@ function s1Minsu(p){
     '<div class="row2"><div><div class="field-label">项目名</div><input class="input" value="'+esc(p.meta.name)+'" onchange="P().meta.name=this.value;render()"></div>'+
     '<div><div class="field-label">类型</div><select class="select"><option>商业宣传片（非叙事短剧）</option><option>叙事短剧</option></select></div></div>'+
     '<div class="field-label">卖点 / 灵感（老板原话）</div><textarea class="input" style="min-height:80px" onchange="P().brief=this.value">'+esc(p.brief)+'</textarea>'+
-    '<div class="row2" style="margin-top:10px"><div><div class="field-label">画幅 / 时长</div><input class="input" value="9:16 · 22s"></div>'+
+    '<div class="row2" style="margin-top:10px"><div><div class="field-label">画幅 / 时长</div><input class="input" readonly value="'+esc(p.meta.aspect)+' · '+p.meta.dur+'s（项目配置）"></div>'+
     '<div><div class="field-label">目标视频模型（项目锁定）</div><select class="select" onchange="setModel(this.value)">'+
       Object.keys(MODELS).map(x=>'<option value="'+x+'" '+(state.model===x?'selected':'')+'>'+MODELS[x].name+' · '+mPrice(x,' 元/s')+(MODELS[x].builtin?'':'（非内置）')+'</option>').join('')+
     '</select></div></div>'+
@@ -964,14 +965,14 @@ function s1Minsu(p){
     '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\'minsu\',2)">下一步：登记实景场景 →</button></div></div>';
 
   h += '<div class="panel-box"><h3>将生成的项目结构</h3>'+
-    '<div class="tree">'+esc('minsu_xiamen_20s/\n├─ 输入/\n│  ├─ 卖点.md\n│  ├─ 实景/ (3 张)\n│  └─ 场景登记.md      ← 平台生成\n├─ 剧本.md             ← short-drama-write\n├─ 视觉设定.md         ← short-drama-assets\n├─ 分镜.md             ← short-drama-storyboard\n├─ 图片提示词.md       ← image-prompts\n├─ 视频提示词.md       ← video-prompts\n├─ 剪辑单.md           ← short-drama-edit\n└─ 制作成果/')+'</div>'+
+    '<div class="tree">'+esc((p.meta.name||'项目')+'/\n├─ 输入/\n│  ├─ 卖点.md\n│  ├─ 实景/\n│  └─ 场景登记.md      ← 平台生成\n├─ 剧本.md             ← short-drama-write\n├─ 视觉设定.md         ← short-drama-assets\n├─ 分镜.md             ← short-drama-storyboard\n├─ 图片提示词.md       ← image-prompts\n├─ 视频提示词.md       ← video-prompts\n├─ 剪辑单.md           ← short-drama-edit\n└─ 制作成果/')+'</div>'+
     '<div class="hint" style="margin-top:10px">五份 md 是唯一事实来源；网页只做渲染与白名单字段写回。</div></div>';
   h += '</div>';
   h += '<aside class="ws-side">'+skillCard('short-drama','项目初始化 / 阶段调度','建目录、定画幅、写卖点')+
     '<div class="panel-box"><h3 style="font-size:13px">三步检查</h3>'+
     '<div class="kv"><span class="k">卖点</span><span class="v">一句话说清"客人为什么来"</span></div>'+
     '<div class="kv"><span class="k">客群</span><span class="v">'+esc(p.meta.genre)+'</span></div>'+
-    '<div class="kv"><span class="k">CTA</span><span class="v">这个周末，把海景订下来</span></div></div></aside></div>';
+    '<div class="kv"><span class="k">卖点状态</span><span class="v">'+(p.brief? '已填写 '+p.brief.length+' 字':'未填写')+'</span></div></div></aside></div>';
   return h;
 }
 function s1Manju(p){
@@ -983,7 +984,7 @@ function s1Manju(p){
     '<button class="btn btn-primary" onclick="window.__novelNext?__novelNext():jump(\'manju\',2)">快评并分集 →</button>'+
     '<span class="hint" id="novelSaveState" style="margin:0">自动保存</span></div>'+
     '<div class="hint" style="margin-top:8px">有原著先快评："值不值得拆、怎么切集"；没有原著就从一句话点子起，走 develop 的题材钩子手册。粘贴内容自动保存，切换步骤/刷新不丢。</div></div>';
-  h += '<div class="panel-box"><h3>项目结构</h3><div class="tree">'+esc('manju_yuye_ep01/\n├─ 输入/ 小说.txt  对标/\n├─ 分集地图.md        ← develop\n└─ EP001/\n   ├─ 剧本.md 视觉设定.md 分镜.md\n   ├─ 图片提示词.md 视频提示词.md\n   ├─ 剪辑单.md\n   └─ 制作成果/')+'</div></div>';
+  h += '<div class="panel-box"><h3>项目结构</h3><div class="tree">'+esc((p.meta.name||'项目')+'/\n├─ 输入/ 小说.txt  对标/\n├─ 分集地图.md        ← develop\n└─ EP001/\n   ├─ 剧本.md 视觉设定.md 分镜.md\n   ├─ 图片提示词.md 视频提示词.md\n   ├─ 剪辑单.md\n   └─ 制作成果/')+'</div></div>';
   h += '</div><aside class="ws-side">'+skillCard('novel-analyze','抽样快评','章节索引 · 节奏分析 · 分集建议')+'</aside></div>';
   return h;
 }
@@ -993,10 +994,11 @@ function s2Minsu(p){
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>② 场景登记 <span class="r">平台自研 · 写 输入/场景登记.md</span></h3>'+
     '<div class="upload" style="border:1.5px dashed rgba(255,255,255,.12);border-radius:12px;padding:20px;text-align:center;color:var(--txt2);cursor:pointer" onclick="__uploadImages(\'实景\')">'+
-    '<div style="font-size:22px;margin-bottom:4px">📷</div>上传实景照片（阳台 / 房间 / 沙滩）'+'</div>';
+    '<div style="font-size:22px;margin-bottom:4px">📷</div>上传实景照片'+'</div>';
   h += '<div class="btn-row" style="margin-top:10px;align-items:center;gap:10px">'+
     '<button class="btn btn-primary btn-sm" onclick="__registerScene()">＋ 登记新场景</button>'+
     '<span class="hint" id="unregHint" style="margin:0"></span></div>';
+  if(!p.refs.length) h += '<div class="hint" style="margin-top:10px">还没有登记场景：上传实景照片后点「登记新场景」，地点会写入 输入/场景登记.md。</div>';
   h += '<div class="locs" style="margin-top:12px">'+p.refs.map(r=>{
     const miss = r.file==='（缺）';
     return '<div class="loc '+(miss?'miss':'')+'">'+thumb(r.kind,'','r43',{cls:'up',txt:'实拍'})+
@@ -1022,23 +1024,41 @@ function s2Minsu(p){
   return h;
 }
 function s2Manju(p){
+  const triage = realDoc('项目开发/source-analysis/triage.md');
+  const brief = realDoc('项目开发/creative-brief.md');
   let h = '<div class="ws"><div class="ws-main">';
-  h += '<div class="panel-box"><h3>② 分析与分集 <span class="r">novel-analyze → develop</span></h3>'+
-    '<div class="kv"><span class="k">快评</span><span class="v">可拆 · 20 章 → 8 集（按戏剧结果切，不按章节数）</span></div>'+
-    '<div class="kv"><span class="k">第 1 集</span><span class="v">只拍"敲门"一个事件，钩子=她没有点外卖</span></div>'+
-    '<div class="kv"><span class="k">集长</span><span class="v">60-90s / 5-8 镜 / 竖屏</span></div>'+
-    '<div class="hint" style="margin-top:10px">分集地图写成 分集地图.md；导演阐述须你确认后才作为后续依据。</div></div>';
-  h += '<div class="panel-box"><h3>资产缺口（进视觉设定前必须补齐）</h3>'+
-    '<div class="kv"><span class="k">场景</span><span class="v">街道（雨夜）锚点图 <span class="tag miss">缺</span></span></div>'+
-    '<div class="kv"><span class="k">道具</span><span class="v">旧手机（裂屏）<span class="tag miss">缺</span></span></div>'+
-    '<div class="kv"><span class="k">人物</span><span class="v">林晚 / 陆沉 三视图 <span class="tag gen">待生成</span></span></div></div>';
-  h += '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\'manju\',3)">去写第 1 集剧本 →</button></div>';
-  h += '</div><aside class="ws-side">'+skillCard('develop','分集大纲','核心矛盾 · 集尾钩子 · 导演阐述')+'</aside></div>';
+  if(!triage && !brief){
+    h += emptyStage('还没有分析与分集结果',
+      '本页只显示当前项目的真实产物（项目开发/source-analysis/triage.md 与 creative-brief.md）。'+
+      (p.brief ? '原著已保存 '+p.brief.length+' 字，点右上角「生成分集」跑 novel-analyze → develop。' : '先回①粘贴或导入原著，再生成分集。'),
+      '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',1)">去①填原著</button>'+
+      '<button class="btn btn-primary btn-sm" onclick="var b=document.getElementById(\'genBtn\'); if(b) b.click(); else toast(\'右上角生成按钮未就绪，先选项目\')">生成分集</button>');
+  } else {
+    if(triage) h += '<div class="panel-box"><h3>② 原著快评 <span class="r">triage.md</span></h3><div class="md">'+esc(docExcerpt(triage,18))+'</div></div>';
+    if(brief) h += '<div class="panel-box"><h3>分集大纲 <span class="r">creative-brief.md</span></h3><div class="md">'+esc(docExcerpt(brief,22))+'</div></div>';
+    const gaps = [];
+    if(!p.chars.length) gaps.push('人物三视图（视觉设定阶段生成）');
+    if(!p.refs.length) gaps.push('场景锚点图（视觉设定/场景登记）');
+    if(!p.props.length) gaps.push('道具设定（视觉设定阶段生成）');
+    h += '<div class="panel-box"><h3>资产状态（来自真实文档）</h3>'+
+      '<div class="kv"><span class="k">人物</span><span class="v">'+(p.chars.length? esc(p.chars.map(c=>c.name).join(' / ')) : '未生成')+'</span></div>'+
+      '<div class="kv"><span class="k">场景</span><span class="v">'+(p.refs.length? esc(p.refs.map(r=>r.place).join(' / ')) : '未登记')+'</span></div>'+
+      '<div class="kv"><span class="k">道具</span><span class="v">'+(p.props.length? esc(p.props.map(x=>x.name).join(' / ')) : '未生成')+'</span></div>'+
+      (gaps.length? '<div class="hint" style="margin-top:8px">待补：'+esc(gaps.join('；'))+'</div>' : '')+'</div>';
+    h += '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\'manju\',3)">去写第 1 集剧本 →</button></div>';
+  }
+  h += '</div><aside class="ws-side">'+skillCard('develop', (triage||brief)?'已产出':'未生成','核心矛盾 · 集尾钩子 · 导演阐述')+'</aside></div>';
   return h;
 }
-
 /* ---------- S3 剧本.md ---------- */
 function s3Script(p){
+  if(!p.script.scenes.length){
+    return '<div class="ws"><div class="ws-main">'+emptyStage('还没有剧本',
+      '剧本.md 尚无场次。先完成上一步，再点右上角生成剧本（write 阶段）。',
+      '<button class="btn btn-ghost btn-sm" onclick="jump(\''+p.key+'\',2)">回上一步</button>'+
+      '<button class="btn btn-primary btn-sm" onclick="__runStage(\'write\',\'剧本\',this)">生成剧本</button>')+
+      '</div><aside class="ws-side">'+skillCard('write','未生成','单集剧情目标 · 因果节点 · 片场稿格式')+'</aside></div>';
+  }
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>③ 剧本.md <span class="r">short-drama-write</span></h3>'+
     '<div class="md">'+esc(mdScript(p)).replace(/^(# .*)$/gm,'<span class="h">$1</span>').replace(/^(## .*)$/gm,'<span class="id">$1</span>').replace(/^\[OS\].*$/gm,'<span class="os">$&</span>')+'</div>'+
@@ -1046,12 +1066,12 @@ function s3Script(p){
     '<button class="btn btn-ghost btn-sm" onclick="__runStage(\'assets\',\'视觉设定\',this)">重新生成视觉设定</button>'+
     '<button class="btn btn-primary btn-sm" onclick="jump(\''+p.key+'\',4)">定稿，去视觉设定 →</button></div></div>';
   h += '<div class="dock">'+
-    '<input id="dockInput" placeholder="用一句话改剧本：把第 2 场写得克制些、删掉一句旁白…" onkeydown="if(event.key===\'Enter\')dockCmd()">'+
+    '<input id="dockInput" placeholder="用一句话改剧本（写回分镜/剧本字段）…" onkeydown="if(event.key===\'Enter\')dockCmd()">'+
     '<span class="dtag">剧本.md</span><button class="dsend" onclick="dockCmd()">↑</button></div>';
   h += '</div>';
   const lines = p.script.scenes.reduce((a,s)=>a+s.lines.length,0);
   const cn = p.script.scenes.reduce((a,s)=>a+s.lines.filter(l=>l.t!=='act').reduce((x,l)=>x+l.v.replace(/[^\u4e00-\u9fa5]/g,'').length,0),0);
-  h += '<aside class="ws-side">'+skillCard('write','已定稿','单集剧情目标 · 因果节点 · 片场稿格式')+
+  h += '<aside class="ws-side">'+skillCard('write', p.script.scenes.length+' 场已产出','单集剧情目标 · 因果节点 · 片场稿格式')+
     '<div class="panel-box"><h3 style="font-size:13px">台词节奏</h3>'+
     '<div class="kv"><span class="k">场次</span><span class="v">'+p.script.scenes.length+' 场</span></div>'+
     '<div class="kv"><span class="k">行数</span><span class="v">'+lines+' 行</span></div>'+
@@ -1062,17 +1082,24 @@ function s3Script(p){
 
 /* ---------- S4 视觉设定.md ---------- */
 function s4Look(p){
+  if(!p.chars.length && !p.refs.length && !p.props.length && !p.locks.length){
+    return '<div class="ws"><div class="ws-main">'+emptyStage('还没有视觉设定',
+      '视觉设定.md 尚无人物/场景/道具/连戏锁。剧本定稿后点右上角生成视觉设定（assets 阶段）。',
+      '<button class="btn btn-ghost btn-sm" onclick="jump(\''+p.key+'\',3)">回剧本</button>'+
+      '<button class="btn btn-primary btn-sm" onclick="__runStage(\'assets\',\'视觉设定\',this)">生成视觉设定</button>')+
+      '</div><aside class="ws-side">'+skillCard('assets','未生成','人物/换装/声线 · 场景机位朝向 · 道具状态')+'</aside></div>';
+  }
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>④ 视觉设定.md <span class="r">short-drama-assets</span></h3>'+
     '<div class="assets-grid">'+
     p.chars.map(c=>'<div class="asset"><div class="tv">'+['正','侧','背'].map(x=>'<div class="tvv" style="aspect-ratio:3/4">'+art('char')+'<span>'+x+'</span></div>').join('')+'</div>'+
       '<div class="ab"><div class="an">'+c.name+' <span class="tag gen">'+c.role+'</span></div>'+
       '<div class="ad">'+esc(c.desc)+'</div>'+
-      '<div class="ad" style="color:#8fb4ff;margin-top:4px">'+c.lock+'</div></div></div>').join('')+
+      '<div class="ad" style="color:#8fb4ff;margin-top:4px">'+esc(c.lock||'')+'</div></div></div>').join('')+
     p.refs.map(r=>'<div class="asset"><div style="aspect-ratio:16/9;overflow:hidden">'+art(r.kind)+'</div>'+
       '<div class="ab"><div class="an">'+esc(r.place)+' <span class="tag der">REF</span></div>'+
       '<div class="ad">'+esc(r.anchor)+'</div></div></div>').join('')+
-    p.props.map(x=>'<div class="asset"><div style="aspect-ratio:16/9;overflow:hidden">'+art(x.name.indexOf('手机')>=0?'phone':'hall')+'</div>'+
+    p.props.map(x=>'<div class="asset"><div style="aspect-ratio:16/9;overflow:hidden">'+art('doc')+'</div>'+
       '<div class="ab"><div class="an">'+x.name+' <span class="tag '+(x.state.indexOf('缺')>=0?'miss':'gen')+'">道具</span></div>'+
       '<div class="ad">'+esc(x.state)+'</div></div></div>').join('')+
     '</div></div>';
@@ -1081,7 +1108,7 @@ function s4Look(p){
       '<span style="margin-left:auto;color:var(--txt3)">'+esc(l.usedBy)+'</span></div>').join('')+'</div>';
   h += '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\''+p.key+'\',5)">设定确认，去拆分镜 →</button></div>';
   h += '</div>';
-  h += '<aside class="ws-side">'+skillCard('assets','已产出','人物/换装/声线 · 场景机位朝向 · 道具状态')+
+  h += '<aside class="ws-side">'+skillCard('assets','人物 '+p.chars.length+' · 场景 '+p.refs.length+' · 锁 '+p.locks.length,'人物/换装/声线 · 场景机位朝向 · 道具状态')+
     '<div class="panel-box"><h3 style="font-size:13px">为什么要有连戏锁</h3>'+
     '<div class="hint">"有一张角色设定图"不等于不换脸。真正管用的是把跨镜不变的部分写成一句可原样贴进提示词的短语，分镜首帧和视频提示词都带上它。</div></div></aside></div>';
   return h;
@@ -1089,6 +1116,13 @@ function s4Look(p){
 
 /* ---------- S5 分镜.md ---------- */
 function s5Board(p){
+  if(!p.shots.length){
+    return '<div class="ws"><div class="ws-main">'+emptyStage('还没有分镜',
+      '分镜.md 尚无 SHOT 条目。视觉设定确认后点右上角生成分镜（storyboard 阶段）。',
+      '<button class="btn btn-ghost btn-sm" onclick="jump(\''+p.key+'\',4)">回视觉设定</button>'+
+      '<button class="btn btn-primary btn-sm" onclick="__runStage(\'storyboard\',\'分镜\',this)">生成分镜</button>')+
+      '</div><aside class="ws-side" id="inspector"><div class="insp"><div class="hint">生成分镜后在这里逐镜检查</div></div></aside></div>';
+  }
   let h = '<div class="ws '+(state.sideOpen===false?'noside':'')+'"><div class="ws-main">';
   h += '<div class="panel-box" style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">'+
     '<div style="font-size:13px">分镜.md · <b>'+p.shots.length+'</b> 镜 · <b>'+p.shots.reduce((a,s)=>a+s.dur,0)+'s</b></div>'+
@@ -1168,9 +1202,13 @@ function s6Motion(p){
     '<div class="chiprow" style="margin-bottom:10px">'+
       Object.keys(MODELS).map(k=>'<span class="chip '+(state.model===k?'on':'')+'" onclick="setModel(\''+k+'\')">'+MODELS[k].name+' · '+mPrice(k)+(MODELS[k].builtin?'':' · 非内置')+'</span>').join('')+
     '</div>'+
-    (M.builtin? '' : '<div style="padding:9px 11px;background:rgba(245,165,36,.1);border:1px solid rgba(245,165,36,.3);border-radius:9px;font-size:12px;color:#ffc46b">⚠ Wan 3.0 不在 short-drama-produce 内置清单里。本阶段仍会产出逐镜提示词与挂图计划（PLAN-*），出片需人工在百炼控制台挂图生成后回传登记为 REF-*；要走全自动需给 produce 写 adapter（改代码）。</div>')+
-    '<div class="hint" style="margin-top:8px">切换模型会重写全部提示词方言（H3 六段式动作推进 / Seedance 一段式+参数 / Wan 3.0 中文描述）。切模型后已生成片段视为作废。</div></div>';
+    '<div class="hint" style="margin-top:8px">本页只显示视频提示词.md 里的真实 MOTION 条目；切换模型只影响生产阶段选型，提示词重写需重跑 video-prompts 阶段。</div></div>';
 
+  if(!p.motions.length){
+    h += emptyStage('还没有视频提示词','视频提示词.md 尚无 MOTION 条目。分镜确认后生成视频提示词（video-prompts 阶段）。',
+      '<button class="btn btn-ghost btn-sm" onclick="jump(\''+p.key+'\',5)">回分镜</button>'+
+      '<button class="btn btn-primary btn-sm" onclick="__runStage(\'video-prompts\',\'视频提示词\',this)">生成视频提示词</button>');
+  }
   h += '<div class="panel-box"><h3>MOTION 列表 <span class="r">'+p.motions.length+' 条 · 可整段复制</span></h3>';
   p.motions.forEach(m=>{
     const shot = p.shots.find(s=>s.id===m.shot);
@@ -1179,13 +1217,13 @@ function s6Motion(p){
       '<span style="margin-left:auto;color:var(--txt3);font-size:11px">'+m.shot.replace('SHOT-EP001-','SHOT-')+'</span></div>'+
       '<div class="mb"><div class="rq">'+esc(promptOf(m))+'</div>'+
       '<div class="refs-line">'+(m.refs.length? m.refs.map(r=>'<span class="tag der">'+r+'</span>').join('') : '<span class="tag miss">无参考图</span>')+
-      '<span class="tag">挂图顺序：首帧 → 角色</span>'+
+      ''+
       '<button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="__copyText(this.closest(\'.mb\').querySelector(\'.rq\').textContent)">复制</button></div></div></div>';
   });
   h += '</div>';
   h += '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\''+p.key+'\',7)">去生产（先看预览）→</button></div>';
   h += '</div>';
-  h += '<aside class="ws-side">'+skillCard('video-prompts','已产出 '+p.motions.length+' 条','单镜动作推进 · 多人调度 · GROUP-* 合生')+
+  h += '<aside class="ws-side">'+skillCard('video-prompts', p.motions.length? '已产出 '+p.motions.length+' 条':'未生成','单镜动作推进 · 多人调度 · GROUP-* 合生')+
     '<div class="panel-box"><h3 style="font-size:13px">当前模型</h3>'+
     '<div class="kv"><span class="k">模型</span><span class="v">'+M.name+'</span></div>'+
     '<div class="kv"><span class="k">单价</span><span class="v">'+mPrice(state.model,' 元/秒')+'</span></div>'+
@@ -1204,7 +1242,7 @@ window.setModel = function(k){
 /* ---------- S7 生产 & 剪辑 ---------- */
 function s7Prod(p){
   // 第 7 步完全由 adapter.js 用真实接口渲染：生产预览、逐镜队列、成片、出图、配音。
-  // 原型那套 demo 面板（假批次 / 假队列进度 / 假剪辑单导出）已删除，这里只留宿主容器。
+  // 第 7 步只留宿主容器，内容全部由 adapter 真实接口渲染。
   return '<div class="ws"><div class="ws-main" id="prodHost">'
     + '<div class="panel-box"><h3>🎬 生产剪辑</h3><div class="sub">正在载入…</div></div>'
     + '</div><aside class="ws-side" id="prodSide"></aside></div>';
@@ -1215,16 +1253,16 @@ function paintTimeline(){
   const p = P(); const body = $('#tlBody'); if(!body) return;
   const total = p.shots.reduce((a,s)=>a+s.dur,0)||1;
   let acc = 0; const segs = p.shots.map(s=>{ const o=Object.assign({},s,{start:acc}); acc+=s.dur; return o; });
-  let h = '<div class="preview" style="margin-bottom:12px"><div class="frame" id="pvFrame">'+art('balcony')+
+  let h = '<div class="preview" style="margin-bottom:12px"><div class="frame" id="pvFrame">'+art('doc')+
     '<div class="hud" id="pvHud">00:00 / 00:'+String(total).padStart(2,'0')+'</div><div class="cap" id="pvCap"></div></div></div>';
   h += '<div class="tl-track"><div class="tn">视频</div><div class="tl-lane vid" style="position:relative">'+
-    segs.map(s=>'<div class="clip" style="width:'+(s.dur/total*100)+'%;background:#0e1621">'+art(s.scene==='SC03'?'beach':'balcony')+'<span class="cn">'+s.id.replace('SHOT-EP001-','')+'</span></div>').join('')+
+    segs.map(s=>'<div class="clip" style="width:'+(s.dur/total*100)+'%;background:#0e1621">'+art('doc')+'<span class="cn">'+s.id.replace('SHOT-EP001-','')+'</span></div>').join('')+
     '<div class="playhead" id="ph" style="left:0"></div></div></div>';
   h += '<div class="tl-track"><div class="tn">对白</div><div class="tl-lane">'+
     segs.filter(s=>s.line).map(s=>'<div class="clip voice" style="position:absolute;top:0;left:'+(s.start/total*100)+'%;width:'+(s.dur/total*100)+'%"><span class="cn">'+esc(s.line.replace('[OS] ','').slice(0,7))+'</span></div>').join('')+'</div></div>';
   h += '<div class="tl-track"><div class="tn">字幕</div><div class="tl-lane">'+
     segs.filter(s=>s.line).map(s=>'<div class="clip sub" style="position:absolute;top:0;left:'+(s.start/total*100)+'%;width:'+(s.dur/total*100)+'%"></div>').join('')+'</div></div>';
-  h += '<div class="tl-track"><div class="tn">BGM</div><div class="tl-lane"><div class="clip bgm" style="width:100%"><span class="cn">warm-piano-72bpm · -16 LUFS</span></div></div></div>';
+  h += '<div class="tl-track"><div class="tn">BGM</div><div class="tl-lane"><div class="clip bgm" style="width:100%"><span class="cn">未登记 BGM（以剪辑单.md 为准）</span></div></div></div>';
   body.innerHTML = h;
 }
 window.playTL = function(){
@@ -1252,7 +1290,7 @@ window.dockCmd = function(){
   const t = inp.value.trim(); if(!t){ inp.focus(); return; }
   const p = P();
   if(state.step[p.key]===3){
-    toast('已交给 $short-drama-write 重写：'+t.slice(0,18)+(t.length>18?'…':''));
+    toast('剧本一句话改稿未接后端：请用「重跑剧本阶段」或在节点工作台项目文本里改 剧本.md');
     inp.value=''; return;
   }
   const s = selShot(p); if(!s) return;
@@ -1297,7 +1335,7 @@ function paintCanvas(){
   }
   if(v==='board'){
     h += '<div class="board">'+p.shots.map(s=>'<div class="bcard" onclick="focusShot(\''+s.id+'\')">'+
-      '<div style="height:86px;overflow:hidden">'+art(s.scene==='SC03'?'beach':'balcony')+'</div>'+
+      '<div style="height:86px;overflow:hidden">'+art('doc')+'</div>'+
       '<div class="bi"><div class="bid">'+s.id.replace('SHOT-EP001-','SHOT-')+'<span style="margin-left:auto;font-size:9.5px;color:var(--txt3)">'+s.dur+'s</span></div>'+
       '<div class="bl">'+esc(s.line||s.start)+'</div>'+
       '<div class="bm"><span>'+s.size+'</span><span>'+(s.first?s.first.replace('REF-',''):'无首帧')+'</span></div></div></div>').join('')+'</div>';
@@ -1314,10 +1352,10 @@ function buildDocFlow(p){
   const nodes = [
     {id:'d-script', x:20, y:20, t:'剧本.md', d:p.script.scenes.length+' 场 / '+p.script.scenes.reduce((a,s)=>a+s.lines.length,0)+' 行', k:'doc'},
     {id:'d-look',   x:20, y:150, t:'视觉设定.md', d:p.chars.length+' 人物 · '+p.locks.length+' 连戏锁', k:'char'},
-    {id:'d-scene',  x:20, y:280, t:'场景登记.md', d:p.refs.length+' 个 REF-SCENE', k:'balcony'},
-    {id:'d-board',  x:250, y:80, t:'分镜.md', d:p.shots.length+' 条 SHOT-*', k:'corridor'},
-    {id:'d-motion', x:250, y:290, t:'视频提示词.md', d:p.motions.length+' 条 MOTION · 1 组 GROUP', k:'phone'},
-    {id:'d-out',    x:480, y:180, t:'制作成果/', d:'视频 → 成片', k:'beach'}
+    {id:'d-scene',  x:20, y:280, t:'场景登记.md', d:p.refs.length+' 个 REF-SCENE', k:'doc'},
+    {id:'d-board',  x:250, y:80, t:'分镜.md', d:p.shots.length+' 条 SHOT-*', k:'doc'},
+    {id:'d-motion', x:250, y:290, t:'视频提示词.md', d:p.motions.length+' 条 MOTION · '+new Set(p.motions.map(m=>m.group).filter(Boolean)).size+' 组 GROUP', k:'doc'},
+    {id:'d-out',    x:480, y:180, t:'制作成果/', d:'视频 → 成片', k:'doc'}
   ];
   cv.innerHTML = '<svg class="flow-svg" id="flowSvg"></svg>' + nodes.map(n=>
     '<div class="fnode" id="'+n.id+'" style="left:'+n.x+'px;top:'+n.y+'px" data-x="'+n.x+'" data-y="'+n.y+'">'+
@@ -1521,7 +1559,7 @@ $$('[data-nav]').forEach(el=>el.addEventListener('click', ()=>showPage(el.datase
 $('#mode-gen').addEventListener('click',function(){ this.classList.add('active'); $('#mode-canvas').classList.remove('active'); });
 $('#mode-canvas').addEventListener('click',function(){ this.classList.add('active'); $('#mode-gen').classList.remove('active'); showPage('canvas'); });
 
-const bentoMap = {'bentoHero':'night','bt1':'balcony','bt2':'doc','bt3':'char','bt4':'corridor','bt5':'phone','bt6':'beach','bt7':'hall','bt8':'night'};
+const bentoMap = {'bentoHero':'doc','bt1':'doc','bt2':'doc','bt3':'char','bt4':'doc','bt5':'doc','bt6':'doc','bt7':'doc','bt8':'doc'};
 Object.keys(bentoMap).forEach(id=>{ const el=document.getElementById(id); if(el) el.innerHTML = art(bentoMap[id]); });
 
 paintHistory();
