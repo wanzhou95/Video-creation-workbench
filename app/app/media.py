@@ -51,9 +51,13 @@ VIDEO_CAPABILITIES = {
 }
 IMAGE_PROVIDERS = {
     "minimax": {"models": ["image-01-live"], "reference_image": False},
+    # 参考图生图（第四期核实）：硅基流动 FLUX.1-Kontext-dev 支持 image 入参改图；
+    # Kolors/schnell/Z-Image 仅文生图，MiniMax image-01-live 未确认参考图，均灰化。
     "siliconflow": {"models": ["Kwai-Kolors/Kolors", "black-forest-labs/FLUX.1-schnell",
-                               "Tongyi-MAI/Z-Image-Turbo", "black-forest-labs/FLUX.1-dev"],
-                    "reference_image": False},
+                               "Tongyi-MAI/Z-Image-Turbo", "black-forest-labs/FLUX.1-dev",
+                               "black-forest-labs/FLUX.1-Kontext-dev"],
+                    "reference_image": True,
+                    "reference_models": ["black-forest-labs/FLUX.1-Kontext-dev"]},
 }
 SPEECH_PROVIDERS = {
     "minimax": {"models": ["speech-2.8-hd"], "voices": ["male-qn-qingse"]},
@@ -66,7 +70,8 @@ SPEECH_PROVIDERS = {
 # 图片单价（元/张，登记值；Kolors/schnell 按计划核查为免费或极低价，先记 0，真实计费前以官网为准）
 IMAGE_PRICE = {"image-01-live": 0.0, "Kwai-Kolors/Kolors": 0.0,
                "black-forest-labs/FLUX.1-schnell": 0.0, "Tongyi-MAI/Z-Image-Turbo": 0.036,
-               "black-forest-labs/FLUX.1-dev": 0.1}
+               "black-forest-labs/FLUX.1-dev": 0.1,
+               "black-forest-labs/FLUX.1-Kontext-dev": 0.1}
 # 配音单价（元/千字，登记值；CosyVoice2 约 $7.15/百万UTF-8字节≈¥0.015/千字量级）
 SPEECH_PRICE_PER_1K = {"speech-2.8-hd": 0.0, "FunAudioLLM/CosyVoice2-0.5B": 0.015,
                        "IndexTeam/IndexTTS-2": 0.015, "fishaudio/fish-speech-1.5": 0.03}
@@ -761,7 +766,8 @@ def run_voice(text: str, *, pid: str, ep: str = "EP001", voice_id: str = "male-q
 def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "9:16",
               image_model: str | None = None, shot: str | None = None,
               anchor_label: str | None = None, out_dir: Path | None = None,
-              node_type: str = "image", provider: str | None = None) -> dict:
+              node_type: str = "image", provider: str | None = None,
+              reference_image: str | None = None) -> dict:
     """单张出图（同步 HTTP 返回 url）。
 
     落库仍走 media_jobs（provider="minimax-image", cost=0 — MiniMax Image 按张计费，未登记单价）。
@@ -773,7 +779,9 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
         return _run_image_siliconflow(prompt, pid=pid, ep=ep, aspect_ratio=aspect_ratio,
                                       image_model=image_model, shot=shot,
                                       anchor_label=anchor_label, out_dir=out_dir,
-                                      node_type=node_type)
+                                      node_type=node_type, reference_image=reference_image)
+    if reference_image:
+        raise MediaError("MiniMax Image 未确认参考图生图能力，已灰化；请切硅基流动 FLUX.1-Kontext-dev 或 Muse 套")
     if not settings.minimax_image_configured:
         raise MediaError("MINIMAX_IMAGE_URL 未配置")
     if not prompt.strip():
@@ -854,11 +862,13 @@ def _sf_headers() -> dict:
 
 
 def _run_image_siliconflow(prompt, *, pid, ep, aspect_ratio, image_model, shot,
-                           anchor_label, out_dir, node_type) -> dict:
+                           anchor_label, out_dir, node_type, reference_image=None) -> dict:
     import requests
     if not prompt.strip():
         raise MediaError("prompt 不能为空")
     model = (image_model or settings.siliconflow_image_model).strip()
+    if reference_image and model not in IMAGE_PROVIDERS["siliconflow"]["reference_models"]:
+        raise MediaError(f"模型 {model} 不支持参考图生图（仅 FLUX.1-Kontext-dev），已灰化")
     node_id = shot or anchor_label or "image"
     out_dir = out_dir or (settings.projects_root / pid / "剧集" / ep / "制作成果" / "图片")
     out_path, version = versioned_output_path(out_dir, node_id, ".png")
@@ -871,9 +881,19 @@ def _run_image_siliconflow(prompt, *, pid, ep, aspect_ratio, image_model, shot,
     size = {"9:16": "720x1280", "16:9": "1280x720", "1:1": "1024x1024",
             "3:4": "768x1024", "4:3": "1024x768"}.get(aspect_ratio, "720x1280")
     try:
+        payload = {"model": model, "prompt": prompt, "image_size": size, "n": 1}
+        if reference_image:  # Kontext 改图：参考图以 base64 data URI 传入
+            import base64
+            ref = Path(reference_image)
+            if not ref.is_file():
+                ref = settings.projects_root / pid / reference_image
+            if not ref.is_file():
+                raise MediaError(f"参考图不存在: {reference_image}")
+            mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(
+                ref.suffix.lower(), "image/png")
+            payload["image"] = f"data:{mime};base64," + base64.b64encode(ref.read_bytes()).decode()
         r = requests.post(f"{settings.siliconflow_base_url}/images/generations",
-                          json={"model": model, "prompt": prompt, "image_size": size, "n": 1},
-                          headers=_sf_headers(), timeout=180)
+                          json=payload, headers=_sf_headers(), timeout=180)
         data = r.json()
     except Exception as e:  # noqa: BLE001
         _update_job(run_id, status="failed", error=str(e)[:300])

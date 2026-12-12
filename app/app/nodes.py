@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import time
 import uuid
 from datetime import datetime, timezone
@@ -102,6 +103,8 @@ def aggregate(p: Project, ep: str = "EP001") -> dict:
             "suite": effective_suite(p, ep), "project_suite": project_suite(p),
             "texts": texts, "shots": shots, "assets": list_assets(p),
             "muse_tasks": sync_muse_tasks(p, ep),
+            "materials": list_materials(p), "audio": list_audio(p),
+            "trash": list_trash(p),
             "capabilities": media.capabilities(),
             "fragments": NODE_TEMPLATE_FRAGMENTS}
 
@@ -286,10 +289,17 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
         raise NodeError("A 套生成需 confirm=true（计费闸门）；先 preview 看估价")
     if kind == "image":
         d = asset_dir(p, category, name or node_id or "image", character, look) if name else None
+        ref_img = None
+        if mode == "image_to_image":
+            refs = references or []
+            ref_img = params.get("reference_image") or (refs[0].get("path") if refs else None)
+            if not ref_img:
+                raise NodeError("参考图生图需提供 references 或 params.reference_image")
         res = media.run_image(prompt, pid=p.root.name, ep=ep,
                               aspect_ratio=params.get("aspect_ratio", "9:16"),
                               image_model=params.get("model"), provider=params.get("provider"),
-                              anchor_label=node_id or None, out_dir=d, node_type=node_type)
+                              anchor_label=node_id or None, out_dir=d, node_type=node_type,
+                              reference_image=ref_img)
         entry = None
         if name and res.get("output_path"):
             entry = register_asset(p, category=category, name=name, file_path=Path(res["output_path"]),
@@ -331,6 +341,14 @@ def _preview(p: Project, *, ep, suite, kind, mode, prompt, node_id, params, refe
             node_id=node_id or "video")
         return {"suite": "api", "preview": True, **media.preview_video_spec(p, spec, ep=ep)}
     if kind == "image":
+        if mode == "image_to_image":
+            prov = params.get("provider") or settings.image_provider
+            cap = media.IMAGE_PROVIDERS.get(prov, {})
+            model0 = params.get("model") or ""
+            if not cap.get("reference_image") or (model0 and model0 not in cap.get("reference_models", [])):
+                raise NodeError("该供应商/模型不支持参考图生图，已灰化；硅基流动请选 FLUX.1-Kontext-dev，或走 Muse 套")
+            if not (references or params.get("reference_image")):
+                raise NodeError("参考图生图需提供参考图")
         model = params.get("model") or (settings.siliconflow_image_model
                                         if (params.get("provider") or settings.image_provider) == "siliconflow"
                                         else settings.minimax_image_model)
@@ -547,6 +565,8 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
             media._update_job(task_id, status="succeeded", selected=1)
         except Exception:  # noqa: BLE001
             pass
+        if t.get("kind") == "video":
+            _register_muse_video(p, ep, t)
         asset = t.get("asset")
         if asset and t.get("kind") == "image":
             register_asset(p, category=asset["category"], name=asset["name"],
@@ -876,3 +896,206 @@ def selected_clip_path(p: Project, ep: str, shot: str) -> Path | None:
                 if v["selected"] and v["exists"]:
                     return p.root / v["path"]
     return None
+
+
+# ---- 第四期：素材库 / 音频聚合 / 草稿箱（软删除可恢复）----
+
+_MEDIA_EXT = {".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image",
+              ".mp4": "video", ".mov": "video", ".webm": "video",
+              ".mp3": "audio", ".wav": "audio", ".m4a": "audio"}
+
+
+def _register_muse_video(p: Project, ep: str, t: dict) -> None:
+    """Muse 回写视频确认选定后登记进段目录 v<n>（复制，源文件保留），并选定该版。"""
+    node_id = (t.get("node") or {}).get("id", "")
+    src = p.root / (t.get("target") or {}).get("path", "")
+    if not src.is_file():
+        return
+    segs = _ensure_segments(p, ep)
+    entry = next((s for s in segs if s["seg"] == node_id or node_id in s.get("shots", [])), None)
+    if not entry:
+        return
+    if any(v.get("task_id") == t["task_id"] for v in entry.get("versions", [])):
+        return
+    version = max([v["version"] for v in _scan_versions(p, ep, entry)], default=0) + 1
+    d = p.ep_dir(ep) / "视频" / entry["seg"]
+    d.mkdir(parents=True, exist_ok=True)
+    target = d / f"v{version}.mp4"
+    if src.resolve() != target.resolve():
+        shutil.copyfile(src, target)
+    tail = media.extract_tail_frame(target)
+    entry.setdefault("versions", []).append(
+        {"version": version, "path": target.relative_to(p.root).as_posix(),
+         "source": "muse", "suite": "muse", "task_id": t["task_id"],
+         "tail_frame": tail.relative_to(p.root).as_posix() if tail else ""})
+    entry["selected_version"] = version
+    entry["stale"] = False
+    for s in segs:
+        if s.get("chain_prev") == entry["seg"]:
+            s["stale"] = True
+    _save_segments(p, ep, segs)
+    t["segment_version"] = {"seg": entry["seg"], "version": version,
+                            "path": target.relative_to(p.root).as_posix()}
+
+
+def list_materials(p: Project) -> list[dict]:
+    """素材库聚合：登记资产 + 各集制作成果/段版本文件（图片/视频/音频），可引用到节点。"""
+    out, seen = [], set()
+    for a in list_assets(p):
+        out.append({**a, "kind": "image", "pid": p.root.name, "origin": "asset"})
+        seen.add(a.get("path"))
+    for base in [p.root / "设定集", p.root / "剧集"]:
+        if not base.exists():
+            continue
+        for f in sorted(base.rglob("*")):
+            if not f.is_file() or f.suffix.lower() not in _MEDIA_EXT:
+                continue
+            rel = f.relative_to(p.root).as_posix()
+            if rel in seen or ".muse-tasks" in rel or "_尾帧" in f.name:
+                continue
+            seen.add(rel)
+            out.append({"kind": _MEDIA_EXT[f.suffix.lower()], "pid": p.root.name,
+                        "name": f.stem, "path": rel, "origin": "file",
+                        "size": f.stat().st_size, "updated_at": f.stat().st_mtime})
+    return out
+
+
+def list_audio(p: Project) -> list[dict]:
+    """音频聚合：配音产物文件 + media_jobs 配音记录（含版本/来源套），供试听。"""
+    jobs = {}
+    try:
+        for j in media.list_jobs(p.root.name):
+            if j.get("node_type") == "audio" or "speech" in (j.get("provider") or ""):
+                jobs[str(j.get("output_path") or "")] = j
+    except Exception:  # noqa: BLE001
+        pass
+    out = []
+    for m in list_materials(p):
+        if m["kind"] != "audio":
+            continue
+        j = jobs.get(str(p.root / m["path"]), {})
+        out.append({**m, "version": j.get("version"), "suite": j.get("suite") or j.get("provider", ""),
+                    "status": j.get("status", ""), "node_id": j.get("node_id", "")})
+    return out
+
+
+def reference_material(p: Project, *, source: Project, path: str, category: str = "scene",
+                       name: str = "", character: str = "", look: str = "") -> dict:
+    """把素材库任意图片引用到本项目节点：复制进三层资产目录并登记 REF（跨项目亦可）。"""
+    src = (source.root / path)
+    if not src.is_file() or src.suffix.lower() not in _IMG_EXT:
+        raise NodeError(f"素材不存在或不是图片: {path}")
+    return upload_asset(p, src.read_bytes(), src.name, category=category,
+                        name=name or src.stem, character=character, look=look)
+
+
+def _trash_registry(p: Project) -> Path:
+    return p.root / ".trash" / "trash.json"
+
+
+def list_trash(p: Project) -> list[dict]:
+    f = _trash_registry(p)
+    if not f.exists():
+        return []
+    try:
+        return json.loads(f.read_text(encoding="utf-8")).get("items", [])
+    except ValueError:
+        return []
+
+
+def _save_trash(p: Project, items: list[dict]) -> None:
+    f = _trash_registry(p)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"items": items}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def trash_delete(p: Project, *, kind: str, ep: str = "EP001", ref: str = "",
+                 seg: str = "", version: int = 0) -> dict:
+    """软删除进草稿箱：asset(按ref) / video_version(集段版本) / segment(整段)。文件移入 .trash 可恢复。"""
+    tid = f"TR-{uuid.uuid4().hex[:8]}"
+    store = p.root / ".trash" / "files" / tid
+    store.mkdir(parents=True, exist_ok=True)
+    item = {"id": tid, "kind": kind, "ep": ep, "ref": ref, "seg": seg,
+            "version": version, "deleted_at": time.time(), "snapshot": {}}
+    if kind == "asset":
+        assets = list_assets(p)
+        entry = next((a for a in assets if a["ref"] == ref), None)
+        if not entry:
+            raise NodeError(f"资产不存在: {ref}")
+        src = p.root / entry["path"]
+        if src.is_file():
+            shutil.move(str(src), str(store / src.name))
+            item["stored"] = (store / src.name).relative_to(p.root).as_posix()
+        item["snapshot"] = {"asset": entry}
+        _save_registry(p, [a for a in assets if a["ref"] != ref])
+    elif kind == "video_version":
+        segs, entry = _find_seg(p, ep, seg)
+        ver = next((v for v in _scan_versions(p, ep, entry) if v["version"] == version), None)
+        if not ver or not ver["exists"]:
+            raise NodeError(f"版本不存在: {seg} v{version}")
+        src = p.root / ver["path"]
+        shutil.move(str(src), str(store / src.name))
+        item["stored"] = (store / src.name).relative_to(p.root).as_posix()
+        item["snapshot"] = {"version_rec": {k: ver[k] for k in
+                            ("version", "path", "source", "suite") if k in ver},
+                            "was_selected": entry.get("selected_version") == version}
+        entry["versions"] = [v for v in entry.get("versions", []) if v["version"] != version]
+        if entry.get("selected_version") == version:
+            entry["selected_version"] = None
+        _save_segments(p, ep, segs)
+    elif kind == "segment":
+        segs, entry = _find_seg(p, ep, seg)
+        d = p.ep_dir(ep) / "视频" / seg
+        if d.exists():
+            shutil.move(str(d), str(store / seg))
+            item["stored"] = (store / seg).relative_to(p.root).as_posix()
+        item["snapshot"] = {"segment": entry}
+        _save_segments(p, ep, [s for s in segs if s["seg"] != seg])
+    else:
+        raise NodeError(f"未知删除类型: {kind}")
+    items = list_trash(p)
+    items.append(item)
+    _save_trash(p, items)
+    return item
+
+
+def trash_restore(p: Project, trash_id: str) -> dict:
+    items = list_trash(p)
+    item = next((i for i in items if i["id"] == trash_id), None)
+    if not item:
+        raise NodeError(f"草稿箱条目不存在: {trash_id}")
+    stored = p.root / item["stored"] if item.get("stored") else None
+    if item["kind"] == "asset":
+        entry = item["snapshot"]["asset"]
+        dest = p.root / entry["path"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if stored and stored.is_file():
+            shutil.move(str(stored), str(dest))
+        assets = [a for a in list_assets(p) if a["ref"] != entry["ref"]]
+        assets.append(entry)
+        _save_registry(p, assets)
+    elif item["kind"] == "video_version":
+        segs, entry = _find_seg(p, item["ep"], item["seg"])
+        rec = item["snapshot"]["version_rec"]
+        dest = p.root / rec["path"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if stored and stored.is_file():
+            shutil.move(str(stored), str(dest))
+        if not any(v["version"] == rec["version"] for v in entry.get("versions", [])):
+            entry.setdefault("versions", []).append(rec)
+        if item["snapshot"].get("was_selected"):
+            entry["selected_version"] = rec["version"]
+        _save_segments(p, item["ep"], segs)
+    elif item["kind"] == "segment":
+        entry = item["snapshot"]["segment"]
+        dest = p.ep_dir(item["ep"]) / "视频" / item["seg"]
+        if stored and stored.exists() and not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(stored), str(dest))
+        segs = _load_segments(p, item["ep"])
+        if not any(s["seg"] == item["seg"] for s in segs):
+            segs.append(entry)
+            segs.sort(key=lambda s: _seg_sort_key(s["seg"]))
+            _save_segments(p, item["ep"], segs)
+    _save_trash(p, [i for i in items if i["id"] != trash_id])
+    return {"ok": True, "restored": trash_id, "kind": item["kind"]}

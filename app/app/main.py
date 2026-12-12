@@ -1151,6 +1151,53 @@ def export_dubbing_track(pid: str, ep: str = "EP001", seg: str = "", suite: str 
     return _node_call(lambda: node_layer.export_dubbing(_project(pid), ep, seg, suite))
 
 
+# ---- 第四期：素材库 / 音频聚合 / 草稿箱 ----
+class MaterialRefIn(BaseModel):
+    source_pid: str = ""; path: str; category: str = "scene"
+    name: str = ""; character: str = ""; look: str = ""
+
+class TrashIn(BaseModel):
+    kind: str; ep: str = "EP001"; ref: str = ""; seg: str = ""; version: int = 0
+
+@app.get("/api/materials")
+def get_all_materials():
+    """跨项目素材库聚合。"""
+    out = []
+    for proj in list_projects():
+        try:
+            out.extend(node_layer.list_materials(proj))
+        except Exception:  # noqa: BLE001 单项目损坏不阻断聚合
+            continue
+    return {"materials": out}
+
+@app.get("/api/projects/{pid}/materials")
+def get_materials(pid: str):
+    return {"materials": node_layer.list_materials(_project(pid)),
+            "audio": node_layer.list_audio(_project(pid))}
+
+@app.post("/api/projects/{pid}/materials/reference", status_code=201)
+def reference_material(pid: str, body: MaterialRefIn):
+    """素材引用到任意节点（跨项目复制登记为三层资产）。"""
+    src = _project(body.source_pid) if body.source_pid else _project(pid)
+    return _node_call(lambda: node_layer.reference_material(
+        _project(pid), source=src, path=body.path, category=body.category,
+        name=body.name, character=body.character, look=body.look))
+
+@app.get("/api/projects/{pid}/trash")
+def get_trash(pid: str):
+    return {"items": node_layer.list_trash(_project(pid))}
+
+@app.post("/api/projects/{pid}/trash/delete")
+def delete_to_trash(pid: str, body: TrashIn):
+    return _node_call(lambda: node_layer.trash_delete(
+        _project(pid), kind=body.kind, ep=body.ep, ref=body.ref,
+        seg=body.seg, version=body.version))
+
+@app.post("/api/projects/{pid}/trash/{trash_id}/restore")
+def restore_trash(pid: str, trash_id: str):
+    return _node_call(lambda: node_layer.trash_restore(_project(pid), trash_id))
+
+
 @app.get("/api/projects/{pid}/outputs")
 def list_outputs(pid: str):
     """已产出视频清单：制作成果/视频/ 的单镜 + 制作成果/成片/ 的整集成片。"""
