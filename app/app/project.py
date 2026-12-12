@@ -112,6 +112,20 @@ class Project:
             json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
 
+    def owner(self) -> str:
+        """项目归属账号（short-drama.json 顶层 owner）；空 = 存量项目，视为管理员所有。"""
+        try:
+            cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        except Exception:
+            return ""
+        return str(cfg.get("owner") or "")
+
+    def set_owner(self, username: str) -> None:
+        cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        cfg["owner"] = username
+        self.config_path.write_text(
+            json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
     def note(self) -> str:
         """项目备注（short-drama.json 顶层 note）。"""
         cfg = json.loads(self.config_path.read_text(encoding="utf-8"))

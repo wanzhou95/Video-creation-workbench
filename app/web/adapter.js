@@ -616,12 +616,13 @@
     wrap.innerHTML = list.map(p => {
       const studio = studioOfForm(p.form);
       const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
+      const ownerTag = `<span style="background:rgba(255,255,255,.06);color:#9fb3c8;padding:2px 8px;border-radius:4px;font-size:11px">👤 ${esc(p.owner || '管理员')}</span>`;
       const noteHtml = p.note ? `<div class="muted" style="font-size:11.5px;margin-top:5px;padding:6px 8px;background:rgba(255,255,255,.03);border-left:2px solid rgba(110,240,194,.3);border-radius:4px;white-space:pre-wrap">📝 ${esc(p.note)}</div>` : '';
       return `<div class="panel-box" style="margin-bottom:10px">
         <div style="display:flex;align-items:center;gap:12px">
           <div style="width:40px;height:40px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px">📽️</div>
           <div style="flex:1;min-width:0">
-            <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag}</div>
+            <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${ownerTag}</div>
             <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · ${esc(p.episode || 'EP001')} · ${p.shot_count || 0} 镜</div>
           </div>
         </div>

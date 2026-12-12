@@ -105,6 +105,57 @@ def _check_session(request) -> bool:
     return _current_user(request) is not None
 
 
+def _auth_user(request) -> dict | None:
+    """cookie session 或 BasicAuth -> {username, role}；都无效返回 None。"""
+    user = _current_user(request)
+    if user:
+        return user
+    header = request.headers.get("authorization", "")
+    if header.startswith("Basic "):
+        try:
+            raw = base64.b64decode(header[6:]).decode("utf-8", "replace")
+            name, _, given = raw.partition(":")
+        except Exception:  # noqa: BLE001
+            name, given = "", ""
+        if name:
+            return user_store.verify(name, given)
+    return None
+
+
+def _project_owner(pid: str) -> str | None:
+    """项目 owner；项目不存在返回 None，存量无 owner 返回 ""（视为管理员所有）。"""
+    cfg_path = settings.projects_root / pid / "short-drama.json"
+    if not cfg_path.exists():
+        return None
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return ""
+    return str(cfg.get("owner") or "")
+
+
+def _can_access(user: dict, pid: str) -> bool:
+    """账号隔离：admin 全部可访问；普通用户仅 owner=自己；存量无 owner 仅 admin。"""
+    if user.get("role") == "admin":
+        return True
+    owner = _project_owner(pid)
+    return bool(owner) and owner == user.get("username")
+
+
+def _visible_pids(user: dict) -> set[str] | None:
+    """普通用户可见项目 id 集合；admin 返回 None 表示全部。"""
+    if user.get("role") == "admin":
+        return None
+    return {p.root.name for p in list_projects() if _can_access(user, p.root.name)}
+
+
+def _not_found() -> Response:
+    # 无权与不存在统一 404，防枚举他人项目
+    return Response(status_code=404, media_type="application/json",
+                    content=json.dumps({"detail": "项目不存在"},
+                                       ensure_ascii=False).encode("utf-8"))
+
+
 def _prune_jobs() -> None:
     """JOBS 只增不清理会随长期运行无限增长；每次提交新任务前清一次。"""
     now = time.time()
@@ -123,17 +174,23 @@ async def basic_auth(request, call_next):
             or path.endswith((".html", ".js", ".css", ".svg", ".ico", ".png", ".jpg")) \
             or path == "/":
         return await call_next(request)
-    if _check_session(request):
+    user = _auth_user(request)
+    if user:
+        # 账号隔离：/api/projects/{pid}/... 与 /api/jobs/{jid} 统一校验归属
+        parts = [s for s in path.split("/") if s]
+        if len(parts) >= 3 and parts[0] == "api" and parts[1] == "projects":
+            from urllib.parse import unquote
+            if not _can_access(user, unquote(parts[2])):
+                return _not_found()
+        elif len(parts) >= 3 and parts[0] == "api" and parts[1] == "jobs":
+            job = JOBS.get(parts[2]) or {}
+            pid = job.get("pid")
+            if not pid and job.get("media_job_id"):
+                mj = get_job(job["media_job_id"]) or {}
+                pid = mj.get("pid")
+            if pid and not _can_access(user, pid):
+                return _not_found()
         return await call_next(request)
-    header = request.headers.get("authorization", "")
-    if header.startswith("Basic "):
-        try:
-            raw = base64.b64decode(header[6:]).decode("utf-8", "replace")
-            user, _, given = raw.partition(":")
-        except Exception:  # noqa: BLE001
-            user, given = "", ""
-        if user and user_store.verify(user, given):
-            return await call_next(request)
     # 未认证：只回 401 JSON，绝不带 WWW-Authenticate——否则浏览器弹原生
     # BasicAuth 白框，与深色 UI 不搭；前端收到 401 后弹应用内登录卡。
     # 带 Authorization: Basic 头的 API 客户端仍可在上面走账号校验兜底。
@@ -230,6 +287,7 @@ def _meta(p: Project) -> dict:
         "aspect": fmt.get("aspect_ratio", "9:16"),
         "seconds": fmt.get("target_seconds_per_episode"),
         "note": cfg.get("note", "") or "",
+        "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员
         "form": p.form(),
         "prompt_language": fmt.get("prompt_language", "en"),
         "episode": ep,
@@ -392,17 +450,21 @@ def admin_reset_password(username: str, body: PasswordIn, request: Request):
 
 
 @app.get("/api/projects")
-def projects():
-    """项目列表（首页卡片）。"""
-    return [_meta(p) for p in list_projects()]
+def projects(request: Request):
+    """项目列表（首页卡片）：普通用户只看自己的，admin 看全部。"""
+    user = _auth_user(request) or {}
+    return [_meta(p) for p in list_projects() if _can_access(user, p.root.name)]
 
 
 @app.post("/api/projects", status_code=201)
-def create_project(body: ProjectIn):
+def create_project(body: ProjectIn, request: Request):
     """新建项目：vendor 的 project_tool.py init + EP001 骨架 + 实景目录。"""
     root = settings.projects_root / body.id
     try:
         p = Project.init(root, title=body.title, aspect=body.aspect, target_seconds=body.target_seconds)
+        creator = _auth_user(request) or {}
+        if creator.get("username"):
+            p.set_owner(creator["username"])
         p.scaffold_episode("EP001", title=body.title)
         (p.input_dir() / "实景").mkdir(exist_ok=True)
         if body.form or body.note:
@@ -627,7 +689,7 @@ def job_stream(jid: str, request: Request):
 
 
 @app.get("/api/costs")
-def cost_dashboard(pid: str | None = None, days: int = 30):
+def cost_dashboard(request: Request, pid: str | None = None, days: int = 30):
     """成本看板：从 media.db 聚合 + 可选按项目筛选。
     返回累计费用 / 总秒数 / 任务数 / 成功率 / 模型分组 / 状态分组。
     """
@@ -635,8 +697,17 @@ def cost_dashboard(pid: str | None = None, days: int = 30):
     cutoff = time.time() - days * 86400
     with _DB_LOCK, _db() as conn:
         where = ["created_at >= ?"]; args: list = [cutoff]
+        visible = _visible_pids(_auth_user(request) or {})
         if pid:
+            if visible is not None and pid not in visible:
+                raise HTTPException(404, "项目不存在")
             where.append("pid = ?"); args.append(pid)
+        elif visible is not None:
+            if visible:
+                where.append("pid IN (%s)" % ",".join("?" * len(visible)))
+                args.extend(sorted(visible))
+            else:
+                where.append("1 = 0")
         q = "SELECT status, model, resolution, seconds, cost, suite FROM media_jobs WHERE " + " AND ".join(where)
         rows = conn.execute(q, args).fetchall()
     total_cost = sum(r["cost"] or 0 for r in rows)
@@ -959,20 +1030,27 @@ def edit_run(pid: str, ep: str = "EP001"):
 
 
 @app.get("/api/media/jobs")
-def media_jobs(pid: str | None = None):
-    """媒体任务列表（= 成本流水）：模型/秒数/单价/金额/状态/远端任务号。"""
-    return list_jobs(pid)
+def media_jobs(request: Request, pid: str | None = None):
+    """媒体任务列表（= 成本流水）：普通用户只看自己项目的。"""
+    visible = _visible_pids(_auth_user(request) or {})
+    if pid and visible is not None and pid not in visible:
+        raise HTTPException(404, "项目不存在")
+    rows = list_jobs(pid)
+    if visible is not None:
+        rows = [r for r in rows if r.get("pid") in visible]
+    return rows
 
 
 @app.post("/api/media/jobs/{jid}/collect", status_code=202)
-def media_collect(jid: str):
+def media_collect(jid: str, request: Request):
     """断点续跑：凭远端任务号只查询/下载既有结果，绝不重新提交（不重复扣费）。"""
-    if not get_job(jid):
+    mj = get_job(jid)
+    if not mj or not _can_access(_auth_user(request) or {}, mj.get("pid") or ""):
         raise HTTPException(404, "任务不存在")
     _prune_jobs()
     jid2 = uuid.uuid4().hex[:12]
     JOBS[jid2] = {"id": jid2, "kind": "collect", "stage": "collect", "status": "running",
-                  "started": time.time(), "media_job_id": jid}
+                  "started": time.time(), "media_job_id": jid, "pid": mj.get("pid")}
     threading.Thread(target=_collect_job, args=(jid2, jid), daemon=True).start()
     return JOBS[jid2]
 
@@ -1176,10 +1254,13 @@ class TrashIn(BaseModel):
     kind: str; ep: str = "EP001"; ref: str = ""; seg: str = ""; version: int = 0
 
 @app.get("/api/materials")
-def get_all_materials():
-    """跨项目素材库聚合。"""
+def get_all_materials(request: Request):
+    """跨项目素材库聚合：普通用户只聚合自己可见的项目。"""
+    user = _auth_user(request) or {}
     out = []
     for proj in list_projects():
+        if not _can_access(user, proj.root.name):
+            continue
         try:
             out.extend(node_layer.list_materials(proj))
         except Exception:  # noqa: BLE001 单项目损坏不阻断聚合
@@ -1192,8 +1273,10 @@ def get_materials(pid: str):
             "audio": node_layer.list_audio(_project(pid))}
 
 @app.post("/api/projects/{pid}/materials/reference", status_code=201)
-def reference_material(pid: str, body: MaterialRefIn):
-    """素材引用到任意节点（跨项目复制登记为三层资产）。"""
+def reference_material(pid: str, body: MaterialRefIn, request: Request):
+    """素材引用到任意节点（跨项目复制登记为三层资产）；源项目无权则 404。"""
+    if body.source_pid and not _can_access(_auth_user(request) or {}, body.source_pid):
+        raise HTTPException(404, "项目不存在")
     src = _project(body.source_pid) if body.source_pid else _project(pid)
     return _node_call(lambda: node_layer.reference_material(
         _project(pid), source=src, path=body.path, category=body.category,
