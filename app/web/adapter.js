@@ -1054,6 +1054,11 @@
     } else if (t.kind === 'video' && !ffSource) {
       refHtml = '<div style="margin-top:8px;font-size:12px;color:#e5484d">⚠ 无参考图（纯文生）</div>';
     }
+    const instr = String((t.params || {}).user_instruction || '').trim();
+    const instrHtml = instr
+      ? '<div style="margin-top:8px;font-size:12.5px;color:#c4b5fd;background:rgba(139,92,246,.10);' +
+        'border:1px solid rgba(139,92,246,.35);border-radius:8px;padding:7px 9px">✏️ 修改意见（最高优先级）：' +
+        esc(instr) + '</div>' : '';
     return '<div data-task-card="' + esc(t.task_id) + '" style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;font-size:13px">' +
       '<b>' + esc(kind + stage) + '</b> · <b>' + esc(MUSE_STATUS_LABEL[t.status] || t.status) + '</b>' +
       (where ? ' · ' + esc(where) : '') +
@@ -1069,7 +1074,7 @@
       (['claimed', 'generating'].includes(t.status) ? act('release', '释放') : '') +
       (['failed', 'cancelled'].includes(t.status) ? act('retry', '重试') : '') +
       (t.status !== 'done' && t.status !== 'cancelled' ? act('cancel', '取消') : '') +
-      '</span>' + refHtml + preview + '</div>';
+      '</span>' + instrHtml + refHtml + preview + '</div>';
   }
 
   /* 队列局部更新：签名不变不重绘；有变化只 patch 变化的卡片，
@@ -1078,6 +1083,7 @@
     return JSON.stringify([NODE.museAuto, t.task_id, t.kind, t.status, t.claimable, t.stale,
       t.blocked_by, t.chain_prev, t.first_frame_source, !!(t.preview && t.preview.exists),
       (t.preview || {}).path || (t.target || {}).path || '',
+      String((t.params || {}).user_instruction || ''),
       (t.references || []).map(r => [(r.path || ''), (r.role || ''), (r.ref || ''), (r.name || '')].join(':')).join(',')]);
   }
   function museQueueSig(tasks) {
@@ -3894,6 +3900,10 @@
         api(`/api/projects/${encodeURIComponent(PID)}/outputs`).catch(() => []),
         api('/api/media/jobs').catch(() => []),
       ]);
+      // 生产预览必须在拼镜头卡之前拉新：旧写法先用上一次 LAST_PREVIEW 拼卡，
+      // 队列里确认选定新版后回生产页，卡片仍显示「待生产」（首次进入更为空）。
+      const pvFresh = await api(`/api/projects/${encodeURIComponent(PID)}/produce/preview?ep=${META.episode}`).catch(() => null);
+      if (pvFresh) LAST_PREVIEW = pvFresh;
       const shotStatus = {};
       // 同一镜可能有多条历史任务（重抽过/失败过）：成功的优先级最高，避免「有片子却显示失败」
       const _rank = st => (st === 'succeeded' || st === 'collected') ? 2 : st === 'failed' ? 1 : 0;
@@ -3962,16 +3972,28 @@
         const j = shotStatus[s.id];
         const videoFile = outs.find(o => o.name === s.id + '.mp4');
         const pvShot = (LAST_PREVIEW?.shots || []).find(i => i.shot === s.id);
-        const done = !!videoFile || !!pvShot?.has_output || (!!j && (j.status === 'succeeded' || j.status === 'collected'));
-        const failed = !done && !!j && j.status === 'failed';
-        const statusText = done ? (pvShot?.prompt_newer ? '已出片·旧版待重生' : '已出片')
-          : failed ? '失败' : j ? '生产中' : '待生产';
-        const badge = done ? 'background:rgba(47,191,113,.14);color:#5bd99a'
+        const done = !!pvShot?.has_output || !!videoFile || (!!j && (j.status === 'succeeded' || j.status === 'collected'));
+        const failed = !done && !pvShot?.in_progress && !!j && j.status === 'failed';
+        // 状态以后端段版本登记为准：已出片 v<n>/旧版待重生/新版待确认/生成中/待生产
+        const statusText = pvShot?.status || (done ? '已出片' : failed ? '失败' : j ? '生产中' : '待生产');
+        const badge = pvShot?.status_key === 'produced' ? 'background:rgba(47,191,113,.14);color:#5bd99a'
+          : pvShot?.status_key === 'stale' ? 'background:rgba(245,165,36,.14);color:#f5a524'
+          : pvShot?.status_key === 'awaiting' ? 'background:rgba(139,92,246,.16);color:#c4b5fd'
+          : pvShot?.status_key === 'generating' ? 'background:rgba(59,130,246,.14);color:#93c5fd'
           : failed ? 'background:rgba(229,72,77,.14);color:#ff8a8d'
+          : done ? 'background:rgba(47,191,113,.14);color:#5bd99a'
           : 'background:rgba(255,255,255,.06);color:#98a1ae';
-        const thumb = videoFile
-          ? `<video controls preload="metadata" src="${videoFile.url}" style="width:176px;height:auto;border-radius:8px;background:#000;display:block"></video>`
+        const pvPath = pvShot?.pending_path || pvShot?.selected_path || '';
+        const thumbSrc = pvPath
+          ? '/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(pvPath)
+          : (videoFile?.url || '');
+        const thumb = thumbSrc
+          ? `<video controls preload="metadata" src="${thumbSrc}" style="width:176px;height:auto;border-radius:8px;background:#000;display:block"></video>`
           : `<div style="width:176px;height:99px;border-radius:8px;background:#0f1216;display:grid;place-items:center;color:#5d626c;font-size:11.5px">${statusText}</div>`;
+        const verLine = pvShot?.selected_version
+          ? `段 ${esc(pvShot.seg || '')} · 已选定 v${pvShot.selected_version}` +
+            (pvShot.status_key === 'awaiting' && pvShot.pending_version ? ` · 新版 v${pvShot.pending_version} 待确认` : '')
+          : (pvShot?.status_key === 'awaiting' && pvShot.pending_version ? `新版 v${pvShot.pending_version} 待确认` : '');
         return `<div style="display:flex;gap:14px;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.06)">
           <div style="flex:0 0 176px">${thumb}</div>
           <div style="flex:1;min-width:0">
@@ -3983,8 +4005,9 @@
             </div>
             ${s.line ? `<div style="color:var(--txt2);margin-top:6px">「${esc(s.line)}」</div>` : ''}
             ${s.first ? `<div style="color:var(--txt3);font-size:11.5px;margin-top:5px">首帧 ${esc(s.first)}</div>` : ''}
+            ${verLine ? `<div style="color:var(--txt3);font-size:11.5px;margin-top:3px">${verLine}</div>` : ''}
             ${j && j.cost ? `<div style="color:#ffd08a;font-size:11.5px;margin-top:4px">实扣 ¥${j.cost}</div>` : ''}
-            <div style="margin-top:7px"><button class="btn btn-ghost btn-sm shotRegenBtn" data-shot="${esc(s.id)}" title="新版本不覆盖旧片，确认后选定，旧片保留">${done ? '重新生成本镜' : '生成本镜'}</button></div>
+            <div style="margin-top:7px"><button class="btn btn-ghost btn-sm shotRegenBtn" data-shot="${esc(s.id)}" data-title="${esc(s.title || '')}"${pvShot?.in_progress ? ' disabled style="opacity:.55"' : ''} title="新版本不覆盖旧片，确认后选定，旧片保留">${pvShot?.in_progress ? statusText + '…' : done ? '重新生成本镜' : '生成本镜'}</button></div>
           </div>
         </div>`;
       }).join('');
@@ -4001,12 +4024,13 @@
       let batchHtml = '', costLine = '';
       try {
         // 字段名是 shots（后端 produce_preview 返回 {"shots": [...]}），逐镜带 estimated_cost
-        const pv = await api(`/api/projects/${encodeURIComponent(PID)}/produce/preview?ep=${META.episode}`);
-        LAST_PREVIEW = pv;
+        const pv = pvFresh || LAST_PREVIEW;
+        if (!pv) throw new Error('produce preview unavailable');
         const list = pv.shots || [];
         const shotCost = it => (it.estimated_cost != null ? it.estimated_cost : pv.price_per_second * (it.seconds || 0));
         // 待建口径以后端预览为准：未出片或分镜/提示词已更新的旧版都算待建
         const pending = list.filter(i => i.needs_build != null ? i.needs_build : !i.has_output);
+        const inProgress = list.filter(i => i.in_progress);
         const stalePending = pending.filter(i => i.prompt_newer).length;
         const pendingCost = pending.reduce((s, i) => s + shotCost(i), 0);
         const allCost = list.reduce((s, i) => s + shotCost(i), 0);
@@ -4019,14 +4043,16 @@
               ? (pv.suite === 'muse'
                 ? `<button class="btn btn-primary btn-sm realBatchBtn" title="新版本不覆盖旧片，确认后选定，旧片保留">${stalePending ? `按新提示词重新生成 ${pending.length} 镜` : `建 Muse 任务 ${pending.length} 镜`} · ¥0（旁聊生成回写）</button>`
                 : `<button class="btn btn-primary btn-sm realBatchBtn">${stalePending ? `按新提示词重新生成 ${pending.length} 镜` : `生产 ${pending.length} 镜`} ≈ ¥${pendingCost.toFixed(2)}（计费确认）</button>`)
-              : (pv.suite === 'muse'
+              : inProgress.length
+                ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.7" title="已在 Muse 队列生成/待确认，不重复建任务">⏳ ${inProgress.length} 镜生成中/待确认 · 队列回写后确认选定</button>`
+                : (pv.suite === 'muse'
                 ? `<button class="btn btn-primary btn-sm realBatchBtn" data-regen="1" title="新版本不覆盖旧片，确认后选定，旧片保留">重新生成全部 ${list.length} 镜 · 建 Muse 任务 ¥0</button>`
                 : `<button class="btn btn-primary btn-sm realBatchBtn" data-regen="1" title="新版本不覆盖旧片">重新生成全部 ${list.length} 镜 ≈ ¥${allCost.toFixed(2)}（计费确认）</button>`);
         batchHtml = batchBtn;
         // 费用行：单价 / 整集 / 待生产金额全部来自后端，页面不再自己硬算
         const blocked = pending.filter(i => !i.ready).length;
         costLine = pv.suite === 'muse'
-          ? `<div class="sub" style="margin-top:6px">🟣 Muse 半自动 · ¥0 · 共 ${pv.shot_count} 镜 / ${pv.total_seconds}s，建任务后到旁聊让 Muse 生成回写</div>`
+          ? `<div class="sub" style="margin-top:6px">🟣 Muse 半自动 · ¥0 · 共 ${pv.shot_count} 镜 / ${pv.total_seconds}s，建任务后到旁聊让 Muse 生成回写${inProgress.length ? ` · ⏳ ${inProgress.length} 镜生成中/待确认` : ''}</div>`
           : `<div class="sub" style="margin-top:6px">💰 单价 <b>${pv.price_per_second}</b> 元/秒 · ` +
           `${esc(pv.model || '模型未配置')} @ ${esc(pv.resolution || '—')} · ` +
           `整集 ${pv.shot_count} 镜 / ${pv.total_seconds}s ≈ <b>¥${pv.estimated_cost}</b> · ` +
@@ -4213,25 +4239,42 @@
   /** 批量生产：confirm gate → POST run-batch → 轮询 done/total → 刷新面板。 */
   async function batchProduce(btn, shot) {
     const origText = btn.textContent;
+    const regen = btn.dataset.regen === '1';
+    // 重新生成先填修改意见（可选）：确认才建任务，取消不建；同图片重新生成对话框口径。
+    // 单镜意见只作用本镜；批量/全部重生填一条统一意见应用于全部待建镜头。
+    const pvShot = shot ? (LAST_PREVIEW?.shots || []).find(i => i.shot === shot) : null;
+    const v = await appForm({
+      icon: '🎬',
+      title: shot ? (pvShot?.has_output ? '重新生成本镜' : '生成本镜')
+                  : (regen ? '重新生成全部' : '批量生成'),
+      sub: shot
+        ? shot + '《' + (btn.dataset.title || pvShot?.title || '') + '》· 新版不覆盖旧片，确认后选定，旧片保留'
+        : '统一修改意见应用于全部待建镜头 · 新版不覆盖旧片，确认后选定，旧片保留',
+      okText: shot && pvShot?.has_output ? '重新生成' : '开始生成',
+      fields: [{ key: 'note', label: '修改意见（可选）', type: 'textarea',
+        placeholder: '如：不要有人物 / 镜头再慢一点 / 招牌文字保持清晰\n留空 = 按原提示词重新生成',
+        hint: '意见会作为最高优先级硬约束写进生成任务（prompt 顶部逐条列出），Muse 队列卡上可核对' }],
+    });
+    if (!v) return;
+    const instruction = (v.note || '').trim();
     if (!(LAST_PREVIEW && LAST_PREVIEW.suite === 'muse')) {
       const confirmed = await confirmGate(btn.textContent, shot ? '单镜' : '批量');
       if (!confirmed) return;
     }
     btn.disabled = true; btn.textContent = '提交中…';
     try {
-      const regen = btn.dataset.regen === '1';
       const job = shot
         ? await api(`/api/projects/${encodeURIComponent(PID)}/produce/run?ep=${META.episode}`,
-            { method: 'POST', body: JSON.stringify({ shot, confirm: true }) })
+            { method: 'POST', body: JSON.stringify({ shot, confirm: true, instruction }) })
         : await api(
             `/api/projects/${encodeURIComponent(PID)}/produce/run-batch?ep=${META.episode}&confirm=true&only_missing=${regen ? 'false' : 'true'}`,
-            { method: 'POST' });
+            { method: 'POST', body: JSON.stringify({ instruction }) });
       if (job.suite === 'muse') {
         const sk = job.skipped || [];
         const reasons = [...new Set(sk.map(x => x.reason || '跳过'))]
           .map(r => `${r} ${sk.filter(x => (x.reason || '跳过') === r).length} 段`).join('、');
         notify(job.total
-          ? `✅ 已建 ${job.total} 个 Muse 任务（¥0，新版本不覆盖旧片）${sk.length ? `，跳过 ${sk.length} 段：${reasons}` : ''}，巡检自动生成回写后到队列确认选定`
+          ? `✅ 已建 ${job.total} 个 Muse 任务（¥0，新版本不覆盖旧片）${instruction ? `，已带修改意见「${instruction.slice(0, 40)}」` : ''}${sk.length ? `，跳过 ${sk.length} 段：${reasons}` : ''}，巡检自动生成回写后到队列确认选定`
           : `⚠️ 未新建任务：跳过 ${sk.length} 段${reasons ? '（' + reasons + '）' : ''}，没有可建的镜头`);
         btn.disabled = false; btn.textContent = origText;
         syncTopbarCost();

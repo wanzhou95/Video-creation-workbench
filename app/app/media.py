@@ -502,11 +502,22 @@ def _split_items(text: str) -> list[str]:
     return parts or [text.strip()]
 
 
+def _instruction_prefix(user_instruction: str) -> str:
+    """原配置套：用户修改意见拼成 prompt 顶部硬约束段（与 Muse 套同口径）。"""
+    instr = (user_instruction or "").strip()
+    if not instr:
+        return ""
+    from .checker import video_instruction_block
+    block = video_instruction_block(instr)
+    return block + "\n" if block else ""
+
+
 def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
                     resolution: str, provider: str | None = None,
                     mode: str | None = None, first_frame: str | None = None,
                     last_frame: str | None = None, references: list | None = None,
-                    dialogue_voice: bool | None = None) -> dict:
+                    dialogue_voice: bool | None = None,
+                    user_instruction: str = "") -> dict:
     """组装适配器的 stdin 任务单（契约见 adapter-contract.md §运行输入）。
 
     handle_path 指向 data/tmp/<run_id>/handle.json：适配器拿到远端任务号后、轮询前原子写入，
@@ -531,9 +542,10 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
             "ratio": cfg.get("format", {}).get("aspect_ratio", "9:16"),
             "resolution": resolution,      # 调用方已归一化（H3: 480P/768P；Wan3: 480P/720P/1080P）
         },
-        # 画风定版注入（原配置生产）：已带风格块不重复
-        "prompt": styles.apply_style_to_prompt(plan.video_prompt,
-                                               styles.project_style(project, ep)),
+        # 用户修改意见置顶硬约束 + 画风定版注入（原配置生产）：已带风格块不重复
+        "prompt": _instruction_prefix(user_instruction) + styles.apply_style_to_prompt(
+            plan.video_prompt, styles.project_style(project, ep)),
+        "user_instruction": (user_instruction or "").strip(),
         "output_root": str(tmp),
         "handle_path": str(tmp / "handle.json"),
     }
@@ -697,7 +709,7 @@ def extract_tail_frame(video: Path) -> Path | None:
 
 
 def run_shot(project: Project, *, ep: str, shot: str, resolution: str | None = None,
-             provider: str | None = None) -> dict:
+             provider: str | None = None, user_instruction: str = "") -> dict:
     """生产一镜（调用前必须过闸门：界面确认按钮 / CLI --confirm）。
 
     返回落库后的任务行；失败抛 MediaError（submitted=True 时钱已花，用 collect 找回）。
@@ -738,7 +750,7 @@ def run_shot(project: Project, *, ep: str, shot: str, resolution: str | None = N
             raise MediaError(f"尾帧接力：无法从 {prev.name} 抽尾帧")
         first_frame = tail.relative_to(project.root).as_posix()
     job = build_video_job(project, plan, ep=ep, run_id=run_id, resolution=res, provider=provider,
-                          first_frame=first_frame)
+                          first_frame=first_frame, user_instruction=user_instruction)
     price = price_for(model, res)
     _record_job(id=run_id, pid=project.root.name, ep=ep, shot=shot,
                 provider=provider, model=model, resolution=res, seconds=plan.duration,

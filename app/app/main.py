@@ -19,7 +19,7 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -293,6 +293,7 @@ class ProduceIn(BaseModel):
     """生产入参：confirm 必须显式为 true——这是花钱闸门的最后一道闩（缺省 false 直接 400）。"""
     shot: str
     confirm: bool = False
+    instruction: str = ""   # 单镜重新生成对话框填的修改意见（可选，留空按原提示词）
 
 
 def _project(pid: str) -> Project:
@@ -1141,18 +1142,10 @@ def produce_preview(pid: str, ep: str = "EP001"):
             prompt_mtime = max(prompt_mtime, _f.stat().st_mtime)
     def _item(pl):
         ref = node_layer.shot_reference_status(p, pl)
-        legacy = p.ep_dir(ep) / "制作成果" / "视频" / f"{pl.shot}.mp4"
-        selected = node_layer.selected_clip_path(p, ep, pl.shot)
-        out_file = selected if selected and selected.is_file() else legacy
-        has_output = out_file.is_file()
-        prompt_newer = bool(has_output and prompt_mtime > out_file.stat().st_mtime + 1)
+        # 状态以段版本登记为准（选定新版/待确认/生成中），不只看旧产物文件名
+        st = node_layer.produce_shot_status(p, ep, pl.shot, prompt_mtime)
         return {
-        "has_output": has_output,
-        # 提示词/分镜比已出片新 → 旧版过期，needs_build 让主按钮走重生口径
-        "prompt_newer": prompt_newer,
-        "needs_build": (not has_output) or prompt_newer,
-        "build_reason": "未出片" if not has_output else
-                        "分镜/提示词已更新，旧版待重生" if prompt_newer else "已出片且未过期",
+        **st,
         "shot": pl.shot, "title": pl.title, "seconds": pl.duration,
         "ref_file": pl.ref_path, "ref_pending": ref["ref_pending"],
         "missing_refs": ref["missing"], "anchor_refs": ref["satisfied"],
@@ -1184,7 +1177,10 @@ def produce_preview(pid: str, ep: str = "EP001"):
         "total_seconds": total_seconds,
         "estimated_cost": round(price * total_seconds, 2),
         "shots": items,
-        "prompt_newer_count": sum(1 for i in items if i["prompt_newer"]),
+        # 黄字只统计仍是旧版且没在重生队列里的镜，全部更新后消失
+        "prompt_newer_count": sum(1 for i in items
+                                  if i["prompt_newer"] and not i["in_progress"]),
+        "in_progress_count": sum(1 for i in items if i["in_progress"]),
         "stale_stages": [v for v in node_layer.stage_stale_map(p, ep).values() if v["stale"]],
         "ready": bool(items) and all(i["ready"] for i in items),
         "video_configured": True if suite == "muse" else provider_ready(provider),
@@ -1198,7 +1194,8 @@ def produce_run(pid: str, body: ProduceIn, ep: str = "EP001"):
     if node_layer.effective_suite(p, ep) == "muse":
         # 单镜生产=该镜（重新）生成：已出片也建新版本任务，不覆盖旧片
         out = _node_call(lambda: node_layer.export_episode_muse(
-            p, ep, regenerate=True, shots=[body.shot]))
+            p, ep, regenerate=True, shots=[body.shot],
+            user_instruction=body.instruction))
         return {"id": "muse-" + uuid.uuid4().hex[:8], "kind": "produce", "stage": "produce",
                 "episode": ep, "status": "done", "ok": True, "suite": "muse",
                 "pid": pid, "shot": body.shot, "muse_tasks": out["created"],
@@ -1215,13 +1212,20 @@ def produce_run(pid: str, body: ProduceIn, ep: str = "EP001"):
     jid = uuid.uuid4().hex[:12]
     JOBS[jid] = {"id": jid, "kind": "produce", "stage": "produce", "episode": ep,
                  "status": "running", "started": time.time(), "pid": pid, "shot": body.shot}
-    threading.Thread(target=_produce_job, args=(jid, pid, ep, body.shot, None), daemon=True).start()
+    threading.Thread(target=_produce_job,
+                     args=(jid, pid, ep, body.shot, None, body.instruction),
+                     daemon=True).start()
     return JOBS[jid]
+
+
+class BatchProduceIn(BaseModel):
+    instruction: str = ""   # 整集/全部重生统一修改意见（可选，应用于每镜）
 
 
 @app.post("/api/projects/{pid}/produce/run-batch", status_code=202)
 def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
-                      only_missing: bool = True):
+                      only_missing: bool = True,
+                      body: BatchProduceIn | None = Body(default=None)):
     """花钱闸门 · 批量生产：一次 confirm 后顺序跑整集未出片的镜头。
     only_missing=true（默认）只生产 status!=succeeded 的镜头；false 强制重抽全部。
     返回 batch job + 将要生产的 shots 清单 + 预估总额（只读预览里已算过，这里复算一次避免前后不一致）。"""
@@ -1229,7 +1233,8 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
     if node_layer.effective_suite(p, ep) == "muse":
         # only_missing=false = 重新生成全部（含已出片，新版本不覆盖旧片）
         out = _node_call(lambda: node_layer.export_episode_muse(
-            p, ep, regenerate=not only_missing))
+            p, ep, regenerate=not only_missing,
+            user_instruction=(body.instruction if body else "")))
         return {"id": "muse-batch-" + uuid.uuid4().hex[:8], "kind": "batch_produce",
                 "stage": "produce", "episode": ep, "status": "done", "ok": True,
                 "suite": "muse", "shots": [], "total": len(out["created"]),
@@ -1295,12 +1300,14 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
         "provider": provider, "resolution": res,
     }
     threading.Thread(target=_batch_produce_job,
-                     args=(batch_jid, pid, ep, [s["shot"] for s in to_run], provider),
+                     args=(batch_jid, pid, ep, [s["shot"] for s in to_run], provider,
+                           body.instruction if body else ""),
                      daemon=True).start()
     return JOBS[batch_jid]
 
 
-def _batch_produce_job(batch_jid: str, pid: str, ep: str, shots: list[str], provider: str | None = None) -> None:
+def _batch_produce_job(batch_jid: str, pid: str, ep: str, shots: list[str],
+                       provider: str | None = None, user_instruction: str = "") -> None:
     """批量后台线程：顺序生产，每完成一个镜头更新 batch job 的 done 计数。"""
     job = JOBS[batch_jid]
     lock_key = pid + ":" + ep
@@ -1318,7 +1325,8 @@ def _batch_produce_job(batch_jid: str, pid: str, ep: str, shots: list[str], prov
                              "batch_id": batch_jid}
             try:
                 p = Project(settings.projects_root / pid)
-                res = run_shot(p, ep=ep, shot=shot, provider=provider)
+                res = run_shot(p, ep=ep, shot=shot, provider=provider,
+                               user_instruction=user_instruction)
                 JOBS[sub_jid]["status"] = res["status"]
                 JOBS[sub_jid]["output_path"] = res.get("output_path")
             except MediaError as e:
@@ -2003,7 +2011,8 @@ def get_output(pid: str, name: str, download: int = 0, dl_name: str = ""):
     raise HTTPException(404, "视频不存在")
 
 
-def _produce_job(jid: str, pid: str, ep: str, shot: str, resolution: str | None):
+def _produce_job(jid: str, pid: str, ep: str, shot: str, resolution: str | None,
+                 user_instruction: str = ""):
     """后台线程体：跑 media.run_shot。项目级互斥锁与阶段引擎共用（同一项目串行）。"""
     job = JOBS[jid]
     p = Project(settings.projects_root / pid)
@@ -2014,7 +2023,8 @@ def _produce_job(jid: str, pid: str, ep: str, shot: str, resolution: str | None)
         return
     try:
         r = run_shot(p, ep=ep, shot=shot, resolution=resolution,
-                     provider=node_layer.project_provider(p) or None)
+                     provider=node_layer.project_provider(p) or None,
+                     user_instruction=user_instruction)
         job.update(status="done", ok=r["status"] in ("succeeded", "collected"),
                    media_job=r, finished=time.time())
     except MediaError as e:

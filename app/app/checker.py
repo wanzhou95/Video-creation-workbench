@@ -520,6 +520,25 @@ def instruction_hard_block(instruction: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def video_instruction_block(instruction: str) -> str:
+    """单镜/整集重新生成时用户填的「修改意见」→ 视频 prompt 顶部硬约束块。
+
+    与剧本一句话指令同口径：逐条列出、冲突时以本节为准；无意见返回空串。
+    """
+    items = split_user_instructions(instruction)
+    if not items:
+        return ""
+    lines = ["# 【最高优先级】用户修改意见（逐条落实，与下文提示词/参考图冲突时以本节为准）"]
+    lines += [f"{i}. {x}" for i, x in enumerate(items, 1)]
+    if wants_no_people(instruction):
+        lines.append(
+            "其中「不要有人物」展开为：纯空镜——不得出现任何人物、背影、人影、"
+            "身体局部（手/脸/头发），不得有人物动作与人物对白；只保留场景、"
+            "环境动态（风/水/光影/云）、旁白与环境声。")
+    lines.append("生成后逐条对照本节自检：任一条未落实就重新生成，不要把不合意见的版本回写。")
+    return "\n".join(lines) + "\n"
+
+
 def instruction_errors(stage: str, ep_dir: Path, instruction: str) -> list[str]:
     """对照用户指令校验本阶段产物；目前机器可判的是「不要有人物」。"""
     if not wants_no_people(instruction):

@@ -950,6 +950,19 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
                 if r["path"] not in have]
         if auto:
             references = list(references or []) + auto
+    # 用户修改意见（单镜/整集重生对话框）：params 留痕 + prompt 顶部硬约束，
+    # Muse 套进任务清单 prompt、原配置套进视频 spec prompt，两套同口径。
+    _instr = str(params.get("user_instruction") or "").strip()
+    if _instr:
+        from .checker import split_user_instructions, video_instruction_block
+        params["user_instruction"] = _instr
+        params["user_instructions"] = split_user_instructions(_instr)
+        _block = video_instruction_block(_instr)
+        if _block and _block.strip() not in prompt:
+            prompt = _block + "\n" + prompt
+    else:
+        params.pop("user_instruction", None)
+        params.pop("user_instructions", None)
     if not prompt.strip():
         raise NodeError("prompt 不能为空")
     if preview:
@@ -1087,7 +1100,12 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
         generation_instruction = _video_reference_instruction(
             references, str(params.get("chain_prev") or ""), first_frame_source)
         if generation_instruction and generation_instruction not in prompt:
-            prompt = generation_instruction + "\n\n" + prompt
+            if prompt.startswith("# 【最高优先级】用户修改意见") and "\n\n" in prompt:
+                # 修改意见必须在 prompt 最顶部：首帧指令插到意见块之后
+                head, rest = prompt.split("\n\n", 1)
+                prompt = head + "\n\n" + generation_instruction + "\n\n" + rest
+            else:
+                prompt = generation_instruction + "\n\n" + prompt
     task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
     ext = {"video": ".mp4", "image": ".png", "voice": ".mp3", "text": ".md"}.get(kind, ".bin")
     if kind == "image" and name:
@@ -2220,7 +2238,8 @@ def _segment_stale_for_rebuild(p: Project, ep: str, seg: dict, doc_mtime: float)
 
 
 def export_episode_muse(p: Project, ep: str, *, regenerate: bool = False,
-                        shots: list[str] | None = None) -> dict:
+                        shots: list[str] | None = None,
+                        user_instruction: str = "") -> dict:
     """整集导出 Muse 任务：默认建未选定段 + 已选定但分镜/提示词已更新的过期段
     （新版本不覆盖旧版）；regenerate/shots 时全部已出片段也建新版本任务。
 
@@ -2232,18 +2251,19 @@ def export_episode_muse(p: Project, ep: str, *, regenerate: bool = False,
         plans = {pl.shot: pl for pl in media.parse_shots(p.ep_dir(ep))}
     except media.MediaError:
         plans = {}
+    user_instruction = (user_instruction or "").strip()
     active = {}
     for t in sync_muse_tasks(p, ep):
         if t.get("kind") == "video" and t.get("status") in (
                 "pending", "claimed", "generating", "written_back", "awaiting_confirm"):
-            active.setdefault((t.get("node") or {}).get("id", ""), t["task_id"])
+            active.setdefault((t.get("node") or {}).get("id", ""), t)
     scene_by_ref, scene_by_file = _scene_ref_maps(p)
     doc_mtime = 0.0
     for _doc in ("分镜.md", "视频提示词.md"):
         _f = p.ep_dir(ep) / _doc
         if _f.is_file():
             doc_mtime = max(doc_mtime, _f.stat().st_mtime)
-    created, skipped = [], []
+    created, skipped, superseded = [], [], []
     for seg in segs:
         if shots and not (set(seg.get("shots", [])) & set(shots)):
             continue
@@ -2258,9 +2278,21 @@ def export_episode_muse(p: Project, ep: str, *, regenerate: bool = False,
                             "reason": "已选定且分镜/提示词未更新"})
             continue
         if seg["seg"] in active:
-            skipped.append({"seg": seg["seg"], "task_id": active[seg["seg"]],
-                            "reason": "已有进行中的生成任务"})
-            continue
+            old = active[seg["seg"]]
+            old_instr = str((old.get("params") or {}).get("user_instruction") or "").strip()
+            if not user_instruction or user_instruction == old_instr:
+                skipped.append({"seg": seg["seg"], "task_id": old["task_id"],
+                                "reason": "已有进行中的生成任务"})
+                continue
+            # 带新修改意见重生：旧任务作废重建（同剧本一句话指令口径），
+            # 否则去重把意见吞掉、巡检仍按旧任务生成。旧文件不删。
+            old.setdefault("history", []).append(
+                {"from": old["status"], "to": "cancelled",
+                 "at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+                 "note": f"被带新修改意见的重生任务取代：{user_instruction}"})
+            old["status"] = "cancelled"
+            _save_task(p, ep, old)
+            superseded.append(old["task_id"])
         chain_prev = seg.get("chain_prev", "")
         if not chain_prev:  # 段登记缺链时按分镜连贯标注推导
             shot_seg = {shot: x["seg"] for x in segs for shot in x.get("shots", [])}
@@ -2296,11 +2328,14 @@ def export_episode_muse(p: Project, ep: str, *, regenerate: bool = False,
                              "continuous_with_prev": bool(chain_prev),
                              "regenerate": bool(regenerate or shots or stale_rebuild),
                              "stale_rebuild": bool(stale_rebuild),
-                             "previous_version": seg.get("selected_version")},
+                             "previous_version": seg.get("selected_version"),
+                             **({"user_instruction": user_instruction}
+                                if user_instruction else {})},
                      references=refs)
         created.append(r["task"]["task_id"])
     batches = [created[i:i + 6] for i in range(0, len(created), 6)]
-    return {"episode": ep, "created": created, "skipped": skipped, "batches": batches,
+    return {"episode": ep, "created": created, "skipped": skipped,
+            "superseded": superseded, "batches": batches,
             "regenerate": bool(regenerate or shots),
             "next_batch": [t["task_id"] for t in next_muse_batch(p, ep)]}
 
@@ -2398,6 +2433,80 @@ def selected_clip_path(p: Project, ep: str, shot: str) -> Path | None:
                 if v["selected"] and v["exists"]:
                     return p.root / v["path"]
     return None
+
+
+_ACTIVE_VIDEO_TASK = ("pending", "claimed", "generating", "written_back", "awaiting_confirm")
+
+
+def produce_shot_status(p: Project, ep: str, shot: str, prompt_mtime: float = 0.0) -> dict:
+    """生产页单镜状态：以段版本登记（selected_version）为准，不只看旧产物文件名。
+
+    队列确认选定新版后 segments.json 的 selected_version 即更新，生产页据此显示
+    「已出片 v<n>」；选定旧版且分镜/视频提示词更新 → 「已出片·旧版待重生」；
+    有新版任务待确认 → 「新版待确认」；任务待认领/生成中 → 「待认领/生成中」；
+    都没有才「待生产」。进行中的镜不再计入待建（needs_build=False），
+    避免主按钮把已排队的镜重复算进去。
+    """
+    seg = next((s for s in _load_segments(p, ep) if shot in s.get("shots", [])), None)
+    sel = None
+    if seg and seg.get("selected_version"):
+        sel = next((v for v in _scan_versions(p, ep, seg)
+                    if v["selected"] and v["exists"]), None)
+    legacy = p.ep_dir(ep) / "制作成果" / "视频" / f"{shot}.mp4"
+    out_path = sel["path"] if sel else (
+        legacy.relative_to(p.root).as_posix() if legacy.is_file() else "")
+    has_output = bool(out_path)
+    prompt_newer = bool(has_output and (
+        (seg or {}).get("stale")
+        or prompt_mtime > (p.root / out_path).stat().st_mtime + 1))
+    node_ids = {shot, (seg or {}).get("seg", "")}
+    active = [t for t in list_muse_tasks(p, ep)
+              if t.get("kind") == "video"
+              and (t.get("node") or {}).get("id") in node_ids
+              and t.get("status") in _ACTIVE_VIDEO_TASK]
+    _prio = {"awaiting_confirm": 0, "written_back": 0,
+             "claimed": 1, "generating": 1, "pending": 2}
+    active.sort(key=lambda t: _prio.get(t.get("status"), 3))  # 同级保持新→旧
+    task = active[0] if active else None
+    tstatus = (task or {}).get("status", "")
+    pending_path = ""
+    if task and tstatus in ("written_back", "awaiting_confirm"):
+        tp = (task.get("target") or {}).get("path", "")
+        if tp and (p.root / tp).is_file():
+            pending_path = tp
+    if tstatus in ("written_back", "awaiting_confirm"):
+        status, key = "新版待确认", "awaiting"
+    elif tstatus == "pending":
+        status, key = "待认领", "generating"
+    elif tstatus in ("claimed", "generating"):
+        status, key = "生成中", "generating"
+    elif has_output and prompt_newer:
+        status, key = "已出片·旧版待重生", "stale"
+    elif has_output:
+        status, key = "已出片", "produced"
+    else:
+        status, key = "待生产", "pending"
+    return {
+        "seg": (seg or {}).get("seg", ""),
+        "selected_version": sel["version"] if sel else None,
+        "selected_path": out_path,
+        "tail_frame": (sel or {}).get("tail_frame", ""),
+        "has_output": has_output,
+        "prompt_newer": prompt_newer,
+        "in_progress": bool(task),
+        "task_id": (task or {}).get("task_id", ""),
+        "task_status": tstatus,
+        "pending_version": (task.get("target") or {}).get("version") if task else None,
+        "pending_path": pending_path,
+        "status": status,
+        "status_key": key,
+        "needs_build": (not has_output or prompt_newer) and not task,
+        "build_reason": ("新版待确认，确认后选定" if key == "awaiting"
+                         else "任务已在队列生成中" if task
+                         else "未出片" if not has_output
+                         else "分镜/提示词已更新，旧版待重生" if prompt_newer
+                         else "已出片且未过期"),
+    }
 
 
 # ---- 第四期：素材库 / 音频聚合 / 草稿箱（软删除可恢复）----
