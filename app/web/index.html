@@ -1026,14 +1026,21 @@ function s2Minsu(p){
   h += '<div class="btn-row" style="margin-top:10px;align-items:center;gap:10px">'+
     '<button class="btn btn-primary btn-sm" onclick="__registerScene()">＋ 登记新场景</button>'+
     '<span class="hint" id="unregHint" style="margin:0"></span></div>';
-  if(!p.refs.length) h += '<div class="hint" style="margin-top:10px">还没有登记场景：上传实景照片后点「登记新场景」，地点会写入 输入/场景登记.md。</div>';
+  if(!p.refs.length) h += '<div class="hint" style="margin-top:10px">还没有登记场景：先上传实景照片，再把照片登记成场景（名称+描述），地点会写入 输入/场景登记.md，剧本只能用登记过的地点。</div>';
+  h += '<div id="unregPhotos"></div>';
   h += '<div class="locs" style="margin-top:12px">'+p.refs.map(r=>{
-    const miss = r.file==='（缺）';
-    return '<div class="loc '+(miss?'miss':'')+'">'+thumb(r.kind,'','r43',{cls:'up',txt:'实拍'})+
+    const descMiss = !r.desc || /^（(填|待补|按需)/.test(r.desc);
+    const pic = r.src
+      ? '<a href="'+r.src+'" target="_blank" title="点击看原图"><img src="'+r.src+'" alt="'+esc(r.place)+'" style="width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:10px 10px 0 0;display:block"></a>'
+      : '<div style="aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;color:var(--txt2);background:rgba(255,255,255,.04);border-radius:10px 10px 0 0;font-size:13px">未绑定实景照片</div>';
+    return '<div class="loc">'+pic+
       '<div class="body"><input value="'+esc(r.place)+'" onchange="renamePlace(\''+r.id+'\',this.value)">'+
-      '<div class="desc">'+esc(r.desc)+'</div>'+
-      '<div class="varr">'+(r.derived.length? r.derived.map(d=>'<span class="v">'+esc(d)+'</span>').join('') : '<span class="v" style="opacity:.6">无衍生</span>')+'</div>'+
-      '<button class="btn btn-ghost btn-sm" style="width:100%;margin-top:8px" onclick="derive(\''+r.id+'\')">生成衍生机位</button>'+
+      '<div class="desc">'+(descMiss? '<span style="color:#ffd08a">描述待补：写清空间/陈设/朝向/光线，剧本按这个写</span>' : esc(r.desc))+'</div>'+
+      '<div class="varr"><span class="v">'+esc(r.id)+'</span>'+r.derived.map(d=>'<span class="v">'+esc(d)+'</span>').join('')+'</div>'+
+      '<div style="display:flex;gap:6px;margin-top:8px">'+
+      '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="__editScene(\''+r.id+'\')">编辑描述</button>'+
+      '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="derive(\''+r.id+'\')">衍生机位</button>'+
+      '<button class="btn btn-ghost btn-sm" onclick="__deleteScene(\''+r.id+'\')">删登记</button></div>'+
       '</div></div>';
   }).join('')+'</div>';
   h += '<div class="hint" style="margin-top:10px">地点名会原样出现在剧本的场景标题里；衍生机位靠锚点短语锁住同一空间。</div></div>';

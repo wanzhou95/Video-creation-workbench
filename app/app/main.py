@@ -32,7 +32,7 @@ from .skills import STAGES
 from .media import (MediaError, active_model, active_provider, available_resolutions,
                     collect_shot, get_job, init_db, list_jobs, parse_shots,
                     price_for, provider_ready, run_image, run_shot, run_voice)
-from .project import Project, list_projects
+from .project import Project, list_projects, parse_scene_registry, unregistered_photos
 from . import nodes as node_layer
 from . import users as user_store
 from . import muse_auto
@@ -705,6 +705,24 @@ def list_assets(pid: str, category: str = "实景"):
              "url": f"/api/projects/{pid}/assets/{f.name}?category={category}",
              "category": category}
             for f in sorted(d.iterdir()) if f.is_file()]
+
+
+@app.get("/api/projects/{pid}/scenes")
+def list_scenes(pid: str):
+    """场景登记全景：已登记条目（带真实照片 URL）+ 已上传未登记照片。
+
+    前端场景登记页以此为准渲染——没有照片就是空，不拿占位插图冒充实拍。
+    """
+    p = _project(pid)
+    registered = []
+    for e in parse_scene_registry(p):
+        name = Path(e["file"]).name if e["file"] else ""
+        registered.append({**e, "photo_name": name,
+                           "url": (f"/api/projects/{pid}/assets/{name}?category=%E5%AE%9E%E6%99%AF"
+                                   if e["photo_exists"] else "")})
+    unregistered = [{"name": n, "url": f"/api/projects/{pid}/assets/{n}?category=%E5%AE%9E%E6%99%AF"}
+                    for n in unregistered_photos(p)]
+    return {"registered": registered, "unregistered": unregistered}
 
 
 @app.get("/api/projects/{pid}/assets/{name}")

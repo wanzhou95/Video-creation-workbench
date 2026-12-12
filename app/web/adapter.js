@@ -269,7 +269,7 @@
       // 真实实景照片 → 直接给出可访问的图片地址，页面用它替代占位插画
       const photo = /^输入\/实景\/(.+)$/.exec(file);
       out.push({
-        id: m[1], place: m[2].trim(), kind: guessKind(m[2]),
+        id: m[1], place: field(b, '地点') || m[2].trim(), kind: guessKind(m[2]),
         file, desc: field(b, '描述'), anchor: field(b, '锚点'),
         src: photo && PID ? `/api/projects/${encodeURIComponent(PID)}/assets/${encodeURIComponent(photo[1])}?category=%E5%AE%9E%E6%99%AF` : '',
         derived: (field(b, '衍生').match(/REF-SCENE-\d+-[A-Za-z0-9]+/g) || [])
@@ -2494,23 +2494,7 @@
       drop.after(tag);
     }
 
-    // 有实图就换成真图
-    if (ASSETS.length) {
-      root.querySelectorAll('.locs .loc').forEach((card, idx) => {
-        const ref = PROJ.minsu.refs[idx];
-        if (!ref || !ref.file) return;
-        const name = ref.file.split('/').pop();
-        const hit = ASSETS.find(a => a.name === name);
-        const box = card.querySelector('.r43, .thumb, svg');
-        if (hit && box) {
-          const holder = box.parentElement || card;
-          const img = document.createElement('img');
-          img.src = hit.url; img.alt = name;
-          img.style.cssText = 'width:64px;height:64px;object-fit:contain;border-radius:8px;flex:0 0 auto';
-          holder.replaceChild(img, box);
-        }
-      });
-    }
+    // 已登记卡片直接渲染真实照片（index s2Minsu 用 ref.src）；未登记照片在下方单独成区
 
     // 传了照片但没登记是最常见的困惑，这里直接报数（延后一拍，避开首屏渲染时序）
     setTimeout(() => { paintUnregisteredHint(); }, 80);
@@ -2733,7 +2717,8 @@
       if (i < 0) return notify('场景登记里找不到 ' + refId);
       const re = /^(-\s*(?:\*\*)?地点(?:\*\*)?\s*[：:]\s*)(.*)$/m;
       if (!re.test(blocks[i])) return notify('该条没有「地点」字段');
-      blocks[i] = blocks[i].replace(re, (m, p1) => p1 + v);
+      blocks[i] = blocks[i].replace(re, (m, p1) => p1 + v)
+        .replace(new RegExp('^(## ' + refId + '\\s*·\\s*).*$', 'm'), '$1' + v);
       await api(`/api/projects/${enc(PID)}/docs/${enc('场景登记')}?expected_mtime=${doc.mtime}`, {
         method: 'PUT', body: JSON.stringify({ content: blocks.join('') })
       });
@@ -2807,29 +2792,37 @@
   /** 场景登记页：提示还有几张实景照片没登记（很多人传了就以为完事了）。 */
   async function paintUnregisteredHint(retry = 0) {
     const node = document.getElementById('unregHint');
-    if (!node) return;
+    const box = document.getElementById('unregPhotos');
+    if (!node && !box) return;
     if (!LIVE) {
-      // 首屏渲染时 boot 可能还没连上后端，等一下再试，别把提示吞掉
       if (retry < 5) setTimeout(() => { paintUnregisteredHint(retry + 1); }, 700);
       return;
     }
     try {
-      const [doc, assets] = await Promise.all([
-        readDoc('场景登记'),
-        api(`/api/projects/${enc(PID)}/assets?category=${enc('实景')}`)
-      ]);
-      const used = registeredFiles(doc.content || '');
-      const free = (assets || []).filter(a => !used.has(a.name));
-      node.textContent = free.length
-        ? `还有 ${free.length} 张实景照片没登记（未登记的照片不会进剧本可选地点）`
-        : '';
-      node.style.color = free.length ? '#ffd08a' : '';
+      const data = await api(`/api/projects/${enc(PID)}/scenes`);
+      const free = (data && data.unregistered) || [];
+      if (node) {
+        node.textContent = free.length
+          ? `还有 ${free.length} 张实景照片没登记（未登记的照片不会进剧本可选地点）`
+          : '';
+        node.style.color = free.length ? '#ffd08a' : '';
+      }
+      if (box) {
+        box.innerHTML = free.length
+          ? '<div class="hint" style="margin:12px 0 8px">已上传未登记的照片（登记后才进剧本可选地点）：</div>'
+            + '<div style="display:flex;flex-wrap:wrap;gap:10px">' + free.map(a =>
+              '<div style="width:180px"><a href="' + a.url + '" target="_blank" title="点击看原图">'
+              + '<img src="' + a.url + '" alt="' + esc(a.name) + '" style="width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>'
+              + '<button class="btn btn-primary btn-sm" style="width:100%;margin-top:6px" onclick="__registerScene(\'' + a.name + '\')">登记这张</button></div>'
+            ).join('') + '</div>'
+          : '';
+      }
     } catch (e) { /* 提示失败不影响主流程 */ }
   }
   window.__paintUnregisteredHint = paintUnregisteredHint;
 
   /** 登记新场景：选一张已上传的实景图 → 追加一条 REF-SCENE-* 到 输入/场景登记.md。 */
-  window.__registerScene = async function () {
+  window.__registerScene = async function (presetFile) {
     if (!LIVE) return notify('后端未连接，无法登记');
     let assets = [], doc = { content: '', mtime: 0, exists: false };
     try {
@@ -2853,17 +2846,18 @@
       sub: free.length ? `有 ${free.length} 张照片还没登记` : '所有照片都登记过了，这次会复用其中一张',
       okText: '登记',
       fields: [
-        { key: 'file', label: '实景照片', type: 'images', value: opts[0].value, options: opts,
+        { key: 'file', label: '实景照片', type: 'images', value: (presetFile && opts.some(o => o.value === presetFile)) ? presetFile : opts[0].value, options: opts,
           hint: '一张照片 = 一个机位。同一空间的另一个角度，用卡片上的「生成衍生机位」' },
         { key: 'place', label: '地点', placeholder: '二层 201 大床房（落地窗）',
           hint: '会原样写进剧本的场景标题，写成「具体位置（朝向）」这种能直接开拍的说法' },
-        { key: 'desc', label: '描述（可选）', placeholder: '房间大小、床的位置、窗朝向、最佳光线时段' },
+        { key: 'desc', label: '描述（按照片写）', placeholder: '房间大小、床的位置、窗朝向、最佳光线时段', hint: '剧本的空间描写以这段为准，照着照片里真实的样子写' },
         { key: 'anchor', label: '锚点', placeholder: '白色矮墙、深灰防腐木地板、右侧藤编双人椅',
           hint: '3–5 个跨镜不能变的特征，分镜首帧提示词会原样带上，防止 AI 把空间编成别人家' }
       ],
       validate: x => {
         if (!x.file) return '请选择一张实景照片';
         if (!x.place) return '地点不能为空';
+        if (!x.desc) return '描述不能为空——剧本按描述写空间，先照着照片补上';
         if (!x.anchor) return '锚点不能为空——它决定 AI 会不会把空间编错';
         return '';
       }
@@ -2898,6 +2892,73 @@
       await reload();
       try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
     } catch (e) { notify('登记失败：' + e.message); }
+  };
+
+  /** 编辑已登记场景的名称/描述/锚点（写回场景登记.md 对应条目，照片绑定不变）。 */
+  window.__editScene = async function (refId) {
+    if (!LIVE) return notify('后端未连接，无法编辑');
+    let doc;
+    try { doc = await readDoc('场景登记'); } catch (e) { return notify('读取失败：' + e.message); }
+    if (!doc.exists) return notify('输入/场景登记.md 不存在');
+    const blocks = doc.content.split(/^(?=## )/m);
+    const i = blocks.findIndex(b => b.startsWith('## ' + refId));
+    if (i < 0) return notify('场景登记里找不到 ' + refId);
+    const get = k => (blocks[i].match(new RegExp('^-\\\\s*(?:\\\\*\\\\*)?' + k + '(?:\\\\*\\\\*)?\\\\s*[：:]\\\\s*(.*)$', 'm')) || [0, ''])[1].trim();
+    const clean = v => (/^（(填|待补|按需)/.test(v) ? '' : v);
+    const v = await appForm({
+      icon: '🏞️', title: '编辑场景 · ' + refId,
+      sub: '描述照着照片写，剧本的空间描写以它为准',
+      okText: '保存',
+      fields: [
+        { key: 'place', label: '地点', value: get('地点') },
+        { key: 'desc', label: '描述（按照片写）', value: clean(get('描述')),
+          placeholder: '房间大小、床的位置、窗朝向、最佳光线时段' },
+        { key: 'anchor', label: '锚点', value: clean(get('锚点')),
+          placeholder: '3–5 个跨镜不能变的特征' }
+      ],
+      validate: x => (!x.place ? '地点不能为空' : (!x.desc ? '描述不能为空' : (!x.anchor ? '锚点不能为空' : '')))
+    });
+    if (!v) return;
+    const set = (blk, k, val) => {
+      const re = new RegExp('^(-\\\\s*(?:\\\\*\\\\*)?' + k + '(?:\\\\*\\\\*)?\\\\s*[：:]\\\\s*).*$', 'm');
+      return re.test(blk) ? blk.replace(re, (m, p1) => p1 + val)
+        : blk.replace(/\\n*$/, '\\n') + '- ' + k + '：' + val + '\\n';
+    };
+    blocks[i] = set(set(set(blocks[i], '地点', v.place), '描述', v.desc), '锚点', v.anchor)
+      .replace(new RegExp('^(## ' + refId + '\\\\s*·\\\\s*).*$', 'm'), '$1' + v.place);
+    try {
+      await api(`/api/projects/${enc(PID)}/docs/${enc('场景登记')}?expected_mtime=${doc.mtime}`, {
+        method: 'PUT', body: JSON.stringify({ content: blocks.join('') })
+      });
+      notify('已保存 ' + refId + ' · ' + v.place);
+      await reload();
+      try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
+    } catch (e) { notify('保存失败：' + e.message); }
+  };
+
+  /** 删除一条场景登记（只删登记条目，实景照片文件保留，可重新登记）。 */
+  window.__deleteScene = async function (refId) {
+    if (!LIVE) return notify('后端未连接，无法删除');
+    const okGo = await appConfirm({
+      icon: '🗑️', title: '删除登记 ' + refId,
+      sub: '只删登记条目，照片文件保留',
+      message: '删掉后这个地点不再进剧本可选地点，照片还在「未登记」区，可随时重新登记。',
+      okText: '删除登记', danger: true
+    });
+    if (!okGo) return;
+    try {
+      const doc = await readDoc('场景登记');
+      if (!doc.exists) return notify('输入/场景登记.md 不存在');
+      const blocks = doc.content.split(/^(?=## )/m);
+      const kept = blocks.filter(b => !b.startsWith('## ' + refId));
+      if (kept.length === blocks.length) return notify('场景登记里找不到 ' + refId);
+      await api(`/api/projects/${enc(PID)}/docs/${enc('场景登记')}?expected_mtime=${doc.mtime}`, {
+        method: 'PUT', body: JSON.stringify({ content: kept.join('') })
+      });
+      notify('已删除登记 ' + refId + '（照片保留）');
+      await reload();
+      try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
+    } catch (e) { notify('删除失败：' + e.message); }
   };
 
   /** 一句话改稿：解析指令 → 白名单字段写回 分镜.md（时长 / 运镜 / 台词）。 */

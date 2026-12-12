@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import media
 from .config import settings
-from .project import Project
+from .project import Project, parse_scene_registry, scene_registry_brief
 from .skills import MANJU_CHECKLIST, MANJU_STAGE_RULES, NODE_TEMPLATE_FRAGMENTS, STAGES
 
 TEXT_DOCS = ("剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
@@ -1176,10 +1176,19 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
     except Exception:  # noqa: BLE001 技能文件缺失不阻断建任务，清单里如实标注
         skill_rules = f"（技能 {st.skill.name} 的 SKILL.md 读取失败，生成前先核对技能文件）"
     label = STAGE_LABELS.get(stage, stage)
+    # 场景登记以实景照片为准：登记条目进 references（照片路径供旁聊看图），
+    # 简报进 prompt 硬约束（只能用已登记地点、描写贴合照片描述/锚点）
+    scene_entries = (parse_scene_registry(p) if stage in
+                     ("write", "assets", "storyboard", "image-prompts", "video-prompts") else [])
+    scene_refs = [{"path": e["file"], "ref": e["ref"], "place": e["place"],
+                   "kind": "scene_photo", "desc_missing": e["desc_missing"]}
+                  for e in scene_entries if e["file"]]
+    scene_brief = scene_registry_brief(p) if scene_entries else ""
     prompt = (
         f"你是 aivideo 的 Muse 半自动执行者。阶段：{stage}（{label}），项目 {p.root.name}，集 {ep}。\n"
         f"{task_card}\n"
-        f"先逐个读 inputs 里的输入文档（路径相对项目根），再按 skill_rules 的阶段规则生成，"
+        + (scene_brief + "\n" if scene_brief else "")
+        + f"先逐个读 inputs 里的输入文档（路径相对项目根），再按 skill_rules 的阶段规则生成，"
         f"把完整产物写到期望输出 {target_rel}（只能写这一份，覆盖写入）。\n"
         f"写完把本任务状态置 written_back（或等页面同步为 awaiting_confirm），不要自行确认；"
         f"用户在页面确认后才算阶段完成。")
@@ -1191,7 +1200,7 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
         "node": {"type": "stage", "id": stage, "label": label},
         "asset": None, "prompt": prompt, "negative_prompt": "",
         "params": {"stage": stage, "auto_next": bool(auto_next), "brief": brief},
-        "references": [], "dialogue_voice": True, "chain_prev": "", "blocked_by": "",
+        "references": scene_refs, "dialogue_voice": True, "chain_prev": "", "blocked_by": "",
         "stale": False, "history": [],
         "inputs": inputs,
         "skill": {"name": st.skill.name, "refs": list(st.skill.refs), "rules": skill_rules},

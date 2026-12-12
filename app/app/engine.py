@@ -19,7 +19,7 @@ from pathlib import Path
 from .checker import run_check
 from .config import settings
 from .llm import LLMClient, Reply
-from .project import Project, sync_scene_registry
+from .project import Project, scene_registry_brief, sync_scene_registry
 from .skills import ORDER, STAGES, Stage  # noqa: F401 —— ORDER 在此转出，供 CLI/测试引用
 
 # 三件工具的 OpenAI function-calling 描述；read_file/write_file 的白名单强制在 _Toolkit 里执行
@@ -62,7 +62,7 @@ MARKETING_BRIEF = """本集类型：**民宿/实体门店商业宣传片**（非
 - **C 档：主理人出镜口播**（主理人本人对着镜头说话）——CTA 场次必用 C 档，其余场次可 B 或 A（根据场景登记.md 里的「主理人出镜意愿」字段）
 
 ## 硬约束（写剧本.md 时逐字照抄）
-- 场景名 **必须** 从【输入/场景登记.md】登记的地点里选，地点名必须用登记里的原话，**不得虚构任何地点**
+- 场景名 **必须** 从【输入/场景登记.md】登记的地点里选，地点名必须用登记里的原话，**不得虚构任何地点**；每场的空间/陈设/光线描写必须贴合登记里该地点的描述与锚点（即实景照片里的真实样子），描述未填的地点不要按想象补细节
 - 钩子用「问题/欲望」句式（例："每晚听着火车声入睡？" / "想有一扇能晒一整天太阳的窗？"）
 - 兑现用「全景 + 细节」组合（例：先给海景全景 → 再给白色矮墙摆着一杯咖啡的特写）
 - CTA 必须有**具体行动指令**（例："搜「厦门环岛海景民宿」订房" / "收藏这条视频，下周末就来"）
@@ -245,7 +245,7 @@ _STAGE_TASKS = {
 
 
 def build_messages(stage: Stage, brief: str, listing: str, marketing: bool,
-                   photos: list[str] | None = None) -> list[dict]:
+                   photos: list[str] | None = None, scene_brief: str = "") -> list[dict]:
     """拼一个阶段的初始对话：系统提示（SKILL.md + references）+ 用户消息（简报/清单/任务/硬规则）。
 
     photos 只在 storyboard 阶段用：非 None 时按实景目录实际照片选择参考图语法分支。
@@ -264,8 +264,10 @@ def build_messages(stage: Stage, brief: str, listing: str, marketing: bool,
                 "最后必须 run_check，ERROR 清零后再结束。")
     # 目标文件路径按 target_scope 显示（root scope → 项目根；ep scope → 剧集/<EP>/）
     scope_label = f"项目根/{stage.target}" if getattr(stage, "target_scope", "ep") == "root" else f"剧集/<EP>/{stage.target}"
+    scene = (scene_brief.strip() + "\n\n") if scene_brief.strip() else ""
     user = (
         f"{head}# 业务简报\n{brief.strip()}\n\n"
+        f"{scene}"
         f"# 可读取的输入文件（用 read_file 读取，先读完再动笔）\n{listing}\n\n"
         f"{syntax}"
         f"# 本阶段\n{task}\n"
@@ -300,8 +302,13 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     sync_scene_registry(project)
     kit = _Toolkit(project, ep, stage, duration_range=duration_range)
     # 分镜阶段：按实景目录当前照片选参考图语法分支；其余阶段 photos 不参与
-    messages = build_messages(stage, brief, kit.input_listing(), marketing,
-                              photos=_scene_photos(project) if stage_id == "storyboard" else None)
+    messages = build_messages(
+        stage, brief, kit.input_listing(), marketing,
+        photos=_scene_photos(project) if stage_id == "storyboard" else None,
+        # 剧本/视觉/分镜/提示词都以登记的实景照片为准；无登记条目时为空串不注入
+        scene_brief=(scene_registry_brief(project)
+                     if stage_id in ("write", "assets", "storyboard",
+                                     "image-prompts", "video-prompts") else ""))
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
     if client is None:
         from .config import settings as s

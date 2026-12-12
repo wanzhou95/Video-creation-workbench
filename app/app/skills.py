@@ -115,24 +115,24 @@ STAGES: dict[str, Stage] = {
     # --- M1 民宿已有 / M2 漫剧共用 ---
     "write": Stage(
         "write", WRITE, "剧本.md",
-        inputs=("short-drama.json", "输入/*", "项目文档/*", "项目开发/*"),
+        inputs=("short-drama.json", "输入/场景登记.md", "输入/*", "项目文档/*", "项目开发/*"),
     ),
     "assets": Stage(
         "assets", ASSETS, "视觉设定.md",
-        inputs=("short-drama.json", "输入/*", "项目文档/*", "项目开发/*", "剧集/*/剧本.md"),
+        inputs=("short-drama.json", "输入/场景登记.md", "输入/*", "项目文档/*", "项目开发/*", "剧集/*/剧本.md"),
     ),
     "storyboard": Stage(
         "storyboard", STORYBOARD, "分镜.md",
-        inputs=("short-drama.json", "输入/*", "剧集/*/剧本.md", "剧集/*/视觉设定.md", "剧集/*/图片提示词.md"),
+        inputs=("short-drama.json", "输入/场景登记.md", "输入/*", "剧集/*/剧本.md", "剧集/*/视觉设定.md", "剧集/*/图片提示词.md"),
     ),
     # --- M2 新增 / M1 可选用 ---
     "image-prompts": Stage(
         "image-prompts", IMAGE_PROMPTS, "图片提示词.md",
-        inputs=("short-drama.json", "剧集/*/视觉设定.md", "剧集/*/分镜.md", "输入/*"),
+        inputs=("short-drama.json", "输入/场景登记.md", "剧集/*/视觉设定.md", "剧集/*/分镜.md", "输入/*"),
     ),
     "video-prompts": Stage(
         "video-prompts", VIDEO_PROMPTS, "视频提示词.md",
-        inputs=("short-drama.json", "剧集/*/分镜.md", "剧集/*/图片提示词.md", "剧集/*/剧本.md"),
+        inputs=("short-drama.json", "输入/场景登记.md", "剧集/*/分镜.md", "剧集/*/图片提示词.md", "剧集/*/剧本.md"),
     ),
 }
 

@@ -164,54 +164,138 @@ def list_projects() -> list[Project]:
 
 # ---- 实景自动回填（1.5）----
 
-_REF_HEAD = re.compile(r"^## (REF-SCENE-\d+)\s*·", re.M)
+_REF_HEAD = re.compile(r"^## (REF-SCENE-\d+)\s*·\s*(.+)$", re.M)
 _FILE_LINE = re.compile(r"^- 文件：(.+)$", re.M)
+_PHOTO_EXT = {".jpg", ".jpeg", ".png", ".webp"}
+_PLACEHOLDER = re.compile(r"^（(填|待补|按需)")
 
 
-def sync_scene_registry(project: Project) -> list[tuple[str, str]]:
-    """把实景目录按名字排序的文件，依次回填到场景登记.md 各 REF-SCENE-* 条目的 `- 文件：` 行。
+def _field(block: str, key: str) -> str:
+    m = re.search(rf"^-\s*(?:\*\*)?{key}(?:\*\*)?\s*[：:]\s*(.*)$", block, re.M)
+    return m.group(1).strip() if m else ""
 
-    返回本次变更的 [(ref_id, new_filename), ...]；无变更返回 []。
-    安全：只改 `- 文件：` 这一行，其他字段完全不动；文件不存在或 REF 条目缺失时跳过。
+
+def scene_photos(project: Project) -> list[str]:
+    """输入/实景/ 里实际上传的照片文件名（排序）。"""
+    d = project.input_dir() / "实景"
+    if not d.exists():
+        return []
+    return sorted(p.name for p in d.iterdir()
+                  if p.is_file() and p.suffix.lower() in _PHOTO_EXT)
+
+
+def parse_scene_registry(project: Project) -> list[dict]:
+    """解析 输入/场景登记.md 的 REF-SCENE-* 条目（以登记文档 + 实际照片为准）。
+
+    每条：ref/place/file/desc/anchor/derived/photo_exists/desc_missing。
+    desc_missing=True 表示描述还是占位提示（（填：…）/（待补…））或为空——
+    下游写剧本前应先补描述，不能拿占位文字当真实空间描写。
     """
     scenes_md = project.input_dir() / "场景登记.md"
     if not scenes_md.exists():
         return []
-    photos_dir = project.input_dir() / "实景"
-    if not photos_dir.exists():
-        return []
+    text = scenes_md.read_text(encoding="utf-8")
+    matches = list(_REF_HEAD.finditer(text))
+    photos = set(scene_photos(project))
+    out = []
+    for i, m in enumerate(matches):
+        block = text[m.start():(matches[i + 1].start() if i + 1 < len(matches) else len(text))]
+        file = _field(block, "文件")
+        desc = _field(block, "描述")
+        anchor = _field(block, "锚点")
+        out.append({
+            "ref": m.group(1),
+            "place": _field(block, "地点") or m.group(2).strip(),
+            "file": file,
+            "desc": desc,
+            "anchor": anchor,
+            "derived": re.findall(r"REF-SCENE-\d+-[A-Za-z0-9]+", _field(block, "衍生")),
+            "photo_exists": bool(file) and Path(file).name in photos,
+            "desc_missing": not desc or bool(_PLACEHOLDER.match(desc)),
+            "anchor_missing": not anchor or bool(_PLACEHOLDER.match(anchor)),
+        })
+    return out
 
-    photos = sorted(p.name for p in photos_dir.iterdir()
-                    if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"})
+
+def unregistered_photos(project: Project) -> list[str]:
+    """已上传但还没登记进场景登记.md 的实景照片文件名。"""
+    used = {Path(e["file"]).name for e in parse_scene_registry(project) if e["file"]}
+    return [n for n in scene_photos(project) if n not in used]
+
+
+def scene_registry_brief(project: Project) -> str:
+    """把场景登记拼成下游阶段（剧本/视觉/分镜/提示词）共用的硬约束简报。
+
+    无登记条目返回空串（非民宿项目不受影响）。描述缺失的条目明确标注，
+    要求先补描述、不得按占位文字或想象编造空间。
+    """
+    entries = parse_scene_registry(project)
+    if not entries:
+        return ""
+    lines = [
+        "# 场景登记（以实景照片为准，硬约束）",
+        "以下地点来自 输入/场景登记.md，每条对应一张实际上传的实景照片。"
+        "剧本/视觉设定/分镜/提示词里的场景只能从这里选，地点名用原话，不得虚构地点；"
+        "空间、陈设、朝向、光线描写必须贴合登记的描述与锚点（即照片里的真实样子），"
+        "不得编造照片里没有的家具、窗景或布局。实景镜头首帧绑定对应 REF-SCENE-* 与照片路径。",
+    ]
+    for e in entries:
+        lines.append(f"- {e['ref']} · {e['place']}｜照片：{e['file'] or '（未绑定照片）'}")
+        if e["desc_missing"]:
+            lines.append("  描述：（尚未填写——不要按想象补空间细节；"
+                         "只能用地点名与锚点，缺口在产物里标注待补描述）")
+        else:
+            lines.append(f"  描述：{e['desc']}")
+        if not e["anchor_missing"]:
+            lines.append(f"  锚点：{e['anchor']}")
+    free = unregistered_photos(project)
+    if free:
+        lines.append(f"另有 {len(free)} 张已上传实景照片尚未登记（{'、'.join(free)}），"
+                     "未登记照片不进可选地点，不要在剧本里使用。")
+    return "\n".join(lines)
+
+
+def sync_scene_registry(project: Project) -> list[tuple[str, str]]:
+    """只给「文件」缺失/占位/指向不存在照片的 REF 条目补绑一张未登记照片。
+
+    已登记且照片真实存在的条目绝不改绑——用户在登记页选的哪张照片，
+    阶段运行时就必须还是哪张（旧逻辑按文件名排序重排，会把登记关系洗掉）。
+    返回本次变更的 [(ref_id, new_file), ...]。
+    """
+    scenes_md = project.input_dir() / "场景登记.md"
+    if not scenes_md.exists():
+        return []
+    photos = scene_photos(project)
     if not photos:
         return []
-
     text = scenes_md.read_text(encoding="utf-8")
-    # 提取所有 REF-SCENE-* 块的起止位置（按编号排序）
     matches = list(_REF_HEAD.finditer(text))
     if not matches:
         return []
-    # 按 REF 编号排序（## REF-SCENE-01 → 01）
-    matches.sort(key=lambda m: int(re.search(r"REF-SCENE-(\d+)", m.group(1)).group(1)))
-
+    used = set()
+    blocks = []
+    for i, m in enumerate(matches):
+        block = text[m.start():(matches[i + 1].start() if i + 1 < len(matches) else len(text))]
+        blocks.append(block)
+        name = Path(_field(block, "文件")).name
+        if name in photos:
+            used.add(name)
+    free = [n for n in photos if n not in used]
     updates: list[tuple[str, str]] = []
-    # 反向遍历才好做切片替换
-    for i in range(len(matches)):
-        m = matches[i]
-        ref_id = m.group(1)
-        start = m.start()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        block = text[start:end]
-        # 实景照片不够时跳过（多登了 REF 但照片还没放满）
-        photo_idx = len(updates)
-        if photo_idx >= len(photos):
+    for i, m in enumerate(matches):
+        if not free:
             break
-        new_file = f"输入/实景/{photos[photo_idx]}"
-        new_block, n = _FILE_LINE.subn(f"- 文件：{new_file}", block, count=1)
-        if n == 1 and new_block != block:
-            updates.append((ref_id, new_file))
-            text = text[:start] + new_block + text[end:]
-
+        cur = Path(_field(blocks[i], "文件")).name
+        if cur in photos:
+            continue  # 已绑真实照片，不动
+        new_file = f"输入/实景/{free.pop(0)}"
+        if _FILE_LINE.search(blocks[i]):
+            blocks[i] = _FILE_LINE.sub(f"- 文件：{new_file}", blocks[i], count=1)
+        else:
+            head, _, rest = blocks[i].partition("\n")
+            blocks[i] = f"{head}\n- 文件：{new_file}\n{rest}"
+        updates.append((m.group(1), new_file))
     if updates:
-        scenes_md.write_text(text, encoding="utf-8")
+        head = text[:matches[0].start()]
+        scenes_md.write_text(head + "".join(blocks), encoding="utf-8")
     return updates
