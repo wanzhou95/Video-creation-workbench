@@ -925,7 +925,7 @@ function render(){
   if(state.page==='history') paintHistory(true);
 }
 window.jump = function(k, step){
-  // 步骤门禁（与 studioHead 同口径）：后续步骤未解锁时拦截并提示先完成上一步
+  // 步骤门禁（与 studioHead 同口径）：以产物存在判定可达，已生成步永远可进可回看
   const p = PROJ[k];
   if(p && step > 1){
     const has = name => !!(realDoc(name) && realDoc(name).trim().length > 10);
@@ -936,8 +936,15 @@ window.jump = function(k, step){
          has('项目开发/creative-brief.md') || has('项目开发/source-analysis/triage.md') || has('项目开发/product-brief.md'),
          has('剧本.md'), has('视觉设定.md'), has('分镜.md'), has('视频提示词.md'), false];
     const frontier = done.findIndex(x=>!x);
-    const maxStep = frontier === -1 ? 7 : frontier + 1;
-    if(step > maxStep){ toast('先完成上一步，产物生成/确认后再进入后续步骤'); step = maxStep; }
+    // 可达性以产物存在为准：最远已生成步之后一步可进；早期某步为空（如卖点未填）
+    // 不能锁死后面已生成/已打勾的步骤，重新打开项目也能回看确认。
+    const furthest = done.reduce((m,x,i)=>x?i+1:m, 0);
+    const maxStep = Math.min(7, Math.max(frontier === -1 ? 7 : frontier + 1, furthest + 1));
+    if(step > maxStep){
+      const steps = k==='minsu' ? M_STEPS : (k==='product' && window.P_STEPS) ? window.P_STEPS : J_STEPS;
+      toast('先完成「'+steps[maxStep-1]+'」：产物生成/确认后再进入「'+steps[step-1]+'」，已跳到待完成步');
+      step = maxStep;
+    }
   }
   showPage(k); state.step[k]=step; render();
 };
@@ -959,14 +966,16 @@ function studioHead(k, steps, step){
     : [!!(p.brief && p.brief.trim()),
        has('项目开发/creative-brief.md') || has('项目开发/source-analysis/triage.md') || has('项目开发/product-brief.md'),
        has('剧本.md'), has('视觉设定.md'), has('分镜.md'), has('视频提示词.md'), false];
-  const frontier = done.findIndex(x=>!x); const maxStep = (frontier === -1 ? steps.length : frontier + 1);
+  const frontier = done.findIndex(x=>!x);
+  const furthest = done.reduce((m,x,i)=>x?i+1:m, 0);
+  const maxStep = Math.min(steps.length, Math.max(frontier === -1 ? steps.length : frontier + 1, furthest + 1));
   return '<div class="studio-head"><button class="back" onclick="showPage(\'home\')">←</button>'+
     '<div class="sname">'+p.meta.title+'<span>'+p.meta.name+' · '+p.meta.aspect+' · '+p.meta.dur+'s</span></div>'+
     '<div class="steps">'+steps.map((n,i)=>{
       const s=i+1; const locked = s > maxStep;
       const cls = s===step?'on':(done[i]?'done':'');
       return '<div class="st '+cls+'" '+(locked
-        ? 'style="opacity:.38;cursor:not-allowed" title="先完成上一步（'+steps[maxStep-1]+'）" onclick="toast(\'先完成上一步：'+steps[maxStep-1]+'，产物生成/确认后再进入'+n+'\')"'
+        ? 'style="opacity:.38;cursor:pointer" title="先完成「'+steps[maxStep-1]+'」，点击跳到待完成步" onclick="jump(\''+k+'\','+s+')"'
         : 'onclick="jump(\''+k+'\','+s+')"')+'><span class="n">'+(done[i]?'✓':s)+'</span>'+n+'</div>';
     }).join('')+'</div>'+
     '<div class="sact">'+

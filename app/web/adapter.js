@@ -1070,7 +1070,9 @@
       document.getElementById('content').appendChild(sec);
     }
     if (!document.querySelector('.nav-item[data-nav="nodes"]')) {
-      const ref = document.querySelector('.nav-item[data-nav="manju"]');
+      // 左导航顺序：民宿/漫剧/商品短剧/节点工作台/Muse自动运行
+      const ref = document.querySelector('.nav-item[data-nav="product"]')
+        || document.querySelector('.nav-item[data-nav="manju"]');
       const el = document.createElement('div');
       el.className = 'nav-item'; el.setAttribute('data-nav', 'nodes');
       el.innerHTML = '<span class="ico">🧩</span><span class="lbl">节点工作台</span><span class="badge new">2.0</span>';
@@ -4017,6 +4019,15 @@
       manjuNav.parentNode.insertBefore(el, manjuNav.nextSibling);
       // 关键：原型的 $$('[data-nav]').forEach 绑定已跑完，新 nav-item 手动绑
       el.addEventListener('click', () => showPage('product'));
+    }
+    // 节点/Muse 若已先插入，移到商品短剧下面，保证左导航顺序稳定
+    const _prodNav = document.querySelector('.nav-item[data-nav="product"]');
+    if (_prodNav) {
+      let _anchor = _prodNav;
+      ['nodes', 'muse-auto'].forEach(nav => {
+        const item = document.querySelector('.nav-item[data-nav="' + nav + '"]');
+        if (item) { _anchor.after(item); _anchor = item; }
+      });
     }
     // 2. page-product section 插在 page-manju 后面
     const manjuPage = document.getElementById('page-manju');
