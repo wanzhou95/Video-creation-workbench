@@ -6,6 +6,12 @@ import os, sys, webbrowser, socket, time
 ROOT = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.join(ROOT, "app")
 
+# 强制用项目 venv 的 python（PATH 上是 anaconda，直接跑会缺依赖/跑错环境）
+_VENV_PY = os.path.join(APP_DIR, ".venv", "Scripts", "python.exe")
+if os.path.exists(_VENV_PY) and os.path.abspath(sys.executable).lower() != os.path.abspath(_VENV_PY).lower():
+    import subprocess
+    sys.exit(subprocess.call([_VENV_PY, os.path.abspath(__file__)] + sys.argv[1:]))
+
 def check_port(port):
     s = socket.socket()
     try:
