@@ -1317,7 +1317,7 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
         "checker": {"partial": st.partial_check, "no_check_stage": no_check,
                     "rules": "确认时校验目标文档存在且非空"
                              + ("；本阶段无 run_check 软门禁" if no_check else
-                                "；并跑 checker --partial，ERROR 必须为 0 才可确认")},
+                                "；并跑 checker 只校验本阶段文档，相关 ERROR 必须为 0 才可确认")},
         "baseline": _target_baseline(p, target_rel),
         "target": {"path": target_rel, "version": 1},
         "status": "pending",
@@ -1348,12 +1348,15 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
         raise NodeError("目标文档与建任务时无变化，未检测到回写，不能确认")
     if (t.get("checker") or {}).get("no_check_stage"):
         return
-    from .checker import run_check
-    r = run_check(p.ep_dir(ep), p.root, partial=True,
-                  duration_range=(settings.video_duration_min, settings.video_duration_max))
+    from .checker import run_stage_check
+    stage = (t.get("params") or {}).get("stage") or t.get("stage") or ""
+    # 只校验本阶段文档：旧分镜/旧提示词的跨文档错误不拦剧本/视觉设定确认
+    r = run_stage_check(stage, p.ep_dir(ep), p.root,
+                        duration_range=(settings.video_duration_min,
+                                        settings.video_duration_max))
     t["check_output"] = r.output
     if not r.ok:
-        errs = "；".join(r.errors[:5]) or "校验未通过"
+        errs = "；".join(r.errors) or "校验未通过"
         raise NodeError(f"checker 软门禁未通过，修正回写后再确认：{errs}")
 
 

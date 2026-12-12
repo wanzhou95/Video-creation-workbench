@@ -448,9 +448,11 @@ textarea.input{resize:vertical;min-height:68px;line-height:1.6}
 
 /* 工作台头部（studio） */
 .studio-head{display:flex;align-items:center;gap:10px;padding:14px 0 10px;flex-wrap:wrap}
-.studio-head .sname{font-size:14.5px;font-weight:600;white-space:nowrap}
+.studio-head .sname{font-size:14.5px;font-weight:600;white-space:nowrap;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .studio-head .sname span{font-size:11.5px;color:var(--txt3);font-weight:400;margin-left:8px}
-.steps{display:flex;gap:2px;overflow-x:auto;padding:3px;background:#121418;border:1px solid rgba(255,255,255,.05);border-radius:10px;flex:1;min-width:0;scrollbar-width:none}
+.steps{display:flex;gap:2px;overflow-x:auto;padding:3px;background:#121418;border:1px solid rgba(255,255,255,.05);border-radius:10px;min-width:0;scrollbar-width:none}
+/* 进度条固定独占标题行下方整行：操作区按钮/任务状态条再多也不会把它挤没 */
+.studio-head .steps{order:10;flex:0 0 100%;width:100%}
 .steps::-webkit-scrollbar{display:none}
 .steps .st{display:flex;align-items:center;gap:6px;padding:6px 11px;border-radius:8px;font-size:12.5px;color:#8990a0;white-space:nowrap;cursor:pointer;transition:.13s}
 .steps .st .n{width:16px;height:16px;border-radius:50%;background:rgba(255,255,255,.07);display:grid;place-items:center;font-size:9.5px;color:#9aa1ad}
@@ -460,7 +462,7 @@ textarea.input{resize:vertical;min-height:68px;line-height:1.6}
 .steps .st.done{color:#c3c8d1}
 .steps .st.done .n{background:rgba(47,191,113,.2);color:#5fd99b}
 .steps .st.lock{opacity:.4;cursor:not-allowed}
-.studio-head .sact{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.studio-head .sact{display:flex;align-items:center;gap:8px;flex:1 1 auto;flex-wrap:wrap;justify-content:flex-end;min-width:0}
 .studio-head .cost{font-size:11.5px;color:#9aa0ab;background:rgba(255,255,255,.05);border-radius:7px;padding:5px 9px;white-space:nowrap}
 .studio-head .cost b{color:#ffd08a;font-family:var(--mono)}
 
@@ -708,7 +710,23 @@ function toast(m, type){
   t.innerHTML = '';
   const ic = document.createElement('span'); ic.className = 'ticon';
   ic.textContent = type === 'error' ? '⚠️' : type === 'success' ? '✅' : 'ℹ️';
-  const tx = document.createElement('span'); tx.textContent = s;
+  const tx = document.createElement('span');
+  /* 长错误摘要化：只显示前 3 条 + 共 N 条，详情点展开看全文，不再整屏红字 */
+  const items = s.split(/；|\n/).map(v => v.trim()).filter(Boolean);
+  const errN = (s.match(/ERROR:/g) || []).length;
+  if (s.length > 220 && items.length > 3) {
+    tx.textContent = items.slice(0, 3).join('；') + ' …（共 ' + (errN || items.length) + ' 条）';
+    const more = document.createElement('button'); more.className = 'tclose';
+    more.textContent = '展开详情'; more.style.width = 'auto'; more.style.fontSize = '12px';
+    const full = document.createElement('div');
+    full.textContent = s;
+    full.style.cssText = 'display:none;max-height:180px;overflow:auto;white-space:pre-wrap;' +
+      'font-size:12px;font-weight:400;margin-top:6px;text-align:left';
+    more.onclick = () => { const open = full.style.display !== 'none';
+      full.style.display = open ? 'none' : 'block';
+      more.textContent = open ? '展开详情' : '收起详情'; };
+    tx.append(document.createElement('br'), more, full);
+  } else tx.textContent = s;
   const x = document.createElement('button'); x.className = 'tclose'; x.textContent = '×'; x.title = '关闭';
   x.onclick = () => t.classList.remove('show');
   t.append(ic, tx, x);

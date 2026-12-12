@@ -474,3 +474,45 @@ def run_check(
         if any(e.startswith("ERROR") for e in extras):
             ok = False
     return CheckResult(ok=ok, output=output)
+
+# ---- 阶段确认范围过滤 ----
+# 全量 checker 会把旧分镜/旧提示词的跨文档错误也报出来；确认某阶段时只应被
+# 本阶段文档自身的错误拦截，下游旧文档的问题留到它自己那阶段确认/重生成时处理。
+_STAGE_DOC = {
+    "write": "剧本.md",
+    "assets": "视觉设定.md",
+    "storyboard": "分镜.md",
+    "image-prompts": "图片提示词.md",
+    "video-prompts": "视频提示词.md",
+}
+
+
+def stage_relevant_errors(stage: str, errors: list[str]) -> list[str]:
+    """从全量 ERROR 行里挑出属于本阶段文档的那些。"""
+    if stage == "write":
+        # 剧本自身错误；SHOT-/MOTION- 开头的是分镜/视频提示词的跨文档旧错，不拦剧本确认
+        return [e for e in errors
+                if ("剧本" in e or re.search(r"EP\d+-SC\d+", e))
+                and not re.search(r"SHOT-|MOTION-", e)]
+    if stage == "assets":
+        # 视觉设定自身格式/条目错误；分镜指向不存在条目是分镜的旧错（SHOT- 前缀），不拦
+        return [e for e in errors
+                if ("视觉设定" in e or re.search(r"LOCK-|IMG-", e))
+                and not re.search(r"SHOT-|MOTION-", e)]
+    if stage == "storyboard":
+        return [e for e in errors
+                if "MOTION-" not in e and "视频提示词" not in e
+                and not e.startswith("ERROR: 剧本.md")]
+    return list(errors)
+
+
+def run_stage_check(stage: str, ep_dir: Path, project_root: Path, *,
+                    duration_range: tuple[int, int] | None = None) -> CheckResult:
+    """阶段确认专用：跑全量 checker 后只保留本阶段相关 ERROR/WARNING。"""
+    r = run_check(ep_dir, project_root, partial=True, duration_range=duration_range)
+    errs = stage_relevant_errors(stage, r.errors)
+    doc = _STAGE_DOC.get(stage, "")
+    warns = [ln for ln in r.output.splitlines()
+             if ln.startswith("WARNING") and (not doc or doc in ln)
+             and not re.search(r"SHOT-|MOTION-", ln)]
+    return CheckResult(ok=not errs, output="\n".join([*warns, *errs]))

@@ -1384,7 +1384,11 @@
   function bindNodeView() {
     const body = document.getElementById('nodesBody'), d = NODE.data;
     const msg = t => { const el = document.getElementById('nodeMsg');
-      if (el) { el.textContent = t; el.style.cssText = 'margin-left:10px;font-size:14px;font-weight:700;color:' +
+      if (el) { const errN = (String(t).match(/ERROR:/g) || []).length;
+        el.textContent = String(t).length > 220
+          ? String(t).slice(0, 180) + ' …（共 ' + (errN || '多') + ' 条，点顶部横幅「展开详情」看全文）'
+          : t;
+        el.style.cssText = 'margin-left:10px;font-size:14px;font-weight:700;color:' +
         (/失败|冲突|未确认|超段/.test(t) ? '#ff7b7b' : '#7ee2b8'); }
       notify(t); };
     body.querySelectorAll('[data-ndoc]').forEach(b => b.onclick = () => { NODE.doc = b.dataset.ndoc; renderNodeWorkbench(); });
