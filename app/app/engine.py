@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .checker import run_check
+from .checker import run_check, run_stage_check
 from .config import settings
 from .llm import LLMClient, Reply
 from . import styles
@@ -78,8 +78,9 @@ SC004 情绪高点：日落把整个阳台染成金色 · 3s · A 空镜（无�
 SC005 CTA：主理人对着镜头："搜「厦门环岛海景民宿」订房" · 4s · C 出镜
   → 合计 20s，台词约 40 字，出镜 A+B+C 混合（C 仅一场）"""
 
-# 分镜 / 图片提示词 / 视频提示词 / novel-analyze / develop / product-analyze — 这六个阶段不开放 run_check
-_NO_CHECK_STAGES = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze"}
+# 图片提示词 / 视频提示词 / novel-analyze / develop / product-analyze — 这五个阶段不开放 run_check；
+# 分镜必须开放：生成后自检本阶段 ERROR 并自动修正，不把格式报错留给用户确认时。
+_NO_CHECK_STAGES = {"image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze"}
 _NO_CHECK_TOOLS = [t for t in TOOLS if t["function"]["name"] != "run_check"]
 
 # 分镜「输入参考图」硬规则——无实景照片分支（当前默认；0.4 实测踩坑后固化下来的版本）
@@ -214,9 +215,13 @@ class _Toolkit:
         return f"[已写入 {mode}] {self.target.name}，当前 {self.target.stat().st_size} 字节，{len(self.target.read_text(encoding='utf-8').splitlines())} 行"
 
     def check(self):
-        """run_check 工具实现 / 引擎自动校验：--partial 由阶段决定。"""
-        return run_check(self.ep_dir, self.project.root, partial=self.stage.partial_check,
-                         duration_range=self.duration_range)
+        """run_check 工具实现 / 引擎自动校验：只校验本阶段文档相关 ERROR。
+
+        全量 checker 会报旧下游文档的跨文档错误（如分镜改时长后旧视频提示词
+        时长不一致），那属下游阶段重生对齐，不应拦本阶段自检/确认。
+        """
+        return run_stage_check(self.stage.id, self.ep_dir, self.project.root,
+                               duration_range=self.duration_range)
 
     def input_listing(self) -> str:
         """把本阶段 inputs 白名单展开成「可读文件清单」，嵌进用户消息让模型知道有什么可读。"""
@@ -241,7 +246,7 @@ _STAGE_TASKS = {
     # --- M1 民宿已有 / M2 漫剧共用 ---
     "write": "任务：根据简报与输入材料，写出本集《剧本.md》（完整一集）。写完运行 run_check 自检。",
     "assets": "任务：根据《剧本.md》与输入材料，写出《视觉设定.md》：人物（含造型/声线）、场景（含机位朝向）、道具状态，并为跨镜不能变的外观写连戏锁（LOCK-*）与锁定词。写完运行 run_check 自检。",
-    "storyboard": "任务：根据《剧本.md》与《视觉设定.md》，写出《分镜.md》：逐镜 SHOT-*（时长/景别/运镜/起点/终点/声音）、出场设定、输入参考图槽位、首帧提示词（按 short-drama.json 的 prompt_language 写）。实景镜头的输入参考图按下方「输入参考图语法」写。写完停下即可，系统会自动校验。",
+    "storyboard": "任务：根据《剧本.md》与《视觉设定.md》，写出《分镜.md》：逐镜 SHOT-*（时长/景别/运镜/起点/终点/声音）、出场设定、输入参考图槽位、首帧提示词（按 short-drama.json 的 prompt_language 写）。实景镜头的输入参考图按下方「输入参考图语法」写。每镜出场设定/输入参考图/首帧提示词逐字套用系统提示的【硬格式·分镜 checker】示例。写完必须 run_check 自检本阶段 ERROR，逐条修正复检到 0 再结束。",
     # --- M2 新增 / M1 可选用 ---
     "image-prompts": "任务：根据《视觉设定.md》与《分镜.md》，写出《图片提示词.md》：为视觉设定里的每个角色/场景/道具写可直接复制的静态图提示词（IMG-* 槽位语法，含参考图绑定和控制范围）。写完停下即可。",
     "video-prompts": "任务：根据《分镜.md》与《图片提示词.md》，写出《视频提示词.md》：逐镜可直接复制的视频提示词（含动作、表演、运镜、环境动态、声音，承接 REF-/LOCK- 连戏锁）。写完停下即可。",

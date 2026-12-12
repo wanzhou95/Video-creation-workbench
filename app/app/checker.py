@@ -533,8 +533,10 @@ def instruction_errors(stage: str, ep_dir: Path, instruction: str) -> list[str]:
     hits: list[str] = []
     for ln in f.read_text(encoding="utf-8", errors="replace").splitlines():
         s = ln.strip()
-        if not s or _NO_PEOPLE_RE.search(s) or "纯空镜" in s:
-            continue  # 无人物声明行本身不算违规
+        if (not s or _NO_PEOPLE_RE.search(s) or "纯空镜" in s
+                or s.startswith(("- 出场设定", "- 输入参考图", "- **出场设定", "- **输入参考图"))
+                or "不得控制" in s or "不得添加" in s or ("禁止" in s and "人物" in s)):
+            continue  # 无人物声明/设定元数据/否定句不是人物出场
         m = _DIALOGUE_RE.match(s)
         if m and m.group(1) not in _ALLOWED_SPEAKERS and not s.startswith(("#", "-", ">", "[")):
             hits.append(s[:60]); continue
@@ -577,9 +579,10 @@ def stage_relevant_errors(stage: str, errors: list[str]) -> list[str]:
                 if ("图片提示词" in e or "IMG-" in e)
                 and not re.search(r"SHOT-|MOTION-|视频提示词|分镜\.md", e)]
     if stage == "video-prompts":
+        # SHOT/MOTION 对应与时长一致是跨文档错误，归视频提示词阶段（下游重生对齐），
+        # 即使错误行带 SHOT- 前缀也保留；分镜阶段则排除（见下），不拦分镜确认。
         return [e for e in errors
-                if ("视频提示词" in e or "MOTION-" in e)
-                and not re.search(r"SHOT-|分镜\.md", e)]
+                if "视频提示词" in e or "MOTION" in e]
     if stage == "storyboard":
         return [e for e in errors
                 if "MOTION-" not in e and "视频提示词" not in e

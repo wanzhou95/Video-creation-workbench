@@ -1754,7 +1754,12 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
         + (scene_brief + "\n" if scene_brief else "")
         + f"先逐个读 inputs 里的输入文档（路径相对项目根），再按 skill_rules 的阶段规则生成，"
         f"把完整产物写到期望输出 {target_rel}（只能写这一份，覆盖写入）。\n"
-        f"写完把本任务状态置 written_back（或等页面同步为 awaiting_confirm），不要自行确认；"
+        + ("" if no_check else
+           "写完后必须自检：跑 checker 且只看本阶段相关 ERROR（如分镜的 REF 完整语法、"
+           "出场设定语法、首帧提示词 > 引用块），逐条自动修正后复检，ERROR=0 才可回写；"
+           "旧下游文档的跨文档错误（如旧视频提示词时长与新分镜不一致）属下游过期，"
+           "不要为迁就旧下游改本阶段产物，也不要把格式报错留给用户确认时。\n")
+        + f"写完把本任务状态置 written_back（或等页面同步为 awaiting_confirm），不要自行确认；"
         f"用户在页面确认后才算阶段完成。")
     task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
     manifest = {

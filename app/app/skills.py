@@ -55,6 +55,8 @@ class Skill:
             p = self.references_dir / ref
             if p.exists():
                 parts.append(f"\n\n# 参考资料：references/{ref}\n\n{self._read(p)}")
+        if self.name == "short-drama-storyboard":
+            parts.append("\n\n" + STORYBOARD_FORMAT_BLOCK)
         parts.append(
             "\n\n# 运行环境说明（由应用注入）\n"
             "你在无人值守的自动流程里工作：用户不会回复你。请直接用工具完成任务，不要提问、不要只给建议。\n"
@@ -77,10 +79,38 @@ class Stage:
     target_scope: str = "ep"           # "ep" = 相对剧集/<EP>/；"root" = 相对项目根（novel/develop 用）
 
 
+
+# 分镜完整格式示例（两套共用硬格式；2026-12-12 三沙分镜 29 条 checker ERROR 后固化）：
+# Muse 套经 skill_rules、原配置套经 system_prompt 注入，巡检/引擎生成后必须自检到本阶段 ERROR=0。
+STORYBOARD_FORMAT_BLOCK = """# 【硬格式·分镜 checker】每镜逐字套用以下完整语法，写完自检本阶段 ERROR 必须为 0 再回写/结束
+## SHOT-EP001-01 · <地点名与视觉设定条目完全一致>
+- 来源：EP001-SC001
+- 时长：9 秒
+- 景别：全景，<机位与朝向>
+- 运镜：<动法与起止落点；固定镜写固定>
+- 起点：<开场画面事实>
+- 终点：<收尾落定状态>
+- 声音：[OS] 旁白：「<台词>」[SFX] <环境声>
+- 出场设定：《视觉设定.md》·地点「<地点名>」（控制：<本镜可见的空间/陈设/朝向>）；画外：人物「旁白」
+- continuous_with_prev: false
+- 输入参考图：REF-SCENE-01（顺序：1）· 输入/实景/<真实文件名>.jpg《<地点名>》（用途：起始帧；控制：<锚点>；不得控制：人物）
+
+### 首帧提示词
+
+> <首帧提示词正文，整段每行都必须以 > 开头，小节内禁止出现不以 > 开头的行>
+
+硬规则：
+1. 输入参考图有真实图时必须完整 REF 语法：REF-<槽位>（顺序：<n>）· <项目相对路径>《<名称>》（用途：<十项用途之一>；控制：<范围>；不得控制：<范围>），多槽位只用全角分号；连接、顺序从 1 连续。禁止 REF-XXX《名称》（用途：场景锚点，控制：…）照片：<路径> 这种自创写法（用途只能是 外貌/主体/造型状态/空间布局/构图/尺度/效果/起始帧/结束帧/风格）。
+2. 出场设定必须以《视觉设定.md》·<人物|造型|地点|道具>「<名称>」（控制：<范围>）开头，名称与视觉设定条目标题完全一致，多项用；连接；画外项只在行尾写 ；画外：<类别>「<名称>」，禁止只写 地点「<名称>」。
+3. 首帧提示词小节内只放顶格 > 引用块：正文不加 > 会整块不算引用块并报缺少首帧提示词；小节内禁止列表、分隔线、说明文字。
+4. 时长整数秒且与剧本场次对应；分镜改时长后旧视频提示词属下游过期，由视频提示词阶段重生对齐（SHOT 与 MOTION 一一对应、每镜时长一致），不要为迁就旧视频提示词改分镜。
+5. 生成后必须自检：跑 checker 且只看本阶段（分镜）相关 ERROR，逐条修正后复检，ERROR=0 才可回写 written_back/结束；禁止把格式报错留给用户确认时。
+"""
+
 # ========== 民宿已有（M1） ==========
 WRITE = Skill("short-drama-write", ("manju-rules", "stage-contract.md", "screenplay-format.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/templates__script-template.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/manju-friendly-writing.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/advance-techniques.md"))
 ASSETS = Skill("short-drama-assets", ("manju-rules", "stage-contract.md", "continuity-and-locks.md", "collection:02_影视分镜技能（film_storyboard）/02_Skills与模板/art-design-skill__SKILL.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/adapt-ops__characters.md", "collection:02_影视分镜技能（film_storyboard）/02_Skills与模板/film-storyboard-skill__asset-registry-template.md", "collection:03_条漫技能（webtoon）/03_参考规则/reference-rules.md"))
-STORYBOARD = Skill("short-drama-storyboard", ("manju-rules", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/director.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/segment-plan-outline-rules.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/quality-gates.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/storyboard-artist.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/motion-transition.md"))
+STORYBOARD = Skill("short-drama-storyboard", ("manju-rules", "stage-contract.md", "format-spec.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/director.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/segment-plan-outline-rules.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/quality-gates.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/storyboard-artist.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/motion-transition.md"))
 
 # ========== 漫剧前置（M2 新增） ==========
 NOVEL_ANALYZE = Skill("short-drama-novel-analyze", ("manju-rules", "stage-contract.md", "adaptation-triage.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/manju-feasibility.md"))
