@@ -466,13 +466,14 @@
       const got = await Promise.all(DOC_NAMES.map(n =>
         api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent(n)}?ep=${META.episode}`)
           .catch(() => ({ content: '' }))));
-      const docs = {}; DOC_NAMES.forEach((n, i) => { docs[n] = got[i].content || ''; });
+      const docs = {}; const docMtimes = {};
+      DOC_NAMES.forEach((n, i) => { docs[n] = got[i].content || ''; docMtimes[n] = got[i].mtime || 0; });
       const [realImgs, productImgs] = await Promise.all([
         api(`/api/projects/${encodeURIComponent(PID)}/assets?category=%E5%AE%9E%E6%99%AF`).catch(() => []),
         api(`/api/projects/${encodeURIComponent(PID)}/assets?category=%E5%95%86%E5%93%81%E5%9B%BE`).catch(() => []),
       ]);
       const assets = [...realImgs, ...productImgs];
-      return { meta: META, docs, assets };
+      return { meta: META, docs, docMtimes, assets };
     } catch (e) {
       if (e && e.status === 401) {   // 未登录不是后端断连：不挂红条，登录卡已说明状态
         NEED_LOGIN = true; LAST_ERROR = '';
@@ -487,7 +488,8 @@
   }
 
   /** 重新拉数据 → 同时写进 PROJ.minsu + PROJ.manju + PROJ.product → 触发原型 render() → 再挂一遍接线。 */
-  async function reload() {
+  async function reload(notifyChanged) {
+    const prevReal = (window.__REAL__ && window.__REAL__.pid) ? window.__REAL__ : null;
     const data = await fetchAll();
     if (!data) { if (!NEED_LOGIN) showBackendBanner(); return; }
     NEED_LOGIN = false;
@@ -503,12 +505,42 @@
     PROJ.minsu = adapt(data.meta, data.docs, 'minsu');
     PROJ.manju = adapt(data.meta, data.docs, 'manju');
     PROJ.product = adapt(data.meta, data.docs, 'product');
-    window.__REAL__ = { pid: PID, meta: data.meta, docs: data.docs, assets: data.assets || [], live: LIVE, form: data.meta.form || '' };
+    window.__REAL__ = { pid: PID, meta: data.meta, docs: data.docs, doc_mtimes: data.docMtimes || {},
+      assets: data.assets || [], live: LIVE, form: data.meta.form || '' };
     if (typeof render === 'function') render();
     enhance();
     enhanceHome();
     _enhanceSig = '';
+    // 外部写回（巡检/节点工作台改稿）后进工作室：明确提示哪份文档已同步最新版
+    if (notifyChanged && prevReal && prevReal.pid === PID && prevReal.docs) {
+      const changed = DOC_NAMES.filter(n => (prevReal.docs[n] || '') !== (data.docs[n] || ''));
+      if (changed.length) notify('文档已更新：' + changed.join('、') + '（已同步最新版）');
+    }
   }
+
+  /** 文档新鲜度检查：工作室页渲染的是 reload() 时的内存快照，节点工作台/巡检
+   *  写回后若不重拉就会看到旧版（如剧本已无人物版、工作室还显示有人物版）。
+   *  进入工作室/切换步骤/窗口聚焦时先比对磁盘 mtime+内容，变了才 reload 并提示，
+   *  没变不重渲染（不打扰正在输入的内容）。与节点工作台共用同一 /docs 数据源。 */
+  let _docFreshChecking = false;
+  async function refreshDocsIfStale() {
+    if (!LIVE || !PID || _docFreshChecking) return;
+    const real = window.__REAL__;
+    if (!real || real.pid !== PID || !real.docs) return;
+    _docFreshChecking = true;
+    try {
+      const ep = (META && META.episode) || 'EP001';
+      const got = await Promise.all(DOC_NAMES.map(n =>
+        api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent(n)}?ep=${ep}`)
+          .catch(() => null)));
+      const stale = DOC_NAMES.some((n, i) => got[i] &&
+        ((got[i].content || '') !== (real.docs[n] || '') ||
+         (got[i].mtime || 0) !== ((real.doc_mtimes || {})[n] || 0)));
+      if (stale) await reload(true);
+    } catch (e) { /* 检查失败不打扰当前页面，下次进入再查 */ }
+    finally { _docFreshChecking = false; }
+  }
+  window.__refreshDocsIfStale = refreshDocsIfStale;
   /* ---------------- 项目选择器（工作室 tab 前置） ---------------- */
   let _pendingStudioPage = null;
 
@@ -1734,7 +1766,13 @@
       try {
         const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/text', { method: 'PUT',
           body: JSON.stringify({ name: doc.name, content: document.getElementById('nodeText').value, expected_mtime: doc.mtime }) });
-        doc.mtime = r.mtime; doc.content = document.getElementById('nodeText').value; msg('已保存');
+        doc.mtime = r.mtime; doc.content = document.getElementById('nodeText').value;
+        // 同步共享快照：切回工作室剧本页看到的是同一份最新文档，不再是旧版
+        if (window.__REAL__ && window.__REAL__.pid === PID && window.__REAL__.docs) {
+          window.__REAL__.docs[doc.name] = doc.content;
+          if (window.__REAL__.doc_mtimes) window.__REAL__.doc_mtimes[doc.name] = r.mtime;
+        }
+        msg('已保存');
       } catch (e) { msg(e.status === 409 ? '冲突：文档已被修改，请刷新后合并' : '保存失败：' + e.message); }
     };
     body.querySelectorAll('[data-shot-save]').forEach(b => b.onclick = async () => {
@@ -2490,6 +2528,87 @@
     if (isMuse) checkMuseStageTask(btn, head, stage, label);
   }
 
+  /** 过期步骤横幅：步骤条显示●过期时，本页顶部必须有明确的重新生成入口，
+   *  不能只标过期却无按钮。重生带上游一句话指令（如「不要有人物」）继承。 */
+  function addStaleBanner(root) {
+    const conf = curStageConf();
+    if (!conf || root.querySelector('#staleStageBanner')) return;
+    const staleMap = (META && META.stage_stale) || {};
+    // 提示词步含图片+视频提示词两阶段，任一过期都提示并先重生过期的那个
+    const candidates = conf[0] === 'video-prompts' ? ['image-prompts', 'video-prompts'] : [conf[0]];
+    const stage = candidates.find(st => staleMap[st] && staleMap[st].stale);
+    if (!stage) return;
+    const info = staleMap[stage];
+    const label = STAGE_LABEL_JS[stage] || conf[2];
+    const banner = document.createElement('div');
+    banner.id = 'staleStageBanner';
+    banner.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;' +
+      'padding:10px 14px;border:1px solid rgba(245,179,1,.55);border-radius:10px;' +
+      'background:rgba(245,179,1,.10);color:#ffd97a;font-size:13.5px;font-weight:600';
+    banner.innerHTML = '<span>⚠ 本阶段已过期：上游「' + esc(info.upstream_label || '上游') +
+      '」已变更，当前' + esc(label) + '还是旧版本。</span>';
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-primary btn-sm';
+    btn.textContent = '按新' + (info.upstream_label || '上游') + '重新生成' + label;
+    btn.onclick = async () => {
+      btn.disabled = true; btn.textContent = '正在建重生任务…';
+      // 继承上游一句话指令（如无人物），避免重生又把人物写回来
+      let instruction = '';
+      try {
+        const up = await api(`/api/projects/${encodeURIComponent(PID)}/stage-task/write?ep=${META.episode}`);
+        instruction = ((up.task || {}).params || {}).user_instruction || '';
+      } catch (e) { /* 取不到指令不阻塞重生 */ }
+      notify('正在按新' + (info.upstream_label || '上游') + '重新生成' + label +
+        (instruction ? '（继承指令：' + instruction + '）' : '') + '…');
+      await runStage(stage, label, btn, instruction ? { instruction } : undefined);
+    };
+    banner.appendChild(btn);
+    const main = root.querySelector('.ws-main') || root;
+    main.insertBefore(banner, main.firstChild);
+  }
+
+  /** 定稿/设定确认按钮：不能只是无反馈跳转。待确认任务先确认（可选一键重生下游），
+   *  生成中明确提示等回写，无任务明确提示已定稿再跳转。 */
+  function bindConfirmNextButtons(root) {
+    root.querySelectorAll('button').forEach(b => {
+      if (b.dataset.confirmNextBound) return;
+      if (!/定稿|设定确认/.test(b.textContent || '')) return;
+      const m = (b.getAttribute('onclick') || '').match(/jump\('([^']+)',(\d+)\)/);
+      if (!m) return;
+      b.dataset.confirmNextBound = '1';
+      b.removeAttribute('onclick');
+      b.onclick = async () => {
+        const conf = curStageConf();
+        const page = m[1], nextStep = Number(m[2]);
+        if (!conf || !PID) { jump(page, nextStep); return; }
+        const [stage, , label] = conf;
+        b.disabled = true;
+        try {
+          const info = await api(`/api/projects/${encodeURIComponent(PID)}/stage-task/${stage}?ep=${META.episode}`);
+          const t = info && info.task;
+          if (t && ['written_back', 'awaiting_confirm'].includes(t.status)) {
+            const regen = await askRegenDownstream(stage);
+            if (regen === null) { notify('已取消确认，仍停留在' + label); return; }
+            const r = await api(`/api/projects/${encodeURIComponent(PID)}/muse-tasks/${t.task_id}/confirm?ep=${META.episode}&regen_downstream=${regen}`,
+              { method: 'POST' });
+            notify(label + '已确认定稿' + (r.next_task
+              ? '；已自动建下一阶段任务 ' + r.next_task.task_id + '，巡检会自动生成回写'
+              : (r.downstream_stale && r.downstream_stale.length
+                ? '；下游已标记过期，可在下一步页顶部一键重新生成' : '')));
+            await reload();
+            jump(page, nextStep);
+          } else if (t && ['pending', 'claimed', 'generating'].includes(t.status)) {
+            notify(label + '任务还在生成中（' + t.task_id + '），等回写待确认后再定稿；未跳转');
+          } else {
+            notify(label + '已定稿（无待确认任务），进入下一步');
+            jump(page, nextStep);
+          }
+        } catch (e) { notify('确认失败：' + e.message); }
+        finally { b.disabled = false; }
+      };
+    });
+  }
+
   /** 运行锁可见化：有阶段在跑时禁用生成、显示阶段/已运行时长/取消按钮，结束自动刷新。 */
   async function checkRunLock(btn, head) {
     if (!LIVE || !PID || head.querySelector('#runLockBar')) return;
@@ -2635,7 +2754,9 @@
       const job = await api(`/api/projects/${encodeURIComponent(PID)}/run/${stage}?ep=${META.episode}${_instr}`, { method: 'POST' });
       if (job.suite === 'muse' || job.status === 'muse_task') {
         // Muse 套：只建了任务，不调文本 API；状态条接管后续流转显示
-        notify(`已建 Muse 文本任务 ${job.id}（${label}，¥0）：去旁聊喊「生成队列里的任务」，回写后回本页确认`);
+        notify(job.created === false
+          ? `${label}已有任务 ${job.id}（状态 ${(job.muse_task || {}).status || '进行中'}），未重复建任务；回写后在本页顶部状态条确认`
+          : `已建 Muse 文本任务 ${job.id}（${label}，¥0）：巡检会自动生成回写，回写后回本页确认`);
         live.textContent = '🟣 已建 Muse 任务，等旁聊生成回写';
         await reload();
         return;
@@ -3063,7 +3184,7 @@
       // 民宿 tab（已有完整接线）
       if (typeof state !== 'undefined' && state.page === 'minsu') {
         const root = document.getElementById('minsuBody');
-        if (root) { markNotWired(root); addGenButton(root); addStyleButton(root); bindBrief(root); bindScenes(root); bindStep1Basic(root); fixInspectorBounds(); }
+        if (root) { markNotWired(root); addGenButton(root); addStaleBanner(root); bindConfirmNextButtons(root); addStyleButton(root); bindBrief(root); bindScenes(root); bindStep1Basic(root); fixInspectorBounds(); }
         renderProducePanel();
         renderCostBoard();
       }
@@ -3071,7 +3192,7 @@
       if (typeof state !== 'undefined' && state.page === 'manju') {
         const root = document.getElementById('manjuBody');
         if (root && LIVE) {
-          markNotWired(root); addGenButton(root); addStyleButton(root); bindNovel(root); bindStep1Basic(root);
+          markNotWired(root); addGenButton(root); addStaleBanner(root); bindConfirmNextButtons(root); addStyleButton(root); bindNovel(root); bindStep1Basic(root);
           renderProducePanel();
           renderCostBoard();
         }
@@ -3081,7 +3202,7 @@
         const root = document.getElementById('productBody');
         if (root && LIVE) {
           markNotWired(root);
-          addGenButton(root);
+          addGenButton(root); addStaleBanner(root); bindConfirmNextButtons(root);
           addStyleButton(root);
           bindBrief(root);
           bindProductStep1(root);
@@ -4229,6 +4350,7 @@
       state.projects = state.projects || { minsu: null, manju: null, product: null };
 
       window.showPage = function (id, _opts) {
+        const _skipPick = !!(_opts && _opts._skipPick);
         // 拦截工作室 tab — 只接受「确实属于该工作室」的项目；跨工作室不串
         if (STUDIO_PAGES[id]) {
           const skipPick = _opts && _opts._skipPick;
@@ -4306,7 +4428,22 @@
         else $('#tbProj').style.display = 'none';
         $('#content').scrollTop = 0;
         render();
+        // 进入工作室强制核对文档新鲜度：别处（节点/巡检）写回的新版自动同步进来
+        if (STUDIO_PAGES[id] && !_skipPick) refreshDocsIfStale();
       };
+      // 切换步骤（jump）同样核对：停在工作室期间巡检写回，点下一步即看到新版
+      if (typeof window.jump === 'function' && !window.__jumpFreshPatched) {
+        const _origJump = window.jump;
+        window.jump = function (k, step) { _origJump(k, step); refreshDocsIfStale(); };
+        window.__jumpFreshPatched = true;
+      }
+      // 窗口重新聚焦（去旁聊等巡检写回后切回来）也核对一次
+      if (!window.__docFreshFocusBound) {
+        window.__docFreshFocusBound = true;
+        window.addEventListener('focus', () => {
+          if (typeof state !== 'undefined' && STUDIO_PAGES[state.page]) refreshDocsIfStale();
+        });
+      }
       window.__productPatched = true;
     }
 
