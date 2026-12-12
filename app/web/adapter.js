@@ -2608,7 +2608,7 @@
   }
 
   /** 提交阶段任务：先 SSE 实时推进度，轮询作兜底。 */
-  async function runStage(stage, label, btn) {
+  async function runStage(stage, label, btn, opts) {
     if (!LIVE) return notify('后端未连接，无法生成');
     const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
     const body = document.querySelector('#' + curPage + 'Body .ws') || document.getElementById(curPage + 'Body')
@@ -2631,7 +2631,8 @@
 
     try {
       if (stage === 'novel-analyze' && window.__saveNovel) await window.__saveNovel();
-      const job = await api(`/api/projects/${encodeURIComponent(PID)}/run/${stage}?ep=${META.episode}`, { method: 'POST' });
+      const _instr = (opts && opts.instruction) ? '&instruction=' + encodeURIComponent(opts.instruction) : '';
+      const job = await api(`/api/projects/${encodeURIComponent(PID)}/run/${stage}?ep=${META.episode}${_instr}`, { method: 'POST' });
       if (job.suite === 'muse' || job.status === 'muse_task') {
         // Muse 套：只建了任务，不调文本 API；状态条接管后续流转显示
         notify(`已建 Muse 文本任务 ${job.id}（${label}，¥0）：去旁聊喊「生成队列里的任务」，回写后回本页确认`);
@@ -3493,7 +3494,7 @@
       const btn = document.getElementById('genBtn') || document.querySelector('.dsend');
       if (!btn || !btn.parentElement) return notify('找不到可用的运行按钮，请用页面顶部的生成按钮');
       inp.value = '';
-      return runStage('write', '剧本', btn);
+      return runStage('write', '剧本', btn, { instruction: t });
     }
 
     const sid = (typeof state !== 'undefined' && state.sel) ? state.sel : '';

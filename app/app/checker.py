@@ -475,6 +475,78 @@ def run_check(
             ok = False
     return CheckResult(ok=ok, output=output)
 
+
+# ---- 用户一句话指令硬约束 ----
+# 一句话改稿指令（如「不要有人物」）是最高优先级：进任务 prompt 顶部，
+# 确认时 checker 对照产物自检，违反直接 ERROR 拦截，不许靠模型自觉。
+_NO_PEOPLE_RE = re.compile(
+    r"(不要|别|不许|禁止|不能|无需|不用|没有|无|纯|只要|仅要)"
+    r"[^，。；\n]{0,6}(人物|真人|人出镜|人入画|出镜|空镜)"
+    r"|不要有人|不出现人|没人出镜|无人出镜|无人入画")
+_PERSON_TERMS = re.compile(
+    r"主人|女人|男人|客人|女孩|男孩|女子|男子|人物|人影|背影|身影|店员|老板娘|老板|"
+    r"主理人|游客|住客|行人|路人|孩子|母亲|父亲|姐姐|哥哥|妹妹|弟弟|"
+    r"她|(?<![其])他|面部|脸部|发型|身穿|穿着|捧着|拖着行李|招手|点头|微笑")
+_DIALOGUE_RE = re.compile(r"^\s*(?:\[(?:VO|OS)\]\s*)?([^\s#\-：:]{1,16})(?:（[^）]*）)?\s*[：:]")
+_ALLOWED_SPEAKERS = {"旁白", "画外旁白", "场景", "地点", "时间", "画风", "提示词名称",
+                     "场景绑定", "首帧绑定", "连续性", "转场", "SFX", "VO", "OS"}
+
+
+def split_user_instructions(text: str) -> list[str]:
+    """一句话指令拆条：换行/分号分隔，保留原话逐条列出。"""
+    return [x.strip() for x in re.split(r"[\n；;]+", text or "") if x.strip()]
+
+
+def wants_no_people(instruction: str) -> bool:
+    return bool(_NO_PEOPLE_RE.search(instruction or ""))
+
+
+def instruction_hard_block(instruction: str) -> str:
+    """任务 prompt 顶部硬约束块；无指令返回空串。"""
+    items = split_user_instructions(instruction)
+    if not items:
+        return ""
+    lines = ["# 【最高优先级】用户一句话指令（逐条落实，与下文任何规则/原稿冲突时以本节为准）"]
+    lines += [f"{i}. {x}" for i, x in enumerate(items, 1)]
+    if wants_no_people(instruction):
+        lines.append(
+            "其中「不要有人物」展开为：全片纯空镜——不得出现任何人物、背影、人影、"
+            "身体局部（手/脸/头发），不得有人物动作与人物对白（包括画外人物说话）；"
+            "原稿里的人物戏一律改写为场景空镜 + 环境动态（风/水/光影/云）+ 旁白/字幕，"
+            "旁白只用「[OS] 旁白：」写法，不给旁白安人物身份。")
+    lines.append(
+        "写完后逐条对照本节自检：任一条未落实就先改到落实再回写；"
+        "确认时 checker 会按本节拦截，违反（如要求无人物却出现人物对白/动作）无法确认。")
+    return "\n".join(lines) + "\n"
+
+
+def instruction_errors(stage: str, ep_dir: Path, instruction: str) -> list[str]:
+    """对照用户指令校验本阶段产物；目前机器可判的是「不要有人物」。"""
+    if not wants_no_people(instruction):
+        return []
+    doc = _STAGE_DOC.get(stage, "")
+    if not doc:
+        return []
+    f = ep_dir / doc
+    if not f.is_file():
+        return []
+    hits: list[str] = []
+    for ln in f.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = ln.strip()
+        if not s or _NO_PEOPLE_RE.search(s) or "纯空镜" in s:
+            continue  # 无人物声明行本身不算违规
+        m = _DIALOGUE_RE.match(s)
+        if m and m.group(1) not in _ALLOWED_SPEAKERS and not s.startswith(("#", "-", ">", "[")):
+            hits.append(s[:60]); continue
+        if _PERSON_TERMS.search(s):
+            hits.append(s[:60])
+    if not hits:
+        return []
+    shown = "；".join(hits[:5])
+    more = f"（共 {len(hits)} 处）" if len(hits) > 5 else ""
+    return [f"ERROR: 用户指令未落实「{instruction.strip()}」：{doc} 仍出现人物对白/动作："
+            f"{shown}{more}。请按无人物空镜+旁白重生后再确认"]
+
 # ---- 阶段确认范围过滤 ----
 # 全量 checker 会把旧分镜/旧提示词的跨文档错误也报出来；确认某阶段时只应被
 # 本阶段文档自身的错误拦截，下游旧文档的问题留到它自己那阶段确认/重生成时处理。
@@ -516,10 +588,13 @@ def stage_relevant_errors(stage: str, errors: list[str]) -> list[str]:
 
 
 def run_stage_check(stage: str, ep_dir: Path, project_root: Path, *,
-                    duration_range: tuple[int, int] | None = None) -> CheckResult:
-    """阶段确认专用：跑全量 checker 后只保留本阶段相关 ERROR/WARNING。"""
+                    duration_range: tuple[int, int] | None = None,
+                    user_instruction: str = "") -> CheckResult:
+    """阶段确认专用：跑全量 checker 后只保留本阶段相关 ERROR/WARNING；
+    用户一句话指令（如不要有人物）单独对照产物校验，违反必拦。"""
     r = run_check(ep_dir, project_root, partial=True, duration_range=duration_range)
     errs = stage_relevant_errors(stage, r.errors)
+    errs = instruction_errors(stage, ep_dir, user_instruction) + errs
     doc = _STAGE_DOC.get(stage, "")
     warns = [ln for ln in r.output.splitlines()
              if ln.startswith("WARNING") and (not doc or doc in ln)

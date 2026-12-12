@@ -250,7 +250,7 @@ _STAGE_TASKS = {
 
 def build_messages(stage: Stage, brief: str, listing: str, marketing: bool,
                    photos: list[str] | None = None, scene_brief: str = "",
-                   style_brief: str = "") -> list[dict]:
+                   style_brief: str = "", user_instruction: str = "") -> list[dict]:
     """拼一个阶段的初始对话：系统提示（SKILL.md + references）+ 用户消息（简报/清单/任务/硬规则）。
 
     photos 只在 storyboard 阶段用：非 None 时按实景目录实际照片选择参考图语法分支。
@@ -271,8 +271,10 @@ def build_messages(stage: Stage, brief: str, listing: str, marketing: bool,
     scope_label = f"项目根/{stage.target}" if getattr(stage, "target_scope", "ep") == "root" else f"剧集/<EP>/{stage.target}"
     scene = (scene_brief.strip() + "\n\n") if scene_brief.strip() else ""
     style = (style_brief.strip() + "\n\n") if style_brief.strip() else ""
+    from .checker import instruction_hard_block
     user = (
-        f"{head}# 业务简报\n{brief.strip()}\n\n"
+        instruction_hard_block(user_instruction)
+        + f"{head}# 业务简报\n{brief.strip()}\n\n"
         f"{style}{scene}"
         f"# 可读取的输入文件（用 read_file 读取，先读完再动笔）\n{listing}\n\n"
         f"{syntax}"
@@ -297,7 +299,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
               *, marketing: bool = False, max_turns: int | None = None, max_fix_rounds: int = 2,
               duration_range: tuple[int, int] | None = None,
               max_seconds: float | None = None,
-              on_turn=None) -> StageResult:
+              on_turn=None, user_instruction: str = "") -> StageResult:
     """跑一个阶段直到「目标文档写入 + 校验通过」，或触发早停转「待人工」。
 
     on_turn(turn, action, chunk, usage) 每轮结束被调用一次（可选），用于 SSE 推给前端或落日志。
@@ -317,7 +319,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                                      "image-prompts", "video-prompts") else ""),
         # 画风定版注入视觉设定/分镜/图片·视频提示词（原配置套与 Muse 套同口径）
         style_brief=(styles.style_brief(styles.project_style(project, ep))
-                     if stage_id in styles.STYLE_STAGES else ""))
+                     if stage_id in styles.STYLE_STAGES else ""),
+        user_instruction=user_instruction)
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
     if client is None:
         from .config import settings as s
@@ -388,6 +391,18 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             continue
         # _NO_CHECK_STAGES 里的阶段（novel-analyze/develop/image-prompts/video-prompts/storyboard）
         # 不自动跑 run_check — 只要目标文档写了就视为成功
+        from .checker import instruction_errors as _instr_errs
+        _ie = _instr_errs(stage_id, project.ep_dir(ep), user_instruction)
+        if _ie:
+            res.check_output = "\n".join(_ie)
+            if fix_rounds < max_fix_rounds:
+                fix_rounds += 1
+                messages.append({"role": "user", "content":
+                                 "用户指令未落实，请只修正以下问题后重新写入：\n" + res.check_output})
+                continue
+            res.final_text = reply.text
+            res.log.append("用户指令未落实，转「待人工」")
+            return res
         if not has_check_tool:
             res.ok = True
             res.final_text = reply.text

@@ -1504,7 +1504,8 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str,
                 and regen_downstream is not False):
             nxt = _next_stage_id(p, (t.get("params") or {}).get("stage", ""))
             if nxt and effective_suite(p, ep) == "muse":
-                created = create_stage_task(p, ep=ep, stage=nxt, auto_next=True)
+                created = create_stage_task(p, ep=ep, stage=nxt, auto_next=True,
+                                            user_instruction=((t.get("params") or {}).get("user_instruction") or ""))
                 t["next_task"] = {"stage": nxt, "stage_label": STAGE_LABELS.get(nxt, nxt),
                                   "task_id": created["task"]["task_id"],
                                   "created": created["created"]}
@@ -1682,7 +1683,8 @@ def _stage_inputs(p: Project, ep: str, stage: str) -> list[dict]:
 
 
 def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
-                      brief: str = "", auto_next: bool = True) -> dict:
+                      brief: str = "", auto_next: bool = True,
+                      user_instruction: str = "") -> dict:
     """Muse 套文本阶段：只建任务清单进统一队列，不调任何 LLM/API（¥0）。
 
     同阶段已有未终态任务时返回既有任务（created=False），防重复点击建一堆。
@@ -1691,11 +1693,22 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
     """
     if stage not in STAGES:
         raise NodeError(f"未知阶段: {stage}（可用: {', '.join(STAGES.keys())}）")
+    user_instruction = (user_instruction or "").strip()
     for t in sync_muse_tasks(p, ep):
         if t.get("kind") == "text" and (t.get("params") or {}).get("stage") == stage \
                 and t.get("status") in ("pending", "claimed", "generating",
                                         "written_back", "awaiting_confirm"):
-            return {"suite": "muse", "created": False, "task": t}
+            old_instr = ((t.get("params") or {}).get("user_instruction") or "").strip()
+            if not user_instruction or user_instruction == old_instr:
+                return {"suite": "muse", "created": False, "task": t}
+            # 带新指令重生：旧任务作废（不删文件），新任务带指令原话重建，
+            # 否则去重会把「不要有人物」吞掉、巡检仍按旧任务生成。
+            t.setdefault("history", []).append(
+                {"from": t["status"], "to": "cancelled",
+                 "at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+                 "note": f"被带新指令的重生任务取代：{user_instruction}"})
+            t["status"] = "cancelled"
+            _save_task(p, ep, t)
     st = STAGES[stage]
     target_rel = stage_target_rel(ep, stage)
     inputs = _stage_inputs(p, ep, stage)
@@ -1731,8 +1744,10 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
             "（生成时首帧用上一段选定版尾帧接力，优先于场景登记图；上一段未选定时任务等待，"
             "不用场景图冒充首帧）；换场景/非连贯写 `- continuous_with_prev: false`"
             "（涉及登记场景时用场景登记图作首帧）。\n")
+    from .checker import instruction_hard_block, split_user_instructions
     prompt = (
-        f"你是 aivideo 的 Muse 半自动执行者。阶段：{stage}（{label}），项目 {p.root.name}，集 {ep}。\n"
+        instruction_hard_block(user_instruction)
+        + f"你是 aivideo 的 Muse 半自动执行者。阶段：{stage}（{label}），项目 {p.root.name}，集 {ep}。\n"
         f"{task_card}\n"
         + continuity_rule
         + (style_brief + "\n" if style_brief else "")
@@ -1748,7 +1763,9 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
         "project": p.root.name, "episode": ep,
         "node": {"type": "stage", "id": stage, "label": label},
         "asset": None, "prompt": prompt, "negative_prompt": "",
-        "params": {"stage": stage, "auto_next": bool(auto_next), "brief": brief},
+        "params": {"stage": stage, "auto_next": bool(auto_next), "brief": brief,
+                   "user_instruction": user_instruction,
+                   "user_instructions": split_user_instructions(user_instruction)},
         "references": scene_refs, "style": style,
         "dialogue_voice": True, "chain_prev": "", "blocked_by": "",
         "stale": False, "history": [],
@@ -1761,6 +1778,7 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
                         if _stage_chain(p) == _STAGE_CHAINS["manju"] else ""),
         "manju_checklist": MANJU_CHECKLIST if _stage_chain(p) == _STAGE_CHAINS["manju"] else "",
         "checker": {"partial": st.partial_check, "no_check_stage": no_check,
+                    "user_instruction": user_instruction,
                     "rules": "确认时校验目标文档存在且非空"
                              + ("；本阶段无 run_check 软门禁" if no_check else
                                 "；并跑 checker 只校验本阶段文档，相关 ERROR 必须为 0 才可确认")},
@@ -1792,14 +1810,20 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
         raise NodeError(f"目标文档不存在或为空: {rel}，回写后再确认")
     if not _stage_target_changed(p, t):
         raise NodeError("目标文档与建任务时无变化，未检测到回写，不能确认")
-    if (t.get("checker") or {}).get("no_check_stage"):
-        return
-    from .checker import run_stage_check
+    from .checker import instruction_errors, run_stage_check
     stage = (t.get("params") or {}).get("stage") or t.get("stage") or ""
+    instr = ((t.get("params") or {}).get("user_instruction")
+             or (t.get("checker") or {}).get("user_instruction") or "")
+    if (t.get("checker") or {}).get("no_check_stage"):
+        errs = instruction_errors(stage, p.ep_dir(ep), instr)
+        if errs:
+            raise NodeError("checker 软门禁未通过，修正回写后再确认：" + "；".join(errs))
+        return
     # 只校验本阶段文档：旧分镜/旧提示词的跨文档错误不拦剧本/视觉设定确认
     r = run_stage_check(stage, p.ep_dir(ep), p.root,
                         duration_range=(settings.video_duration_min,
-                                        settings.video_duration_max))
+                                        settings.video_duration_max),
+                        user_instruction=instr)
     t["check_output"] = r.output
     if not r.ok:
         errs = "；".join(r.errors) or "校验未通过"

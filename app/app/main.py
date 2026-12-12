@@ -905,7 +905,7 @@ async def upload_assets(pid: str, files: list[UploadFile] = File(...), category:
     return saved
 
 
-def _run_job(jid: str, pid: str, ep: str, stage: str):
+def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""):
     """后台线程体：真正跑阶段引擎。项目级互斥锁保证同一项目同时只有一个阶段在写文档。"""
     job = JOBS[jid]
     # 初始化 events（deque 自动裁剪，防止长阶段爆内存）
@@ -931,7 +931,7 @@ def _run_job(jid: str, pid: str, ep: str, stage: str):
         r = run_stage(p, ep, stage, brief, marketing=True,
                       duration_range=(settings.video_duration_min, settings.video_duration_max)
                       if stage == "storyboard" else None,
-                      on_turn=_emit)
+                      on_turn=_emit, user_instruction=user_instruction)
         # 只回传最近 12 条日志给前端展示；完整日志在 CLI 模式才落 .engine-<stage>.log
         if job.get("status") == "running":   # 已被取消则不覆盖取消状态
             job.update(status="done", ok=r.ok, turns=r.turns, tokens=r.usage,
@@ -1027,7 +1027,8 @@ def cost_dashboard(request: Request, pid: str | None = None, days: int = 30):
 
 
 @app.post("/api/projects/{pid}/run/{stage}", status_code=202)
-def run_stage_api(pid: str, stage: str, ep: str = "EP001", auto_next: bool = True):
+def run_stage_api(pid: str, stage: str, ep: str = "EP001", auto_next: bool = True,
+                  instruction: str = ""):
     """提交一个阶段任务。Muse 套：只建文本任务清单进队列（¥0，不调 LLM），
     旁聊生成回写后页面确认，确认后 auto_next 自动建下一阶段任务。
     原配置套：后台线程跑文本 API，返回 jid 供前端轮询 /api/jobs/{jid}。"""
@@ -1038,7 +1039,8 @@ def run_stage_api(pid: str, stage: str, ep: str = "EP001", auto_next: bool = Tru
         brief_file = p.resolve("输入/卖点.md")
         brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
         out = _node_call(lambda: node_layer.create_stage_task(
-            p, ep=ep, stage=stage, brief=brief, auto_next=auto_next))
+            p, ep=ep, stage=stage, brief=brief, auto_next=auto_next,
+            user_instruction=instruction))
         task = out["task"]
         return {"id": task["task_id"], "kind": "stage", "stage": stage,
                 "stage_label": task.get("stage_label", stage), "episode": ep,
@@ -1051,7 +1053,7 @@ def run_stage_api(pid: str, stage: str, ep: str = "EP001", auto_next: bool = Tru
                  "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
                  "model": settings.llm_model, "suite": "api",
                  "started": time.time(), "pid": pid}
-    threading.Thread(target=_run_job, args=(jid, pid, ep, stage), daemon=True).start()
+    threading.Thread(target=_run_job, args=(jid, pid, ep, stage, instruction), daemon=True).start()
     return JOBS[jid]
 
 
