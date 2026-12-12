@@ -6,6 +6,7 @@ B 套只建 .muse-tasks/ 任务清单并落 media_jobs，不调任何生成 API�
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -17,7 +18,7 @@ from pathlib import Path
 from . import media
 from .config import settings
 from .project import Project
-from .skills import NODE_TEMPLATE_FRAGMENTS
+from .skills import NODE_TEMPLATE_FRAGMENTS, STAGES
 
 TEXT_DOCS = ("剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
 SHOT_FIELDS = ("标题", "时长", "运镜", "起点", "动作", "终点", "台词", "输入参考图", "备注")
@@ -513,8 +514,12 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
     by_id = {t["task_id"]: t for t in tasks}
     for t in tasks:
         target = (t.get("target") or {}).get("path", "")
-        if t.get("status") in ("pending", "claimed", "generating", "written_back") \
-                and target and (p.root / target).is_file():
+        # 文本阶段任务：目标文档建任务前可能已存在（重跑），只有内容相对基线变了才算回写，
+        # 否则一建任务就误报 awaiting_confirm。媒体任务目标是版本化新文件，存在即回写。
+        written = bool(target and (p.root / target).is_file())
+        if written and t.get("kind") == "text" and (t.get("params") or {}).get("stage"):
+            written = _stage_target_changed(p, t)
+        if t.get("status") in ("pending", "claimed", "generating", "written_back") and written:
             t["status"] = "awaiting_confirm"
             t["result"] = {"path": target, "version": (t.get("target") or {}).get("version")}
             if t.get("kind") == "video":
@@ -558,9 +563,25 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
         if st not in ("claimed", "generating"):
             raise NodeError(f"任务状态 {st} 不可释放")
         return move("pending")
+    if action == "written_back":
+        # 旁聊 agent 写完产物后可显式标记；同步可能已先转 awaiting_confirm，此时直接返回
+        if st == "awaiting_confirm":
+            return t
+        if st not in ("claimed", "generating", "pending"):
+            raise NodeError(f"任务状态 {st} 不可标记回写")
+        target = (t.get("target") or {}).get("path", "")
+        if not target or not (p.root / target).is_file():
+            raise NodeError(f"目标产物尚不存在: {target}，先写回再标记")
+        if t.get("kind") == "text" and (t.get("params") or {}).get("stage") \
+                and not _stage_target_changed(p, t):
+            raise NodeError("目标文档与建任务时基线无变化，未检测到回写")
+        t["result"] = {"path": target, "version": (t.get("target") or {}).get("version")}
+        return move("written_back")
     if action == "retry":
         if st not in ("failed", "cancelled"):
             raise NodeError(f"任务状态 {st} 不可重试")
+        if t.get("kind") == "text" and (t.get("params") or {}).get("stage"):
+            t["baseline"] = _target_baseline(p, (t.get("target") or {}).get("path", ""))
         return move("pending")
     if action == "cancel":
         if st in ("done",):
@@ -571,7 +592,16 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
     if action == "confirm":
         if st not in ("awaiting_confirm", "written_back"):
             raise NodeError(f"任务状态 {st} 不可确认选定（需先回写产物）")
+        if t.get("kind") == "text" and (t.get("params") or {}).get("stage"):
+            _confirm_stage_task(p, ep, t)   # 文档存在/非空 + checker 软门禁，不过抛错不标 done
         move("done")
+        if t.get("kind") == "text" and (t.get("params") or {}).get("auto_next"):
+            nxt = _next_stage_id(p, (t.get("params") or {}).get("stage", ""))
+            if nxt and effective_suite(p, ep) == "muse":
+                created = create_stage_task(p, ep=ep, stage=nxt, auto_next=True)
+                t["next_task"] = {"stage": nxt, "task_id": created["task"]["task_id"],
+                                  "created": created["created"]}
+                _save_task(p, ep, t)
         try:
             media._update_job(task_id, status="succeeded", selected=1)
         except Exception:  # noqa: BLE001
@@ -598,6 +628,197 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
 def next_muse_batch(p: Project, ep: str = "EP001", limit: int = 6) -> list[dict]:
     """下一批可认领任务（链内串行由 blocked_by 保证，链间并行凑满一批）。"""
     return [t for t in sync_muse_tasks(p, ep) if t.get("claimable")][:limit]
+
+
+# ---- 全流程 Muse 半自动：文本阶段任务（不调 LLM，旁聊生成回写） ----
+
+STAGE_LABELS = {"product-analyze": "商品剧情分析", "novel-analyze": "原著分析",
+                "develop": "分集大纲", "write": "剧本", "assets": "视觉设定",
+                "storyboard": "分镜", "image-prompts": "图片提示词",
+                "video-prompts": "视频提示词"}
+# 各工作室阶段链：确认后 auto_next 按此建下一阶段任务
+_STAGE_CHAINS = {
+    "product": ("product-analyze", "develop", "write", "assets", "storyboard",
+                "image-prompts", "video-prompts"),
+    "manju": ("novel-analyze", "develop", "write", "assets", "storyboard",
+              "image-prompts", "video-prompts"),
+    "minsu": ("write", "assets", "storyboard", "image-prompts", "video-prompts"),
+}
+
+
+def _stage_chain(p: Project) -> tuple[str, ...]:
+    form = ""
+    try:
+        form = p.form()
+    except Exception:  # noqa: BLE001 配置异常按漫剧链兜底
+        pass
+    if any(k in form for k in ("商品", "电商", "product", "ad_short")):
+        return _STAGE_CHAINS["product"]
+    if any(k in form for k in ("漫", "comic", "guoman", "anime", "chibi", "ink")):
+        return _STAGE_CHAINS["manju"]
+    return _STAGE_CHAINS["minsu"]
+
+
+def _next_stage_id(p: Project, stage: str) -> str:
+    chain = _stage_chain(p)
+    if stage in chain:
+        i = chain.index(stage)
+        return chain[i + 1] if i + 1 < len(chain) else ""
+    order = tuple(STAGES.keys())
+    return order[order.index(stage) + 1] if stage in order and order.index(stage) + 1 < len(order) else ""
+
+
+def stage_target_rel(ep: str, stage: str) -> str:
+    st = STAGES[stage]
+    return st.target if getattr(st, "target_scope", "ep") == "root" else f"剧集/{ep}/{st.target}"
+
+
+def _target_baseline(p: Project, rel: str) -> dict:
+    f = p.root / rel if rel else None
+    if not f or not f.is_file():
+        return {"exists": False, "size": 0, "sha256": ""}
+    data = f.read_bytes()
+    return {"exists": True, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def _stage_target_changed(p: Project, t: dict) -> bool:
+    rel = (t.get("target") or {}).get("path", "")
+    cur = _target_baseline(p, rel)
+    if not cur["exists"] or cur["size"] == 0:
+        return False
+    base = t.get("baseline") or {}
+    return not base.get("exists") or cur["sha256"] != base.get("sha256")
+
+
+def _stage_inputs(p: Project, ep: str, stage: str) -> list[dict]:
+    """展开阶段 inputs 白名单：路径 + 大小 + 内容摘要（旁聊据此读原文，不靠摘要生成）。"""
+    out, seen = [], set()
+    for pattern in STAGES[stage].inputs:
+        paths = sorted(p.root.glob(pattern)) if "*" in pattern else [p.root / pattern]
+        for f in paths:
+            if not f.is_file():
+                continue
+            rel = f.relative_to(p.root).as_posix()
+            if rel in seen or ".muse-tasks" in rel:
+                continue
+            seen.add(rel)
+            summary = ""
+            if f.suffix.lower() in (".md", ".txt", ".json"):
+                try:
+                    summary = f.read_text(encoding="utf-8", errors="replace")[:600]
+                except OSError:
+                    summary = ""
+            out.append({"path": rel, "size": f.stat().st_size, "summary": summary})
+    # 上一阶段产物显式标注（页面/清单都能看到承接关系）
+    chain = _stage_chain(p)
+    prev = chain[chain.index(stage) - 1] if stage in chain and chain.index(stage) > 0 else ""
+    if prev:
+        prev_rel = stage_target_rel(ep, prev)
+        for item in out:
+            if item["path"] == prev_rel:
+                item["prev_stage"] = prev
+    return out
+
+
+def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
+                      brief: str = "", auto_next: bool = True) -> dict:
+    """Muse 套文本阶段：只建任务清单进统一队列，不调任何 LLM/API（¥0）。
+
+    同阶段已有未终态任务时返回既有任务（created=False），防重复点击建一堆。
+    清单自包含：输入路径/摘要、阶段任务卡、SKILL 规则要点、期望输出、checker 规则，
+    旁聊 agent 读清单即可生成并写回 target.path，再走 written_back/confirm。
+    """
+    if stage not in STAGES:
+        raise NodeError(f"未知阶段: {stage}（可用: {', '.join(STAGES.keys())}）")
+    for t in sync_muse_tasks(p, ep):
+        if t.get("kind") == "text" and (t.get("params") or {}).get("stage") == stage \
+                and t.get("status") in ("pending", "claimed", "generating",
+                                        "written_back", "awaiting_confirm"):
+            return {"suite": "muse", "created": False, "task": t}
+    st = STAGES[stage]
+    target_rel = stage_target_rel(ep, stage)
+    inputs = _stage_inputs(p, ep, stage)
+    try:
+        from .engine import _NO_CHECK_STAGES, _STAGE_TASKS
+        task_card = _STAGE_TASKS.get(stage, "")
+        no_check = stage in _NO_CHECK_STAGES
+    except Exception:  # noqa: BLE001 引擎不可用时清单仍可建，规则要点留空
+        task_card, no_check = "", True
+    try:
+        skill_rules = st.skill.system_prompt()
+    except Exception:  # noqa: BLE001 技能文件缺失不阻断建任务，清单里如实标注
+        skill_rules = f"（技能 {st.skill.name} 的 SKILL.md 读取失败，生成前先核对技能文件）"
+    label = STAGE_LABELS.get(stage, stage)
+    prompt = (
+        f"你是 aivideo 的 Muse 半自动执行者。阶段：{stage}（{label}），项目 {p.root.name}，集 {ep}。\n"
+        f"{task_card}\n"
+        f"先逐个读 inputs 里的输入文档（路径相对项目根），再按 skill_rules 的阶段规则生成，"
+        f"把完整产物写到期望输出 {target_rel}（只能写这一份，覆盖写入）。\n"
+        f"写完把本任务状态置 written_back（或等页面同步为 awaiting_confirm），不要自行确认；"
+        f"用户在页面确认后才算阶段完成。")
+    task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
+    manifest = {
+        "task_id": task_id, "suite": "muse", "kind": "text", "mode": "stage",
+        "stage": stage, "stage_label": label,
+        "project": p.root.name, "episode": ep,
+        "node": {"type": "stage", "id": stage, "label": label},
+        "asset": None, "prompt": prompt, "negative_prompt": "",
+        "params": {"stage": stage, "auto_next": bool(auto_next), "brief": brief},
+        "references": [], "dialogue_voice": True, "chain_prev": "", "blocked_by": "",
+        "stale": False, "history": [],
+        "inputs": inputs,
+        "skill": {"name": st.skill.name, "refs": list(st.skill.refs), "rules": skill_rules},
+        "expected_output": {"path": target_rel,
+                            "format": "Markdown，格式与原流水线该阶段产物一致；ID 跨文档对齐"
+                                      "（SHOT-*/MOTION-*/REF-*/LOCK-*/GROUP-*/IMG-*）"},
+        "checker": {"partial": st.partial_check, "no_check_stage": no_check,
+                    "rules": "确认时校验目标文档存在且非空"
+                             + ("；本阶段无 run_check 软门禁" if no_check else
+                                "；并跑 checker --partial，ERROR 必须为 0 才可确认")},
+        "baseline": _target_baseline(p, target_rel),
+        "target": {"path": target_rel, "version": 1},
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "result": None,
+    }
+    _save_task(p, ep, manifest)
+    try:
+        media._record_job(id=task_id, pid=p.root.name, ep=ep, shot=stage,
+                          provider="muse", model=f"muse-stage-{stage}", seconds=0, price=0,
+                          cost=0, status="pending", suite="muse", version=1,
+                          node_type="stage", node_id=stage,
+                          task_file=f"剧集/{ep}/.muse-tasks/{task_id}.json",
+                          params_json=json.dumps(manifest["params"], ensure_ascii=False),
+                          output_path=str(p.root / target_rel), created_at=time.time())
+    except Exception:  # noqa: BLE001 流水落库失败不阻断任务清单（队列以清单为准）
+        pass
+    return {"suite": "muse", "created": True, "task": manifest}
+
+
+def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
+    """文本阶段确认门禁：目标存在/非空/相对基线有变化 + checker 软门禁（有则 ERROR=0）。"""
+    rel = (t.get("target") or {}).get("path", "")
+    f = p.root / rel
+    if not f.is_file() or f.stat().st_size == 0:
+        raise NodeError(f"目标文档不存在或为空: {rel}，回写后再确认")
+    if not _stage_target_changed(p, t):
+        raise NodeError("目标文档与建任务时无变化，未检测到回写，不能确认")
+    if (t.get("checker") or {}).get("no_check_stage"):
+        return
+    from .checker import run_check
+    r = run_check(p.ep_dir(ep), p.root, partial=True,
+                  duration_range=(settings.video_duration_min, settings.video_duration_max))
+    t["check_output"] = r.output
+    if not r.ok:
+        errs = "；".join(r.errors[:5]) or "校验未通过"
+        raise NodeError(f"checker 软门禁未通过，修正回写后再确认：{errs}")
+
+
+def stage_task_status(p: Project, ep: str, stage: str) -> dict | None:
+    """某阶段最新 Muse 文本任务（页面状态条用）；无则 None。"""
+    tasks = [t for t in sync_muse_tasks(p, ep)
+             if t.get("kind") == "text" and (t.get("params") or {}).get("stage") == stage]
+    return tasks[-1] if tasks else None
 
 
 # ---- 第三期：视频工作树 项目→集→段→镜头→版本 ----

@@ -721,7 +721,10 @@ def _run_job(jid: str, pid: str, ep: str, stage: str):
     # 初始化 events（deque 自动裁剪，防止长阶段爆内存）
     from collections import deque
     job["events"] = deque(maxlen=200)
-    job["events"].append({"t": time.time(), "action": "queued", "chunk": f"阶段 {stage} 排队中"})
+    job.setdefault("stage_label", node_layer.STAGE_LABELS.get(stage, stage))
+    job.setdefault("model", settings.llm_model)
+    job["events"].append({"t": time.time(), "action": "queued",
+                          "chunk": f"{job['stage_label']}（{stage}）排队中 · 模型 {job['model']}（原配置文本 API）"})
 
     # on_turn 绑定：每 turn 调一次，供 SSE 端点推给前端
     def _emit(turn: int, action: str, chunk: str, usage: dict) -> None:
@@ -834,14 +837,29 @@ def cost_dashboard(request: Request, pid: str | None = None, days: int = 30):
 
 
 @app.post("/api/projects/{pid}/run/{stage}", status_code=202)
-def run_stage_api(pid: str, stage: str, ep: str = "EP001"):
-    """提交一个阶段任务（后台线程跑），返回 jid 供前端轮询 /api/jobs/{jid}。"""
+def run_stage_api(pid: str, stage: str, ep: str = "EP001", auto_next: bool = True):
+    """提交一个阶段任务。Muse 套：只建文本任务清单进队列（¥0，不调 LLM），
+    旁聊生成回写后页面确认，确认后 auto_next 自动建下一阶段任务。
+    原配置套：后台线程跑文本 API，返回 jid 供前端轮询 /api/jobs/{jid}。"""
     if stage not in STAGES:
         raise HTTPException(400, f"未知阶段: {stage}（可用: {', '.join(STAGES.keys())}）")
-    _project(pid)
+    p = _project(pid)
+    if node_layer.effective_suite(p, ep) == "muse":
+        brief_file = p.resolve("输入/卖点.md")
+        brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
+        out = _node_call(lambda: node_layer.create_stage_task(
+            p, ep=ep, stage=stage, brief=brief, auto_next=auto_next))
+        task = out["task"]
+        return {"id": task["task_id"], "kind": "stage", "stage": stage,
+                "stage_label": task.get("stage_label", stage), "episode": ep,
+                "status": "muse_task", "suite": "muse", "ok": True, "pid": pid,
+                "created": out["created"], "muse_task": task,
+                "message": "已建 Muse 文本任务，等旁聊生成回写（不调文本 API，¥0）"}
     _prune_jobs()
     jid = uuid.uuid4().hex[:12]
     JOBS[jid] = {"id": jid, "stage": stage, "episode": ep, "status": "running",
+                 "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
+                 "model": settings.llm_model, "suite": "api",
                  "started": time.time(), "pid": pid}
     threading.Thread(target=_run_job, args=(jid, pid, ep, stage), daemon=True).start()
     return JOBS[jid]
@@ -856,6 +874,12 @@ def job_status(jid: str):
     out = dict(job)
     if job["status"] == "running":
         out["elapsed"] = round(time.time() - job["started"], 1)
+    # 实时反馈：阶段中文名/模型/事件尾部/日志尾部，页面据此显示「在干什么、卡在哪」
+    out.setdefault("stage_label", node_layer.STAGE_LABELS.get(job.get("stage", ""), job.get("stage", "")))
+    events = list(job.get("events") or [])
+    out["events_tail"] = events[-8:]
+    out["log_tail"] = (job.get("log") or [])[-8:]
+    out["timeout_hint"] = bool(job["status"] == "running" and out.get("elapsed", 0) > 300)
     return out
 
 
@@ -866,7 +890,11 @@ def run_lock_status(pid: str):
     holder = _lock_holder(_project_lock_key(pid))
     if not holder:
         return {"locked": False}
+    job = JOBS.get(holder["jid"]) or {}
     return {"locked": True, "stage": holder["stage"], "jid": holder["jid"],
+            "stage_label": node_layer.STAGE_LABELS.get(holder["stage"], holder["stage"]),
+            "model": job.get("model") or settings.llm_model,
+            "events_tail": list(job.get("events") or [])[-8:],
             "started": holder["started"], "elapsed": round(time.time() - holder["started"], 1)}
 
 
@@ -1321,9 +1349,27 @@ def get_muse_next_batch(pid: str, ep: str = "EP001", limit: int = 6):
     return node_layer.next_muse_batch(_project(pid), ep, limit)
 
 
+@app.get("/api/projects/{pid}/muse-tasks/{task_id}")
+def get_muse_task(pid: str, task_id: str, ep: str = "EP001"):
+    """单任务清单详情（旁聊 agent 读清单生成；含输入/技能规则/期望输出）。"""
+    for t in node_layer.sync_muse_tasks(_project(pid), ep):
+        if t["task_id"] == task_id:
+            return t
+    raise HTTPException(404, f"Muse 任务不存在: {task_id}")
+
+
+@app.get("/api/projects/{pid}/stage-task/{stage}")
+def get_stage_task(pid: str, stage: str, ep: str = "EP001"):
+    """某文本阶段最新 Muse 任务状态（阶段页状态条）；无任务返回 task=null。"""
+    if stage not in STAGES:
+        raise HTTPException(400, f"未知阶段: {stage}")
+    return {"stage": stage, "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
+            "task": node_layer.stage_task_status(_project(pid), ep, stage)}
+
+
 @app.post("/api/projects/{pid}/muse-tasks/{task_id}/{action}")
 def muse_task_action(pid: str, task_id: str, action: str, ep: str = "EP001"):
-    """队列动作 claim/generating/release/retry/cancel/fail/confirm。"""
+    """队列动作 claim/generating/written_back/release/retry/cancel/fail/confirm。"""
     return _node_call(lambda: node_layer.muse_task_action(_project(pid), ep, task_id, action))
 
 
