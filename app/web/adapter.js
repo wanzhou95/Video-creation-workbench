@@ -937,26 +937,11 @@
     };
   }
 
-  /** 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
-  async function enhanceHome() {
-  
-  /* =========================================================
-     2.0 第一期：节点化工作台外壳（左导航 + 文本/分镜/参考图节点 + 双套选择器）
-     旧工作室入口保留；视频工作树/素材库/音频/草稿箱为后续期占位。
-     ========================================================= */
-  let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [],
-    qKind: 'all', qStatus: 'all', museAuto: null, queueTasks: null, queueTimer: null, queueSig: '',
-    queueCardSig: {} };
-  const NODE_VIEWS = [['texts', '项目文本'], ['characters', '人物保存区'], ['assets', '图片创作'], ['shots', '分镜创作'],
-    ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱'], ['queue', '🤖 Muse 队列']];
-  const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
-  const MUSE_KIND_LABEL = { text: '文本', image: '图片', video: '视频', voice: '配音' };
-  const MUSE_STATUS_LABEL = { pending: '待认领', claimed: '已认领生成中', generating: '已认领生成中',
-    written_back: '待确认', awaiting_confirm: '待确认', done: '已完成', failed: '失败可重试', cancelled: '已取消' };
-
-  /* Muse 队列单项：队列视图与视频页共用。自动运行开时不给手动认领，避免和巡检抢任务。 */
   /* 上游确认联动：已有下游产物时让用户选一键重生下游 / 只确认不重生。
-     返回 true=重生，false=只确认，null=取消确认。无下游直接 true（旧 auto_next）。 */
+     返回 true=重生，false=只确认，null=取消确认。无下游直接 true（旧 auto_next）。
+     必须定义在 enhanceHome 外的共用作用域：队列确认（enhanceHome 内）、
+     设定确认/定稿与确认回写（enhanceHome 外）都要调用，定义在里面外面报
+     askRegenDownstream is not defined。STAGE_LABEL_JS 同理（过期横幅在外面用）。 */
   const STAGE_CHAIN_JS = ['novel-analyze', 'product-analyze', 'develop', 'write', 'assets',
     'storyboard', 'image-prompts', 'video-prompts'];
   const STAGE_DOC_JS = { write: '剧本.md', assets: '视觉设定.md', storyboard: '分镜.md',
@@ -983,6 +968,24 @@
     return r === true ? true : (r === 'extra' ? false : null);
   }
 
+  /** 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
+  async function enhanceHome() {
+  
+  /* =========================================================
+     2.0 第一期：节点化工作台外壳（左导航 + 文本/分镜/参考图节点 + 双套选择器）
+     旧工作室入口保留；视频工作树/素材库/音频/草稿箱为后续期占位。
+     ========================================================= */
+  let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [],
+    qKind: 'all', qStatus: 'all', museAuto: null, queueTasks: null, queueTimer: null, queueSig: '',
+    queueCardSig: {} };
+  const NODE_VIEWS = [['texts', '项目文本'], ['characters', '人物保存区'], ['assets', '图片创作'], ['shots', '分镜创作'],
+    ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱'], ['queue', '🤖 Muse 队列']];
+  const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
+  const MUSE_KIND_LABEL = { text: '文本', image: '图片', video: '视频', voice: '配音' };
+  const MUSE_STATUS_LABEL = { pending: '待认领', claimed: '已认领生成中', generating: '已认领生成中',
+    written_back: '待确认', awaiting_confirm: '待确认', done: '已完成', failed: '失败可重试', cancelled: '已取消' };
+
+  /* Muse 队列单项：队列视图与视频页共用。自动运行开时不给手动认领，避免和巡检抢任务。 */
   function museTaskHtml(t) {
     const kind = MUSE_KIND_LABEL[t.kind] || t.kind || '任务';
     const stage = t.kind === 'text' && t.stage_label ? '·' + t.stage_label : '';
