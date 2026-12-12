@@ -94,6 +94,15 @@ def effective_suite(p: Project, ep: str, node_suite: str | None = None) -> str:
     return project_suite(p)
 
 
+def project_aspect(p: Project) -> str:
+    """项目画幅（short-drama.json format.aspect_ratio），缺省 9:16。"""
+    try:
+        cfg = json.loads(p.config_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return "9:16"
+    return (cfg.get("format") or {}).get("aspect_ratio") or "9:16"
+
+
 # ---- 节点聚合 ----
 
 def _field(body: str, key: str) -> str:
@@ -367,6 +376,165 @@ def character_references(p: Project, names: list[str] | None = None,
     return out
 
 
+
+# ---- 生产页出图锚点：图片提示词 IMG-* 条目 → 按套件建 Muse 任务 / 原配置出图 ----
+
+_ANCHOR_HEAD = re.compile(r"^## (IMG-[A-Z0-9][A-Z0-9-]*)\s*·\s*(.+)$", re.M)
+
+
+def _anchor_prompt(block: str) -> str:
+    m = re.search(r"### 可复制提示词\s*\n([\s\S]*?)(?=\n### |\n## |\Z)", block)
+    if not m:
+        return ""
+    lines = [ln.lstrip("> ").rstrip() for ln in m.group(1).splitlines()]
+    return "\n".join(ln for ln in lines if ln.strip()).strip()
+
+
+def parse_image_anchors(p: Project, ep: str = "EP001") -> list[dict]:
+    """解析 图片提示词.md 的 IMG-* 锚点：类别/登记名/槽位/提示词/REF 槽位提示。
+
+    登记归属：人物→人物保存区（设定集/人物/<名>/身份|造型），场景→设定集/场景，
+    道具→设定集/道具；回写确认时由 muse_task_action 的 asset 登记落 assets.json。
+    """
+    doc = p.ep_dir(ep) / "图片提示词.md"
+    if not doc.exists():
+        return []
+    text = doc.read_text(encoding="utf-8")
+    heads = list(_ANCHOR_HEAD.finditer(text))
+    anchors = []
+    for i, m in enumerate(heads):
+        label, title = m.group(1), m.group(2).strip()
+        block = text[m.end():(heads[i + 1].start() if i + 1 < len(heads) else len(text))]
+        setting = _field(block, "对应设定")
+        ref_m = re.search(r"REF-(?:CHAR|SCENE|PROP|PROD)-\d+", setting)
+        def _named(kind):
+            mm = re.search(rf"{kind}「([^」]+)」", setting)
+            return mm.group(1).strip() if mm else ""
+        category, name, character, look, slot = "prop", "", "", "", ""
+        if "-CHAR-" in label or "SHEET" in label or "EXPRESSIONS" in label or "CLOSEUP" in label:
+            category = "character"
+            name = _named("人物") or re.sub(r"(三视图设定图|表情组|面部特写|设定图)$", "", title)
+            slot = ("turnaround" if "SHEET" in label or "三视图" in title else
+                    "expression" if "EXPRESSIONS" in label or "表情" in title else
+                    "closeup" if "CLOSEUP" in label or "特写" in title else "identity")
+        elif "OUTFIT" in label or "造型" in title:
+            category = "character"
+            look = _named("造型") or re.sub(r"造型图$", "", title)
+            name = _named("人物")
+            slot = "look"
+        elif "-SCENE-" in label:
+            category = "scene"
+            name = _named("地点") or _named("场景") or re.sub(r"(场景)?锚点图$", "", title)
+        elif "-PROP-" in label:
+            category = "prop"
+            name = _named("道具") or re.sub(r"(道具)?(设定图|图)$", "", title)
+        else:
+            name = title
+        anchors.append({"label": label, "title": title, "category": category,
+                        "name": name, "character": character, "look": look, "slot": slot,
+                        "ref_hint": ref_m.group(0) if ref_m else "",
+                        "prompt": _anchor_prompt(block) or title})
+    # 造型条目常只写造型名：同集只有一个已识别人物时归到该人物名下
+    chars = {a["name"] for a in anchors if a["category"] == "character" and a["name"]}
+    for a in anchors:
+        if a["category"] == "character" and not a["name"] and len(chars) == 1:
+            a["name"] = next(iter(chars))
+        if a["category"] == "character" and not a["name"]:
+            a["name"] = a["look"] or a["title"]
+    return anchors
+
+
+def anchor_status(p: Project, ep: str = "EP001") -> dict:
+    """锚点清单 + 登记/任务状态 + 当前套件与画幅（生产页按钮唯一数据源）。"""
+    assets = list_assets(p)
+    tasks = sync_muse_tasks(p, ep)
+    out = []
+    for a in parse_image_anchors(p, ep):
+        entry = next((x for x in assets
+                      if x.get("category") == a["category"] and x.get("name") == a["name"]
+                      and x.get("look", "") == a["look"] and x.get("slot", "") == a["slot"]
+                      and (p.root / x.get("path", "")).is_file()), None)
+        task = next((t for t in reversed(tasks)
+                     if (t.get("node") or {}).get("id") == a["label"]
+                     and t.get("status") not in ("cancelled", "failed")), None)
+        out.append({**{k: a[k] for k in ("label", "title", "category", "name", "look", "slot", "ref_hint")},
+                    "registered": bool(entry), "asset_ref": (entry or {}).get("ref", ""),
+                    "asset_path": (entry or {}).get("path", ""),
+                    "task_id": (task or {}).get("task_id", ""),
+                    "task_status": (task or {}).get("status", "")})
+    return {"suite": effective_suite(p, ep), "aspect": project_aspect(p),
+            "episode": ep, "anchors": out,
+            "image_provider": settings.image_provider}
+
+
+def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] | None = None,
+                              *, confirm: bool = False, provider: str | None = None,
+                              model: str | None = None) -> dict:
+    """锚点出图按项目套件分流。
+
+    Muse 套：逐锚点建图片队列任务（巡检生成回写、页面确认登记 REF），去重已登记/已建任务。
+    原配置套：confirm=true 才调 MiniMax/SiliconFlow 出图并登记资产（计费闸门不绕）。
+    """
+    anchors = parse_image_anchors(p, ep)
+    if not anchors:
+        raise NodeError("图片提示词.md 里没有 IMG-* 锚点条目，先跑完图片提示词阶段")
+    if labels:
+        known = {a["label"] for a in anchors}
+        unknown = [x for x in labels if x not in known]
+        if unknown:
+            raise NodeError(f"未知锚点: {'、'.join(unknown)}")
+        anchors = [a for a in anchors if a["label"] in set(labels)]
+    suite = effective_suite(p, ep)
+    aspect = project_aspect(p)
+    if suite != "muse" and not confirm:
+        raise NodeError("原配置套出图需 confirm=true（计费闸门）；Muse 套请在项目设置切换套件")
+    status = {a["label"]: a for a in anchor_status(p, ep)["anchors"]}
+    created, skipped, failures = [], [], []
+    for a in anchors:
+        st = status.get(a["label"], {})
+        if st.get("registered"):
+            skipped.append({"label": a["label"], "reason": "已登记", "asset_ref": st.get("asset_ref", "")})
+            continue
+        if suite == "muse" and st.get("task_id"):
+            skipped.append({"label": a["label"], "reason": "任务已建", "task_id": st["task_id"],
+                            "task_status": st.get("task_status", "")})
+            continue
+        prompt = a["prompt"]
+        if suite == "muse":
+            prompt += (f"\n画幅 {aspect}；锚点 {a['label']}《{a['title']}》；"
+                       f"登记归属 {a['category']}/{a['name']}"
+                       + (f" 造型 {a['look']}" if a["look"] else "")
+                       + (f" 槽位 {a['slot']}" if a["slot"] else "")
+                       + (f" REF 槽位 {a['ref_hint']}" if a["ref_hint"] else "")
+                       + "；画风跟随图片提示词与视觉设定；画面文字后期叠加，图内不生成可读文字/水印。")
+        try:
+            r = generate(p, ep=ep, suite=suite, kind="image", mode="text_to_image",
+                         prompt=prompt, node_type="anchor", node_id=a["label"], label=a["title"],
+                         params={"aspect_ratio": aspect, "anchor_label": a["label"],
+                                 "ref_hint": a["ref_hint"], "provider": provider, "model": model},
+                         confirm=confirm, category=a["category"], name=a["name"],
+                         character=a["character"], look=a["look"], slot=a["slot"])
+        except (NodeError, media.MediaError) as e:
+            failures.append({"label": a["label"], "error": str(e) or type(e).__name__})
+            continue
+        if suite == "muse":
+            created.append({"label": a["label"], "task_id": r["task"]["task_id"],
+                            "target": r["task"]["target"]["path"]})
+        else:
+            created.append({"label": a["label"], "asset": r.get("asset"),
+                            "output_path": (r.get("job") or {}).get("output_path", "")})
+    if failures and not created and not skipped:
+        raise NodeError("；".join(f"{f['label']} 出图失败：{f['error']}" for f in failures))
+    return {"suite": suite, "aspect": aspect, "created": created,
+            "skipped": skipped, "failures": failures}
+
+
+def shot_reference_status(p: Project, plan) -> dict:
+    """单镜参考图就绪：待补锚点全部已登记 → ready（缺图计数随登记减少）。"""
+    satisfied, missing = media.registered_anchor_refs(p.root, plan)
+    return {"satisfied": satisfied, "missing": missing,
+            "ref_pending": bool(missing) if plan.ref_pending else False}
+
 # ---- 双套节点生成入口 ----
 
 def _assemble_prompt(prompt: str, fragments: list[str] | None) -> str:
@@ -419,7 +587,7 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
             if not ref_img:
                 raise NodeError("参考图生图需提供 references 或 params.reference_image")
         res = media.run_image(prompt, pid=p.root.name, ep=ep,
-                              aspect_ratio=params.get("aspect_ratio", "9:16"),
+                              aspect_ratio=params.get("aspect_ratio") or project_aspect(p),
                               image_model=params.get("model"), provider=params.get("provider"),
                               anchor_label=node_id or None, out_dir=d, node_type=node_type,
                               reference_image=ref_img)
@@ -530,8 +698,14 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
                          and a.get("character", "") == character and a.get("look", "") == look
                          and a.get("slot", "") == slot), None)
         nid = existing["ref"] if existing else f"{_REF_PREFIX[category]}-{sum(1 for a in assets if a['category'] == category) + 1:02d}"
-        target, version = media.versioned_output_path(d, nid, ext)
-        # versioned_output_path 只算号不落文件；任务未回写前不占位，清单里记录目标
+        # 锚点任务以 IMG 标签命名，避免同人物多槽位（三视图/表情/特写）目标文件互相覆盖
+        base = node_id if node_id.startswith("IMG-") else nid
+        target, version = media.versioned_output_path(d, base, ext)
+        used = {(t.get("target") or {}).get("path") for t in list_muse_tasks(p, ep)
+                if t.get("status") not in ("cancelled", "failed")}
+        while target.relative_to(p.root).as_posix() in used:
+            version += 1
+            target = d / f"{base}_v{version}{ext}"
         target_rel, node_id = target.relative_to(p.root).as_posix(), node_id or nid
     else:
         sub = {"video": "制作成果/视频", "image": "制作成果/图片", "voice": "制作成果/语音"}.get(kind, "制作成果")
@@ -648,6 +822,8 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
                 pass
         dep = by_id.get(t.get("blocked_by") or "")
         t["claimable"] = t.get("status") == "pending" and (dep is None or dep.get("status") == "done")
+        # 队列预览：目标文件是否已回写（前端据此显示图/视频/文档预览或占位，不落盘）
+        t["preview"] = {"exists": bool(target and (p.root / target).is_file()), "path": target}
     return tasks
 
 
@@ -1187,15 +1363,28 @@ def set_episode_suite(p: Project, ep: str, suite: str) -> dict:
 def export_episode_muse(p: Project, ep: str) -> dict:
     """整集导出 Muse 任务：未选定段逐段建任务，链串行 blocked_by，分批 6 个。"""
     segs = sorted(_ensure_segments(p, ep), key=lambda s: _seg_sort_key(s["seg"]))
+    try:
+        plans = {pl.shot: pl for pl in media.parse_shots(p.ep_dir(ep))}
+    except media.MediaError:
+        plans = {}
     created = []
     for seg in segs:
         if seg.get("selected_version"):
             continue
-        r = generate(p, ep=ep, suite="muse", kind="video", mode="first_frame" if seg.get("chain_prev") else "text_to_video",
+        refs = []
+        for shot in seg.get("shots", []):
+            if shot in plans:
+                refs += [{"path": s["path"], "role": s["category"] or "reference_image",
+                          "ref": s["ref"], "name": s["name"]}
+                         for s in shot_reference_status(p, plans[shot])["satisfied"]]
+        r = generate(p, ep=ep, suite="muse", kind="video",
+                     mode="first_frame" if seg.get("chain_prev") else
+                          ("reference_image" if refs else "text_to_video"),
                      prompt=seg.get("prompt") or f"段 {seg['seg']}", node_type="segment",
                      node_id=seg["seg"], label=f"{ep} {seg['seg']}",
-                     params={"duration": seg.get("duration", 5),
-                             "chain_prev": seg.get("chain_prev", "")})
+                     params={"duration": seg.get("duration", 5), "ratio": project_aspect(p),
+                             "chain_prev": seg.get("chain_prev", "")},
+                     references=refs)
         created.append(r["task"]["task_id"])
     batches = [created[i:i + 6] for i in range(0, len(created), 6)]
     return {"episode": ep, "created": created, "batches": batches,

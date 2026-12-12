@@ -966,17 +966,22 @@ def produce_preview(pid: str, ep: str = "EP001"):
     if provider == "wan3" and res == "768P":
         res = "720P"
     price = 0.0 if suite == "muse" else price_for(model, res)
-    items = [{
+    def _item(pl):
+        ref = node_layer.shot_reference_status(p, pl)
+        return {
         "shot": pl.shot, "title": pl.title, "seconds": pl.duration,
-        "ref_file": pl.ref_path, "ref_pending": pl.ref_pending,
+        "ref_file": pl.ref_path, "ref_pending": ref["ref_pending"],
+        "missing_refs": ref["missing"], "anchor_refs": ref["satisfied"],
         "ref_exists": bool(pl.ref_path) and (p.root / pl.ref_path).is_file(),
-        "ready": (not pl.ref_pending) and (not pl.ref_path or (p.root / pl.ref_path).is_file()) and pl.duration > 0,
+        "ready": (not ref["ref_pending"]) and (not pl.ref_path or (p.root / pl.ref_path).is_file()) and pl.duration > 0,
         # 每镜预估价：前端「批量生产 N 镜 ≈ ¥X」与逐镜清单都按这个算（不再各自硬编码单价）
         "estimated_cost": round(price * pl.duration, 2),
-    } for pl in plans]
+        }
+    items = [_item(pl) for pl in plans]
     total_seconds = sum(i["seconds"] for i in items)
     return {
         "suite": suite,
+        "aspect": node_layer.project_aspect(p),
         "model": model or None,
         "provider": "muse" if suite == "muse" else provider,
         "resolution": res,
@@ -1065,8 +1070,8 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
     to_run = []
     total_cost = 0.0
     for plan in plans:
-        if plan.ref_pending:
-            continue   # 待补参考图的跳过（之前单镜已拦）
+        if node_layer.shot_reference_status(p, plan)["ref_pending"]:
+            continue   # 待补锚点未登记齐的跳过；已登记自动放行
         if only_missing and plan.shot in existing_jobs:
             continue
         cost = round(price * plan.duration, 2)
@@ -1154,14 +1159,16 @@ def produce_voice(pid: str, body: VoiceIn, ep: str = "EP001"):
             JOBS[jid]["status"] = res["status"]
             JOBS[jid]["output_path"] = res.get("output_path")
             JOBS[jid]["seconds"] = res.get("seconds")
-        except MediaError as e:
+            if res["status"] not in ("succeeded", "collected"):
+                JOBS[jid]["error"] = res.get("error") or res.get("detail") or f"配音任务状态 {res['status']}"
+        except Exception as e:  # noqa: BLE001 具体原因透传前端，不留空错误
             JOBS[jid]["status"] = "failed"
-            JOBS[jid]["error"] = str(e)
+            JOBS[jid]["error"] = str(e) or type(e).__name__
         finally:
             JOBS[jid]["finished"] = time.time()
 
     threading.Thread(target=_run, daemon=True).start()
-    return {"jid": jid}
+    return {"jid": jid, "status": "running"}
 
 
 # --- M2.3 Image 出图 ---
@@ -1178,7 +1185,10 @@ class ImageIn(BaseModel):
 
 @app.post("/api/projects/{pid}/produce/image", status_code=202)
 def produce_image(pid: str, body: ImageIn, ep: str = "EP001"):
-    """单张出图。2.0 第二期：confirm 闸门 + 供应商选择（minimax|siliconflow）。"""
+    """单张出图（原配置套）。Muse 套走 /produce/anchors 建队列任务，不调计费 API。"""
+    p = _project(pid)
+    if node_layer.effective_suite(p, ep) == "muse":
+        raise HTTPException(400, "当前是 Muse 套：锚点出图请走建 Muse 出图任务（巡检生成回写），不调 MiniMax/SiliconFlow")
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
     if (body.provider or settings.image_provider) == "minimax" and not settings.minimax_image_configured:
@@ -1194,14 +1204,66 @@ def produce_image(pid: str, body: ImageIn, ep: str = "EP001"):
                             provider=body.provider)
             JOBS[jid]["status"] = res["status"]
             JOBS[jid]["output_path"] = res.get("output_path")
-        except MediaError as e:
+            if res["status"] not in ("succeeded", "collected"):
+                JOBS[jid]["error"] = res.get("error") or res.get("detail") or f"出图任务状态 {res['status']}"
+        except Exception as e:  # noqa: BLE001 具体原因透传前端，不留空错误
             JOBS[jid]["status"] = "failed"
-            JOBS[jid]["error"] = str(e)
+            JOBS[jid]["error"] = str(e) or type(e).__name__
         finally:
             JOBS[jid]["finished"] = time.time()
 
     threading.Thread(target=_run, daemon=True).start()
-    return {"jid": jid}
+    return {"jid": jid, "status": "running"}
+
+
+class AnchorsIn(BaseModel):
+    labels: list[str] | None = None   # 空 = 全部锚点（一键建任务）
+    confirm: bool = False             # 原配置套计费确认；Muse 套忽略
+    provider: str | None = None
+    model: str | None = None
+
+
+@app.get("/api/projects/{pid}/produce/anchors")
+def produce_anchors(pid: str, ep: str = "EP001"):
+    """出图锚点清单：套件/画幅/登记与任务状态（生产页按钮数据源，只读）。"""
+    return node_layer.anchor_status(_project(pid), ep)
+
+
+@app.post("/api/projects/{pid}/produce/anchors", status_code=202)
+def produce_anchors_run(pid: str, body: AnchorsIn, ep: str = "EP001"):
+    """锚点出图按套件分流：Muse 建队列任务同步返回；原配置 confirm 后后台出图登记。"""
+    p = _project(pid)
+    if node_layer.effective_suite(p, ep) == "muse":
+        return _node_call(lambda: node_layer.create_anchor_image_tasks(
+            p, ep, body.labels, confirm=body.confirm, provider=body.provider, model=body.model))
+    if not body.confirm:
+        raise HTTPException(400, "花钱闸门：原配置套锚点出图必须显式 confirm=true")
+    jid = uuid.uuid4().hex[:12]
+    JOBS[jid] = {"id": jid, "kind": "anchor_image", "stage": "image", "episode": ep,
+                 "status": "running", "started": time.time(), "pid": pid}
+
+    def _run():
+        try:
+            out = node_layer.create_anchor_image_tasks(
+                p, ep, body.labels, confirm=True, provider=body.provider, model=body.model)
+            JOBS[jid]["result"] = out
+            if out["failures"] and not out["created"]:
+                JOBS[jid]["status"] = "failed"
+                JOBS[jid]["error"] = "；".join(
+                    f"{f['label']} 出图失败：{f['error']}" for f in out["failures"])
+            else:
+                JOBS[jid]["status"] = "succeeded"
+                if out["failures"]:
+                    JOBS[jid]["error"] = "；".join(
+                        f"{f['label']} 出图失败：{f['error']}" for f in out["failures"])
+        except Exception as e:  # noqa: BLE001
+            JOBS[jid]["status"] = "failed"
+            JOBS[jid]["error"] = str(e) or type(e).__name__
+        finally:
+            JOBS[jid]["finished"] = time.time()
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"jid": jid, "status": "running", "suite": "api"}
 
 
 @app.get("/api/projects/{pid}/edit/preview")

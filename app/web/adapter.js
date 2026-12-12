@@ -8,6 +8,7 @@
   const q = new URLSearchParams(location.search);
   let PID = null, META = null, LIVE = false, ASSETS = [];
   let LAST_PREVIEW = null;   // 最近一次 /produce/preview（单价与预估的唯一来源）
+  let LAST_ANCHORS = null;   // 最近一次 /produce/anchors（套件/画幅/锚点状态）
   let LAST_ERROR = '';       // 最近一次后端错误（连不上时展示，不再假装有数据）
   let NEED_LOGIN = false;    // 401 未登录（与后端真断连区分：未登录不挂红色横幅，登录卡已说明）
   let _PROJECTS_CACHE = [];   // /api/projects 缓存：用于同步判断某项目归属哪个工作室
@@ -796,6 +797,29 @@
         '" data-task-ep="' + esc(t.episode || '') + '" title="手动认领后到旁聊生成：认领只是标记由你接手，页面不会自己生成">认领</button>';
     const act = (action, label, cls) => '<button class="btn ' + (cls || 'btn-ghost') + ' btn-sm" data-task-act="' +
       action + '" data-task="' + esc(t.task_id) + '" data-task-ep="' + esc(t.episode || '') + '">' + label + '</button>';
+    /* 队列预览：回写后图片缩略图（点开大图）/视频播放器/配音播放器/文本摘要入口；未回写占位。 */
+    const pv = t.preview || {}; const pvPath = pv.path || (t.target || {}).path || '';
+    const fileUrl = '/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(pvPath);
+    let preview = '';
+    if (pv.exists && t.kind === 'image') {
+      preview = '<div style="margin-top:8px"><a href="' + fileUrl + '" target="_blank" title="点击看大图">' +
+        '<img src="' + fileUrl + '" style="max-width:320px;width:100%;border-radius:8px;display:block" onerror="this.parentNode.style.display=\'none\'"></a>' +
+        '<a href="' + fileUrl + '&download=1" style="font-size:12px">⬇ 下载原图</a></div>';
+    } else if (pv.exists && t.kind === 'video') {
+      preview = '<div style="margin-top:8px"><video controls preload="metadata" src="' + fileUrl +
+        '" style="max-width:420px;width:100%;border-radius:8px;background:#111"></video>' +
+        '<br><a href="' + fileUrl + '&download=1" style="font-size:12px">⬇ 下载视频</a></div>';
+    } else if (pv.exists && t.kind === 'voice') {
+      preview = '<div style="margin-top:8px"><audio controls preload="none" src="' + fileUrl + '"></audio></div>';
+    } else if (pv.exists && t.kind === 'text') {
+      preview = '<div style="margin-top:8px"><button class="btn btn-ghost btn-sm" data-task-doc="' + esc(pvPath) +
+        '">📄 查看文档摘要</button><pre data-task-doc-body style="display:none;white-space:pre-wrap;max-height:240px;overflow:auto;' +
+        'background:rgba(127,127,127,.08);border-radius:8px;padding:8px;font-size:12px"></pre></div>';
+    } else if (['pending', 'claimed', 'generating'].includes(t.status)) {
+      preview = '<div style="margin-top:8px;color:var(--txt2);font-size:12px;border:1px dashed var(--line);' +
+        'border-radius:8px;padding:10px">⏳ ' + (t.status === 'pending' ? '待认领' : '生成中') +
+        '，生成回写后这里会显示' + (t.kind === 'image' ? '图片预览' : t.kind === 'video' ? '视频预览' : t.kind === 'text' ? '文档摘要' : '预览') + '，看清再确认。</div>';
+    }
     return '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;font-size:13px">' +
       '<b>' + esc(kind + stage) + '</b> · <b>' + esc(MUSE_STATUS_LABEL[t.status] || t.status) + '</b>' +
       (where ? ' · ' + esc(where) : '') +
@@ -808,7 +832,7 @@
       (['claimed', 'generating'].includes(t.status) ? act('release', '释放') : '') +
       (['failed', 'cancelled'].includes(t.status) ? act('retry', '重试') : '') +
       (t.status !== 'done' && t.status !== 'cancelled' ? act('cancel', '取消') : '') +
-      '</span></div>';
+      '</span>' + preview + '</div>';
   }
 
   /* Muse 队列独立视图：全部类型统一列，按类型/状态筛选。 */
@@ -858,7 +882,7 @@
           String(b.task_id).localeCompare(String(a.task_id)));
         if (auto) NODE.museAuto = !!auto.enabled;
         const sig = JSON.stringify([NODE.museAuto, tasks.map(t =>
-          [t.task_id, t.status, t.claimable, t.stale, t.blocked_by])]);
+          [t.task_id, t.status, t.claimable, t.stale, t.blocked_by, !!(t.preview && t.preview.exists)])]);
         NODE.queueTasks = tasks;
         if (sig === NODE.queueSig) return;
         NODE.queueSig = sig;
@@ -1589,6 +1613,17 @@
         msg('已引用为场景资产 ' + r.ref);
         setTimeout(openNodeWorkbench, 600);
       } catch (e) { msg('引用失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-task-doc]').forEach(b => b.onclick = async () => {
+      const pre = b.parentElement.querySelector('[data-task-doc-body]');
+      if (!pre) return;
+      if (pre.style.display !== 'none') { pre.style.display = 'none'; return; }
+      pre.style.display = 'block'; pre.textContent = '加载中…';
+      try {
+        const r = await fetch('/api/projects/' + encodeURIComponent(PID) +
+          '/nodes/asset/file?path=' + encodeURIComponent(b.dataset.taskDoc));
+        pre.textContent = r.ok ? (await r.text()).slice(0, 3000) : '文档读取失败（' + r.status + '）';
+      } catch (e) { pre.textContent = '文档读取失败：' + e.message; }
     });
     body.querySelectorAll('[data-task-act]').forEach(b => b.onclick = async () => {
       try {
@@ -3061,22 +3096,25 @@
         if (!cur || _rank(j.status) >= _rank(cur.status)) shotStatus[j.shot] = j;
       });
 
-      // 出图锚点按钮：读视觉设定.md 里的 IMG-* 角色锚点
+      // 出图锚点：后端 /produce/anchors 按项目套件/画幅返回状态（Muse 建任务 / 原配置出图）
       let imageBtns = '';
-      if (imageOn) {
-        const visualDoc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('视觉设定.md')}?ep=${META.episode}`).catch(() => null);
-        const imgDoc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('图片提示词.md')}?ep=${META.episode}`).catch(() => null);
-        const combined = (visualDoc?.content || '') + '\n' + (imgDoc?.content || '');
-        const imgMatches = combined.match(/^## (IMG-[A-Z0-9][A-Z0-9-]*)\s*·\s*([^\n]+)/gm) || [];
-        if (imgMatches.length) {
-          imageBtns = `<div style="margin-top:10px"><b>🎨 出图锚点角色</b>（${imgMatches.length} 个）
-            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${imgMatches.slice(0, 8).map(head => {
-              const m = /^## (IMG-[A-Z0-9][A-Z0-9-]*)\s*·\s*([^\n]+)/.exec(head);
-              if (!m) return '';
-              return `<button class="btn btn-ghost btn-sm imgAnchorBtn" data-label="${m[1]}" data-title="${esc(m[2])}">${esc(m[1])}</button>`;
-            }).join('')}</div><div class="sub muted">点击锚点角色按钮 → 从图片提示词里抽 prompt → 调 MiniMax image 出 9:16 图</div></div>`;
-        } else {
-          imageBtns = `<div style="margin-top:10px" class="muted">🎨 MiniMax image 已就绪（image-01-live），先跑完 image-prompts 阶段生成 IMG-* 条目再出图</div>`;
+      {
+        const anch = await api(`/api/projects/${encodeURIComponent(PID)}/produce/anchors?ep=${META.episode}`).catch(() => null);
+        LAST_ANCHORS = anch;
+        const list = anch?.anchors || [];
+        if (list.length) {
+          const muse = anch.suite === 'muse';
+          const stTxt = a => a.registered ? ' · 已登记' + (a.asset_ref ? ' ' + a.asset_ref : '')
+            : a.task_id ? ' · 任务' + ({pending:'待认领',claimed:'生成中',generating:'生成中',written_back:'待确认',awaiting_confirm:'待确认',done:'已完成'}[a.task_status] || a.task_status) : '';
+          imageBtns = `<div style="margin-top:10px"><b>🎨 出图锚点</b>（${list.length} 个 · ${esc(anch.aspect || '')} · ${muse ? 'Muse 半自动 ¥0' : '原配置出图'}）
+            <button class="btn btn-primary btn-sm" id="anchorAll" style="margin-left:8px">${muse ? '一键建 Muse 出图任务（全部）' : '一键出图（全部，计费确认）'}</button>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${list.map(a =>
+              `<button class="btn btn-ghost btn-sm imgAnchorBtn" data-label="${esc(a.label)}" data-title="${esc(a.title)}"${(a.registered || a.task_id) ? ' disabled style="opacity:.55"' : ''}>${esc(a.label)}${esc(stTxt(a))}</button>`
+            ).join('')}</div><div class="sub muted">${muse
+              ? `点击锚点 → 建 Muse 出图任务（${esc(anch.aspect || '')}，巡检自动生成回写，确认后登记参考图）`
+              : `点击锚点 → 计费确认后调 ${esc(anch.image_provider || '图片供应商')} 出 ${esc(anch.aspect || '')} 图并登记参考图`}</div></div>`;
+        } else if (anch) {
+          imageBtns = `<div style="margin-top:10px" class="muted">🎨 先跑完图片提示词阶段生成 IMG-* 条目再出图锚点</div>`;
         }
       }
 
@@ -3187,7 +3225,7 @@
         <div style="margin-top:10px">${qRows || '<div class="muted">分镜为空</div>'}</div>
         <div class="btn-row" style="margin-top:14px">${batchHtml} ${concatBtn} <button class="btn btn-ghost btn-sm" onclick="renderProducePanel()">🔄 刷新</button></div>
         ${episodePlayer}
-        ${imageOn ? imageBtns : ''}
+        ${imageBtns}
         ${voiceBtn}`;
 
       const cb = prodRoot.querySelector('#realConcat');
@@ -3212,39 +3250,56 @@
       prodRoot.querySelectorAll('.imgAnchorBtn').forEach(btn => {
         btn.onclick = () => runImageAnchor(btn.dataset.label, btn.dataset.title);
       });
+      const ab = prodRoot.querySelector('#anchorAll');
+      if (ab) ab.onclick = () => runImageAnchor(null, '全部锚点');
       const vb = prodRoot.querySelector('#oneVoice');
       if (vb) vb.onclick = () => runVoiceSample(vb);
     } catch (e) { }
   }
 
-  /** 一键出图锚点角色：从图片提示词.md 抽 prompt → POST /produce/image → 轮询 → 刷新面板 */
+  /** 锚点出图按套件分流：Muse 建队列任务（巡检回写）；原配置计费确认后出图登记。label=null 一键全部。 */
   async function runImageAnchor(label, title) {
-    const btn = document.querySelector(`.imgAnchorBtn[data-label="${CSS.escape(label)}"]`);
-    if (btn) { btn.disabled = true; btn.textContent = '出图中…'; }
+    const btn = label ? document.querySelector(`.imgAnchorBtn[data-label="${CSS.escape(label)}"]`)
+                      : document.querySelector('#anchorAll');
+    const btnText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '处理中…'; }
     try {
-      const doc = await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('图片提示词.md')}?ep=${META.episode}`).catch(() => null);
-      let prompt = title;
-      if (doc?.content) {
-        const re = new RegExp(`## ${label}[\\\\s\\\\S]*?### 可复制提示词\\\\s*\\\\n([\\\\s\\\\S]*?)(?=###|##|$)`);
-        const m = doc.content.match(re);
-        if (m) prompt = m[1].trim().replace(/^>/gm, '').trim() || title;
+      const anch = LAST_ANCHORS || await api(`/api/projects/${encodeURIComponent(PID)}/produce/anchors?ep=${META.episode}`);
+      let confirm = false;
+      if (anch.suite !== 'muse') {
+        confirm = await appConfirm({
+          icon: '🎨', title: '原配置套锚点出图',
+          sub: '按张计费 · ' + (anch.aspect || ''),
+          message: '将调 ' + (anch.image_provider || '图片供应商') + ' 生成' + (label ? '锚点 ' + label : '全部未登记锚点') + '并登记参考图。',
+          okText: '确认出图'
+        });
+        if (!confirm) { if (btn) { btn.disabled = false; btn.textContent = btnText; } return; }
       }
-      const job = await api(`/api/projects/${encodeURIComponent(PID)}/produce/image?ep=${META.episode}`, {
-        method: 'POST', body: JSON.stringify({ prompt, aspect_ratio: '9:16', anchor_label: label, confirm: true })
+      const job = await api(`/api/projects/${encodeURIComponent(PID)}/produce/anchors?ep=${META.episode}`, {
+        method: 'POST', body: JSON.stringify({ labels: label ? [label] : null, confirm })
       });
-      notify(`已提交出图 ${label}（9:16 · image-01-live）`);
-      let j = job;
-      while (j.status === 'running') {
+      if (anch.suite === 'muse') {
+        const c = (job.created || []).length, sk = (job.skipped || []).length;
+        notify(c ? `✅ 已建 Muse 出图任务 ${c} 个（${anch.aspect || ''}），巡检自动生成回写，确认后登记参考图`
+                 : `ℹ️ 无新建任务：${sk} 个锚点已登记或任务已建`);
+        if ((job.failures || []).length) notify('❌ 建任务失败：' + job.failures.map(f => f.label + ' ' + f.error).join('；'));
+        renderProducePanel();
+        return;
+      }
+      notify(`已提交锚点出图（${anch.aspect || ''} · ${anch.image_provider || ''}）`);
+      let j = { status: 'running' };
+      const t0 = Date.now();
+      while (j.status === 'running' && Date.now() - t0 < 600000) {
         await sleep(2000);
         j = await api('/api/jobs/' + job.jid);
       }
-      if (j.status === 'succeeded') {
-        notify(`✅ ${label} 出图完成 → ${j.output_path?.split(/[\\\\/]/).pop()}`);
+      if (j.status === 'succeeded' || j.status === 'collected') {
+        notify('✅ 锚点出图完成并已登记参考图' + (j.error ? '（部分失败：' + j.error + '）' : ''));
       } else {
-        notify('❌ 出图失败：' + (j.error || ''));
+        notify('❌ 出图失败：' + (j.error || j.detail || ('任务状态 ' + (j.status || '未知'))));
       }
-    } catch (e) { notify('出图提交失败：' + e.message); }
-    if (btn) { btn.disabled = false; btn.textContent = label; }
+    } catch (e) { notify('❌ 出图失败：' + (e.message || e)); }
+    if (btn) { btn.disabled = false; btn.textContent = btnText; }
     renderProducePanel();
   }
 
@@ -3259,7 +3314,7 @@
         method: 'POST', body: JSON.stringify({ text, voice_id: 'male-qn-qingse', confirm: true })
       });
       notify(`已提交配音（${text.length} 字 · speech-2.8-hd）`);
-      let j = job;
+      let j = { status: 'running' };
       while (j.status === 'running') {
         await sleep(1500);
         j = await api('/api/jobs/' + job.jid);
@@ -3267,7 +3322,7 @@
       if (j.status === 'succeeded') {
         notify(`✅ 配音完成 · ${j.seconds}s → ${j.output_path?.split(/[\\\\/]/).pop()}`);
       } else {
-        notify('❌ 配音失败：' + (j.error || ''));
+        notify('❌ 配音失败：' + (j.error || j.detail || ('任务状态 ' + (j.status || '未知'))));
       }
     } catch (e) { notify('配音提交失败：' + e.message); }
     btn.disabled = false; btn.textContent = '🔊 用首句台词试配一条';
@@ -3316,7 +3371,7 @@
         await sleep(3000);
         j = await api('/api/jobs/' + job.id);
       }
-      notify(`批量生产完成：${j.status === 'done' ? `${j.done}/${j.total} 镜` : '异常：' + (j.error || '')}`);
+      notify(`批量生产完成：${j.status === 'done' ? `${j.done}/${j.total} 镜` : '异常：' + (j.error || j.detail || ('任务状态 ' + (j.status || '未知')))}`);
     } catch (e) { notify('批量提交失败：' + e.message); }
     btn.disabled = false; btn.textContent = origText;
     syncTopbarCost();

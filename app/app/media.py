@@ -165,6 +165,7 @@ class ShotPlan:
     refs: list = None                  # 2.0: [{ref,path,role}] 多参考图（角色/场景/道具/商品/实景）
     chain_prev: str = ""               # 2.0 尾帧接力：上一镜 SHOT id（分镜「连续」字段）
     dialogue_voice: bool = True        # 2.0 台词声音开关（分镜「台词声音：关」）
+    ref_line: str = ""                 # 输入参考图原行（待补锚点名解析用）
 
     @property
     def video_prompt(self) -> str:
@@ -219,6 +220,7 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
             ref_pending=_REF_PENDING_MARK in ref_line,   # 写了「待补参考图」= 实景镜缺照片，禁止生产
             control_text=control_m.group(1).strip() if control_m else "",
             avoid_text=avoid_m.group(1).strip() if avoid_m else "",
+            ref_line=ref_line,
         ))
     return plans
 
@@ -328,16 +330,65 @@ def get_job(jid: str) -> dict | None:
 
 # ---- job 组装与运行 ----
 
-def _ref_candidates(plan: ShotPlan) -> list[str]:
-    """该镜的实景参考文件（项目相对路径）；实景镜必须已绑定真实照片。"""
+def _anchor_core(name: str) -> str:
+    """锚点名归一：去掉设定图/锚点图等后缀与括号补充，便于与资产登记名匹配。"""
+    s = re.sub(r"（[^）]*）", "", name or "").strip()
+    for suf in ("特写设定图", "设定图", "锚点图", "造型图", "道具图", "表情组", "面部特写", "三视图", "图"):
+        if s.endswith(suf) and len(s) > len(suf):
+            s = s[:-len(suf)]
+            break
+    return s.strip()
+
+
+def registered_anchor_refs(project_root, plan: ShotPlan) -> tuple[list[dict], list[str]]:
+    """待补参考图《锚点名》→ 设定集 assets.json 已登记且文件存在的资产。
+
+    返回 (已满足 [{name,path,ref,category}], 仍缺 [锚点名])。锚点图回写确认登记后，
+    分镜文档无需改写，生产就绪判定即自动解除缺图。
+    """
+    if not plan.ref_pending:
+        return [], []
+    names = re.findall(r"《([^》]+)》", plan.ref_line or "")
+    if not names:
+        return [], ["待补参考图"]
+    assets = []
+    reg = Path(project_root) / "设定集" / "assets.json"
+    if reg.exists():
+        try:
+            assets = json.loads(reg.read_text(encoding="utf-8")).get("assets", [])
+        except (ValueError, OSError):
+            assets = []
+    satisfied, missing = [], []
+    for name in names:
+        core = _anchor_core(name)
+        hit = None
+        for a in assets:
+            acore = _anchor_core(a.get("name", ""))
+            if core and acore and (core == acore or core in acore or acore in core) \
+                    and (Path(project_root) / a.get("path", "")).is_file():
+                hit = a
+                break
+        if hit:
+            if hit["path"] not in [s["path"] for s in satisfied]:
+                satisfied.append({"name": name, "path": hit["path"], "ref": hit.get("ref", ""),
+                                  "category": hit.get("category", "")})
+        else:
+            missing.append(name)
+    return satisfied, missing
+
+
+def _ref_candidates(plan: ShotPlan, project=None) -> list[str]:
+    """该镜的参考文件（项目相对路径）；待补锚点已登记时自动挂登记图。"""
     if plan.ref_pending:
-        raise MediaError(
-            f"{plan.shot} 的输入参考图仍是「待补参考图」：请把实景照片放进 输入/实景/ 并重新生成分镜，"
-            "让该镜绑定 REF-SCENE-* 后再生产"
-        )
+        satisfied, missing = registered_anchor_refs(project.root, plan) if project else ([], ["待补参考图"])
+        if missing:
+            raise MediaError(
+                f"{plan.shot} 还缺参考图：{'、'.join(missing)}。先在生产页出图锚点生成/上传并确认登记后再生产"
+            )
+        return [s["path"] for s in satisfied]
     if plan.ref_path:
         return [plan.ref_path]
-    return []   # 非实景镜：文生视频（ratio 显式 9:16）
+    return []   # 非实景镜：文生视频
 
 
 def _split_items(text: str) -> list[str]:
@@ -362,7 +413,7 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
     p = provider or active_provider()
     tmp = settings.app_data_dir / "tmp" / run_id
     tmp.mkdir(parents=True, exist_ok=True)
-    refs = _ref_candidates(plan)
+    refs = _ref_candidates(plan, project)
     cfg = json.loads(project.config_path.read_text(encoding="utf-8"))
     job: dict = {
         "schema_version": "1.0",
@@ -401,8 +452,8 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
                              "may_control": ["尾帧落点画面"],
                              "must_not_control": ["人物替换、场景重绘"]})
         job["parameters"]["mode"] = "first_last_frame" if last_frame else "first_frame"
-    elif references or (plan.refs and len(plan.refs) > 1) or mode == "reference_image":
-        src = references or plan.refs or []
+    elif references or len(refs) > 1 or (plan.refs and len(plan.refs) > 1) or mode == "reference_image":
+        src = references or ([{"path": r} for r in refs] if len(refs) > 1 else plan.refs) or []
         for i, r in enumerate(src, 1):
             path = r["path"] if isinstance(r, dict) else str(r)
             role = (r.get("role") if isinstance(r, dict) else "") or "reference_image"
