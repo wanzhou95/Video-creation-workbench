@@ -837,8 +837,9 @@
         '<a href="' + fileUrl + '&download=1" style="font-size:12px">⬇ 下载原图</a></div>';
     } else if (pv.exists && t.kind === 'video') {
       preview = '<div style="margin-top:8px"><video controls preload="metadata" src="' + fileUrl +
-        '" style="max-width:420px;width:100%;border-radius:8px;background:#111"></video>' +
-        '<br><a href="' + fileUrl + '&download=1" style="font-size:12px">⬇ 下载视频</a></div>';
+        '" style="max-width:420px;width:100%;max-height:360px;object-fit:contain;border-radius:8px;background:#111;display:block"></video>' +
+        '<a href="' + fileUrl + '" target="_blank" style="font-size:12px">↗ 打开视频</a> ' +
+        '<a href="' + fileUrl + '&download=1" style="font-size:12px">⬇ 下载视频</a></div>';
     } else if (pv.exists && t.kind === 'voice') {
       preview = '<div style="margin-top:8px"><audio controls preload="none" src="' + fileUrl + '"></audio></div>';
     } else if (pv.exists && t.kind === 'text') {
@@ -858,7 +859,9 @@
       '<br><span style="color:var(--txt2)">' + esc(t.task_id) + ' → ' + esc((t.target || {}).path || '') +
       (created ? ' · 创建 ' + esc(created) : '') + '</span>' +
       '<span style="margin-left:8px;display:inline-flex;gap:4px;flex-wrap:wrap">' + claim +
-      (['awaiting_confirm', 'written_back'].includes(t.status) ? act('confirm', '确认选定', 'btn-primary') : '') +
+      (['awaiting_confirm', 'written_back'].includes(t.status) &&
+        !(t.mode === 'scene_autofill' || (t.params || {}).scene_autofill)
+        ? act('confirm', '确认选定', 'btn-primary') : '') +
       (['claimed', 'generating'].includes(t.status) ? act('release', '释放') : '') +
       (['failed', 'cancelled'].includes(t.status) ? act('retry', '重试') : '') +
       (t.status !== 'done' && t.status !== 'cancelled' ? act('cancel', '取消') : '') +
@@ -867,7 +870,10 @@
 
   /* Muse 队列独立视图：全部类型统一列，按类型/状态筛选。 */
   function museQueueHtml() {
-    const tasks = NODE.queueTasks || NODE.data.muse_tasks || [];
+    /* 按创建时间稳定排序（新→旧）：确认只改状态，顺序不跳动 */
+    const tasks = (NODE.queueTasks || NODE.data.muse_tasks || []).slice().sort((a, b) =>
+      String(b.created_at || '').localeCompare(String(a.created_at || '')) ||
+      String(b.task_id).localeCompare(String(a.task_id)));
     const inStatus = t => NODE.qStatus === 'all' || t.status === NODE.qStatus ||
       (NODE.qStatus === 'active' && ['claimed', 'generating'].includes(t.status)) ||
       (NODE.qStatus === 'confirm' && ['written_back', 'awaiting_confirm'].includes(t.status));
@@ -1766,11 +1772,17 @@
     });
     body.querySelectorAll('[data-task-act]').forEach(b => b.onclick = async () => {
       try {
-        await api('/api/projects/' + encodeURIComponent(PID) + '/muse-tasks/' +
+        const scrollY = window.scrollY;
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/muse-tasks/' +
           encodeURIComponent(b.dataset.task) + '/' + b.dataset.taskAct +
           (b.dataset.taskEp ? '?ep=' + encodeURIComponent(b.dataset.taskEp) : ''), { method: 'POST' });
         if (b.dataset.taskAct === 'claim') notify('已手动认领：到旁聊让 Muse 生成并回写，页面不会自己生成');
-        openNodeWorkbench();
+        if (b.dataset.taskAct === 'confirm') notify(r && r.next_task
+          ? '✅ 已确认；已自动建下一阶段任务：' + (r.next_task.stage_label || r.next_task.stage || '') +
+            '（' + r.next_task.task_id + '），巡检会自动生成回写'
+          : '✅ 已确认选定');
+        await openNodeWorkbench();
+        window.scrollTo(0, scrollY);  // 确认后留在原位置，不跳回顶部
       } catch (e) { msg('队列动作失败：' + e.message); }
     });
   }

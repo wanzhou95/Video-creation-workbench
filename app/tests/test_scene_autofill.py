@@ -75,3 +75,41 @@ def test_frontend_autofill_immediate_feedback():
     # 关弹窗不取消生成，文案不得误导用户以为必须留着弹窗
     assert "弹窗别关" not in js
     assert "可关弹窗，生成不取消；完成后重新打开选这张照片自动填入" in js
+
+
+def test_autofill_writeback_done_no_confirm_and_stable_order(env):
+    c, root = env
+    tid = c.post("/api/projects/muse_proj/scenes/autofill",
+                 json={"file": "sunset.jpg"}).json()["task_id"]
+    out = root / "muse_proj/输入/场景自动填写/sunset.json"
+    out.write_text('{"place":"海边沙滩","desc":"开阔海滩","anchor":"橙红日落"}',
+                   encoding="utf-8")
+    tasks = c.get("/api/projects/muse_proj/muse-tasks?ep=EP001").json()
+    t = next(x for x in tasks if x["task_id"] == tid)
+    assert t["status"] == "done"  # 回写即完成，不进待确认
+    # 存量 awaiting 自动收尾
+    f = root / f"muse_proj/剧集/EP001/.muse-tasks/{tid}.json"
+    m = json.loads(f.read_text(encoding="utf-8")); m["status"] = "awaiting_confirm"
+    f.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+    tasks = c.get("/api/projects/muse_proj/muse-tasks?ep=EP001").json()
+    assert next(x for x in tasks if x["task_id"] == tid)["status"] == "done"
+    # 队列按创建时间稳定排序（新→旧）
+    from app import nodes as node_layer
+    from app.project import Project
+    p = Project(root / "muse_proj")
+    for i, ts in enumerate(("2026-12-12T10:00:00+08:00", "2026-12-12T12:00:00+08:00",
+                            "2026-12-12T11:00:00+08:00")):
+        (root / f"muse_proj/剧集/EP001/.muse-tasks/MT-ord{i}.json").write_text(
+            json.dumps({"task_id": f"MT-ord{i}", "kind": "text", "status": "done",
+                        "created_at": ts, "target": {"path": ""}}), encoding="utf-8")
+    ids = [x["task_id"] for x in node_layer.list_muse_tasks(p, "EP001")
+           if x["task_id"].startswith("MT-ord")]
+    assert ids == ["MT-ord1", "MT-ord2", "MT-ord0"]
+
+
+def test_frontend_queue_confirm_ux():
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    assert "max-height:360px" in js and "打开视频" in js  # 视频预览限高可打开/下载
+    assert "scene_autofill" in js  # 自动填写不显示确认按钮
+    assert "已自动建下一阶段任务" in js  # 确认后横幅说明
+    assert "window.scrollTo(0, scrollY)" in js  # 确认后不跳位置

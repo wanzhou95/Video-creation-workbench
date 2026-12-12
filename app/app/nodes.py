@@ -822,6 +822,10 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
     return {"suite": "muse", "task": manifest}
 
 
+def _is_scene_autofill(t: dict) -> bool:
+    return t.get("mode") == "scene_autofill" or bool((t.get("params") or {}).get("scene_autofill"))
+
+
 def list_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
     d = p.ep_dir(ep) / ".muse-tasks"
     if not d.exists():
@@ -832,6 +836,9 @@ def list_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
             out.append(json.loads(f.read_text(encoding="utf-8")))
         except (ValueError, OSError):
             continue
+    # 按创建时间稳定排序（新→旧，task_id 兜底）：确认只改状态，列表不重排跳动
+    out.sort(key=lambda t: (str(t.get("created_at") or ""), str(t.get("task_id") or "")),
+             reverse=True)
     return out
 
 
@@ -864,7 +871,7 @@ def scene_autofill_status(p: Project, file: str) -> dict:
         parsed = _parse_scene_autofill(result.read_text(encoding="utf-8", errors="ignore"))
         if parsed:
             return {"status": "ready", "file": file, **parsed}
-    for t in reversed(list_muse_tasks(p, "EP001")):
+    for t in list_muse_tasks(p, "EP001"):  # 已按创建时间新→旧
         if (t.get("params") or {}).get("scene_autofill") and \
                 (t.get("params") or {}).get("file") == file and \
                 t.get("status") in ("pending", "claimed", "generating", "written_back",
@@ -1029,7 +1036,17 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
         written = bool(target and (p.root / target).is_file())
         if written and t.get("kind") == "text" and (t.get("params") or {}).get("stage"):
             written = _stage_target_changed(p, t)
-        if t.get("status") in ("pending", "claimed", "generating", "written_back") and written:
+        # 场景自动填写回写即完成，无需页面确认（存量 awaiting 一并自动收尾）
+        if _is_scene_autofill(t) and written and t.get("status") in (
+                "pending", "claimed", "generating", "written_back", "awaiting_confirm"):
+            t.setdefault("history", []).append(
+                {"from": t["status"], "to": "done",
+                 "at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+                 "note": "场景自动填写回写即完成，无需确认"})
+            t["status"] = "done"
+            t["result"] = {"path": target, "version": (t.get("target") or {}).get("version")}
+            _save_task(p, ep, t)
+        elif t.get("status") in ("pending", "claimed", "generating", "written_back") and written:
             t["status"] = "awaiting_confirm"
             t["result"] = {"path": target, "version": (t.get("target") or {}).get("version")}
             if t.get("kind") == "video":
@@ -1077,7 +1094,7 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
         return move("pending")
     if action == "written_back":
         # 旁聊 agent 写完产物后可显式标记；同步可能已先转 awaiting_confirm，此时直接返回
-        if st == "awaiting_confirm":
+        if st == "awaiting_confirm" or (st == "done" and _is_scene_autofill(t)):
             return t
         if st not in ("claimed", "generating", "pending"):
             raise NodeError(f"任务状态 {st} 不可标记回写")
@@ -1088,7 +1105,8 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
                 and not _stage_target_changed(p, t):
             raise NodeError("目标文档与建任务时基线无变化，未检测到回写")
         t["result"] = {"path": target, "version": (t.get("target") or {}).get("version")}
-        return move("written_back")
+        # 场景自动填写回写即完成，不进待确认
+        return move("done" if _is_scene_autofill(t) else "written_back")
     if action == "retry":
         if st not in ("failed", "cancelled"):
             raise NodeError(f"任务状态 {st} 不可重试")
@@ -1111,7 +1129,8 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
             nxt = _next_stage_id(p, (t.get("params") or {}).get("stage", ""))
             if nxt and effective_suite(p, ep) == "muse":
                 created = create_stage_task(p, ep=ep, stage=nxt, auto_next=True)
-                t["next_task"] = {"stage": nxt, "task_id": created["task"]["task_id"],
+                t["next_task"] = {"stage": nxt, "stage_label": STAGE_LABELS.get(nxt, nxt),
+                                  "task_id": created["task"]["task_id"],
                                   "created": created["created"]}
                 _save_task(p, ep, t)
         try:
