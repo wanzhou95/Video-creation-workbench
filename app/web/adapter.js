@@ -150,6 +150,8 @@
         #appForm .cf-img.on .tick{display:grid}
         #appForm .cf-err{display:none;margin-top:12px;padding:8px 11px;border-radius:8px;font-size:12px;
           background:rgba(226,105,95,.10);border:1px solid rgba(226,105,95,.35);color:#f0b6b0}
+        #appForm .cf-actions{position:sticky;bottom:-18px;background:#12151a;padding:12px 0 2px;
+          margin-top:16px;z-index:2}
       `;
       document.head.appendChild(s);
     }
@@ -190,6 +192,8 @@
         body +
         '<div class="cf-err" id="cfErr"></div>' +
         '<div class="cf-actions">' +
+          (o.extraAction ? '<button class="btn btn-ghost" data-cf="extra" style="margin-right:auto">' +
+            esc(o.extraAction.label) + '</button>' : '') +
           '<button class="btn btn-ghost" data-cf="0">' + esc(o.cancelText) + '</button>' +
           '<button class="btn btn-primary" data-cf="1">' + esc(o.okText) + '</button>' +
         '</div></div>';

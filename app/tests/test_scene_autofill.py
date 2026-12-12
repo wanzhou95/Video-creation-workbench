@@ -59,3 +59,7 @@ def test_api_suite_prompts_switch_and_missing_photo(env):
 def test_frontend_autofill_button():
     js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
     assert "根据照片自动填写" in js and "scenes/autofill" in js and "extraAction" in js
+    # appForm 必须真正渲染 extraAction 按钮（曾只有点击处理、底部漏渲染导致看不见）
+    form = js.split("function appForm", 1)[1].split("window.appForm", 1)[0]
+    assert 'data-cf="extra"' in form and "o.extraAction.label" in form
+    assert "#appForm .cf-actions{position:sticky" in js
