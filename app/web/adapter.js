@@ -1586,6 +1586,43 @@
     btn.textContent = (exists ? '重新生成' : '生成') + label;
     btn.onclick = () => runStage(stage, label, btn);
     head.insertBefore(btn, head.firstChild);
+    checkRunLock(btn, head);
+  }
+
+  /** 运行锁可见化：有阶段在跑时禁用生成、显示阶段/已运行时长/取消按钮，结束自动刷新。 */
+  async function checkRunLock(btn, head) {
+    if (!LIVE || !PID || head.querySelector('#runLockBar')) return;
+    let info;
+    try { info = await api(`/api/projects/${encodeURIComponent(PID)}/run-lock`); } catch (e) { return; }
+    if (!info || !info.locked) return;
+    btn.disabled = true;
+    const bar = document.createElement('span');
+    bar.id = 'runLockBar';
+    bar.style.cssText = 'margin-left:8px;font-size:13px;font-weight:600;color:#f0b429';
+    const mins = Math.floor((info.elapsed || 0) / 60);
+    bar.textContent = `⏳ ${info.stage} 运行中（已 ${mins} 分钟）`;
+    const cancel = document.createElement('button');
+    cancel.className = 'btn btn-ghost btn-sm';
+    cancel.textContent = '取消运行';
+    cancel.onclick = async () => {
+      if (!confirm(`取消正在运行的 ${info.stage} 并释放运行锁？`)) return;
+      try {
+        await api(`/api/projects/${encodeURIComponent(PID)}/run-lock/cancel`, { method: 'POST' });
+        notify('已取消运行，运行锁已释放');
+        await reload();
+      } catch (e) { notify('取消失败：' + e.message); }
+    };
+    head.appendChild(bar);
+    head.appendChild(cancel);
+    // 轮询锁释放后自动刷新页面状态（最多约 10 分钟）
+    let tries = 0;
+    const timer = setInterval(async () => {
+      if (++tries > 200 || !document.body.contains(bar)) { clearInterval(timer); return; }
+      try {
+        const now = await api(`/api/projects/${encodeURIComponent(PID)}/run-lock`);
+        if (!now.locked) { clearInterval(timer); notify('阶段运行结束'); await reload(); }
+      } catch (e) { clearInterval(timer); }
+    }, 3000);
   }
 
   /** 提交阶段任务：先 SSE 实时推进度，轮询作兜底。 */

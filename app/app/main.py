@@ -60,6 +60,66 @@ MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 # 读取时内存没有会自动从库回填 —— 进程重启后 /api/jobs/{jid} 不再 404。
 # _LOCKS 仍是内存态：它锁的是「本进程内在跑的任务」，重启后没有在跑任务，无需持久化。
 _LOCKS: dict[str, threading.Lock] = {}   # 每个项目一把锁：同一项目同时只跑一个阶段
+_LOCK_OWNERS: dict[str, dict] = {}       # key -> {jid, stage, pid, started}，报错/页面要能说清谁占着
+_LOCK_META = threading.Lock()
+LOCK_STALE_SEC = 3600                    # 持有超 1 小时视为卡死残留，自动释放（阶段正常远短于此）
+
+
+def _lock_holder(key: str) -> dict | None:
+    """当前持有者；残留锁（持有 job 已终态/不存在/超时）自动释放并返回 None。"""
+    with _LOCK_META:
+        owner = _LOCK_OWNERS.get(key)
+        if not owner:
+            return None
+        job = JOBS.get(owner["jid"]) or {}
+        stale = (job.get("status") in _TERMINAL or not job
+                 or time.time() - owner["started"] > LOCK_STALE_SEC)
+        if not stale:
+            return dict(owner)
+        # 残留/卡死：标记原 job 已取消（若还挂着 running），强制释放锁
+        if job.get("status") == "running":
+            job.update(status="error", error="运行超时/残留锁已自动释放", finished=time.time())
+        lock = _LOCKS.get(key)
+        if lock is not None and lock.locked():
+            lock.release()
+        _LOCK_OWNERS.pop(key, None)
+        return None
+
+
+def _acquire_lock(key: str, jid: str, stage: str, pid: str) -> dict | None:
+    """抢项目锁。成功返回 None；失败返回持有者信息（供报错写明阶段与开始时间）。"""
+    holder = _lock_holder(key)   # 先清残留
+    if holder:
+        return holder
+    lock = _LOCKS.setdefault(key, threading.Lock())
+    if not lock.acquire(blocking=False):
+        return _lock_holder(key) or {"jid": "", "stage": "未知", "pid": pid, "started": time.time()}
+    with _LOCK_META:
+        _LOCK_OWNERS[key] = {"jid": jid, "stage": stage, "pid": pid, "started": time.time()}
+    return None
+
+
+def _release_lock(key: str, jid: str) -> None:
+    """只释放自己持有的锁（被取消/超时释放后，旧线程结束不能误放新持有者的锁）。"""
+    with _LOCK_META:
+        owner = _LOCK_OWNERS.get(key)
+        if not owner or owner["jid"] != jid:
+            return
+        _LOCK_OWNERS.pop(key, None)
+        lock = _LOCKS.get(key)
+        if lock is not None and lock.locked():
+            lock.release()
+
+
+def _lock_busy_error(holder: dict) -> str:
+    started = time.strftime("%H:%M:%S", time.localtime(holder["started"]))
+    mins = max(0, int((time.time() - holder["started"]) // 60))
+    return (f"该项目已有阶段在运行：{holder['stage']}（{started} 开始，已运行 {mins} 分钟）。"
+            f"等它完成，或在页面点「取消运行」释放后再试")
+
+
+def _project_lock_key(pid: str) -> str:
+    return str((settings.projects_root / pid).resolve())
 JOB_TTL = 1800        # 内存缓存里已结束任务保留 30 分钟（库里永久保留）
 JOB_MAX = 200         # 内存缓存条数上限，超限只淘汰缓存、不删库
 # SSE 的终态集合：除了阶段任务的 done/error/blocked，还有生产子任务的 succeeded/failed/collected。
@@ -667,9 +727,10 @@ def _run_job(jid: str, pid: str, ep: str, stage: str):
     def _emit(turn: int, action: str, chunk: str, usage: dict) -> None:
         job["events"].append({"t": time.time(), "turn": turn, "action": action, "chunk": chunk[:300], "usage": usage})
     p = Project(settings.projects_root / pid)
-    lock = _LOCKS.setdefault(str(p.root), threading.Lock())
-    if not lock.acquire(blocking=False):
-        job.update(status="error", error="该项目已有阶段在运行，请稍后再试", finished=time.time())
+    lock_key = _project_lock_key(pid)
+    holder = _acquire_lock(lock_key, jid, stage, pid)
+    if holder:
+        job.update(status="error", error=_lock_busy_error(holder), finished=time.time())
         return
     try:
         brief_file = p.resolve("输入/卖点.md")
@@ -679,12 +740,14 @@ def _run_job(jid: str, pid: str, ep: str, stage: str):
                       if stage == "storyboard" else None,
                       on_turn=_emit)
         # 只回传最近 12 条日志给前端展示；完整日志在 CLI 模式才落 .engine-<stage>.log
-        job.update(status="done", ok=r.ok, turns=r.turns, tokens=r.usage,
-                   check_output=r.check_output, log=r.log[-12:], finished=time.time())
+        if job.get("status") == "running":   # 已被取消则不覆盖取消状态
+            job.update(status="done", ok=r.ok, turns=r.turns, tokens=r.usage,
+                       check_output=r.check_output, log=r.log[-12:], finished=time.time())
     except Exception as e:  # noqa: BLE001 —— 线程内异常必须落到 job，否则前端轮询永远 running
-        job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
+        if job.get("status") == "running":
+            job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
     finally:
-        lock.release()
+        _release_lock(lock_key, jid)
 
 
 @app.get("/api/jobs/{jid}/stream")
@@ -794,6 +857,33 @@ def job_status(jid: str):
     if job["status"] == "running":
         out["elapsed"] = round(time.time() - job["started"], 1)
     return out
+
+
+@app.get("/api/projects/{pid}/run-lock")
+def run_lock_status(pid: str):
+    """项目运行锁状态：页面据此显示「某阶段运行中 + 取消」而非空状态。残留锁自动释放。"""
+    _project(pid)
+    holder = _lock_holder(_project_lock_key(pid))
+    if not holder:
+        return {"locked": False}
+    return {"locked": True, "stage": holder["stage"], "jid": holder["jid"],
+            "started": holder["started"], "elapsed": round(time.time() - holder["started"], 1)}
+
+
+@app.post("/api/projects/{pid}/run-lock/cancel")
+def run_lock_cancel(pid: str):
+    """取消/重置运行锁（项目属主/管理员经中间件校验）。旧线程无法强杀，
+    但其结果不再覆盖取消状态，锁立即释放可重新运行。"""
+    _project(pid)
+    key = _project_lock_key(pid)
+    holder = _lock_holder(key)
+    if not holder:
+        return {"locked": False, "cancelled": False}
+    job = JOBS.get(holder["jid"])
+    if job is not None and job.get("status") == "running":
+        job.update(status="error", error="已被手动取消（运行锁已释放）", finished=time.time())
+    _release_lock(key, holder["jid"])
+    return {"locked": False, "cancelled": True, "stage": holder["stage"]}
 
 
 @app.post("/api/projects/{pid}/check")
@@ -950,10 +1040,11 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
 def _batch_produce_job(batch_jid: str, pid: str, ep: str, shots: list[str], provider: str | None = None) -> None:
     """批量后台线程：顺序生产，每完成一个镜头更新 batch job 的 done 计数。"""
     job = JOBS[batch_jid]
-    lock = _LOCKS.setdefault(pid + ":" + ep, threading.Lock())
-    if not lock.acquire(blocking=False):
+    lock_key = pid + ":" + ep
+    holder = _acquire_lock(lock_key, batch_jid, "produce-batch", pid)
+    if holder:
         job["status"] = "blocked"
-        job["error"] = "同一项目已有生产任务在跑，稍后再试"
+        job["error"] = _lock_busy_error(holder)
         job["finished"] = time.time()
         return
     try:
@@ -974,10 +1065,11 @@ def _batch_produce_job(batch_jid: str, pid: str, ep: str, shots: list[str], prov
                 JOBS[sub_jid]["finished"] = time.time()
                 job["done"] = i + 1
                 # 简化：batch job 里只记 done/total，不存 shots_status（轮询看 done 即可）
-        job["status"] = "done"
-        job["finished"] = time.time()
+        if job.get("status") == "running":
+            job["status"] = "done"
+            job["finished"] = time.time()
     finally:
-        lock.release()
+        _release_lock(lock_key, batch_jid)
 
 
 # --- M2.6 Speech TTS ---
@@ -1389,9 +1481,10 @@ def _produce_job(jid: str, pid: str, ep: str, shot: str, resolution: str | None)
     """后台线程体：跑 media.run_shot。项目级互斥锁与阶段引擎共用（同一项目串行）。"""
     job = JOBS[jid]
     p = Project(settings.projects_root / pid)
-    lock = _LOCKS.setdefault(str(p.root), threading.Lock())
-    if not lock.acquire(blocking=False):
-        job.update(status="error", error="该项目已有任务在运行，请稍后再试", finished=time.time())
+    lock_key = _project_lock_key(pid)
+    holder = _acquire_lock(lock_key, jid, "produce", pid)
+    if holder:
+        job.update(status="error", error=_lock_busy_error(holder), finished=time.time())
         return
     try:
         r = run_shot(p, ep=ep, shot=shot, resolution=resolution,
@@ -1403,7 +1496,7 @@ def _produce_job(jid: str, pid: str, ep: str, shot: str, resolution: str | None)
     except Exception as e:  # noqa: BLE001 —— 线程内异常必须落到 job，否则前端轮询永远 running
         job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
     finally:
-        lock.release()
+        _release_lock(lock_key, jid)
 
 
 def _collect_job(jid: str, media_jid: str):
@@ -1423,9 +1516,10 @@ def _edit_job(jid: str, pid: str, ep: str):
     """后台线程体：ffmpeg 拼接成片。与生产共用项目锁，避免边生产边拼接。"""
     job = JOBS[jid]
     p = Project(settings.projects_root / pid)
-    lock = _LOCKS.setdefault(str(p.root), threading.Lock())
-    if not lock.acquire(blocking=False):
-        job.update(status="error", error="该项目已有任务在运行，请稍后再试", finished=time.time())
+    lock_key = _project_lock_key(pid)
+    holder = _acquire_lock(lock_key, jid, "edit", pid)
+    if holder:
+        job.update(status="error", error=_lock_busy_error(holder), finished=time.time())
         return
     try:
         r = edit_render(p, ep)
@@ -1435,7 +1529,7 @@ def _edit_job(jid: str, pid: str, ep: str):
     except Exception as e:  # noqa: BLE001
         job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
     finally:
-        lock.release()
+        _release_lock(lock_key, jid)
 
 
 # 前端静态资源挂在根路径（index.html 用相对路径引 adapter.js）；
