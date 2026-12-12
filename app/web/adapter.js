@@ -369,7 +369,8 @@
     return Object.assign({}, base, {
       key: applied,
       meta: { title, name: title, aspect: meta.aspect, dur: Math.round(meta.seconds || 22), genre },
-      brief: productBrief || docs['卖点'] || docs['项目开发/creative-brief.md'] || base.brief || '',
+      brief: isManju ? (docs['原著'] || base.brief || '')
+        : (productBrief || docs['卖点'] || docs['项目开发/creative-brief.md'] || base.brief || ''),
       refs: refs.length ? refs : [],
       shots: shots.length ? shots : [],
       motions: [],
@@ -392,7 +393,7 @@
   /* ---------------- 载入 ---------------- */
   // 漫剧 + 商品短剧阶段文档列表（额外拉）
   const COMIC_DOCS = ['图片提示词.md', '视频提示词.md', '剪辑单.md', '项目开发/creative-brief.md', '项目开发/source-analysis/triage.md', '项目开发/product-brief.md'];
-  const DOC_NAMES = ['卖点', '场景登记', '剧本.md', '视觉设定.md', '分镜.md', ...COMIC_DOCS];
+  const DOC_NAMES = ['卖点', '原著', '场景登记', '剧本.md', '视觉设定.md', '分镜.md', ...COMIC_DOCS];
 
   /** 从后端拉项目元数据 + 全部文档；失败则降级为 demo 快照（静态预览模式）。 */
   async function fetchAll() {
@@ -410,6 +411,10 @@
         return { meta: null, docs: {}, assets: list, no_project_selected: true };
       }
       META = await api('/api/projects/' + encodeURIComponent(PID));
+      if (typeof state !== 'undefined') {
+        state.model = META.generation_suite === 'muse' ? 'muse'
+          : META.video_provider === 'wan3' ? 'wan3' : 'h3';
+      }
       const got = await Promise.all(DOC_NAMES.map(n =>
         api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent(n)}?ep=${META.episode}`)
           .catch(() => ({ content: '' }))));
@@ -1591,6 +1596,7 @@
     } else live.textContent = '';
 
     try {
+      if (stage === 'novel-analyze' && window.__saveNovel) await window.__saveNovel();
       const job = await api(`/api/projects/${encodeURIComponent(PID)}/run/${stage}?ep=${META.episode}`, { method: 'POST' });
       // 建 SSE：EventSource 自动重连，失败不影响主流程
       try {
@@ -1632,6 +1638,76 @@
       if (stream) try { stream.close(); } catch (_) {}
     }
   }
+
+  /* ---------------- 原著输入持久化（漫剧 step1） ---------------- */
+  /** 粘贴即存：localStorage 草稿兜底 + 防抖写 输入/原著.md；进入页面回填（草稿优先于服务器旧值）。 */
+  function bindNovel(root) {
+    const curStep = (typeof state !== 'undefined' && state.step) ? (state.step.manju || 1) : 1;
+    if (curStep !== 1 || !PID) return;
+    const ta = root.querySelector('#novelInput') || root.querySelector('textarea.input');
+    if (!ta || ta.dataset.wiredNovel === PID) return;
+    ta.dataset.wiredNovel = PID;
+    const key = 'novelDraft:' + PID;
+    const stateEl = () => document.getElementById('novelSaveState');
+    let timer = null, saving = null;
+    const save = async () => {
+      const text = ta.value;
+      try { localStorage.setItem(key, JSON.stringify({ text, ts: Date.now() })); } catch (e) {}
+      if (PROJ.manju) PROJ.manju.brief = text;
+      if (!LIVE) return true;
+      try {
+        await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('原著')}`, {
+          method: 'PUT', body: JSON.stringify({ content: text })
+        });
+        const el = stateEl(); if (el) el.textContent = '已保存 ' + new Date().toLocaleTimeString();
+        return true;
+      } catch (e) {
+        const el = stateEl(); if (el) el.textContent = '保存失败（草稿已留本地）：' + e.message;
+        return false;
+      }
+    };
+    window.__saveNovel = () => { clearTimeout(timer); saving = save(); return saving; };
+    window.__novelNext = async () => { await window.__saveNovel(); jump('manju', 2); };
+    ta.addEventListener('input', () => {
+      try { localStorage.setItem(key, JSON.stringify({ text: ta.value, ts: Date.now() })); } catch (e) {}
+      if (PROJ.manju) PROJ.manju.brief = ta.value;
+      const el = stateEl(); if (el) el.textContent = '保存中…';
+      clearTimeout(timer); timer = setTimeout(save, 800);
+    });
+    ta.addEventListener('change', save);
+    ta.addEventListener('blur', save);
+    // 回填：本地草稿（未及落盘的粘贴）优先，其次服务器 输入/原著.md
+    (async () => {
+      let draft = '';
+      try { draft = (JSON.parse(localStorage.getItem(key) || '{}').text) || ''; } catch (e) {}
+      let server = '';
+      if (LIVE) {
+        try { server = (await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('原著')}`)).content || ''; }
+        catch (e) {}
+      }
+      const text = draft && draft !== server ? draft : (server || draft);
+      if (text && ta.value !== text && document.activeElement !== ta) ta.value = text;
+      if (PROJ.manju && text) PROJ.manju.brief = text;
+      if (draft && draft !== server) save();  // 草稿补落盘
+    })();
+  }
+
+  /** 旧工作室顶部选择器 → 项目级双套：muse=suite muse；h3/wan3=suite api + provider。 */
+  window.__setSuiteModel = async function (k) {
+    const map = { muse: { suite: 'muse' }, h3: { suite: 'api', provider: 'minimax-h3' },
+                  wan3: { suite: 'api', provider: 'wan3' } };
+    const body = map[k];
+    if (!body || !LIVE || !PID) { render(); return; }
+    try {
+      const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/suite',
+        { method: 'PUT', body: JSON.stringify(body) });
+      if (META) { META.generation_suite = r.suite; META.video_provider = r.provider || META.video_provider; }
+      notify(k === 'muse'
+        ? '已切换 Muse 半自动：视频生产只建任务不计费，旁聊生成回写；文本阶段仍走原配置'
+        : '已切换原配置 ' + (k === 'wan3' ? 'Wan3' : 'MiniMax H3') + '：生产按该 provider 计费');
+    } catch (e) { notify('切换失败：' + e.message); }
+    render(); enhance();
+  };
 
   /* ---------------- 卖点保存（民宿 + 商品短剧共用 textarea） ---------------- */
   /** 卖点 textarea 失焦即保存到 输入/卖点（商品短剧的 step1 和民宿 step1 都用这个）。 */
@@ -1960,7 +2036,7 @@
       if (typeof state !== 'undefined' && state.page === 'manju') {
         const root = document.getElementById('manjuBody');
         if (root && LIVE) {
-          // 原型 render() 已用 PROJ.manju 填过 DOM；这里只刷生产面板 + 成本看板
+          markNotWired(root); addGenButton(root); bindNovel(root); bindStep1Basic(root);
           renderProducePanel();
           renderCostBoard();
         }
@@ -2038,6 +2114,8 @@
           await api(`/api/projects/${enc(PID)}/docs/${enc('原著')}`, {
             method: 'PUT', body: JSON.stringify({ content: text })
           });
+          try { localStorage.setItem('novelDraft:' + PID, JSON.stringify({ text, ts: Date.now() })); } catch (e) {}
+          if (PROJ.manju) PROJ.manju.brief = text;
           notify(`已导入《${f.name}》${text.length} 字 → 输入/原著.md`);
           await reload();
           try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
@@ -2651,14 +2729,18 @@
         const pending = list.filter(i => !i.ready || !outs.find(o => o.name === i.shot + '.mp4'));
         const pendingCost = pending.reduce((s, i) => s + shotCost(i), 0);
         const batchBtn = pending.length && !pending.some(i => !i.ready)
-          ? `<button class="btn btn-primary btn-sm" id="realBatch">批量生产未出片 ${pending.length} 镜 ≈ ¥${pendingCost.toFixed(2)}</button>`
+          ? (pv.suite === 'muse'
+            ? `<button class="btn btn-primary btn-sm" id="realBatch">建 Muse 任务 ${pending.length} 镜 · ¥0（旁聊生成回写）</button>`
+            : `<button class="btn btn-primary btn-sm" id="realBatch">批量生产未出片 ${pending.length} 镜 ≈ ¥${pendingCost.toFixed(2)}</button>`)
           : pending.length
             ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5">有 ${pending.filter(i=>!i.ready).length} 镜缺参考图</button>`
             : '';
         batchHtml = batchBtn;
         // 费用行：单价 / 整集 / 待生产金额全部来自后端，页面不再自己硬算
         const blocked = pending.filter(i => !i.ready).length;
-        costLine = `<div class="sub" style="margin-top:6px">💰 单价 <b>${pv.price_per_second}</b> 元/秒 · ` +
+        costLine = pv.suite === 'muse'
+          ? `<div class="sub" style="margin-top:6px">🟣 Muse 半自动 · ¥0 · 共 ${pv.shot_count} 镜 / ${pv.total_seconds}s，建任务后到旁聊让 Muse 生成回写</div>`
+          : `<div class="sub" style="margin-top:6px">💰 单价 <b>${pv.price_per_second}</b> 元/秒 · ` +
           `${esc(pv.model || '模型未配置')} @ ${esc(pv.resolution || '—')} · ` +
           `整集 ${pv.shot_count} 镜 / ${pv.total_seconds}s ≈ <b>¥${pv.estimated_cost}</b> · ` +
           `待生产 ${pending.length} 镜 ≈ <b>¥${pendingCost.toFixed(2)}</b>` +
@@ -2789,14 +2871,18 @@
   /** 批量生产：confirm gate → POST run-batch → 轮询 done/total → 刷新面板。 */
   async function batchProduce(btn) {
     const origText = btn.textContent;
-    const confirmed = await confirmGate(btn.textContent, '批量');
-    if (!confirmed) return;
+    if (!(LAST_PREVIEW && LAST_PREVIEW.suite === 'muse')) {
+      const confirmed = await confirmGate(btn.textContent, '批量');
+      if (!confirmed) return;
+    }
     btn.disabled = true; btn.textContent = '提交中…';
     try {
       const job = await api(
         `/api/projects/${encodeURIComponent(PID)}/produce/run-batch?ep=${META.episode}&confirm=true`,
         { method: 'POST' });
-      notify(`已提交批量生产：${job.total} 镜 ≈ ¥${job.total_cost}（¥${job.price}/s × ${job.total}镜×4~15s）`);
+      notify(job.suite === 'muse'
+        ? `已建 ${job.total} 个 Muse 任务（¥0），到旁聊说「生成队列里的任务」`
+        : `已提交批量生产：${job.total} 镜 ≈ ¥${job.total_cost}`);
       let j = job;
       while (j.status === 'running') {
         btn.textContent = `生产中 ${j.done}/${j.total}`;
@@ -2964,9 +3050,9 @@
         const meta = {
           home: ['创作', '—'],
           projects: ['项目列表', '选择一个项目进入工作室'],
-          minsu: ['民宿工作室', '9:16 · 22s'],
-          manju: ['漫剧工作室', '9:16 · 20s'],
-          product: ['商品短剧工作室', '9:16 · 20s'],
+          minsu: ['民宿工作室', (META && META.aspect ? META.aspect + ' · ' + (META.seconds || 22) + 's' : '—')],
+          manju: ['漫剧工作室', (META && META.aspect ? META.aspect + ' · ' + (META.seconds || 22) + 's' : '—')],
+          product: ['商品短剧工作室', (META && META.aspect ? META.aspect + ' · ' + (META.seconds || 22) + 's' : '—')],
           canvas: ['项目画布', '文档是数据库'],
           assets: ['视觉设定库', 'CHAR/REF/LOCK'],
           history: ['历史', '—'],

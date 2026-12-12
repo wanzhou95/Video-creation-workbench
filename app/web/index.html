@@ -723,6 +723,7 @@ function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;',
 /* 视频模型档位。price 只是离线演示兜底值——联网运行时由 adapter.js 用
    /produce/preview 返回的后端真值覆盖，避免网页估算与实际扣费不一致。 */
 const MODELS = {
+  muse:    {name:'Muse 半自动', short:'Muse', price:0, builtin:true, res:['9:16','16:9'], note:'不产生 API 费用 · 只建任务清单，旁聊生成回写；文本阶段仍走原配置'},
   h3:      {name:'MiniMax H3', short:'H3', price:0.16, builtin:true,  res:['480p','720p'],        note:'首帧驱动 · 单镜 · 原生音频'},
   seedance:{name:'Seedance',   short:'Seedance', price:0.24, builtin:true, res:['720p','1080p'], note:'首尾帧 · 多参考 · 运镜强'},
   wan3:    {name:'Wan 3.0',    short:'Wan3', price:null, builtin:false, res:['720p','1080p'],     note:'多图参考 · 30s · 中文友好（produce 未内置，走挂图计划）'}
@@ -922,7 +923,8 @@ function studioHead(k, steps, step){
       return '<div class="st '+cls+'" onclick="jump(\''+k+'\','+s+')"><span class="n">'+(s<step?'✓':s)+'</span>'+n+'</div>';
     }).join('')+'</div>'+
     '<div class="sact">'+
-      '<span class="cost" title="当前项目锁定的视频模型">'+MODELS[state.model].short+' · '+mPrice(state.model)+'</span>'+
+      '<select class="select" title="生成套/视频模型：Muse 半自动不计费；H3/Wan3 走原配置计费。文本阶段始终走原配置" style="width:auto;padding:5px 8px;font-size:12.5px" onchange="setModel(this.value)">'+
+        ['muse','h3','wan3'].map(x=>'<option value="'+x+'" '+(state.model===x?'selected':'')+'>'+MODELS[x].short+' · '+(x==='muse'?'¥0 半自动':mPrice(x))+'</option>').join('')+'</select>'+
       '<span class="cost" style="'+(errs?'color:#ff8a8e':'')+'" onclick="openGate()">'+(errs? '⚠ '+errs+' ERROR':'✓ 门禁通过')+'</span>'+
     '</div></div>';
 }
@@ -976,10 +978,11 @@ function s1Manju(p){
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>① 原著 / 点子 <span class="r">$short-drama-novel-analyze</span></h3>'+
     '<div class="field-label">原著或一句话点子</div>'+
-    '<textarea class="input" style="min-height:140px">'+esc(p.brief)+'</textarea>'+
+    '<textarea class="input" id="novelInput" placeholder="粘贴原著正文或一句话点子，输入即自动保存到 输入/原著.md" style="min-height:140px">'+esc(p.brief)+'</textarea>'+
     '<div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="__uploadNovel()">导入原著文件（txt / md）</button>'+
-    '<button class="btn btn-primary" onclick="jump(\'manju\',2)">快评并分集 →</button></div>'+
-    '<div class="hint" style="margin-top:8px">有原著先快评："值不值得拆、怎么切集"；没有原著就从一句话点子起，走 develop 的题材钩子手册。</div></div>';
+    '<button class="btn btn-primary" onclick="window.__novelNext?__novelNext():jump(\'manju\',2)">快评并分集 →</button>'+
+    '<span class="hint" id="novelSaveState" style="margin:0">自动保存</span></div>'+
+    '<div class="hint" style="margin-top:8px">有原著先快评："值不值得拆、怎么切集"；没有原著就从一句话点子起，走 develop 的题材钩子手册。粘贴内容自动保存，切换步骤/刷新不丢。</div></div>';
   h += '<div class="panel-box"><h3>项目结构</h3><div class="tree">'+esc('manju_yuye_ep01/\n├─ 输入/ 小说.txt  对标/\n├─ 分集地图.md        ← develop\n└─ EP001/\n   ├─ 剧本.md 视觉设定.md 分镜.md\n   ├─ 图片提示词.md 视频提示词.md\n   ├─ 剪辑单.md\n   └─ 制作成果/')+'</div></div>';
   h += '</div><aside class="ws-side">'+skillCard('novel-analyze','抽样快评','章节索引 · 节奏分析 · 分集建议')+'</aside></div>';
   return h;
@@ -1193,8 +1196,9 @@ function s6Motion(p){
 window.setModel = function(k){
   if(k===state.model) return;
   state.model = k;
+  if(window.__setSuiteModel){ __setSuiteModel(k); return; }
   render();
-  toast('已切换 '+MODELS[k].name+'：'+pKey().replace('minsu','全部提示词')+' 将按新方言重写');
+  toast('已切换 '+MODELS[k].name);
 };
 
 /* ---------- S7 生产 & 剪辑 ---------- */
