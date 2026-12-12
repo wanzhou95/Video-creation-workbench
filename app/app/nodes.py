@@ -835,6 +835,91 @@ def list_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
     return out
 
 
+# ---- 场景登记自动填写：看实景照片 → 地点/描述/锚点建议（不自动登记） ----
+
+def _scene_autofill_result_path(p: Project, file: str) -> Path:
+    return p.root / "输入" / "场景自动填写" / (Path(file).stem + ".json")
+
+
+def _parse_scene_autofill(raw: str) -> dict | None:
+    """解析巡检回写的 JSON（容忍代码围栏/前后杂文）；三字段齐全才算就绪。"""
+    m = re.search(r"\{.*\}", raw or "", re.S)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(0))
+    except ValueError:
+        return None
+    out = {k: str(data.get(k) or "").strip() for k in ("place", "desc", "anchor")}
+    return out if all(out.values()) else None
+
+
+def scene_autofill_status(p: Project, file: str) -> dict:
+    """查某张实景照片的自动填写状态：ready 带三字段，pending 带任务，none 未建。"""
+    file = Path(file or "").name
+    if not file:
+        raise NodeError("请选择一张实景照片")
+    result = _scene_autofill_result_path(p, file)
+    if result.is_file():
+        parsed = _parse_scene_autofill(result.read_text(encoding="utf-8", errors="ignore"))
+        if parsed:
+            return {"status": "ready", "file": file, **parsed}
+    for t in reversed(list_muse_tasks(p, "EP001")):
+        if (t.get("params") or {}).get("scene_autofill") and \
+                (t.get("params") or {}).get("file") == file and \
+                t.get("status") in ("pending", "claimed", "generating", "written_back",
+                                    "awaiting_confirm", "failed"):
+            return {"status": "failed" if t["status"] == "failed" else "pending",
+                    "file": file, "task_id": t["task_id"], "task_status": t["status"],
+                    "error": (t.get("result") or {}).get("error", "") if t["status"] == "failed" else ""}
+    return {"status": "none", "file": file}
+
+
+def create_scene_autofill(p: Project, file: str) -> dict:
+    """建看图填写任务。Muse 套巡检看图回写 JSON；原配置无视觉模型，明确提示切 Muse。"""
+    file = Path(file or "").name
+    photo = p.root / "输入" / "实景" / file
+    if not file or photo.suffix.lower() not in _IMG_EXT or not photo.is_file():
+        raise NodeError(f"实景照片不存在: 输入/实景/{file}")
+    if project_suite(p) != "muse":
+        raise NodeError("原配置套暂无可用的视觉（看图）模型：请把顶部生成套切到 Muse，"
+                        "再点自动填写（¥0，巡检看图回写）；或照示例手动填写")
+    cur = scene_autofill_status(p, file)
+    if cur["status"] in ("ready", "pending"):
+        return cur
+    task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
+    target = _scene_autofill_result_path(p, file)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    prompt = (
+        "看这张实景照片，为场景登记填写三项，只输出 JSON，不要解释、不要代码围栏：\n"
+        '{"place":"地点建议","desc":"描述","anchor":"锚点"}\n'
+        "- place：具体位置（朝向/机位）式说法，如「二层 201 大床房（落地窗）」"
+        "「海边沙滩（面朝日落）」；看不出房号/地名不要编，用空间类型+朝向。\n"
+        "- desc：照照片真实样子写空间：大小/布局、主要家具或景物位置、窗/光线方向与时段，"
+        "2-3 句；照片里没有的不要写。\n"
+        "- anchor：3-5 个跨镜不能变的特征，顿号分隔，如「白色矮墙、深灰防腐木地板、右侧藤编双人椅」。\n"
+        f"照片路径：输入/实景/{file}（见 references，先看图再写）。")
+    manifest = {
+        "task_id": task_id, "suite": "muse", "kind": "text", "mode": "scene_autofill",
+        "project": p.root.name, "episode": "EP001",
+        "node": {"type": "scene", "id": file, "label": f"场景自动填写 · {file}"},
+        "asset": None, "prompt": prompt, "negative_prompt": "",
+        "params": {"scene_autofill": True, "file": file},
+        "references": [{"path": f"输入/实景/{file}", "role": "scene_photo",
+                        "label": "待登记实景照片（看图填写地点/描述/锚点）"}],
+        "dialogue_voice": True, "chain_prev": "", "blocked_by": "", "stale": False,
+        "history": [], "target": {"path": target.relative_to(p.root).as_posix(), "version": 1},
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "result": None,
+    }
+    task_dir = p.ep_dir("EP001") / ".muse-tasks"
+    task_dir.mkdir(parents=True, exist_ok=True)
+    (task_dir / f"{task_id}.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"status": "pending", "file": file, "task_id": task_id, "task_status": "pending"}
+
+
 def regenerate_asset(p: Project, ep: str, ref: str, *, prompt: str = "", note: str = "",
                      confirm: bool = False, provider: str | None = None,
                      model: str | None = None) -> dict:

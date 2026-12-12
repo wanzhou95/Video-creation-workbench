@@ -1501,6 +1501,22 @@ def muse_task_action(pid: str, task_id: str, action: str, ep: str = "EP001"):
     return _node_call(lambda: node_layer.muse_task_action(_project(pid), ep, task_id, action))
 
 
+class SceneAutofillIn(BaseModel):
+    file: str
+
+
+@app.post("/api/projects/{pid}/scenes/autofill")
+def post_scene_autofill(pid: str, body: SceneAutofillIn):
+    """场景登记自动填写：Muse 套建看图任务（巡检回写 JSON 后弹窗自动填入，不自动登记）。"""
+    return _node_call(lambda: node_layer.create_scene_autofill(_project(pid), body.file))
+
+
+@app.get("/api/projects/{pid}/scenes/autofill")
+def get_scene_autofill(pid: str, file: str):
+    """查自动填写状态：ready 带 place/desc/anchor，pending 生成中，failed 带原因。"""
+    return _node_call(lambda: node_layer.scene_autofill_status(_project(pid), file))
+
+
 @app.get("/api/capabilities")
 def get_capabilities():
     """供应商能力矩阵（前端下拉/灰化）：视频模式、图片/配音供应商与模型、单价。"""

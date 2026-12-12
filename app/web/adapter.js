@@ -86,6 +86,8 @@
         (o.message ? '<div class="cf-msg">' + esc(o.message) + '</div>' : '') +
         (o.detail ? '<div class="cf-detail">' + esc(o.detail) + '</div>' : '') +
         '<div class="cf-actions">' +
+          (o.extraAction ? '<button class="btn btn-ghost" data-cf="extra" style="margin-right:auto">' +
+            esc(o.extraAction.label) + '</button>' : '') +
           '<button class="btn btn-ghost" data-cf="0">' + esc(o.cancelText) + '</button>' +
           '<button class="btn ' + (o.danger ? 'cf-danger' : 'btn-primary') + '" data-cf="1">' + esc(o.okText) + '</button>' +
         '</div></div>';
@@ -236,9 +238,27 @@
         if (e.key === 'Escape') { e.preventDefault(); finish(null); }
         else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
       };
+      const helpers = {
+        collect,
+        set: (k, val) => { const n = el.querySelector('#cf_' + k); if (n && 'value' in n) n.value = val; },
+        note: (msg, isErr) => { errBox.style.display = msg ? 'block' : 'none'; errBox.textContent = msg || '';
+          errBox.style.background = isErr ? 'rgba(226,105,95,.10)' : 'rgba(120,160,255,.10)';
+          errBox.style.borderColor = isErr ? 'rgba(226,105,95,.35)' : 'rgba(120,160,255,.35)';
+          errBox.style.color = isErr ? '#f0b6b0' : '#bcd2ff'; },
+        alive: () => !settled
+      };
       el.querySelectorAll('[data-cf]').forEach(b => {
-        b.onclick = () => (b.dataset.cf === '1' ? submit() : finish(null));
+        b.onclick = async () => {
+          if (b.dataset.cf === 'extra') {
+            b.disabled = true;
+            try { await o.extraAction.onClick(helpers); }
+            catch (e) { helpers.note('自动填写失败：' + e.message, true); }
+            b.disabled = false;
+          } else if (b.dataset.cf === '1') submit();
+          else finish(null);
+        };
       });
+      if (typeof o.onOpen === 'function') { try { o.onOpen(helpers); } catch (e) {} }
       el.onclick = (e) => { if (e.target === el) finish(null); };
       document.addEventListener('keydown', onKey, true);
       setTimeout(() => {
@@ -2845,14 +2865,41 @@
       title: '登记新场景',
       sub: free.length ? `有 ${free.length} 张照片还没登记` : '所有照片都登记过了，这次会复用其中一张',
       okText: '登记',
+      extraAction: { label: '✨ 根据照片自动填写', onClick: async (h) => {
+        const file = h.collect().file;
+        if (!file) return h.note('先选一张实景照片', true);
+        h.note('正在建看图任务，巡检生成中…（约 1 分钟，弹窗别关，填好会自动填入）');
+        const r = await api(`/api/projects/${enc(PID)}/scenes/autofill`,
+          { method: 'POST', body: JSON.stringify({ file }) });
+        if (r.status === 'ready') { h.set('place', r.place); h.set('desc', r.desc); h.set('anchor', r.anchor);
+          return h.note('已根据照片填好，检查修改后再点「登记」'); }
+        for (let i = 0; i < 40 && h.alive(); i++) {
+          await new Promise(res => setTimeout(res, 3000));
+          const st = await api(`/api/projects/${enc(PID)}/scenes/autofill?file=${enc(file)}`);
+          if (st.status === 'ready') { h.set('place', st.place); h.set('desc', st.desc); h.set('anchor', st.anchor);
+            return h.note('已根据照片填好，检查修改后再点「登记」'); }
+          if (st.status === 'failed') return h.note('自动填写失败：' + (st.error || '任务失败，可重试或手动填写'), true);
+        }
+        if (h.alive()) h.note('还在生成：可先关掉弹窗，稍后重新打开登记会自动填入已生成结果', true);
+      } },
+      onOpen: async (h) => {
+        try {
+          const file = h.collect().file; if (!file) return;
+          const st = await api(`/api/projects/${enc(PID)}/scenes/autofill?file=${enc(file)}`);
+          if (st.status === 'ready' && h.alive()) {
+            h.set('place', st.place); h.set('desc', st.desc); h.set('anchor', st.anchor);
+            h.note('已填入上次根据照片生成的结果，检查修改后再点「登记」');
+          }
+        } catch (e) { /* 无结果不打扰手动填写 */ }
+      },
       fields: [
         { key: 'file', label: '实景照片', type: 'images', value: (presetFile && opts.some(o => o.value === presetFile)) ? presetFile : opts[0].value, options: opts,
           hint: '一张照片 = 一个机位。同一空间的另一个角度，用卡片上的「生成衍生机位」' },
         { key: 'place', label: '地点', placeholder: '二层 201 大床房（落地窗）',
-          hint: '会原样写进剧本的场景标题，写成「具体位置（朝向）」这种能直接开拍的说法' },
-        { key: 'desc', label: '描述（按照片写）', placeholder: '房间大小、床的位置、窗朝向、最佳光线时段', hint: '剧本的空间描写以这段为准，照着照片里真实的样子写' },
-        { key: 'anchor', label: '锚点', placeholder: '白色矮墙、深灰防腐木地板、右侧藤编双人椅',
-          hint: '3–5 个跨镜不能变的特征，分镜首帧提示词会原样带上，防止 AI 把空间编成别人家' }
+          hint: '例：二层 201 大床房（落地窗）/ 海边沙滩（面朝日落）/ 阳台露台（朝海）。会原样进剧本标题，不懂就点左下「根据照片自动填写」' },
+        { key: 'desc', label: '描述（按照片写）', placeholder: '例：开阔海滩，远处群山，海面平静，日落天空橙红，前景礁石', hint: '照照片真实样子写：空间大小/布局、主要景物位置、光线方向时段；照片里没有的不要写' },
+        { key: 'anchor', label: '锚点', placeholder: '例：橙红日落、海平线居中、远山轮廓、前景礁石',
+          hint: '3–5 个跨镜不能变的特征（顿号分隔），分镜首帧提示词会原样带上，防止 AI 把空间编成别人家' }
       ],
       validate: x => {
         if (!x.file) return '请选择一张实景照片';
