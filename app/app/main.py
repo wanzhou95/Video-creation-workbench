@@ -11,7 +11,8 @@ from __future__ import annotations
 import base64
 import json
 import re
-from datetime import date
+import shutil
+from datetime import date, datetime
 import secrets
 import threading
 import time
@@ -602,6 +603,149 @@ def patch_project(pid: str, body: ProjectPatch):
     p.update_basic(title=body.title, aspect=body.aspect, target_seconds=body.target_seconds,
                    note=body.note, form=body.form)
     return _meta(p)
+
+
+
+class ProjectDeleteIn(BaseModel):
+    """删除/彻底删除确认入参：必须回填项目 ID，防止误点。"""
+    confirm_id: str = ""
+
+
+_PROJECT_TRASH_DIR = ".trash"
+_TRASH_NAME_RE = re.compile(r"^(.+)_(\d{8}-\d{6})(?:_(\d+))?$")
+
+
+def _project_trash_root() -> Path:
+    return settings.projects_root / _PROJECT_TRASH_DIR
+
+
+def _trash_item_meta(d: Path) -> dict | None:
+    """回收站条目元信息：优先读删除时写的 .deleted.json，缺失则按目录名/配置推导。"""
+    if not d.is_dir() or not (d / "short-drama.json").exists():
+        return None
+    meta: dict = {}
+    mf = d / ".deleted.json"
+    if mf.exists():
+        try:
+            meta = json.loads(mf.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+    cfg: dict = {}
+    try:
+        cfg = json.loads((d / "short-drama.json").read_text(encoding="utf-8"))
+    except Exception:
+        cfg = {}
+    m = _TRASH_NAME_RE.match(d.name)
+    pid = str(meta.get("id") or (m.group(1) if m else d.name))
+    return {"trash_id": d.name, "id": pid,
+            "title": str(meta.get("title") or cfg.get("title") or pid),
+            "owner": str(meta.get("owner") if meta.get("owner") is not None else cfg.get("owner") or ""),
+            "deleted_by": str(meta.get("deleted_by") or ""),
+            "deleted_at": str(meta.get("deleted_at") or "")}
+
+
+def _can_access_trash(user: dict, meta: dict) -> bool:
+    """回收站账号隔离：admin 全部；普通用户仅自己 owner 的项目（存量无 owner 仅 admin）。"""
+    if user.get("role") == "admin":
+        return True
+    owner = meta.get("owner") or ""
+    return bool(owner) and owner == user.get("username")
+
+
+def _trash_dir(trash_id: str) -> Path:
+    if not trash_id or trash_id != Path(trash_id).name or trash_id in (".", ".."):
+        raise HTTPException(404, "回收站条目不存在")
+    d = _project_trash_root() / trash_id
+    if d.resolve().parent != _project_trash_root().resolve():
+        raise HTTPException(404, "回收站条目不存在")
+    return d
+
+
+@app.post("/api/projects/{pid}/delete")
+def delete_project(pid: str, body: ProjectDeleteIn, request: Request):
+    """软删除项目：整目录移入 projects/.trash/<id>_<时间戳>，可从回收站恢复，禁止直接物理删除。
+    账号隔离由中间件校验（普通只能删自己，admin 全部）；须回填项目 ID 确认。"""
+    if not _PROJECT_ID_RE.match(pid):
+        raise HTTPException(404, "项目不存在")
+    if body.confirm_id.strip() != pid:
+        raise HTTPException(400, "确认 ID 与项目 ID 不一致，未删除")
+    p = _project(pid)
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "项目有阶段正在运行，先取消运行再删除")
+    user = _auth_user(request) or {}
+    try:
+        cfg = json.loads(p.config_path.read_text(encoding="utf-8"))
+    except Exception:
+        cfg = {}
+    trash_root = _project_trash_root()
+    trash_root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = trash_root / f"{pid}_{stamp}"
+    n = 2
+    while dest.exists():
+        dest = trash_root / f"{pid}_{stamp}_{n}"
+        n += 1
+    meta = {"id": pid, "title": str(cfg.get("title") or pid),
+            "owner": str(cfg.get("owner") or ""),
+            "deleted_by": str(user.get("username") or ""),
+            "deleted_at": datetime.now().isoformat(timespec="seconds")}
+    shutil.move(str(p.root), str(dest))
+    try:
+        (dest / ".deleted.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass  # 元信息写失败仍可按目录名恢复，不回滚删除
+    return {"ok": True, "id": pid, "trash_id": dest.name, "recoverable": True}
+
+
+@app.get("/api/project-trash")
+def list_project_trash(request: Request):
+    """项目回收站：普通用户只看自己删的，admin 看全部。"""
+    user = _auth_user(request) or {}
+    root = _project_trash_root()
+    items = []
+    if root.exists():
+        for d in root.iterdir():
+            meta = _trash_item_meta(d)
+            if meta and _can_access_trash(user, meta):
+                items.append(meta)
+    items.sort(key=lambda x: (x["deleted_at"], x["trash_id"]), reverse=True)
+    return {"items": items}
+
+
+@app.post("/api/project-trash/{trash_id}/restore")
+def restore_project(trash_id: str, request: Request):
+    """从回收站恢复项目到 projects/<原ID>；同 ID 已存在则 409 不覆盖。"""
+    user = _auth_user(request) or {}
+    d = _trash_dir(trash_id)
+    meta = _trash_item_meta(d)
+    if not meta or not _can_access_trash(user, meta):
+        raise HTTPException(404, "回收站条目不存在")
+    pid = meta["id"]
+    if not _PROJECT_ID_RE.match(pid):
+        raise HTTPException(400, f"原项目 ID 不合法，无法恢复：{pid}")
+    dest = settings.projects_root / pid
+    if dest.exists():
+        raise HTTPException(409, f"同 ID 项目「{pid}」已存在，先处理现有项目再恢复")
+    shutil.move(str(d), str(dest))
+    mf = dest / ".deleted.json"
+    if mf.exists():
+        mf.unlink()
+    return {"ok": True, "id": pid, "restored": trash_id}
+
+
+@app.post("/api/project-trash/{trash_id}/purge")
+def purge_project(trash_id: str, body: ProjectDeleteIn, request: Request):
+    """彻底删除回收站条目（不可恢复）；须再次回填项目 ID 确认。"""
+    user = _auth_user(request) or {}
+    d = _trash_dir(trash_id)
+    meta = _trash_item_meta(d)
+    if not meta or not _can_access_trash(user, meta):
+        raise HTTPException(404, "回收站条目不存在")
+    if body.confirm_id.strip() != meta["id"]:
+        raise HTTPException(400, "确认 ID 与项目 ID 不一致，未彻底删除")
+    shutil.rmtree(d)
+    return {"ok": True, "id": meta["id"], "purged": trash_id}
 
 
 @app.get("/api/projects/{pid}")

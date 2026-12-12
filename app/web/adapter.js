@@ -650,10 +650,16 @@
         <h2 style="font-size:18px;font-weight:700">项目列表</h2>
         <div class="muted" style="font-size:12px">一个项目对应一个工作室</div>
         <div style="flex:1"></div>
+        <button class="btn btn-ghost btn-sm" id="trashBtn">🗑️ 回收站</button>
         <button class="btn btn-primary btn-sm" id="newProjBtn">＋ 新建项目</button>
       </div>
-      <div id="projectsList"><div class="muted" style="font-size:13px">加载中…</div></div>`;
+      <div id="projectsList"><div class="muted" style="font-size:13px">加载中…</div></div>
+      <div id="projectTrash"></div>`;
     root.querySelector('#newProjBtn').onclick = () => _openProjectForm(null);
+    root.querySelector('#trashBtn').onclick = () => {
+      const t = document.getElementById('projectTrash');
+      if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
 
     const wrap = root.querySelector('#projectsList');
     let list = [];
@@ -662,9 +668,10 @@
 
     if (!list.length) {
       wrap.innerHTML = `<div class="panel-box muted" style="text-align:center;padding:30px">还没有任何项目 — 点右上角「＋ 新建项目」</div>`;
+      _paintProjectTrash();
       return;
     }
-    wrap.innerHTML = list.map(p => {
+    const _cardHtml = p => {
       const studio = studioOfForm(p.form);
       const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
       const ownerTag = `<span style="background:rgba(255,255,255,.06);color:#9fb3c8;padding:2px 8px;border-radius:4px;font-size:11px">👤 ${esc(p.owner || '管理员')}</span>`;
@@ -681,8 +688,22 @@
         <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-primary btn-sm" data-pid="${esc(p.id)}" data-studio="${studio}">进入 ${STUDIO_LABEL[studio]}</button>
           <button class="btn btn-ghost btn-sm" data-edit="${esc(p.id)}">✎ 编辑信息</button>
+          <button class="btn btn-ghost btn-sm" data-del="${esc(p.id)}" style="color:#ff9d94;border-color:rgba(226,105,95,.5)">🗑️ 删除</button>
         </div></div>`;
-    }).join('');
+    };
+    // 按工作室分区：民宿 / 漫剧 / 商品短剧，分组标题 + 数量，组内卡片
+    wrap.innerHTML = [['minsu', '🏠 民宿工作室'], ['manju', '🎭 漫剧工作室'], ['product', '🛒 商品短剧工作室']]
+      .map(([key, label]) => {
+        const group = list.filter(p => studioOfForm(p.form) === key);
+        return `<div data-studio-group="${key}" style="margin-bottom:18px">
+          <div style="display:flex;align-items:center;gap:8px;margin:6px 0 10px">
+            <h3 style="font-size:15px;font-weight:700">${label}</h3>
+            <span class="muted" style="font-size:12px">${group.length} 个项目</span>
+          </div>
+          ${group.length ? group.map(_cardHtml).join('')
+            : '<div class="panel-box muted" style="text-align:center;padding:16px;font-size:12.5px">这个工作室还没有项目</div>'}
+        </div>`;
+      }).join('');
 
     wrap.querySelectorAll('[data-pid]').forEach(btn => btn.onclick = () => {
       const pid = btn.dataset.pid, studio = btn.dataset.studio;
@@ -696,7 +717,92 @@
       const p = list.find(x => x.id === btn.dataset.edit);
       if (p) _openProjectForm(p);
     });
+    wrap.querySelectorAll('[data-del]').forEach(btn => btn.onclick = async () => {
+      const p = list.find(x => x.id === btn.dataset.del);
+      if (!p) return;
+      const v = await appForm({ title: '删除项目', icon: '🗑️', okText: '移入回收站',
+        sub: `${p.title || p.id}（${p.id}）— 软删除进回收站，可恢复，不会直接删文件`,
+        fields: [{ key: 'confirm_id', label: `输入项目 ID「${p.id}」确认删除`,
+                   placeholder: p.id, hint: '删除后可在本页下方「项目回收站」恢复或彻底删除' }],
+        validate: x => x.confirm_id === p.id ? '' : '输入的 ID 与项目 ID 不一致，未删除' });
+      if (!v) return;
+      try {
+        await api('/api/projects/' + encodeURIComponent(p.id) + '/delete',
+          { method: 'POST', body: JSON.stringify({ confirm_id: v.confirm_id }) });
+        notify(`✅ 已把「${p.title || p.id}」移入回收站，可在下方恢复`);
+        if (PID === p.id || (typeof state !== 'undefined' && state.projects &&
+            Object.values(state.projects).includes(p.id))) {
+          // 当前项目被删：切到剩余第一个项目，没有则清空选择
+          const rest = (await api('/api/projects')) || [];
+          const next = rest[0] || null;
+          const qs = new URLSearchParams(location.search);
+          if (next) { qs.set('pid', next.id); qs.set('studio', studioOfForm(next.form)); }
+          else { qs.delete('pid'); qs.delete('p'); }
+          history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs.toString() : ''));
+          PID = next ? next.id : null;
+          if (typeof state !== 'undefined' && state.projects) {
+            Object.keys(state.projects).forEach(k => {
+              if (state.projects[k] === p.id) state.projects[k] = next ? next.id : null;
+            });
+          }
+          reload().then(() => _paintProjects());
+        }
+        _paintProjects();
+      } catch (e) { notify('删除失败：' + e.message); }
+    });
+    _paintProjectTrash();
   }
+
+  /** 项目回收站（软删除）：恢复 / 彻底删除（再次输入 ID 确认）。 */
+  async function _paintProjectTrash() {
+    const box = document.getElementById('projectTrash');
+    if (!box) return;
+    let items = [];
+    try { items = ((await api('/api/project-trash')) || {}).items || []; }
+    catch (e) { box.innerHTML = `<div class="muted" style="font-size:12px">回收站加载失败：${esc(e.message)}</div>`; return; }
+    box.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin:22px 0 10px">
+        <h3 style="font-size:15px;font-weight:700">🗑️ 项目回收站</h3>
+        <span class="muted" style="font-size:12px">已删除项目 ${items.length} 个 · 软删除可恢复，彻底删除不可恢复</span>
+      </div>` + (items.length ? items.map(t => `<div class="panel-box" style="margin-bottom:10px;opacity:.92">
+        <div style="font-weight:600;font-size:14px">${esc(t.title || t.id)}
+          <span style="background:rgba(255,255,255,.06);color:#9fb3c8;padding:2px 8px;border-radius:4px;font-size:11px">👤 ${esc(t.owner || '管理员')}</span></div>
+        <div class="muted" style="font-size:11px;margin-top:2px">${esc(t.id)} · 删除于 ${esc(t.deleted_at || '未知')}${t.deleted_by ? ' · ' + esc(t.deleted_by) : ''}</div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary btn-sm" data-restore="${esc(t.trash_id)}">↩ 恢复项目</button>
+          <button class="btn btn-ghost btn-sm" data-purge="${esc(t.trash_id)}" style="color:#ff9d94;border-color:rgba(226,105,95,.5)">彻底删除</button>
+        </div></div>`).join('')
+      : `<div class="panel-box muted" style="text-align:center;padding:18px;font-size:12.5px">回收站是空的 — 删除的项目会先到这里，可恢复</div>`);
+    box.querySelectorAll('[data-restore]').forEach(btn => btn.onclick = async () => {
+      const t = items.find(x => x.trash_id === btn.dataset.restore);
+      if (!t) return;
+      const ok = await appConfirm({ title: '恢复项目', icon: '↩',
+        message: `把「${t.title || t.id}」（${t.id}）从回收站恢复到项目列表？`, okText: '恢复' });
+      if (!ok) return;
+      try {
+        await api('/api/project-trash/' + encodeURIComponent(t.trash_id) + '/restore', { method: 'POST', body: '{}' });
+        notify(`✅ 已恢复项目「${t.title || t.id}」`);
+        _paintProjects();
+      } catch (e) { notify('恢复失败：' + e.message); }
+    });
+    box.querySelectorAll('[data-purge]').forEach(btn => btn.onclick = async () => {
+      const t = items.find(x => x.trash_id === btn.dataset.purge);
+      if (!t) return;
+      const v = await appForm({ title: '彻底删除项目', icon: '⚠️', okText: '彻底删除',
+        sub: `${t.title || t.id}（${t.id}）— 彻底删除后不可恢复！`,
+        fields: [{ key: 'confirm_id', label: `输入项目 ID「${t.id}」确认彻底删除`,
+                   placeholder: t.id, hint: '这一步会真正删掉项目文件，无法找回' }],
+        validate: x => x.confirm_id === t.id ? '' : '输入的 ID 与项目 ID 不一致，未删除' });
+      if (!v) return;
+      try {
+        await api('/api/project-trash/' + encodeURIComponent(t.trash_id) + '/purge',
+          { method: 'POST', body: JSON.stringify({ confirm_id: v.confirm_id }) });
+        notify(`已彻底删除项目「${t.title || t.id}」`);
+        _paintProjects();
+      } catch (e) { notify('彻底删除失败：' + e.message); }
+    });
+  }
+
+
 
   /** 新建 / 编辑项目弹窗（复用原型 #gateModal + .panel-box 样式）。
    *  @param proj  null=新建，否则=编辑该项目
