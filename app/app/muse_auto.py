@@ -90,8 +90,9 @@ def scan_queue(visible_pids: set[str] | None) -> dict:
             st = t.get("status", "")
             # 场景自动填写回写即完成，不计待确认（存量 awaiting 同步时自动收尾）
             if st in ("written_back", "awaiting_confirm") and (
-                    t.get("mode") == "scene_autofill"
-                    or (t.get("params") or {}).get("scene_autofill")):
+                    t.get("mode") in ("scene_autofill", "style_detect")
+                    or (t.get("params") or {}).get("scene_autofill")
+                    or (t.get("params") or {}).get("style_detect")):
                 st = "done"
             if st in ("pending", "claimed", "generating"):
                 pending += 1

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import media
 from .config import settings
+from . import styles
 from .project import Project, parse_scene_registry, scene_registry_brief
 from .skills import MANJU_CHECKLIST, MANJU_STAGE_RULES, NODE_TEMPLATE_FRAGMENTS, STAGES
 
@@ -160,6 +161,7 @@ def aggregate(p: Project, ep: str = "EP001") -> dict:
             "materials": list_materials(p), "audio": list_audio(p),
             "trash": list_trash(p),
             "characters": list_characters(p),
+            "style": styles.style_payload(p, ep),
             "manju_checklist": MANJU_CHECKLIST,
             "capabilities": media.capabilities(),
             "fragments": NODE_TEMPLATE_FRAGMENTS}
@@ -624,6 +626,20 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
     if kind == "video" and not dialogue_voice and "no_dialogue_voice" not in (fragments or []):
         fragments = list(fragments or []) + ["no_dialogue_voice"]
     prompt = _assemble_prompt(prompt, fragments)
+    if kind in ("image", "video"):
+        # 画风定版注入：生成提示词自动带风格块/负面词，清单带 style
+        _style = styles.project_style(p, ep)
+        if _style:
+            prompt = styles.apply_style_to_prompt(prompt, _style)
+            params.setdefault("style", _style)
+            if _style.get("negative"):
+                params.setdefault("negative_prompt", _style["negative"])
+            if _style.get("ref"):
+                refs_have = {r.get("path") for r in (references or [])}
+                if _style["ref"] not in refs_have and (p.root / _style["ref"]).is_file():
+                    references = list(references or []) + [
+                        {"path": _style["ref"], "role": "style_reference",
+                         "label": "画风参考图（只控画风，勿照搬人物/构图）"}]
     if kind == "image" and category == "character" and slot == "turnaround" \
             and "4个表情" not in prompt:
         prompt += "\n" + CHARACTER_SHEET_PROMPT
@@ -801,6 +817,7 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
         "asset": {"category": category, "name": name, "character": character, "look": look,
                   "slot": slot} if name else None,
         "prompt": prompt, "negative_prompt": params.pop("negative_prompt", ""),
+        "style": params.pop("style", None) or styles.project_style(p, ep),
         "params": params, "references": references,
         "dialogue_voice": params.get("dialogue_voice", True),
         "chain_prev": params.get("chain_prev", ""),
@@ -824,6 +841,15 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
 
 def _is_scene_autofill(t: dict) -> bool:
     return t.get("mode") == "scene_autofill" or bool((t.get("params") or {}).get("scene_autofill"))
+
+
+def _is_style_detect(t: dict) -> bool:
+    return t.get("mode") == "style_detect" or bool((t.get("params") or {}).get("style_detect"))
+
+
+def _is_autofill_like(t: dict) -> bool:
+    """回写即完成、无需队列确认的看图任务（场景自动填写/画风识别）。"""
+    return _is_scene_autofill(t) or _is_style_detect(t)
 
 
 def list_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
@@ -925,6 +951,98 @@ def create_scene_autofill(p: Project, file: str) -> dict:
     (task_dir / f"{task_id}.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {"status": "pending", "file": file, "task_id": task_id, "task_status": "pending"}
+
+
+# ---- 画风参考图识别：看参考图 → 风格名/提示词块/负面/色彩光影/线条质感 ----
+# 与场景自动填写同模式：Muse 巡检看图回写 JSON，回写即完成；页面预览确认后
+# 才调 set_project_style 定版为自定义画风（不自动定版）。关弹窗不取消。
+
+def _style_detect_result_path(p: Project, file: str) -> Path:
+    return p.root / "输入" / "画风识别" / (Path(file).stem + ".json")
+
+
+def _parse_style_detect(raw: str) -> dict | None:
+    m = re.search(r"\{.*\}", raw or "", re.S)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(0))
+    except ValueError:
+        return None
+    out = {k: str(data.get(k) or "").strip() for k in
+           ("name", "prompt", "negative", "color_light", "line_texture", "desc")}
+    return out if out["name"] and out["prompt"] else None
+
+
+def style_detect_status(p: Project, file: str) -> dict:
+    """查画风识别状态：ready 带识别结果，pending 生成中，failed 带原因。"""
+    rel = (file or "").replace("\\", "/").lstrip("/")
+    if not rel:
+        raise NodeError("请先上传一张画风参考图")
+    result = _style_detect_result_path(p, rel)
+    if result.is_file():
+        parsed = _parse_style_detect(result.read_text(encoding="utf-8", errors="ignore"))
+        if parsed:
+            return {"status": "ready", "file": rel, "ref": rel, **parsed}
+    for t in list_muse_tasks(p, "EP001"):
+        if (t.get("params") or {}).get("style_detect") and \
+                (t.get("params") or {}).get("file") == rel and \
+                t.get("status") in ("pending", "claimed", "generating", "written_back",
+                                    "awaiting_confirm", "failed"):
+            return {"status": "failed" if t["status"] == "failed" else "pending",
+                    "file": rel, "task_id": t["task_id"], "task_status": t["status"],
+                    "error": (t.get("result") or {}).get("error", "") if t["status"] == "failed" else ""}
+    return {"status": "none", "file": rel}
+
+
+def create_style_detect(p: Project, file: str) -> dict:
+    """建画风识别看图任务。原配置无视觉模型，明确提示切 Muse。"""
+    rel = (file or "").replace("\\", "/").lstrip("/")
+    try:
+        photo = p.resolve(rel)
+    except PermissionError:
+        raise NodeError(f"画风参考图路径越界: {rel}")
+    if not rel or photo.suffix.lower() not in _IMG_EXT or not photo.is_file():
+        raise NodeError(f"画风参考图不存在: {rel}")
+    if project_suite(p) != "muse":
+        raise NodeError("原配置套暂无可用的视觉（看图）模型：请把顶部生成套切到 Muse，"
+                        "再上传参考图识别画风（¥0，巡检看图回写）；或直接选预设画风定版")
+    cur = style_detect_status(p, rel)
+    if cur["status"] in ("ready", "pending"):
+        return cur
+    task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
+    target = _style_detect_result_path(p, rel)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    prompt = (
+        "看这张画风参考图，识别它的视觉风格，只输出 JSON，不要解释、不要代码围栏：\n"
+        '{"name":"风格名","prompt":"英文风格提示词块","negative":"英文负面词",'
+        '"color_light":"色彩光影","line_texture":"线条质感","desc":"适用说明"}\n'
+        "- name：中文风格名，如「国漫3D半写实仿真人」「超写实真人」「水墨国风」。\n"
+        "- prompt：可直接拼进文生图/文生视频的英文风格块（媒介/渲染方式/人物比例/"
+        "材质/光影/色彩），不要写图中具体人物、服装、场景内容。\n"
+        "- negative：与该画风冲突、生成时要避免的英文词，逗号分隔。\n"
+        "- color_light / line_texture：中文简述色彩光影与线条/质感特征。\n"
+        f"参考图路径：{rel}（见 references，先看图再写）。")
+    manifest = {
+        "task_id": task_id, "suite": "muse", "kind": "text", "mode": "style_detect",
+        "project": p.root.name, "episode": "EP001",
+        "node": {"type": "style", "id": rel, "label": f"画风识别 · {Path(rel).name}"},
+        "asset": None, "prompt": prompt, "negative_prompt": "",
+        "params": {"style_detect": True, "file": rel},
+        "references": [{"path": rel, "role": "style_reference",
+                        "label": "画风参考图（看图识别风格，勿照搬人物/构图）"}],
+        "dialogue_voice": True, "chain_prev": "", "blocked_by": "", "stale": False,
+        "history": [], "target": {"path": target.relative_to(p.root).as_posix(), "version": 1},
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "result": None,
+    }
+    task_dir = p.ep_dir("EP001") / ".muse-tasks"
+    task_dir.mkdir(parents=True, exist_ok=True)
+    (task_dir / f"{task_id}.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"status": "pending", "file": rel, "task_id": task_id, "task_status": "pending"}
+
 
 
 def regenerate_asset(p: Project, ep: str, ref: str, *, prompt: str = "", note: str = "",
@@ -1037,12 +1155,12 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
         if written and t.get("kind") == "text" and (t.get("params") or {}).get("stage"):
             written = _stage_target_changed(p, t)
         # 场景自动填写回写即完成，无需页面确认（存量 awaiting 一并自动收尾）
-        if _is_scene_autofill(t) and written and t.get("status") in (
+        if _is_autofill_like(t) and written and t.get("status") in (
                 "pending", "claimed", "generating", "written_back", "awaiting_confirm"):
             t.setdefault("history", []).append(
                 {"from": t["status"], "to": "done",
                  "at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
-                 "note": "场景自动填写回写即完成，无需确认"})
+                 "note": "看图任务回写即完成，无需确认"})
             t["status"] = "done"
             t["result"] = {"path": target, "version": (t.get("target") or {}).get("version")}
             _save_task(p, ep, t)
@@ -1094,7 +1212,7 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
         return move("pending")
     if action == "written_back":
         # 旁聊 agent 写完产物后可显式标记；同步可能已先转 awaiting_confirm，此时直接返回
-        if st == "awaiting_confirm" or (st == "done" and _is_scene_autofill(t)):
+        if st == "awaiting_confirm" or (st == "done" and _is_autofill_like(t)):
             return t
         if st not in ("claimed", "generating", "pending"):
             raise NodeError(f"任务状态 {st} 不可标记回写")
@@ -1106,7 +1224,7 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
             raise NodeError("目标文档与建任务时基线无变化，未检测到回写")
         t["result"] = {"path": target, "version": (t.get("target") or {}).get("version")}
         # 场景自动填写回写即完成，不进待确认
-        return move("done" if _is_scene_autofill(t) else "written_back")
+        return move("done" if _is_autofill_like(t) else "written_back")
     if action == "retry":
         if st not in ("failed", "cancelled"):
             raise NodeError(f"任务状态 {st} 不可重试")
@@ -1288,9 +1406,13 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
                    "kind": "scene_photo", "desc_missing": e["desc_missing"]}
                   for e in scene_entries if e["file"]]
     scene_brief = scene_registry_brief(p) if scene_entries else ""
+    # 画风定版注入：视觉设定/分镜/图片·视频提示词带风格块；未定版提示先定版
+    style = styles.project_style(p, ep)
+    style_brief = styles.style_brief(style) if stage in styles.STYLE_STAGES else ""
     prompt = (
         f"你是 aivideo 的 Muse 半自动执行者。阶段：{stage}（{label}），项目 {p.root.name}，集 {ep}。\n"
         f"{task_card}\n"
+        + (style_brief + "\n" if style_brief else "")
         + (scene_brief + "\n" if scene_brief else "")
         + f"先逐个读 inputs 里的输入文档（路径相对项目根），再按 skill_rules 的阶段规则生成，"
         f"把完整产物写到期望输出 {target_rel}（只能写这一份，覆盖写入）。\n"
@@ -1304,7 +1426,8 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
         "node": {"type": "stage", "id": stage, "label": label},
         "asset": None, "prompt": prompt, "negative_prompt": "",
         "params": {"stage": stage, "auto_next": bool(auto_next), "brief": brief},
-        "references": scene_refs, "dialogue_voice": True, "chain_prev": "", "blocked_by": "",
+        "references": scene_refs, "style": style,
+        "dialogue_voice": True, "chain_prev": "", "blocked_by": "",
         "stale": False, "history": [],
         "inputs": inputs,
         "skill": {"name": st.skill.name, "refs": list(st.skill.refs), "rules": skill_rules},

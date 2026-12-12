@@ -966,7 +966,8 @@
       (created ? ' · 创建 ' + esc(created) : '') + '</span>' +
       '<span style="margin-left:8px;display:inline-flex;gap:4px;flex-wrap:wrap">' + claim +
       (['awaiting_confirm', 'written_back'].includes(t.status) &&
-        !(t.mode === 'scene_autofill' || (t.params || {}).scene_autofill)
+        !(t.mode === 'scene_autofill' || (t.params || {}).scene_autofill ||
+          t.mode === 'style_detect' || (t.params || {}).style_detect)
         ? act('confirm', '确认选定', 'btn-primary') : '') +
       (['claimed', 'generating'].includes(t.status) ? act('release', '释放') : '') +
       (['failed', 'cancelled'].includes(t.status) ? act('retry', '重试') : '') +
@@ -2148,6 +2149,128 @@
     });
   }
 
+  /* ---------------- 画风定版：预设库 / 参考图识别 / 当前状态 ---------------- */
+  /** 工作室顶部画风按钮：显示当前定版（或视觉设定识别/未定版），点击打开定版弹窗。
+   *  视觉设定步（step4）未定版时在标题下挂提示条，先定版再生成设定。 */
+  function addStyleButton(root) {
+    if (!LIVE || !PID || !root) return;
+    const head = root.querySelector('.studio-head .sact');
+    if (!head || head.querySelector('#styleBtn')) return;
+    const st = (META && META.style) || {};
+    const cur = st.current || null;
+    const btn = document.createElement('button');
+    btn.id = 'styleBtn';
+    btn.className = 'btn btn-ghost btn-sm';
+    btn.textContent = cur
+      ? '🎨 画风：' + cur.name + (cur.locked ? '（已定版）' : '（视觉设定识别，未定版）')
+      : '🎨 画风：未定版，点此定版';
+    btn.title = cur
+      ? '生成提示词自动带此画风；点击可改选预设或上传参考图识别'
+      : '先定版画风（超写实/国漫3D/二维动态漫…或上传参考图识别），再生成视觉设定';
+    btn.onclick = () => openStylePicker();
+    head.appendChild(btn);
+    const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
+    const step = (typeof state !== 'undefined' && state.step) ? (state.step[curPage] || 1) : 1;
+    if (step === 4 && !st.locked && !root.querySelector('#styleWarn')) {
+      const bar = document.createElement('div');
+      bar.id = 'styleWarn';
+      bar.style.cssText = 'margin:10px 0;padding:10px 12px;border-radius:10px;font-size:13px;' +
+        'background:rgba(240,180,41,.10);border:1px solid rgba(240,180,41,.4);color:#f5cf7a';
+      bar.textContent = cur
+        ? '⚠ 当前画风「' + cur.name + '」由视觉设定识别、尚未定版：点顶部「🎨 画风」一键定版，后续图片/视频提示词自动带风格块。'
+        : '⚠ 画风未定版：先点顶部「🎨 画风」选预设（超写实/国漫3D半写实/二维动态漫…）或上传参考图识别定版，再生成视觉设定，避免全片画风漂移。';
+      const headEl = root.querySelector('.studio-head');
+      if (headEl && headEl.parentNode) headEl.parentNode.insertBefore(bar, headEl.nextSibling);
+    }
+  }
+
+  /** 画风定版弹窗：预设单选定版，或上传参考图→Muse 识别→预览确认定版自定义。 */
+  async function openStylePicker() {
+    if (!LIVE || !PID) return notify('后端未连接，无法定版画风');
+    let data;
+    try { data = await api(`/api/projects/${enc(PID)}/style?ep=${META.episode}`); }
+    catch (e) { return notify('读取画风失败：' + e.message); }
+    const cur = data.current || {};
+    let detectRef = cur.ref || '';
+    const fillDetect = (h, r) => {
+      h.set('style_id', 'custom'); h.set('name', r.name || '');
+      h.set('prompt', r.prompt || ''); h.set('negative', r.negative || '');
+      h.set('color_light', r.color_light || ''); h.set('line_texture', r.line_texture || '');
+      detectRef = r.ref || r.file || detectRef;
+      h.note('已识别画风「' + (r.name || '') + '」，预览检查/修改后点「定版画风」');
+      notify('画风识别完成，检查后点定版');
+    };
+    const v = await appForm({
+      icon: '🎨', title: '画风定版', okText: '定版画风',
+      sub: cur.name
+        ? '当前：' + cur.name + (cur.locked ? '（已定版）' : '（视觉设定识别，未定版，点定版即锁定）') +
+          '。定版后视觉设定/分镜/图片·视频提示词与生成自动带风格块。'
+        : '选一个预设，或上传参考图让 Muse 识别风格后定版。定版后全片提示词自动带风格块。',
+      extraAction: { label: '🖼 上传参考图识别画风', onClick: async (h) => {
+        const files = await new Promise(res => pickFiles('image/*', false, res));
+        if (!files || !files.length) return;
+        h.note('正在上传并建看图任务，巡检识别中…（约 1-3 分钟，可关弹窗，生成不取消；完成后重新打开画风弹窗自动填入）');
+        notify('正在识别参考图画风…');
+        const fd = new FormData(); fd.append('file', files[0]);
+        const res = await fetch(`/api/projects/${enc(PID)}/style/detect`, { method: 'POST', body: fd });
+        const r = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(r.detail || ('上传失败 ' + res.status));
+        detectRef = r.file || detectRef;
+        if (r.status === 'ready') return fillDetect(h, r);
+        for (let i = 0; i < 40 && h.alive(); i++) {
+          await sleep(3000);
+          const st = await api(`/api/projects/${enc(PID)}/style/detect?file=${enc(r.file)}`);
+          if (st.status === 'ready') return fillDetect(h, st);
+          if (st.status === 'failed') {
+            h.note('画风识别失败：' + (st.error || '任务失败，可重试或选预设'), true);
+            return notify('画风识别失败：' + (st.error || '任务失败'));
+          }
+          h.note('巡检识别中…已等 ' + ((i + 1) * 3) + ' 秒（可关弹窗，生成不取消；完成后重新打开自动填入）');
+        }
+        if (h.alive()) h.note('还在识别：可先关弹窗，稍后重新打开画风弹窗会自动填入', true);
+      } },
+      onOpen: async (h) => {
+        // 关弹窗重开：上次识别结果自动填入预览（同场景自动填写模式）
+        if (!detectRef) return;
+        try {
+          const st = await api(`/api/projects/${enc(PID)}/style/detect?file=${enc(detectRef)}`);
+          if (st.status === 'ready' && h.alive() && !cur.locked) fillDetect(h, st);
+        } catch (e) { /* 无识别结果不打扰选预设 */ }
+      },
+      fields: [
+        { key: 'style_id', label: '预设画风（单选定版）', type: 'select',
+          value: cur.style_id || 'guoman3d',
+          options: (data.presets || []).map(s => ({ value: s.id, label: s.name + ' — ' + s.desc }))
+            .concat([{ value: 'custom', label: '自定义（参考图识别结果，见下方字段）' }]),
+          hint: '选预设直接定版；选自定义则用下方识别/手填的风格名与提示词块。' },
+        { key: 'name', label: '自定义风格名', value: cur.style_id === 'custom' ? (cur.name || '') : '',
+          placeholder: '如：国漫3D半写实仿真人' },
+        { key: 'prompt', label: '英文风格提示词块', type: 'textarea',
+          value: cur.style_id === 'custom' ? (cur.prompt || '') : '',
+          placeholder: '上传参考图识别后自动填入，也可手填英文风格块' },
+        { key: 'negative', label: '负面词', value: cur.negative || '',
+          placeholder: '生成时要避免的风格词' },
+        { key: 'color_light', label: '色彩光影', value: cur.color_light || '', placeholder: '识别后自动填入' },
+        { key: 'line_texture', label: '线条质感', value: cur.line_texture || '', placeholder: '识别后自动填入' },
+      ],
+      validate: x => (x.style_id === 'custom' && (!x.name || !x.prompt))
+        ? '自定义画风需风格名 + 英文提示词块（或先上传参考图识别）' : '',
+    });
+    if (!v) return;
+    try {
+      const body = v.style_id === 'custom'
+        ? { style_id: 'custom', name: v.name, prompt: v.prompt, negative: v.negative,
+            color_light: v.color_light, line_texture: v.line_texture,
+            ref: detectRef, source: detectRef ? 'reference_detect' : 'custom' }
+        : { style_id: v.style_id, ref: detectRef };
+      const r = await api(`/api/projects/${enc(PID)}/style?ep=${META.episode}`,
+        { method: 'PUT', body: JSON.stringify(body) });
+      if (META) META.style = r.style;
+      notify('✅ 画风已定版：' + ((r.current || {}).name || v.style_id) + '，后续生成自动带风格块');
+      await reload();
+    } catch (e) { notify('画风定版失败：' + e.message); }
+  }
+
   /* ---------------- 第 1/2/3/4/5 步：生成按钮 ---------------- */
   /** 每个 tab 各自的 step→stage 映射：product 多了 product-analyze(step1) + develop(step2)。 */
   const STEP_STAGE = {
@@ -2735,7 +2858,7 @@
       // 民宿 tab（已有完整接线）
       if (typeof state !== 'undefined' && state.page === 'minsu') {
         const root = document.getElementById('minsuBody');
-        if (root) { markNotWired(root); addGenButton(root); bindBrief(root); bindScenes(root); bindStep1Basic(root); fixInspectorBounds(); }
+        if (root) { markNotWired(root); addGenButton(root); addStyleButton(root); bindBrief(root); bindScenes(root); bindStep1Basic(root); fixInspectorBounds(); }
         renderProducePanel();
         renderCostBoard();
       }
@@ -2743,7 +2866,7 @@
       if (typeof state !== 'undefined' && state.page === 'manju') {
         const root = document.getElementById('manjuBody');
         if (root && LIVE) {
-          markNotWired(root); addGenButton(root); bindNovel(root); bindStep1Basic(root);
+          markNotWired(root); addGenButton(root); addStyleButton(root); bindNovel(root); bindStep1Basic(root);
           renderProducePanel();
           renderCostBoard();
         }
@@ -2754,6 +2877,7 @@
         if (root && LIVE) {
           markNotWired(root);
           addGenButton(root);
+          addStyleButton(root);
           bindBrief(root);
           bindProductStep1(root);
           bindStep1Basic(root);

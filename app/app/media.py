@@ -22,6 +22,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import styles
 from .config import settings
 from .project import Project
 
@@ -457,7 +458,9 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
             "ratio": cfg.get("format", {}).get("aspect_ratio", "9:16"),
             "resolution": resolution,      # 调用方已归一化（H3: 480P/768P；Wan3: 480P/720P/1080P）
         },
-        "prompt": plan.video_prompt,
+        # 画风定版注入（原配置生产）：已带风格块不重复
+        "prompt": styles.apply_style_to_prompt(plan.video_prompt,
+                                               styles.project_style(project, ep)),
         "output_root": str(tmp),
         "handle_path": str(tmp / "handle.json"),
     }
@@ -465,6 +468,9 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
     # 有实景单图>首帧（兼容旧行为），否则文生视频。
     bindings = []
     dv = plan.dialogue_voice if dialogue_voice is None else dialogue_voice
+    _style = styles.project_style(project, ep)
+    if _style:
+        job["style"] = _style
     if not dv:
         job["prompt"] += "人物张嘴说话但不生成台词声音，保留环境音、背景音与音效，口型与台词节奏匹配。"
     job["parameters"]["dialogue_voice"] = dv

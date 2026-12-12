@@ -19,6 +19,7 @@ from pathlib import Path
 from .checker import run_check
 from .config import settings
 from .llm import LLMClient, Reply
+from . import styles
 from .project import Project, scene_registry_brief, sync_scene_registry
 from .skills import ORDER, STAGES, Stage  # noqa: F401 —— ORDER 在此转出，供 CLI/测试引用
 
@@ -245,7 +246,8 @@ _STAGE_TASKS = {
 
 
 def build_messages(stage: Stage, brief: str, listing: str, marketing: bool,
-                   photos: list[str] | None = None, scene_brief: str = "") -> list[dict]:
+                   photos: list[str] | None = None, scene_brief: str = "",
+                   style_brief: str = "") -> list[dict]:
     """拼一个阶段的初始对话：系统提示（SKILL.md + references）+ 用户消息（简报/清单/任务/硬规则）。
 
     photos 只在 storyboard 阶段用：非 None 时按实景目录实际照片选择参考图语法分支。
@@ -265,9 +267,10 @@ def build_messages(stage: Stage, brief: str, listing: str, marketing: bool,
     # 目标文件路径按 target_scope 显示（root scope → 项目根；ep scope → 剧集/<EP>/）
     scope_label = f"项目根/{stage.target}" if getattr(stage, "target_scope", "ep") == "root" else f"剧集/<EP>/{stage.target}"
     scene = (scene_brief.strip() + "\n\n") if scene_brief.strip() else ""
+    style = (style_brief.strip() + "\n\n") if style_brief.strip() else ""
     user = (
         f"{head}# 业务简报\n{brief.strip()}\n\n"
-        f"{scene}"
+        f"{style}{scene}"
         f"# 可读取的输入文件（用 read_file 读取，先读完再动笔）\n{listing}\n\n"
         f"{syntax}"
         f"# 本阶段\n{task}\n"
@@ -308,7 +311,10 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         # 剧本/视觉/分镜/提示词都以登记的实景照片为准；无登记条目时为空串不注入
         scene_brief=(scene_registry_brief(project)
                      if stage_id in ("write", "assets", "storyboard",
-                                     "image-prompts", "video-prompts") else ""))
+                                     "image-prompts", "video-prompts") else ""),
+        # 画风定版注入视觉设定/分镜/图片·视频提示词（原配置套与 Muse 套同口径）
+        style_brief=(styles.style_brief(styles.project_style(project, ep))
+                     if stage_id in styles.STYLE_STAGES else ""))
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
     if client is None:
         from .config import settings as s

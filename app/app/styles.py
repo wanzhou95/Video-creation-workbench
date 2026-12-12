@@ -1,0 +1,205 @@
+"""项目画风定版：预设风格库 + short-drama.json 持久化 + 提示词注入。
+
+画风是项目级硬约束：定版后文本阶段（视觉设定/分镜/图片·视频提示词）与
+图片/视频生成提示词自动带风格块；Muse 任务清单带 style 字段。
+未定版但视觉设定.md 已写明风格时兼容识别显示（不覆盖项目数据）。
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+STYLE_PRESETS: list[dict] = [
+    {"id": "photoreal", "name": "超写实真人",
+     "prompt": "photorealistic live-action, ultra-detailed skin texture with visible pores, natural facial asymmetry, cinematic lighting, shallow depth of field, shot on ARRI Alexa, 35mm film grain, true-to-life color grading",
+     "negative": "cartoon, anime, CGI look, plastic skin, airbrushed, illustration, painting",
+     "desc": "真人短剧/民宿实拍感/商品实拍；人物一致性最难，先锁设定图再批量。",
+     "keywords": ("超写实", "真人实拍", "photorealistic", "live-action")},
+    {"id": "guoman3d", "name": "国漫3D半写实仿真人",
+     "prompt": "3D Chinese animation (guoman) semi-realistic style, UE5 game CG rendering, idol-like facial features, subsurface scattering skin, individual hair strands, realistic fabric materials, cinematic depth of field, warm rim light",
+     "negative": "2D flat anime, chibi, western cartoon, low-poly, plastic toy look, over-saturated game screenshot",
+     "desc": "漫剧主力：仿真人但比真人好锁脸，适合小说改编/玄幻都市。",
+     "keywords": ("3D国漫", "国漫3D", "半写实仿真人", "仿真人", "UE5")},
+    {"id": "dongman2d", "name": "二维动态漫",
+     "prompt": "2D dynamic comic (dongman) style, clean line art, cel shading, limited animation key poses, webtoon coloring, crisp outlines",
+     "negative": "3D render, photorealistic, painterly, blurry lines, realistic skin",
+     "desc": "成本最低、产能最高；靠分镜和配音撑节奏，适合快速日更。",
+     "keywords": ("二维动态漫", "动态漫", "2D动态")},
+    {"id": "anime", "name": "二次元日漫",
+     "prompt": "Japanese anime style, vibrant cel shading, large expressive eyes, detailed background art, studio-quality key animation, clean color palette",
+     "negative": "photorealistic, 3D CGI, western cartoon, dull colors, sketchy lines",
+     "desc": "青春/校园/轻小说题材；表情夸张、色彩明快。",
+     "keywords": ("二次元", "日漫", "anime")},
+    {"id": "pixar3d", "name": "皮克斯3D动画",
+     "prompt": "Pixar-style 3D animation, soft rounded character design, expressive big eyes, subsurface scattering, warm family-film lighting, polished CGI render",
+     "negative": "photorealistic, horror, gritty, flat 2D, low-poly, uncanny valley",
+     "desc": "合家欢/萌宠/儿童向；亲和力强，不适合严肃题材。",
+     "keywords": ("皮克斯", "Pixar", "3D动画电影")},
+    {"id": "ink", "name": "水墨国风",
+     "prompt": "Chinese ink wash painting style, flowing brush strokes, rice paper texture, misty mountains, negative space composition, muted ink gradients with subtle mineral color accents",
+     "negative": "photorealistic, neon colors, 3D render, sharp digital edges, cluttered",
+     "desc": "武侠/仙侠/诗意短片；留白与意境优先，动作戏需简化。",
+     "keywords": ("水墨", "国风", "ink wash")},
+    {"id": "cyberpunk", "name": "赛博朋克",
+     "prompt": "cyberpunk style, neon-lit rainy streets, holographic signage, high-tech low-life atmosphere, teal and magenta color grading, cinematic anamorphic lens flare",
+     "negative": "pastoral, bright daylight cheerful, medieval, flat illustration, pastel",
+     "desc": "科幻/都市夜景/游戏感题材；霓虹光影是核心识别。",
+     "keywords": ("赛博朋克", "cyberpunk", "霓虹")},
+    {"id": "pixel", "name": "像素风",
+     "prompt": "pixel art style, 16-bit retro game sprites, limited color palette, crisp square pixels, dithering shading, side-scroller composition",
+     "negative": "photorealistic, smooth gradients, 3D render, painterly, blurry",
+     "desc": "复古游戏/怀旧喜剧；动作靠逐帧感，适合短平快段子。",
+     "keywords": ("像素", "pixel art", "16-bit")},
+    {"id": "watercolor", "name": "水彩绘本",
+     "prompt": "watercolor storybook illustration, soft bleeding pigments, paper grain texture, gentle pastel palette, hand-painted edges, dreamy soft light",
+     "negative": "photorealistic, harsh contrast, neon, 3D render, sharp digital lines",
+     "desc": "治愈/童话/情感向；柔和梦幻，冲突戏张力弱。",
+     "keywords": ("水彩", "绘本", "watercolor")},
+    {"id": "clay", "name": "黏土定格",
+     "prompt": "claymation stop-motion style, handmade clay figures with fingerprint texture, miniature set design, warm practical lighting, slight frame-by-frame jitter",
+     "negative": "photorealistic, smooth CGI, anime, flat illustration, glossy plastic",
+     "desc": "手工感喜剧/儿童内容；质感独特但人物表情受限。",
+     "keywords": ("黏土", "定格", "claymation")},
+]
+_PRESET_BY_ID = {s["id"]: s for s in STYLE_PRESETS}
+STYLE_STAGES = ("assets", "storyboard", "image-prompts", "video-prompts")
+
+
+class StyleError(ValueError):
+    pass
+
+
+def _cfg(p) -> dict:
+    try:
+        return json.loads(Path(p.config_path).read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+
+
+def _public(s: dict, *, source: str, locked: bool, ref: str = "") -> dict:
+    return {"style_id": s.get("id") or s.get("style_id") or "",
+            "name": s.get("name") or "",
+            "prompt": s.get("prompt") or s.get("style_prompt") or "",
+            "negative": s.get("negative") or s.get("style_negative") or "",
+            "desc": s.get("desc") or "",
+            "color_light": s.get("color_light") or "",
+            "line_texture": s.get("line_texture") or "",
+            "ref": ref or s.get("ref") or s.get("style_ref") or "",
+            "source": source, "locked": locked}
+
+
+def detect_style_from_visual_doc(p, ep: str = "EP001") -> dict | None:
+    """兼容存量：视觉设定.md 已写风格（如 3D国漫半写实）→ 识别显示，不写数据。"""
+    f = Path(p.root) / "剧集" / ep / "视觉设定.md"
+    if not f.is_file():
+        cands = sorted(Path(p.root).glob("剧集/*/视觉设定.md"))
+        f = cands[0] if cands else f
+    if not f.is_file():
+        return None
+    text = f.read_text(encoding="utf-8", errors="ignore")[:8000]
+    if not text.strip():
+        return None
+    for preset in STYLE_PRESETS:
+        if any(k in text for k in preset["keywords"]):
+            return _public(preset, source="visual_doc", locked=False)
+    m = re.search(r"(?:制作形态|画风|风格)[：:]\s*([^\n，。；]{2,40})", text)
+    if m:
+        return {"style_id": "custom", "name": m.group(1).strip(),
+                "prompt": "", "negative": "", "desc": "视觉设定.md 已写明的风格（未定版）",
+                "color_light": "", "line_texture": "", "ref": "",
+                "source": "visual_doc", "locked": False}
+    return None
+
+
+def project_style(p, ep: str = "EP001") -> dict | None:
+    """当前生效画风：已定版（short-drama.json）优先；否则兼容识别视觉设定。"""
+    cfg = _cfg(p)
+    if cfg.get("style_id") or cfg.get("style_prompt"):
+        return {"style_id": cfg.get("style_id") or "custom",
+                "name": cfg.get("style_name") or cfg.get("style_id") or "自定义画风",
+                "prompt": cfg.get("style_prompt") or "",
+                "negative": cfg.get("style_negative") or "",
+                "desc": cfg.get("style_desc") or "",
+                "color_light": cfg.get("style_color_light") or "",
+                "line_texture": cfg.get("style_line_texture") or "",
+                "ref": cfg.get("style_ref") or "",
+                "source": cfg.get("style_source") or "preset", "locked": True}
+    return detect_style_from_visual_doc(p, ep)
+
+
+def set_project_style(p, *, style_id: str = "", name: str = "", prompt: str = "",
+                      negative: str = "", ref: str = "", desc: str = "",
+                      color_light: str = "", line_texture: str = "",
+                      source: str = "") -> dict:
+    """定版画风存 short-drama.json（style_id/style_prompt/style_negative/style_ref）。"""
+    if style_id and style_id != "custom":
+        preset = _PRESET_BY_ID.get(style_id)
+        if not preset:
+            raise StyleError(f"未知画风预设: {style_id}（可用: {', '.join(_PRESET_BY_ID)}）")
+        name = name or preset["name"]
+        prompt = prompt or preset["prompt"]
+        negative = negative or preset["negative"]
+        desc = desc or preset["desc"]
+        source = source or "preset"
+    else:
+        style_id = "custom"
+        if not name.strip() or not prompt.strip():
+            raise StyleError("自定义画风需风格名 + 英文提示词块")
+        source = source or "custom"
+    cfg = _cfg(p)
+    cfg.update({"style_id": style_id, "style_name": name.strip(),
+                "style_prompt": prompt.strip(), "style_negative": negative.strip(),
+                "style_ref": ref.strip(), "style_desc": desc.strip(),
+                "style_color_light": color_light.strip(),
+                "style_line_texture": line_texture.strip(),
+                "style_source": source})
+    Path(p.config_path).write_text(
+        json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return project_style(p)
+
+
+def style_brief(style: dict | None) -> str:
+    """注入文本阶段/Muse 清单的画风硬约束简报；未定版返回提示先定版。"""
+    if not style:
+        return ("【画风未定版】本项目尚未定版画风：视觉设定阶段先在页面顶部「🎨 画风」"
+                "选预设或上传参考图识别定版，再生成人物/场景设定，避免全片画风漂移。")
+    lines = [f"【画风定版：{style['name']}】全片统一此画风，不得漂移/混搭其它风格。"]
+    if style.get("prompt"):
+        lines.append(f"风格提示词块（图片/视频提示词原样带入）：{style['prompt']}")
+    if style.get("negative"):
+        lines.append(f"负面词（避免）：{style['negative']}")
+    if style.get("color_light"):
+        lines.append(f"色彩光影：{style['color_light']}")
+    if style.get("line_texture"):
+        lines.append(f"线条质感：{style['line_texture']}")
+    if style.get("ref"):
+        lines.append(f"画风参考图：{style['ref']}（生成时作风格参考，勿照搬图中人物/构图）")
+    if not style.get("locked"):
+        lines.append("（此画风由现有视觉设定识别，尚未在页面定版；按此执行并提示用户一键定版。）")
+    return "\n".join(lines)
+
+
+def apply_style_to_prompt(prompt: str, style: dict | None) -> str:
+    """图片/视频生成提示词自动带风格块（已带不重复）。"""
+    if not style or not (style.get("prompt") or style.get("name")):
+        return prompt
+    block = style.get("prompt") or style["name"]
+    if block[:40] in prompt or f"画风定版：{style['name']}" in prompt:
+        return prompt
+    extra = f"\n【画风定版：{style['name']}】{block}"
+    if style.get("color_light"):
+        extra += f"；色彩光影：{style['color_light']}"
+    if style.get("line_texture"):
+        extra += f"；线条质感：{style['line_texture']}"
+    if style.get("negative"):
+        extra += f"\n避免：{style['negative']}"
+    return prompt.rstrip() + extra
+
+
+def style_payload(p, ep: str = "EP001") -> dict:
+    """页面画风入口数据源：预设库 + 当前定版/识别状态。"""
+    cur = project_style(p, ep)
+    return {"presets": [{k: s[k] for k in ("id", "name", "prompt", "negative", "desc")}
+                         for s in STYLE_PRESETS],
+            "current": cur, "locked": bool(cur and cur.get("locked"))}

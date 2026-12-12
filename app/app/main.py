@@ -35,6 +35,7 @@ from .media import (MediaError, active_model, active_provider, available_resolut
                     price_for, provider_ready, run_image, run_shot, run_voice)
 from .project import Project, list_projects, parse_scene_registry, unregistered_photos
 from . import nodes as node_layer
+from . import styles
 from . import users as user_store
 from . import muse_auto
 
@@ -379,6 +380,7 @@ def _meta(p: Project) -> dict:
         "note": cfg.get("note", "") or "",
         "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员
         "form": p.form(),
+        "style": styles.style_payload(p, ep),
         "prompt_language": fmt.get("prompt_language", "en"),
         "episode": ep,
         "docs": docs,
@@ -1377,7 +1379,9 @@ def produce_image(pid: str, body: ImageIn, ep: str = "EP001"):
 
     def _run():
         try:
-            res = run_image(body.prompt, pid=pid, ep=ep, aspect_ratio=body.aspect_ratio,
+            res = run_image(styles.apply_style_to_prompt(
+                                body.prompt, styles.project_style(p, ep)),
+                            pid=pid, ep=ep, aspect_ratio=body.aspect_ratio,
                             image_model=body.image_model, shot=body.shot, anchor_label=body.anchor_label,
                             provider=body.provider)
             JOBS[jid]["status"] = res["status"]
@@ -1659,6 +1663,68 @@ def post_scene_autofill(pid: str, body: SceneAutofillIn):
 def get_scene_autofill(pid: str, file: str):
     """查自动填写状态：ready 带 place/desc/anchor，pending 生成中，failed 带原因。"""
     return _node_call(lambda: node_layer.scene_autofill_status(_project(pid), file))
+
+
+class StyleIn(BaseModel):
+    style_id: str = ""
+    name: str = ""
+    prompt: str = ""
+    negative: str = ""
+    ref: str = ""
+    desc: str = ""
+    color_light: str = ""
+    line_texture: str = ""
+    source: str = ""
+
+
+@app.get("/api/projects/{pid}/style")
+def get_project_style(pid: str, ep: str = "EP001"):
+    """画风定版数据源：预设库 + 当前定版（未定版时兼容识别视觉设定已有风格）。"""
+    return styles.style_payload(_project(pid), ep)
+
+
+@app.put("/api/projects/{pid}/style")
+def put_project_style(pid: str, body: StyleIn, ep: str = "EP001"):
+    """定版画风：选预设或自定义（参考图识别确认后），存 short-drama.json。"""
+    p = _project(pid)
+    try:
+        cur = styles.set_project_style(
+            p, style_id=body.style_id, name=body.name, prompt=body.prompt,
+            negative=body.negative, ref=body.ref, desc=body.desc,
+            color_light=body.color_light, line_texture=body.line_texture,
+            source=body.source)
+    except styles.StyleError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "current": cur, "style": styles.style_payload(p, ep)}
+
+
+@app.post("/api/projects/{pid}/style/detect")
+async def post_style_detect(pid: str, file: UploadFile = File(...)):
+    """上传画风参考图 → Muse 看图识别任务（巡检回写，关弹窗不取消）。
+
+    参考图落 输入/画风参考/；原配置套无视觉模型时明确报错提示切 Muse，
+    不假装能看图、不走计费。识别结果页面预览确认后才定版。"""
+    p = _project(pid)
+    name = Path(file.filename or "style.png").name
+    if Path(name).suffix.lower() not in ALLOWED_IMAGE_EXT:
+        raise HTTPException(400, "画风参考图只支持 jpg/png/webp")
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(400, "参考图超过 30MB")
+    d = p.root / "输入" / "画风参考"
+    d.mkdir(parents=True, exist_ok=True)
+    target = d / name
+    if target.exists() and target.read_bytes() != data:
+        target = d / f"{target.stem}_{uuid.uuid4().hex[:6]}{target.suffix}"
+    target.write_bytes(data)
+    rel = target.relative_to(p.root).as_posix()
+    return _node_call(lambda: node_layer.create_style_detect(p, rel))
+
+
+@app.get("/api/projects/{pid}/style/detect")
+def get_style_detect(pid: str, file: str):
+    """查画风识别状态：ready 带风格名/提示词块/负面/色彩光影/线条质感。"""
+    return _node_call(lambda: node_layer.style_detect_status(_project(pid), file))
 
 
 @app.get("/api/capabilities")
