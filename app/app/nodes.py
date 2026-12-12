@@ -488,10 +488,81 @@ def anchor_aspect(a: dict, video_aspect: str) -> str:
     return "1:1"  # prop / product
 
 
+def _anchor_place_key(name: str) -> str:
+    """锚点名/地点名归一：去掉「场景空镜/锚点图」等后缀后比对真实地点。"""
+    s = (name or "").strip()
+    for _ in range(3):
+        s2 = re.sub(r"(场景空镜|场景锚点图|锚点图|空镜|设定图)$", "", s).strip()
+        if s2 == s:
+            break
+        s = s2
+    return s
+
+
+def _scene_anchor_covered(p: Project, ep: str, a: dict, plans=None, registry=None):
+    """场景锚点是否已被实景登记图覆盖：分镜已把该地点 REF-SCENE 绑定到
+    输入/实景/ 真实照片作首帧时，AI 出图锚点不会被视频生成挂载，属多余。
+    判定基于真实绑定（分镜 REF→实景路径 / 场景登记地点名），不写死项目。
+    分镜仍有「待补参考图《该锚点》」时不算覆盖（锚点图仍是缺图解法）。"""
+    if a.get("category") != "scene":
+        return None
+    if plans is None:
+        try:
+            plans = media.parse_shots(p.ep_dir(ep))
+        except media.MediaError:
+            plans = []
+    if registry is None:
+        try:
+            registry = parse_scene_registry(p)
+        except Exception:  # noqa: BLE001 登记文档异常不阻断锚点状态
+            registry = []
+    place_key = _anchor_place_key(a.get("name") or a.get("title") or "")
+    cand_refs = {a.get("ref_hint") or ""}
+    m = re.search(r"IMG-SCENE-(\d+)", a.get("label") or "")
+    if m:
+        cand_refs.add(f"REF-SCENE-{m.group(1)}")
+    cand_refs.discard("")
+    for pl in plans:  # 仍待补该锚点 → 需要出图，不算覆盖
+        if pl.ref_pending and place_key and place_key in (pl.ref_line or ""):
+            return None
+    def _real(path: str) -> bool:
+        return bool(path) and path.startswith("输入/实景/") and (p.root / path).is_file()
+    for entry in registry:
+        ref, place, file = entry.get("ref", ""), entry.get("place", ""), entry.get("file", "")
+        place_hit = bool(place_key) and (place_key == _anchor_place_key(place)
+                                         or place_key in place or _anchor_place_key(place) in place_key)
+        if ref not in cand_refs and not place_hit:
+            continue
+        photo = file if _real(file) else (f"输入/实景/{Path(file).name}" if file else "")
+        if not _real(photo):
+            continue
+        bound = any((ref and ref in (pl.ref_line or ""))
+                    and (_real(pl.ref_path or "")
+                         or any(_real(r.get("path", "")) for r in (pl.refs or [])))
+                    for pl in plans)
+        if bound:
+            return {"covered": True, "covered_ref": ref, "covered_place": place,
+                    "covered_path": photo}
+    for pl in plans:  # 无登记条目时：分镜直接绑定候选 REF→实景照片也算覆盖
+        for r in (pl.refs or []):
+            if r.get("ref") in cand_refs and _real(r.get("path", "")):
+                return {"covered": True, "covered_ref": r.get("ref", ""),
+                        "covered_place": place_key, "covered_path": r.get("path", "")}
+    return None
+
+
 def anchor_status(p: Project, ep: str = "EP001") -> dict:
     """锚点清单 + 登记/任务状态 + 当前套件与画幅（生产页按钮唯一数据源）。"""
     assets = list_assets(p)
     tasks = sync_muse_tasks(p, ep)
+    try:
+        _plans = media.parse_shots(p.ep_dir(ep))
+    except media.MediaError:
+        _plans = []
+    try:
+        _registry = parse_scene_registry(p)
+    except Exception:  # noqa: BLE001
+        _registry = []
     out = []
     for a in parse_image_anchors(p, ep):
         entry = next((x for x in assets
@@ -501,7 +572,11 @@ def anchor_status(p: Project, ep: str = "EP001") -> dict:
         task = next((t for t in reversed(tasks)
                      if (t.get("node") or {}).get("id") == a["label"]
                      and t.get("status") not in ("cancelled", "failed")), None)
+        cov = None if entry else _scene_anchor_covered(p, ep, a, _plans, _registry)
         out.append({**{k: a[k] for k in ("label", "title", "category", "name", "look", "slot", "ref_hint")},
+                    "covered": bool(cov), "covered_ref": (cov or {}).get("covered_ref", ""),
+                    "covered_place": (cov or {}).get("covered_place", ""),
+                    "covered_path": (cov or {}).get("covered_path", ""),
                     "merged_labels": a.get("merged_labels", []), "prompt": a["prompt"],
                     "aspect": anchor_aspect(a, project_aspect(p)),
                     "registered": bool(entry), "asset_ref": (entry or {}).get("ref", ""),
@@ -542,12 +617,21 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
         anchors = [a for a in anchors if a["label"] in set(labels)]
     suite = effective_suite(p, ep)
     aspect = project_aspect(p)
-    if suite != "muse" and not confirm:
-        raise NodeError("原配置套出图需 confirm=true（计费闸门）；Muse 套请在项目设置切换套件")
     status = {a["label"]: a for a in anchor_status(p, ep)["anchors"]}
+    # 全部被实景图覆盖/已登记时不生成，不触发计费确认闸门
+    will_generate = any(not status.get(a["label"], {}).get("covered")
+                        and (regenerate or not status.get(a["label"], {}).get("registered"))
+                        for a in anchors)
+    if suite != "muse" and not confirm and will_generate:
+        raise NodeError("原配置套出图需 confirm=true（计费闸门）；Muse 套请在项目设置切换套件")
     created, skipped, failures = [], [], []
     for a in anchors:
         st = status.get(a["label"], {})
+        if st.get("covered") and not regenerate:
+            skipped.append({"label": a["label"], "reason": "已有实景图·无需出图",
+                            "covered_ref": st.get("covered_ref", ""),
+                            "covered_path": st.get("covered_path", "")})
+            continue
         if st.get("registered") and not regenerate:
             skipped.append({"label": a["label"], "reason": "已登记", "asset_ref": st.get("asset_ref", "")})
             continue
@@ -2123,9 +2207,22 @@ def set_episode_suite(p: Project, ep: str, suite: str) -> dict:
     return {"episode": ep, "suite": suite}
 
 
+def _segment_stale_for_rebuild(p: Project, ep: str, seg: dict, doc_mtime: float) -> bool:
+    """已选定段是否过期需重生：段 stale 标记，或分镜/视频提示词比选定版文件新。"""
+    if not seg.get("selected_version"):
+        return False
+    if seg.get("stale"):
+        return True
+    for v in _scan_versions(p, ep, seg):
+        if v.get("selected") and v.get("exists"):
+            return doc_mtime > (p.root / v["path"]).stat().st_mtime + 1
+    return False
+
+
 def export_episode_muse(p: Project, ep: str, *, regenerate: bool = False,
                         shots: list[str] | None = None) -> dict:
-    """整集导出 Muse 任务：默认只建未选定段；regenerate/shots 时已出片段也建新版本任务。
+    """整集导出 Muse 任务：默认建未选定段 + 已选定但分镜/提示词已更新的过期段
+    （新版本不覆盖旧版）；regenerate/shots 时全部已出片段也建新版本任务。
 
     新版本目标文件递增不覆盖旧片，确认后登记选定、旧版保留；进行中任务去重跳过。
     提示词每次从当前分镜/视频提示词解析（pl.video_prompt），重跑提示词后重生用新词。
@@ -2141,11 +2238,24 @@ def export_episode_muse(p: Project, ep: str, *, regenerate: bool = False,
                 "pending", "claimed", "generating", "written_back", "awaiting_confirm"):
             active.setdefault((t.get("node") or {}).get("id", ""), t["task_id"])
     scene_by_ref, scene_by_file = _scene_ref_maps(p)
+    doc_mtime = 0.0
+    for _doc in ("分镜.md", "视频提示词.md"):
+        _f = p.ep_dir(ep) / _doc
+        if _f.is_file():
+            doc_mtime = max(doc_mtime, _f.stat().st_mtime)
     created, skipped = [], []
     for seg in segs:
         if shots and not (set(seg.get("shots", [])) & set(shots)):
             continue
-        if seg.get("selected_version") and not regenerate and not shots:
+        if plans and not shots and not (set(seg.get("shots", [])) & set(plans)):
+            skipped.append({"seg": seg["seg"],
+                            "reason": "分镜已无此段镜头（历史段），不建任务"})
+            continue
+        stale_rebuild = _segment_stale_for_rebuild(p, ep, seg, doc_mtime)
+        if seg.get("selected_version") and not regenerate and not shots \
+                and not stale_rebuild:
+            skipped.append({"seg": seg["seg"],
+                            "reason": "已选定且分镜/提示词未更新"})
             continue
         if seg["seg"] in active:
             skipped.append({"seg": seg["seg"], "task_id": active[seg["seg"]],
@@ -2184,7 +2294,8 @@ def export_episode_muse(p: Project, ep: str, *, regenerate: bool = False,
                      params={"duration": seg.get("duration", 5), "ratio": project_aspect(p),
                              "chain_prev": chain_prev,
                              "continuous_with_prev": bool(chain_prev),
-                             "regenerate": bool(regenerate or shots),
+                             "regenerate": bool(regenerate or shots or stale_rebuild),
+                             "stale_rebuild": bool(stale_rebuild),
                              "previous_version": seg.get("selected_version")},
                      references=refs)
         created.append(r["task"]["task_id"])

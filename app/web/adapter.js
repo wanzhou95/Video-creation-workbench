@@ -3910,12 +3910,13 @@
         const list = anch?.anchors || [];
         if (list.length) {
           const muse = anch.suite === 'muse';
-          const stTxt = a => a.registered ? ' · 已登记' + (a.asset_ref ? ' ' + a.asset_ref : '')
+          const stTxt = a => a.covered ? ' · 已有实景图·无需出图' + (a.covered_ref ? ' ' + a.covered_ref : '')
+            : a.registered ? ' · 已登记' + (a.asset_ref ? ' ' + a.asset_ref : '')
             : a.task_id ? ' · 任务' + ({pending:'待认领',claimed:'生成中',generating:'生成中',written_back:'待确认',awaiting_confirm:'待确认',done:'已完成'}[a.task_status] || a.task_status) : '';
           imageBtns = `<div style="margin-top:10px"><b>🎨 出图锚点</b>（${list.length} 个 · 画幅按类别：人物主设定图3:2/表情道具1:1/特写4:5/场景${esc(anch.aspect || '')} · ${muse ? 'Muse 半自动 ¥0' : '原配置出图'}）
             <button class="btn btn-primary btn-sm" id="anchorAll" style="margin-left:8px">${muse ? '一键建 Muse 出图任务（全部未登记）' : '一键出图（全部未登记，计费确认）'}</button>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${list.map(a =>
-              `<button class="btn btn-ghost btn-sm imgAnchorBtn" data-label="${esc(a.label)}" data-title="${esc(a.title)}"${(a.registered || ['pending','claimed','generating','written_back','awaiting_confirm'].includes(a.task_status)) ? ' disabled style="opacity:.55"' : ''}>${esc(a.label)}${esc(stTxt(a))}</button>`
+              `<button class="btn btn-ghost btn-sm imgAnchorBtn" data-label="${esc(a.label)}" data-title="${esc(a.title)}"${(a.covered || a.registered || ['pending','claimed','generating','written_back','awaiting_confirm'].includes(a.task_status)) ? ' disabled style="opacity:.55"' : ''} title="${a.covered ? '分镜已绑定场景登记实景照片作首帧，AI 出图不会被视频生成挂载，无需出图' : ''}">${esc(a.label)}${esc(stTxt(a))}</button>`
             ).join('')}</div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">${list.filter(a => a.registered && a.asset_path).map(a => {
               const u = '/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.asset_path);
@@ -3960,9 +3961,11 @@
       const qRows = shots.map(s => {
         const j = shotStatus[s.id];
         const videoFile = outs.find(o => o.name === s.id + '.mp4');
-        const done = !!videoFile || (!!j && (j.status === 'succeeded' || j.status === 'collected'));
+        const pvShot = (LAST_PREVIEW?.shots || []).find(i => i.shot === s.id);
+        const done = !!videoFile || !!pvShot?.has_output || (!!j && (j.status === 'succeeded' || j.status === 'collected'));
         const failed = !done && !!j && j.status === 'failed';
-        const statusText = !j ? '待生产' : done ? '已出片' : failed ? '失败' : '生产中';
+        const statusText = done ? (pvShot?.prompt_newer ? '已出片·旧版待重生' : '已出片')
+          : failed ? '失败' : j ? '生产中' : '待生产';
         const badge = done ? 'background:rgba(47,191,113,.14);color:#5bd99a'
           : failed ? 'background:rgba(229,72,77,.14);color:#ff8a8d'
           : 'background:rgba(255,255,255,.06);color:#98a1ae';
@@ -4002,7 +4005,9 @@
         LAST_PREVIEW = pv;
         const list = pv.shots || [];
         const shotCost = it => (it.estimated_cost != null ? it.estimated_cost : pv.price_per_second * (it.seconds || 0));
-        const pending = list.filter(i => !outs.find(o => o.name === i.shot + '.mp4'));
+        // 待建口径以后端预览为准：未出片或分镜/提示词已更新的旧版都算待建
+        const pending = list.filter(i => i.needs_build != null ? i.needs_build : !i.has_output);
+        const stalePending = pending.filter(i => i.prompt_newer).length;
         const pendingCost = pending.reduce((s, i) => s + shotCost(i), 0);
         const allCost = list.reduce((s, i) => s + shotCost(i), 0);
         const blockedN = (pending.length ? pending : list).filter(i => !i.ready).length;
@@ -4012,8 +4017,8 @@
             ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5">有 ${blockedN} 镜缺参考图</button>`
             : pending.length
               ? (pv.suite === 'muse'
-                ? `<button class="btn btn-primary btn-sm realBatchBtn">建 Muse 任务 ${pending.length} 镜 · ¥0（旁聊生成回写）</button>`
-                : `<button class="btn btn-primary btn-sm realBatchBtn">生产 ${pending.length} 镜 ≈ ¥${pendingCost.toFixed(2)}（计费确认）</button>`)
+                ? `<button class="btn btn-primary btn-sm realBatchBtn" title="新版本不覆盖旧片，确认后选定，旧片保留">${stalePending ? `按新提示词重新生成 ${pending.length} 镜` : `建 Muse 任务 ${pending.length} 镜`} · ¥0（旁聊生成回写）</button>`
+                : `<button class="btn btn-primary btn-sm realBatchBtn">${stalePending ? `按新提示词重新生成 ${pending.length} 镜` : `生产 ${pending.length} 镜`} ≈ ¥${pendingCost.toFixed(2)}（计费确认）</button>`)
               : (pv.suite === 'muse'
                 ? `<button class="btn btn-primary btn-sm realBatchBtn" data-regen="1" title="新版本不覆盖旧片，确认后选定，旧片保留">重新生成全部 ${list.length} 镜 · 建 Muse 任务 ¥0</button>`
                 : `<button class="btn btn-primary btn-sm realBatchBtn" data-regen="1" title="新版本不覆盖旧片">重新生成全部 ${list.length} 镜 ≈ ¥${allCost.toFixed(2)}（计费确认）</button>`);
@@ -4033,7 +4038,7 @@
         costLine += `<div class="sub" style="margin-top:6px;color:#f5a524">⚠ 下游已过期需重生：${LAST_PREVIEW.stale_stages.map(s => esc(s.stage_label) + '（上游「' + esc(s.upstream_label) + '」已变更）').join('、')}。先按顺序重生下游再生产，避免用旧分镜/提示词出片</div>`;
       }
       if (LAST_PREVIEW && LAST_PREVIEW.prompt_newer_count) {
-        costLine += `<div class="sub" style="margin-top:6px;color:#f5a524">⚠ 视频提示词已更新（比已出片新 ${LAST_PREVIEW.prompt_newer_count} 镜），已出片仍是旧提示词版本，可点「重新生成全部」或单镜「重新生成本镜」按新提示词出新版（不覆盖旧片）</div>`;
+        costLine += `<div class="sub" style="margin-top:6px;color:#f5a524">⚠ 视频提示词已更新（比已出片新 ${LAST_PREVIEW.prompt_newer_count} 镜），已出片仍是旧提示词版本，点主按钮「按新提示词重新生成」或单镜「重新生成本镜」出新版（不覆盖旧片）</div>`;
       }
       const episodePlayer = episodeVideo
         ? `<div style="margin-top:14px;padding:12px;border:1px solid rgba(79,241,193,.25);border-radius:10px;background:rgba(79,241,193,.06)">
@@ -4043,7 +4048,7 @@
       const tabTitle = curPage === 'product' ? ' · 商品短剧' : curPage === 'manju' ? ' · 漫剧' : '';
       prodRoot.innerHTML = `<h2>🎬 生产剪辑${tabTitle}</h2>
         ${tabNote}
-        <div class="sub">后端真实产物 · 共 ${shots.length} 镜 · 已出片 ${outs.filter(o=>o.kind==='shot').length} 镜</div>
+        <div class="sub">后端真实产物 · 共 ${shots.length} 镜 · 已出片 ${Math.min(shots.length, LAST_PREVIEW?.produced_count ?? (LAST_PREVIEW?.shots || []).filter(i => i.has_output).length)} 镜</div>
         ${costLine}
         <div class="btn-row" style="margin-top:10px">${batchHtml}</div>
         <div style="margin-top:10px">${qRows || '<div class="muted">分镜为空</div>'}</div>
@@ -4098,6 +4103,12 @@
     if (btn) { btn.disabled = true; btn.textContent = '处理中…'; }
     try {
       const anch = LAST_ANCHORS || await api(`/api/projects/${encodeURIComponent(PID)}/produce/anchors?ep=${META.episode}`);
+      const covAnchor = label && !regen ? (anch.anchors || []).find(x => x.label === label && x.covered) : null;
+      if (covAnchor) {
+        notify(`ℹ️ ${label} 已有实景图·无需出图：分镜已绑定场景登记照片${covAnchor.covered_ref ? ' ' + covAnchor.covered_ref : ''}作首帧，AI 出图不会被视频生成挂载`);
+        if (btn) { btn.disabled = false; btn.textContent = btnText; }
+        return;
+      }
       let prompt = '', note = '';
       if (regen) {
         const a = (anch.anchors || []).find(x => x.label === label) || {};
@@ -4215,12 +4226,19 @@
         : await api(
             `/api/projects/${encodeURIComponent(PID)}/produce/run-batch?ep=${META.episode}&confirm=true&only_missing=${regen ? 'false' : 'true'}`,
             { method: 'POST' });
-      const skipped = (job.skipped || []).length;
-      notify(job.suite === 'muse'
-        ? (job.total
-            ? `已建 ${job.total} 个 Muse 任务（¥0，新版本不覆盖旧片），巡检自动生成回写后到队列确认选定`
-            : `未新建任务${skipped ? `：${skipped} 镜已有进行中的生成任务` : ''}`)
-        : `已提交生产：${shot || (job.total + ' 镜')} ≈ ¥${job.total_cost ?? ''}`);
+      if (job.suite === 'muse') {
+        const sk = job.skipped || [];
+        const reasons = [...new Set(sk.map(x => x.reason || '跳过'))]
+          .map(r => `${r} ${sk.filter(x => (x.reason || '跳过') === r).length} 段`).join('、');
+        notify(job.total
+          ? `✅ 已建 ${job.total} 个 Muse 任务（¥0，新版本不覆盖旧片）${sk.length ? `，跳过 ${sk.length} 段：${reasons}` : ''}，巡检自动生成回写后到队列确认选定`
+          : `⚠️ 未新建任务：跳过 ${sk.length} 段${reasons ? '（' + reasons + '）' : ''}，没有可建的镜头`);
+        btn.disabled = false; btn.textContent = origText;
+        syncTopbarCost();
+        renderProducePanel();
+        return;
+      }
+      notify(`已提交生产：${shot || (job.total + ' 镜')} ≈ ¥${job.total_cost ?? ''}`);
       let j = job;
       while (j.status === 'running') {
         btn.textContent = `生产中 ${j.done}/${j.total}`;

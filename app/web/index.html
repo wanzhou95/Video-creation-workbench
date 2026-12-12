@@ -704,7 +704,7 @@ const money = n => '¥' + n.toFixed(2);
 let tt = null;
 function toast(m, type){
   const s = String(m == null ? '' : m);
-  if (!type) type = /失败|冲突|错误|未确认|未选择|未连接|不可用|不能为空|先选|先新建|还没有|找不到|❌/.test(s) ? 'error'
+  if (!type) type = /失败|冲突|错误|未确认|未选择|未连接|未新建|不可用|不能为空|先选|先新建|还没有|找不到|❌/.test(s) ? 'error'
     : /成功|已保存|已生成|已上传|已导入|已登记|已复制|已提交|已加入|已导出|已引用|已同步|已切换|已载入|已写回|已创建|完成|✓|✅/.test(s) ? 'success' : 'info';
   const t = $('#toast'); t.className = 'toast show ' + (type === 'info' ? '' : type);
   t.innerHTML = '';

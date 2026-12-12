@@ -1133,18 +1133,26 @@ def produce_preview(pid: str, ep: str = "EP001"):
     if provider == "wan3" and res == "768P":
         res = "720P"
     price = 0.0 if suite == "muse" else price_for(model, res)
-    prompt_file = p.ep_dir(ep) / "视频提示词.md"
-    prompt_mtime = prompt_file.stat().st_mtime if prompt_file.is_file() else 0
+    # 分镜/视频提示词任一比已出片新 → 该镜旧版过期，主按钮应按新提示词重生
+    prompt_mtime = 0.0
+    for _doc in ("视频提示词.md", "分镜.md"):
+        _f = p.ep_dir(ep) / _doc
+        if _f.is_file():
+            prompt_mtime = max(prompt_mtime, _f.stat().st_mtime)
     def _item(pl):
         ref = node_layer.shot_reference_status(p, pl)
         legacy = p.ep_dir(ep) / "制作成果" / "视频" / f"{pl.shot}.mp4"
         selected = node_layer.selected_clip_path(p, ep, pl.shot)
         out_file = selected if selected and selected.is_file() else legacy
         has_output = out_file.is_file()
+        prompt_newer = bool(has_output and prompt_mtime > out_file.stat().st_mtime + 1)
         return {
         "has_output": has_output,
-        # 提示词文档比已出片新（重跑过提示词）→ 前端提示可重新生成
-        "prompt_newer": bool(has_output and prompt_mtime > out_file.stat().st_mtime + 1),
+        # 提示词/分镜比已出片新 → 旧版过期，needs_build 让主按钮走重生口径
+        "prompt_newer": prompt_newer,
+        "needs_build": (not has_output) or prompt_newer,
+        "build_reason": "未出片" if not has_output else
+                        "分镜/提示词已更新，旧版待重生" if prompt_newer else "已出片且未过期",
         "shot": pl.shot, "title": pl.title, "seconds": pl.duration,
         "ref_file": pl.ref_path, "ref_pending": ref["ref_pending"],
         "missing_refs": ref["missing"], "anchor_refs": ref["satisfied"],
@@ -1170,6 +1178,9 @@ def produce_preview(pid: str, ep: str = "EP001"):
             "MiniMax 官方价：768P 0.50 元/秒 · Lite 480P 0.16；未登记模型按 0 显示"
         ),
         "shot_count": len(items),
+        # 已出片只数当前分镜镜头（≤总镜数），不把历史版本/历史段算进去
+        "produced_count": sum(1 for i in items if i["has_output"]),
+        "to_build_count": sum(1 for i in items if i["needs_build"]),
         "total_seconds": total_seconds,
         "estimated_cost": round(price * total_seconds, 2),
         "shots": items,
@@ -1251,13 +1262,23 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
         if j["ep"] == ep and j["status"] in ("succeeded", "collected"):
             existing_jobs[j["shot"]] = j
 
+    doc_mtime = 0.0
+    for _doc in ("视频提示词.md", "分镜.md"):
+        _f = p.ep_dir(ep) / _doc
+        if _f.is_file():
+            doc_mtime = max(doc_mtime, _f.stat().st_mtime)
     to_run = []
     total_cost = 0.0
     for plan in plans:
         if node_layer.shot_reference_status(p, plan)["ref_pending"]:
             continue   # 待补锚点未登记齐的跳过；已登记自动放行
         if only_missing and plan.shot in existing_jobs:
-            continue
+            # 已出片但分镜/提示词已更新 → 旧版过期，仍按新提示词重生
+            _sel = node_layer.selected_clip_path(p, ep, plan.shot)
+            _out = _sel if _sel and _sel.is_file() else \
+                p.ep_dir(ep) / "制作成果" / "视频" / f"{plan.shot}.mp4"
+            if not (_out.is_file() and doc_mtime > _out.stat().st_mtime + 1):
+                continue
         cost = round(price * plan.duration, 2)
         to_run.append({"shot": plan.shot, "duration": plan.duration, "cost": cost})
         total_cost += cost
