@@ -774,7 +774,7 @@
      旧工作室入口保留；视频工作树/素材库/音频/草稿箱为后续期占位。
      ========================================================= */
   let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [] };
-  const NODE_VIEWS = [['texts', '项目文本'], ['assets', '图片创作'], ['shots', '分镜创作'],
+  const NODE_VIEWS = [['texts', '项目文本'], ['characters', '人物保存区'], ['assets', '图片创作'], ['shots', '分镜创作'],
     ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱']];
   const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
 
@@ -795,6 +795,7 @@
     }
   }
 
+  window.__openCharacters = () => { NODE.view = 'characters'; openNodeWorkbench(); };
   async function openNodeWorkbench() {
     ensureNodePage();
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-nodes'));
@@ -932,12 +933,17 @@
           '<div style="font-size:12px;margin-top:6px"><b>' + esc(a.name) + '</b> ' + esc(a.look || '') + '<br>' +
           esc(a.ref) + ' · ' + CAT_LABEL[a.category] + ' · v' + a.version + ' · ' + esc(a.source) + (a.locked ? ' · 已锁定' : '') +
           dl(a.path, PID + '_' + a.name + (a.look ? '_' + a.look : '') + '_v' + a.version) +
+          ' <button class="btn btn-ghost btn-sm" data-asset-lock="' + esc(a.ref) + '|' + (a.locked ? '0' : '1') + '">' +
+          (a.locked ? '解锁' : '选定锁定') + '</button>' +
           ' <button class="btn btn-ghost btn-sm" data-asset-del="' + esc(a.ref) + '">删除</button></div></div>').join('') +
         (list.length ? '' : '<p style="color:var(--txt2)">暂无参考图节点，用下面上传或生成。</p>') + '</div>' +
         '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         '<select id="naCat" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
         Object.keys(CAT_LABEL).map(c => '<option value="' + c + '">' + CAT_LABEL[c] + '</option>').join('') + '</select>' +
         inp('naName', '名称（人物/场景/道具）') + inp('naChar', '所属人物（道具时）') + inp('naLook', '造型（同人不同服装）') +
+        '<select id="naSlot" title="人物设定图槽位" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<option value="">槽位（人物）</option><option value="turnaround">三视图</option><option value="expression">表情</option>' +
+        '<option value="closeup">特写</option><option value="identity">身份图</option><option value="look">造型图</option></select>' +
         '<input type="file" id="naFile" accept="image/*"><button class="btn btn-ghost btn-sm" id="naUpload">上传/替换</button></div>' +
         '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         inp('naPrompt', '文生图/参考图生图提示词') +
@@ -1078,6 +1084,54 @@
         (mats.length ? '' : '<p style="color:var(--txt2)">暂无素材，先在图片/视频/音频节点生成或上传。</p>') +
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
     }
+    if (NODE.view === 'characters') {
+      const chars = d.characters || [];
+      const SLOT = { turnaround: '三视图', expression: '表情', closeup: '特写', identity: '身份图', look: '造型图' };
+      const FIELDS = ['不变特征', '识别标记', '正向提示词块', '负向提示词块', '固定音色（A套）', '固定音色（B套）'];
+      const inp3 = (id, ph, val) => '<input id="' + id + '" placeholder="' + ph + '" value="' + esc(val || '') +
+        '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px;min-width:180px">';
+      const slotOpts = Object.keys(SLOT).map(s => '<option value="' + s + '">' + SLOT[s] + '</option>').join('');
+      const card = c => '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px">' +
+        '<b style="font-size:15px">' + esc(c.name) + '</b> <span style="color:var(--txt2);font-size:12px">' +
+        esc(c.bible_path) + ' · 已锁定 ' + (c.locked || []).length + ' 张' +
+        ((c.looks || []).length ? ' · 造型：' + c.looks.map(esc).join('/') : '') + '</span>' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:10px 0">' +
+        FIELDS.map(k => '<label style="font-size:12px;color:var(--txt2)">' + k +
+          '<input data-char="' + esc(c.name) + '" data-cfield="' + k + '" value="' + esc((c.fields || {})[k] || '') +
+          '" style="width:100%;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></label>').join('') +
+        '</div><button class="btn btn-primary btn-sm" data-char-save="' + esc(c.name) + '">保存人物圣经</button>' +
+        Object.keys(SLOT).map(s => {
+          const imgs = (c.slots || {})[s] || [];
+          return '<div style="margin-top:10px"><b style="font-size:13px">' + SLOT[s] + '</b>' +
+            (imgs.length ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">' + imgs.map(a =>
+              '<div style="width:130px"><img src="/api/projects/' + encodeURIComponent(PID) +
+              '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
+              '" style="width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;background:#111">' +
+              '<div style="font-size:12px">' + esc(a.ref) + ' v' + a.version + ' ' + esc(a.source) +
+              (a.locked ? ' · 🔒已锁定' : '') + '<br><button class="btn btn-ghost btn-sm" data-asset-lock="' +
+              esc(a.ref) + '|' + (a.locked ? '0' : '1') + '">' + (a.locked ? '解锁' : '选定锁定') + '</button>' +
+              dl(a.path, PID + '_' + c.name + '_' + SLOT[s] + '_v' + a.version) + '</div></div>').join('') + '</div>'
+              : ' <span style="color:var(--txt2);font-size:12px">暂无，用下面上传/生成</span>') + '</div>';
+        }).join('') +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">' +
+        '<select id="chSlot-' + esc(c.name) + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' + slotOpts + '</select>' +
+        '<input type="file" id="chFile-' + esc(c.name) + '" accept="image/*">' +
+        '<button class="btn btn-ghost btn-sm" data-char-upload="' + esc(c.name) + '">上传设定图</button>' +
+        inp3('chPrompt-' + esc(c.name), '生成提示词（如：三视图+表情，固定识别标记）') +
+        '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="chConfirm-' + esc(c.name) + '"> 确认计费（原配置）</label>' +
+        '<button class="btn btn-primary btn-sm" data-char-gen="' + esc(c.name) + '">生成设定图（' +
+        (d.suite === 'muse' ? 'Muse建任务' : '原配置') + '）</button></div></div>';
+      return '<h3 style="margin:4px 0 6px">人物保存区</h3>' +
+        '<p style="color:var(--txt2);font-size:12px">人物设定图统一保存在项目 设定集/人物/&lt;角色&gt;/，登记 REF-CHAR；' +
+        '选定锁定后，分镜/视频生成提及人名或指定人物时自动挂锁定设定图作参考。先锁资产再生成，前4镜先测一致性。</p>' +
+        (chars.length ? chars.map(card).join('')
+          : '<p style="color:var(--txt2)">还没有人物。先在下面新建人物，填识别标记，再上传/生成三视图并锁定。</p>') +
+        '<div style="border:1px dashed var(--line);border-radius:12px;padding:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        inp3('chNewName', '新人物名') + inp3('chNewMark', '识别标记（如黑框眼镜+左手腕旧手表）') +
+        inp3('chNewVoice', '固定音色（B套）') +
+        '<button class="btn btn-primary btn-sm" id="chNew">新建人物</button>' +
+        '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>';
+    }
     if (NODE.view === 'drafts') {
       const items = d.trash || [];
       return '<h3 style="margin:4px 0 10px">草稿箱（软删除，可恢复）</h3>' +
@@ -1102,6 +1156,51 @@
       runStage(stage, label, b).then(() => openNodeWorkbench());
     });
     body.querySelectorAll('[data-ncat]').forEach(b => b.onclick = () => { NODE.cat = b.dataset.ncat; renderNodeWorkbench(); });
+    body.querySelectorAll('[data-char-save]').forEach(b => b.onclick = async () => {
+      const fields = {};
+      body.querySelectorAll('[data-char="' + b.dataset.charSave + '"]').forEach(i => { fields[i.dataset.cfield] = i.value; });
+      try { await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/characters',
+        { method: 'PUT', body: JSON.stringify({ name: b.dataset.charSave, fields }) }); msg('人物圣经已保存'); }
+      catch (e) { msg('保存失败：' + e.message); }
+    });
+    const chNew = document.getElementById('chNew');
+    if (chNew) chNew.onclick = async () => {
+      try { await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/characters',
+        { method: 'PUT', body: JSON.stringify({ name: document.getElementById('chNewName').value,
+          fields: { '识别标记': document.getElementById('chNewMark').value,
+                    '固定音色（B套）': document.getElementById('chNewVoice').value } }) });
+        openNodeWorkbench(); } catch (e) { msg('新建失败：' + e.message); }
+    };
+    body.querySelectorAll('[data-asset-lock]').forEach(b => b.onclick = async () => {
+      const [ref, locked] = b.dataset.assetLock.split('|');
+      try { await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/lock?ref=' +
+        encodeURIComponent(ref) + '&locked=' + (locked === '1'), { method: 'POST' });
+        openNodeWorkbench(); } catch (e) { msg('锁定失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-char-upload]').forEach(b => b.onclick = async () => {
+      const name = b.dataset.charUpload, file = document.getElementById('chFile-' + name).files[0];
+      if (!file) { msg('先选图片文件'); return; }
+      const fd = new FormData(); fd.append('file', file);
+      const qs = new URLSearchParams({ category: 'character', name,
+        slot: document.getElementById('chSlot-' + name).value });
+      const res = await fetch('/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/upload?' + qs,
+        { method: 'POST', body: fd });
+      if (!res.ok) { msg('上传失败：' + res.status); return; }
+      openNodeWorkbench();
+    });
+    body.querySelectorAll('[data-char-gen]').forEach(b => b.onclick = async () => {
+      const name = b.dataset.charGen;
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate', { method: 'POST',
+          body: JSON.stringify({ kind: 'image', mode: 'text_to_image',
+            prompt: document.getElementById('chPrompt-' + name).value,
+            category: 'character', name, slot: document.getElementById('chSlot-' + name).value,
+            node_type: 'character', fragments: ['asset_first', 'system_overlay', 'clean_bg'],
+            confirm: document.getElementById('chConfirm-' + name).checked }) });
+        msg(r.suite === 'muse' ? '已加入 Muse 任务队列：' + r.task.task_id : '已生成并保存到人物保存区');
+        setTimeout(openNodeWorkbench, 600);
+      } catch (e) { msg('生成失败：' + e.message); }
+    });
     const save = document.getElementById('nodeTextSave');
     if (save) save.onclick = async () => {
       const doc = d.texts.find(t => t.name === NODE.doc);
@@ -1130,7 +1229,7 @@
       const fd = new FormData(); fd.append('file', file);
       const qs = new URLSearchParams({ category: document.getElementById('naCat').value,
         name: document.getElementById('naName').value, character: document.getElementById('naChar').value,
-        look: document.getElementById('naLook').value });
+        look: document.getElementById('naLook').value, slot: document.getElementById('naSlot').value });
       const res = await fetch('/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/upload?' + qs,
         { method: 'POST', body: fd });
       if (!res.ok) { msg('上传失败：' + res.status); return; }
@@ -1145,6 +1244,7 @@
             references: document.getElementById('naRef').value ? [{ path: document.getElementById('naRef').value, role: 'character' }] : [],
             category: document.getElementById('naCat').value, name: document.getElementById('naName').value,
             character: document.getElementById('naChar').value, look: document.getElementById('naLook').value,
+            slot: document.getElementById('naSlot').value,
             node_type: document.getElementById('naCat').value,
             params: { provider: document.getElementById('naProvider').value,
                       model: document.getElementById('naModel').value || null },

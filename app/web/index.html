@@ -1428,6 +1428,7 @@ function paintAssets(){
   const locks = uniq(m.locks.concat(j.locks).concat(pr.locks));
 
   let h = '<div class="page-head"><button class="back" onclick="showPage(\'home\')">←</button><h2>视觉设定库</h2>'+
+    '<button class="btn btn-primary btn-sm" onclick="window.__openCharacters&&window.__openCharacters()">人物保存区（设定图）</button>'+
     '<span class="sub">人物 '+chars.length+' · 场景 '+refs.length+' · 连戏锁 '+locks.length+'（全部来自《视觉设定.md》《场景登记.md》）</span></div>';
 
   if(!chars.length && !refs.length && !locks.length){

@@ -18,7 +18,7 @@ from pathlib import Path
 from . import media
 from .config import settings
 from .project import Project
-from .skills import NODE_TEMPLATE_FRAGMENTS, STAGES
+from .skills import MANJU_CHECKLIST, MANJU_STAGE_RULES, NODE_TEMPLATE_FRAGMENTS, STAGES
 
 TEXT_DOCS = ("剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
 # 项目根阶段产物也进项目文本：显示名 -> (相对路径, 产出阶段)
@@ -35,6 +35,10 @@ SHOT_FIELDS = ("标题", "时长", "运镜", "起点", "动作", "终点", "台�
 ASSET_CATEGORIES = ("character", "scene", "prop", "product")
 _REF_PREFIX = {"character": "REF-CHAR", "scene": "REF-SCENE", "prop": "REF-PROP", "product": "REF-PROD"}
 _IMG_EXT = {".jpg", ".jpeg", ".png", ".webp"}
+# 人物设定图槽位（人物保存区）：三视图/表情/特写/身份图/造型图
+CHARACTER_SLOTS = {"turnaround": "三视图", "expression": "表情", "closeup": "特写",
+                   "identity": "身份图", "look": "造型图"}
+CHARACTER_FIELDS = ("不变特征", "识别标记", "正向提示词块", "负向提示词块", "固定音色（A套）", "固定音色（B套）")
 
 
 class NodeError(ValueError):
@@ -139,6 +143,8 @@ def aggregate(p: Project, ep: str = "EP001") -> dict:
             "muse_tasks": sync_muse_tasks(p, ep),
             "materials": list_materials(p), "audio": list_audio(p),
             "trash": list_trash(p),
+            "characters": list_characters(p),
+            "manju_checklist": MANJU_CHECKLIST,
             "capabilities": media.capabilities(),
             "fragments": NODE_TEMPLATE_FRAGMENTS}
 
@@ -231,7 +237,7 @@ def _skeleton(p: Project, category: str, name: str, character: str, look: str) -
     targets = []
     if category == "character":
         targets.append((base / "人物" / name / "人物.md",
-                        f"# {name} · 人物圣经\n\n- 不变特征（脸型/标志痣/发型发色/体型/年龄段/肤色）：\n- 正向提示词块：\n- 负向提示词块：\n- 固定音色（A套）：\n- 固定音色（B套）：\n"))
+                        f"# {name} · 人物圣经\n\n- 不变特征（脸型/标志痣/发型发色/体型/年龄段/肤色）：\n- 识别标记：\n- 正向提示词块：\n- 负向提示词块：\n- 固定音色（A套）：\n- 固定音色（B套）：\n"))
         if look:
             targets.append((base / "人物" / name / "造型" / look / "造型.md",
                             f"# {name} · {look}\n\n- 适用集/场：\n- 服装分层（领口/袖口/腰带/鞋/配饰/材质/颜色+色值）：\n- 发型：\n- 状态备注：\n- 锁定版本：\n"))
@@ -247,21 +253,23 @@ def _skeleton(p: Project, category: str, name: str, character: str, look: str) -
 
 
 def register_asset(p: Project, *, category: str, name: str, file_path: Path, version: int,
-                   character: str = "", look: str = "", source: str = "upload", locked: bool = False) -> dict:
+                   character: str = "", look: str = "", source: str = "upload", locked: bool = False,
+                   slot: str = "") -> dict:
     if category not in ASSET_CATEGORIES:
         raise NodeError(f"未知资产类别: {category}")
     assets = list_assets(p)
-    key = (category, name, character, look)
-    existing = next((a for a in assets if (a["category"], a["name"], a.get("character", ""), a.get("look", "")) == key), None)
+    key = (category, name, character, look, slot)
+    existing = next((a for a in assets if (a["category"], a["name"], a.get("character", ""),
+                     a.get("look", ""), a.get("slot", "")) == key), None)
     if existing:
         existing.update(path=file_path.relative_to(p.root).as_posix(), version=version,
-                        source=source, locked=locked or existing.get("locked", False),
+                        source=source, locked=locked or existing.get("locked", False), slot=slot,
                         updated_at=time.time())
         entry = existing
     else:
         n = sum(1 for a in assets if a["category"] == category) + 1
         entry = {"ref": f"{_REF_PREFIX[category]}-{n:02d}", "category": category, "name": name,
-                 "character": character, "look": look,
+                 "character": character, "look": look, "slot": slot,
                  "path": file_path.relative_to(p.root).as_posix(), "version": version,
                  "source": source, "locked": locked, "updated_at": time.time()}
         assets.append(entry)
@@ -271,7 +279,7 @@ def register_asset(p: Project, *, category: str, name: str, file_path: Path, ver
 
 
 def upload_asset(p: Project, data: bytes, filename: str, *, category: str, name: str,
-                 character: str = "", look: str = "") -> dict:
+                 character: str = "", look: str = "", slot: str = "") -> dict:
     ext = Path(filename or "").suffix.lower()
     if ext not in _IMG_EXT:
         raise NodeError(f"不支持的图片格式: {filename}")
@@ -280,12 +288,83 @@ def upload_asset(p: Project, data: bytes, filename: str, *, category: str, name:
     d = asset_dir(p, category, name, character, look)
     assets = list_assets(p)
     existing = next((a for a in assets if a["category"] == category and a["name"] == name
-                     and a.get("character", "") == character and a.get("look", "") == look), None)
+                     and a.get("character", "") == character and a.get("look", "") == look
+                     and a.get("slot", "") == slot), None)
     node_id = existing["ref"] if existing else f"{_REF_PREFIX[category]}-{sum(1 for a in assets if a['category'] == category) + 1:02d}"
     path, version = media.versioned_output_path(d, node_id, ext)
     path.write_bytes(data)
     return register_asset(p, category=category, name=name, file_path=path, version=version,
-                          character=character, look=look, source="upload")
+                          character=character, look=look, source="upload", slot=slot)
+
+
+# ---- 人物保存区：设定集/人物/<角色>/（人物圣经 + 设定图槽位 + 锁定） ----
+
+def list_characters(p: Project) -> list[dict]:
+    """人物列表：登记表 character 资产 + 设定集/人物/ 目录 + 人物.md 圣经字段聚合。"""
+    assets = [a for a in list_assets(p) if a.get("category") == "character"]
+    names = {a["name"] for a in assets}
+    base = p.root / "设定集" / "人物"
+    if base.exists():
+        names.update(d.name for d in base.iterdir() if d.is_dir())
+    out = []
+    for name in sorted(names):
+        bible = base / name / "人物.md"
+        text = bible.read_text(encoding="utf-8") if bible.exists() else ""
+        fields = {}
+        for k in CHARACTER_FIELDS:
+            m = re.search(rf"^-\s*{re.escape(k)}[^：:]*[：:]\s*(.*)$", text, re.M)
+            fields[k] = m.group(1).strip() if m else ""
+        mine = [a for a in assets if a["name"] == name]
+        out.append({"name": name, "fields": fields, "bible_path": f"设定集/人物/{name}/人物.md",
+                    "images": mine,
+                    "slots": {s: [a for a in mine if a.get("slot") == s] for s in CHARACTER_SLOTS},
+                    "looks": sorted({a.get("look") for a in mine if a.get("look")}),
+                    "locked": [a for a in mine if a.get("locked")]})
+    return out
+
+
+def save_character(p: Project, name: str, fields: dict) -> dict:
+    """保存人物圣经字段到 设定集/人物/<角色>/人物.md（新建人物也走这里）。"""
+    name = _safe_name(name)
+    _skeleton(p, "character", name, "", "")
+    f = p.root / "设定集" / "人物" / name / "人物.md"
+    lines = [f"# {name} · 人物圣经", ""]
+    hints = {"不变特征": "（脸型/标志痣/发型发色/体型/年龄段/肤色）"}
+    for k in CHARACTER_FIELDS:
+        lines.append(f"- {k}{hints.get(k, '')}：{str(fields.get(k, '')).strip()}")
+    f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return next(c for c in list_characters(p) if c["name"] == name)
+
+
+def lock_asset(p: Project, ref: str, locked: bool = True) -> dict:
+    """选定锁定/解锁资产（人物设定图锁定后被分镜/视频生成自动引用）。"""
+    assets = list_assets(p)
+    entry = next((a for a in assets if a["ref"] == ref), None)
+    if not entry:
+        raise NodeError(f"资产不存在: {ref}")
+    entry["locked"] = bool(locked)
+    _save_registry(p, assets)
+    return entry
+
+
+def character_references(p: Project, names: list[str] | None = None,
+                         prompt: str = "") -> list[dict]:
+    """已锁定人物设定图 -> 参考图列表（指定人名或 prompt 提及人名时自动挂）。"""
+    wanted = set(names or [])
+    out, seen = [], set()
+    for a in list_assets(p):
+        if a.get("category") != "character" or not a.get("locked"):
+            continue
+        if wanted and a["name"] not in wanted:
+            continue
+        if not wanted and a["name"] not in (prompt or ""):
+            continue
+        if a["path"] in seen:
+            continue
+        seen.add(a["path"])
+        out.append({"path": a["path"], "role": "character", "name": a["name"],
+                    "ref": a["ref"], "slot": a.get("slot", "")})
+    return out
 
 
 # ---- 双套节点生成入口 ----
@@ -300,7 +379,7 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
              params: dict | None = None, references: list[dict] | None = None,
              fragments: list[str] | None = None, confirm: bool = False,
              category: str = "character", name: str = "", character: str = "", look: str = "",
-             preview: bool = False) -> dict:
+             preview: bool = False, slot: str = "") -> dict:
     """节点生成统一入口（第二期）：image/video/voice/text × api/muse，preview 不计费。
 
     params: provider/model 覆盖、duration/ratio/resolution、first_frame/last_frame、
@@ -312,6 +391,13 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
     if kind == "video" and not dialogue_voice and "no_dialogue_voice" not in (fragments or []):
         fragments = list(fragments or []) + ["no_dialogue_voice"]
     prompt = _assemble_prompt(prompt, fragments)
+    if kind in ("image", "video"):
+        # 人物保存区：已锁定设定图自动挂参考（params.characters 指定或 prompt 提及人名）
+        have = {r.get("path") for r in (references or [])}
+        auto = [r for r in character_references(p, params.get("characters"), prompt)
+                if r["path"] not in have]
+        if auto:
+            references = list(references or []) + auto
     if not prompt.strip():
         raise NodeError("prompt 不能为空")
     if preview:
@@ -321,7 +407,7 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
         return _create_muse_task(p, ep=ep, kind=kind, mode=mode, prompt=prompt,
                                  node_type=node_type, node_id=node_id, label=label,
                                  params=params, references=references or [],
-                                 category=category, name=name, character=character, look=look)
+                                 category=category, name=name, character=character, look=look, slot=slot)
     if not confirm:
         raise NodeError("A 套生成需 confirm=true（计费闸门）；先 preview 看估价")
     if kind == "image":
@@ -340,7 +426,8 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
         entry = None
         if name and res.get("output_path"):
             entry = register_asset(p, category=category, name=name, file_path=Path(res["output_path"]),
-                                   version=res.get("version", 1), character=character, look=look, source="api")
+                                   version=res.get("version", 1), character=character, look=look,
+                                   source="api", slot=slot)
         return {"suite": "api", "job": res, "asset": entry}
     if kind == "voice":
         res = media.run_voice(prompt, pid=p.root.name, ep=ep,
@@ -433,14 +520,15 @@ def _chain_first_frame(p: Project, ep: str, prev_node: str) -> str:
 
 def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str, node_type: str,
                       node_id: str, label: str, params: dict, references: list[dict],
-                      category: str, name: str, character: str, look: str) -> dict:
+                      category: str, name: str, character: str, look: str, slot: str = "") -> dict:
     task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
     ext = {"video": ".mp4", "image": ".png", "voice": ".mp3", "text": ".md"}.get(kind, ".bin")
     if kind == "image" and name:
         d = asset_dir(p, category, name, character, look)
         assets = list_assets(p)
         existing = next((a for a in assets if a["category"] == category and a["name"] == name
-                         and a.get("character", "") == character and a.get("look", "") == look), None)
+                         and a.get("character", "") == character and a.get("look", "") == look
+                         and a.get("slot", "") == slot), None)
         nid = existing["ref"] if existing else f"{_REF_PREFIX[category]}-{sum(1 for a in assets if a['category'] == category) + 1:02d}"
         target, version = media.versioned_output_path(d, nid, ext)
         # versioned_output_path 只算号不落文件；任务未回写前不占位，清单里记录目标
@@ -456,7 +544,8 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
         "task_id": task_id, "suite": "muse", "kind": kind, "mode": mode,
         "project": p.root.name, "episode": ep,
         "node": {"type": node_type, "id": node_id, "label": label or name},
-        "asset": {"category": category, "name": name, "character": character, "look": look} if name else None,
+        "asset": {"category": category, "name": name, "character": character, "look": look,
+                  "slot": slot} if name else None,
         "prompt": prompt, "negative_prompt": params.pop("negative_prompt", ""),
         "params": params, "references": references,
         "dialogue_voice": params.get("dialogue_voice", True),
@@ -639,7 +728,7 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str) -> dict:
                            file_path=p.root / t["target"]["path"],
                            version=t["target"].get("version", 1),
                            character=asset.get("character", ""), look=asset.get("look", ""),
-                           source="muse")
+                           source="muse", slot=asset.get("slot", ""))
         # 版本联动：下游链任务首帧过期标记（不自动连锁重生）
         node_id = (t.get("node") or {}).get("id")
         for other in tasks.values():
@@ -796,6 +885,9 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
         "expected_output": {"path": target_rel,
                             "format": "Markdown，格式与原流水线该阶段产物一致；ID 跨文档对齐"
                                       "（SHOT-*/MOTION-*/REF-*/LOCK-*/GROUP-*/IMG-*）"},
+        "manju_rules": (MANJU_STAGE_RULES.get(st.skill.name, "")
+                        if _stage_chain(p) == _STAGE_CHAINS["manju"] else ""),
+        "manju_checklist": MANJU_CHECKLIST if _stage_chain(p) == _STAGE_CHAINS["manju"] else "",
         "checker": {"partial": st.partial_check, "no_check_stage": no_check,
                     "rules": "确认时校验目标文档存在且非空"
                              + ("；本阶段无 run_check 软门禁" if no_check else

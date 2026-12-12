@@ -1288,6 +1288,8 @@ class NodeGenerateIn(BaseModel):
     character: str = ""
     look: str = ""
     preview: bool = False
+    slot: str = ""
+    slot: str = ""
 
 
 def _node_call(fn):
@@ -1327,13 +1329,13 @@ def put_node_suite(pid: str, body: NodeSuiteIn):
 
 @app.post("/api/projects/{pid}/nodes/asset/upload", status_code=201)
 async def upload_node_asset(pid: str, file: UploadFile = File(...), category: str = "character",
-                            name: str = "", character: str = "", look: str = ""):
+                            name: str = "", character: str = "", look: str = "", slot: str = ""):
     """参考图节点上传/替换：三层资产落位 + assets.json 登记 REF 与版本。"""
     data = await file.read()
     return _node_call(lambda: node_layer.upload_asset(
         _project(pid), data, file.filename or "upload.png",
         category=category, name=name or Path(file.filename or "asset").stem,
-        character=character, look=look))
+        character=character, look=look, slot=slot))
 
 
 @app.get("/api/projects/{pid}/nodes/asset/file")
@@ -1359,7 +1361,7 @@ def node_generate(pid: str, body: NodeGenerateIn, ep: str = "EP001"):
         prompt=body.prompt, node_type=body.node_type, node_id=body.node_id, label=body.label,
         params=dict(body.params), references=body.references, fragments=body.fragments,
         confirm=body.confirm, category=body.category, name=body.name,
-        character=body.character, look=body.look, preview=body.preview))
+        character=body.character, look=body.look, preview=body.preview, slot=body.slot))
 
 
 @app.get("/api/projects/{pid}/muse-tasks")
@@ -1402,6 +1404,29 @@ def get_capabilities():
     """供应商能力矩阵（前端下拉/灰化）：视频模式、图片/配音供应商与模型、单价。"""
     from .media import capabilities
     return capabilities()
+
+
+class CharacterIn(BaseModel):
+    name: str
+    fields: dict = {}
+
+
+@app.get("/api/projects/{pid}/nodes/characters")
+def get_characters(pid: str):
+    """人物保存区：人物列表（圣经字段/设定图槽位/造型/锁定版），数据在 设定集/人物/。"""
+    return node_layer.list_characters(_project(pid))
+
+
+@app.put("/api/projects/{pid}/nodes/characters")
+def put_character(pid: str, body: CharacterIn):
+    """新建/保存人物圣经（识别标记/不变特征/提示词块/固定音色）。"""
+    return _node_call(lambda: node_layer.save_character(_project(pid), body.name, body.fields))
+
+
+@app.post("/api/projects/{pid}/nodes/asset/lock")
+def lock_node_asset(pid: str, ref: str, locked: bool = True):
+    """选定锁定/解锁资产；锁定的人物设定图会被分镜/视频生成自动引用。"""
+    return _node_call(lambda: node_layer.lock_asset(_project(pid), ref, locked))
 
 
 @app.post("/api/projects/{pid}/nodes/select-version")
