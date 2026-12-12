@@ -37,6 +37,13 @@ class Skill:
         body = _FRONTMATTER.sub("", self._read(self.dir / "SKILL.md")).strip()
         parts = [f"# 技能说明：{self.name}\n\n{body}"]
         for ref in self.refs:
+            if ref == "manju-rules":
+                # 小说改漫剧规则（用户定稿，app/rules/小说改漫剧分镜生成规则与复用模板.md）：
+                # 项目自有规则层注入，不改 vendor；与 stage-contract/checker 硬规则冲突时以硬规则为准。
+                rule = MANJU_STAGE_RULES.get(self.name)
+                if rule:
+                    parts.append("\n\n# 小说改漫剧规则（漫剧项目必须遵守；非漫剧项目忽略本节）\n\n" + rule)
+                continue
             if ref.startswith("collection:"):
                 # 2.0 提示词全集第一批：按阶段选注小文件；与 vendor 规则冲突时以
                 # stage-contract / checker 硬规则为准，全集仅作质量增强层。
@@ -71,20 +78,20 @@ class Stage:
 
 
 # ========== 民宿已有（M1） ==========
-WRITE = Skill("short-drama-write", ("stage-contract.md", "screenplay-format.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/templates__script-template.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/manju-friendly-writing.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/advance-techniques.md"))
-ASSETS = Skill("short-drama-assets", ("stage-contract.md", "continuity-and-locks.md", "collection:02_影视分镜技能（film_storyboard）/02_Skills与模板/art-design-skill__SKILL.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/adapt-ops__characters.md", "collection:02_影视分镜技能（film_storyboard）/02_Skills与模板/film-storyboard-skill__asset-registry-template.md", "collection:03_条漫技能（webtoon）/03_参考规则/reference-rules.md"))
-STORYBOARD = Skill("short-drama-storyboard", ("collection:02_影视分镜技能（film_storyboard）/01_Agents角色/director.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/segment-plan-outline-rules.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/quality-gates.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/storyboard-artist.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/motion-transition.md"))
+WRITE = Skill("short-drama-write", ("manju-rules", "stage-contract.md", "screenplay-format.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/templates__script-template.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/manju-friendly-writing.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/advance-techniques.md"))
+ASSETS = Skill("short-drama-assets", ("manju-rules", "stage-contract.md", "continuity-and-locks.md", "collection:02_影视分镜技能（film_storyboard）/02_Skills与模板/art-design-skill__SKILL.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/adapt-ops__characters.md", "collection:02_影视分镜技能（film_storyboard）/02_Skills与模板/film-storyboard-skill__asset-registry-template.md", "collection:03_条漫技能（webtoon）/03_参考规则/reference-rules.md"))
+STORYBOARD = Skill("short-drama-storyboard", ("manju-rules", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/director.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/segment-plan-outline-rules.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/quality-gates.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/storyboard-artist.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/motion-transition.md"))
 
 # ========== 漫剧前置（M2 新增） ==========
-NOVEL_ANALYZE = Skill("short-drama-novel-analyze", ("stage-contract.md", "adaptation-triage.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/manju-feasibility.md"))
-DEVELOP = Skill("short-drama-develop", ("stage-contract.md", "episode-architecture.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/market-story-amplification.md"))
+NOVEL_ANALYZE = Skill("short-drama-novel-analyze", ("manju-rules", "stage-contract.md", "adaptation-triage.md", "collection:03_条漫技能（webtoon）/02_Skill与题材库/manju-feasibility.md"))
+DEVELOP = Skill("short-drama-develop", ("manju-rules", "stage-contract.md", "episode-architecture.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/market-story-amplification.md"))
 
 # ========== 商品短剧前置（M2.5 新增 · 自建） ==========
 PRODUCT_ANALYZE = Skill("product-analyze")
 
 # ========== M1 补漏 / M2 共用 ==========
-IMAGE_PROMPTS = Skill("short-drama-image-prompts", ("stage-contract.md", "format-spec.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/art-designer.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/director-aesthetic-bible.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/prompt-genre-enhancement.md"))
-VIDEO_PROMPTS = Skill("short-drama-video-prompts", ("stage-contract.md", "format-spec.md", "collection:02_影视分镜技能（film_storyboard）/04_Seedance2.5官方指南/06-camera-and-emotion.md", "collection:02_影视分镜技能（film_storyboard）/02_Skills与模板/animator-skill__motion-prompt-template.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/animator.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/motion-transition.md"))
+IMAGE_PROMPTS = Skill("short-drama-image-prompts", ("manju-rules", "stage-contract.md", "format-spec.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/art-designer.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/director-aesthetic-bible.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/prompt-genre-enhancement.md"))
+VIDEO_PROMPTS = Skill("short-drama-video-prompts", ("manju-rules", "stage-contract.md", "format-spec.md", "collection:02_影视分镜技能（film_storyboard）/04_Seedance2.5官方指南/06-camera-and-emotion.md", "collection:02_影视分镜技能（film_storyboard）/02_Skills与模板/animator-skill__motion-prompt-template.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/animator.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/motion-transition.md"))
 
 
 STAGES: dict[str, Stage] = {
@@ -133,6 +140,31 @@ STAGES: dict[str, Stage] = {
 ORDER = tuple(STAGES.keys())
 
 
+# 小说改漫剧分镜生成规则（用户 2026-12-12 定稿；全文存 app/rules/小说改漫剧分镜生成规则与复用模板.md）
+MANJU_CHECKLIST = (
+    "每集固定检查清单：①资产设定图已确认（人物识别标记、载具颜色车型）"
+    "②前4镜测试图人物一致性通过 ③系统文字全部后期叠加、画面无乱码字 "
+    "④台词短句化、固定音色逐句配 ⑤结尾钩子明确。"
+)
+MANJU_STAGE_RULES: dict[str, str] = {
+    "short-drama-novel-analyze": "先提炼梗概不逐字搬原文：主角、背景、关键道具、核心抉择、结尾钩子；"
+        "判断一集一个完整小闭环的切分点。" + MANJU_CHECKLIST,
+    "short-drama-develop": "一集只讲一个完整小闭环；时长先定再拆镜（竖屏9:16约85-90秒、14镜左右）；"
+        "开头3秒钩子、结尾留悬念。" + MANJU_CHECKLIST,
+    "short-drama-write": "一集一个小闭环；台词改编成短句/旁白（单句尽量≤30字），固定音色逐句配音，"
+        "不用视频自带人声；系统面板/规则/称号文字标注「后期叠加」，不写成画面内文字。开头3秒钩子、结尾悬念。" + MANJU_CHECKLIST,
+    "short-drama-assets": "先锁资产再生成画面：人物设定图（三视图+表情+特写+固定识别标记+固定音色）、"
+        "载具/道具设定图、场景清单；人物设定保存到 设定集/人物/<角色>/（人物.md 人物圣经 + 身份/造型图），"
+        "登记 REF-CHAR 并锁定选定版，后续每镜引用。" + MANJU_CHECKLIST,
+    "short-drama-storyboard": "时长先定再拆镜：竖屏9:16约85-90秒、14镜左右、每镜5-8秒只承载一个动作或一个信息点；"
+        "开头3秒钩子、结尾定格留悬念；每镜输入参考图引用已锁定的人物/载具/道具设定图；"
+        "系统面板/规则/称号标注「后期叠加」不靠画面生成文字；小批量验证：先设定图确认、再测前4镜一致性、后批量。" + MANJU_CHECKLIST,
+    "short-drama-image-prompts": "人物图先出设定图（三视图+表情+特写，固定识别标记），保存 设定集/人物/<角色>/ 并锁定；"
+        "画面不生成系统面板/规则/称号文字（后期叠加防乱码），无文字无水印。" + MANJU_CHECKLIST,
+    "short-drama-video-prompts": "每镜5-8秒一动作一信息点；引用锁定的人物设定图保一致；台词短句固定音色逐句配、"
+        "不用视频自带人声（关台词声音保留环境音）；系统文字后期叠加，画面无乱码字。" + MANJU_CHECKLIST,
+}
+
 # 节点生成可勾选的提示词模板片段（2.0 §五）：A/B 两套共用拼装，片段文本直接拼进 prompt
 NODE_TEMPLATE_FRAGMENTS: dict[str, str] = {
     "push_closeup": "镜头缓慢推近至人物特写，落点锁定面部表情变化",
@@ -153,4 +185,10 @@ NODE_TEMPLATE_FRAGMENTS: dict[str, str] = {
     "cinematic_light": "电影感布光，主体有轮廓光，阴影层次分明，不过曝",
     "clean_bg": "背景干净无杂物无文字无水印，主体突出",
     "negative_guard": "无多余人物、无畸形肢体、无文字水印、无画面闪烁",
+    # 小说改漫剧规则片段（2026-12-12 定稿）
+    "system_overlay": "画面中不生成系统面板、规则、称号等文字，相关文字后期字幕叠加，避免乱码",
+    "short_dialogue_fixed_voice": "台词短句化，固定音色逐句配音，不使用视频自带人声，避免声音漂移",
+    "asset_first": "先引用已锁定的人物/载具/道具设定图再生成，识别标记、颜色车型与设定图一致",
+    "hook_ending": "开头3秒给钩子，结尾定格留悬念",
+    "one_action_shot": "本镜只承载一个动作或一个信息点，时长5-8秒",
 }

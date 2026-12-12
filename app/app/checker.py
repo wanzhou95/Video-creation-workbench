@@ -394,6 +394,47 @@ def _dialogue_track_errors(ep_dir: Path) -> list[str]:
     return errors
 
 
+def _manju_rule_warnings(project_root: Path, ep_dir: Path) -> list[str]:
+    """小说改漫剧规则软门禁（WARN 不阻断）：镜时长5-8s/台词短句/系统文字后期叠加/资产锁定/钩子。"""
+    if not _is_comic(project_root):
+        return []
+    board = ep_dir / "分镜.md"
+    if not board.exists():
+        return []
+    text = board.read_text(encoding="utf-8")
+    parts = _SHOT_SPLIT.split(text)
+    warns: list[str] = []
+    shots = [(parts[i].strip(), parts[i + 1] if i + 1 < len(parts) else "")
+             for i in range(1, len(parts), 2)]
+    for shot, body in shots:
+        name = shot.split("·")[0].strip()
+        dur = _DURATION.search(body)
+        if dur and not (5 <= float(dur.group(1)) <= 8):
+            warns.append(f"WARN: {name}: 时长 {dur.group(1)}s 不在漫剧规则 5-8s（一镜一动作/一信息点）")
+        for line in _SCRIPT_LINE.finditer(body):
+            if len(line.group(1).strip()) > 30:
+                warns.append(f"WARN: {name}: 台词超过30字，请短句化后固定音色逐句配")
+                break
+        if re.search(r"系统面板|游戏规则|称号|系统提示", body) and "后期叠加" not in body:
+            warns.append(f"WARN: {name}: 涉及系统面板/规则/称号文字，未标注「后期叠加」（画面生成文字易乱码）")
+    if shots and not re.search(r"钩子|悬念|定格", shots[-1][1]):
+        warns.append("WARN: 最后一镜未见结尾钩子/悬念/定格标注（漫剧规则：结尾留悬念）")
+    visual = ep_dir / "视觉设定.md"
+    if visual.exists() and re.search(r"^##\s*人物", visual.read_text(encoding="utf-8"), re.M):
+        reg = project_root / "设定集" / "assets.json"
+        locked = []
+        if reg.exists():
+            try:
+                locked = [a for a in json.loads(reg.read_text(encoding="utf-8")).get("assets", [])
+                          if a.get("category") == "character" and a.get("locked")]
+            except (ValueError, OSError):
+                pass
+        if not locked:
+            warns.append("WARN: 视觉设定已有人物，但人物保存区（设定集/人物/）尚无锁定的人物设定图，"
+                         "请先生成/上传三视图并锁定再批量生成")
+    return warns
+
+
 def run_check(
     ep_dir: Path,
     project_root: Path,
@@ -427,7 +468,9 @@ def run_check(
         extras.extend(_product_errors(project_root, ep_dir))
     extras.extend(_ref_reachability_errors(project_root, ep_dir))
     extras.extend(_dialogue_track_errors(ep_dir))
+    extras.extend(_manju_rule_warnings(project_root, ep_dir))
     if extras:
         output = "\n".join(filter(None, [output, *extras]))
-        ok = False
+        if any(e.startswith("ERROR") for e in extras):
+            ok = False
     return CheckResult(ok=ok, output=output)
