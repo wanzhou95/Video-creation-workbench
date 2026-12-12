@@ -72,3 +72,6 @@ def test_frontend_autofill_immediate_feedback():
     assert "#appForm .cf-err{display:none;position:sticky" in js
     assert "巡检生成中…已等" in js and "scrollIntoView" in js
     assert "notify('自动填写失败：" in js
+    # 关弹窗不取消生成，文案不得误导用户以为必须留着弹窗
+    assert "弹窗别关" not in js
+    assert "可关弹窗，生成不取消；完成后重新打开选这张照片自动填入" in js

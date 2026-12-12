@@ -2875,7 +2875,7 @@
       extraAction: { label: '✨ 根据照片自动填写', onClick: async (h) => {
         const file = h.collect().file;
         if (!file) return h.note('先选一张实景照片', true);
-        h.note('正在建看图任务，巡检生成中…（约 1-3 分钟，弹窗别关，填好会自动填入）');
+        h.note('正在建看图任务，巡检生成中…（约 1-3 分钟，可关弹窗，生成不取消；完成后重新打开选这张照片自动填入）');
         notify('正在根据照片生成地点/描述/锚点…');
         const r = await api(`/api/projects/${enc(PID)}/scenes/autofill`,
           { method: 'POST', body: JSON.stringify({ file }) });
@@ -2890,7 +2890,7 @@
             return notify('已根据照片填好，检查修改后再点登记'); }
           if (st.status === 'failed') { h.note('自动填写失败：' + (st.error || '任务失败，可重试或手动填写'), true);
             return notify('自动填写失败：' + (st.error || '任务失败，可重试或手动填写')); }
-          h.note('巡检生成中…已等 ' + ((i + 1) * 3) + ' 秒（任务 ' + (st.task_status || st.status) + '，弹窗别关）');
+          h.note('巡检生成中…已等 ' + ((i + 1) * 3) + ' 秒（任务 ' + (st.task_status || st.status) + '，可关弹窗，生成不取消；完成后重新打开选这张照片自动填入）');
         }
         if (h.alive()) h.note('还在生成：可先关掉弹窗，稍后重新打开登记会自动填入已生成结果', true);
       } },
