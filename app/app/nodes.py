@@ -1007,7 +1007,11 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
             first = _selected_tail_frame(p, ep, params["chain_prev"]) or _chain_first_frame(
                 p, ep, params["chain_prev"])
         ratio = str(params.get("ratio") or project_aspect(p))
+        # A 套无扩图能力：默认 pad_blur 兜底；outpaint 只在 Muse 套两步流程生效，
+        # 这里收到 outpaint 也降级 pad_blur，不假装扩图、不擅自接计费图片通道。
         fit_mode = str(params.get("first_frame_aspect_fit") or "pad_blur")
+        if fit_mode not in ("pad_blur", "crop"):
+            fit_mode = "pad_blur"
         if first:
             first = media.fitted_first_frame(p, ep, first, ratio,
                                              node_id or "first", fit_mode) or first
@@ -1118,22 +1122,53 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
         ratio = str(params.get("ratio") or project_aspect(p))
         params["ratio"] = ratio
         params["aspect_ratio"] = ratio
-        fit_mode = str(params.get("first_frame_aspect_fit") or "pad_blur")
+        # Muse 套默认扩图补边（outpaint）：模糊填充会让成片两边带模糊边，用户已选
+        # 扩图。pad_blur/crop 保留为可选字段值，显式传入时仍走本地预处理。
+        fit_mode = str(params.get("first_frame_aspect_fit") or "outpaint")
+        if fit_mode not in ("outpaint", "pad_blur", "crop"):
+            fit_mode = "outpaint"
         params["first_frame_aspect_fit"] = fit_mode
-        # 首帧参考图画幅预处理：登记照片方向与项目画幅不一致时，后端先生成项目画幅
-        # 首帧图（模糊填充不裁切），任务 references 指向预处理图、原图留 source_path。
+        outpaint_steps: list[str] = []
         for ref in references:
-            if ref.get("role") == "first_frame" and ref.get("path"):
+            if ref.get("role") != "first_frame" or not ref.get("path"):
+                continue
+            label = node_id or "first"
+            if fit_mode == "outpaint":
+                if not media.image_aspect_mismatch(p.root / ref["path"], ratio):
+                    continue
+                cached = media.cached_outpaint_first_frame(
+                    p, ep, ref["path"], ratio, label)
+                if cached:
+                    # 扩图首帧已存在：直接以它为首帧，不再要求巡检扩图
+                    ref["source_path"] = ref["path"]
+                    ref["path"] = cached
+                    ref["aspect_fit"] = "outpaint_cached"
+                    continue
+                target = media.outpaint_first_frame_relpath(p, ep, ratio, label)
+                ref["aspect_fit"] = "outpaint"
+                ref["outpaint_target"] = target
+                params.setdefault("first_frame_outpaint_target", target)
+                outpaint_steps.append(
+                    f"参考图 {ref['path']} 与项目画幅 {ratio} 不一致，扩图目标 {target}")
+            else:
                 fitted = media.fitted_first_frame(p, ep, ref["path"], ratio,
-                                                  node_id or "first", fit_mode)
+                                                  label, fit_mode)
                 if fitted:
                     ref["source_path"] = ref["path"]
                     ref["path"] = fitted
                     ref["aspect_fit"] = fit_mode
         aspect_instruction = (
-            f"【画幅硬约束】成片必须为项目画幅 {ratio}。首帧/参考图方向与项目画幅不一致时，"
-            f"先把首帧填充黑边或裁切到 {ratio} 再做图生视频，禁止输出与项目画幅不一致的"
-            "方向或比例（不要让生成画幅跟随首帧照片的竖横方向）。")
+            f"【画幅硬约束】成片必须为项目画幅 {ratio}，禁止输出与项目画幅不一致的"
+            "方向或比例（不要让生成画幅跟随首帧照片的竖横方向），"
+            "禁止用模糊填充/黑边凑画幅。")
+        if outpaint_steps:
+            aspect_instruction += (
+                "\n【首帧扩图补边·两步流程】" + "；".join(outpaint_steps) + "。"
+                f"①先用图片编辑把参考图扩图补边到项目画幅 {ratio}：原图内容/构图/文字"
+                "保持不变居中，只向两侧（或上下）自然延伸原场景（墙面/海景/天空延续），"
+                "不加人物、不加新文字/招牌、不改原图主体；扩图结果保存到上述扩图目标路径，"
+                "随视频一起回写保留。②再以扩图结果为首帧图生视频，输出项目画幅 "
+                f"{ratio}。不得跳过扩图直接用原图或模糊填充图生成。")
         generation_instruction = (generation_instruction + "\n" + aspect_instruction
                                   if generation_instruction else aspect_instruction)
         if generation_instruction and generation_instruction not in prompt:

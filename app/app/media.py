@@ -577,9 +577,46 @@ def fit_image_to_aspect(src: Path, aspect: str, out: Path,
         return None
 
 
+def image_aspect_mismatch(src: Path, aspect: str) -> bool:
+    """图片宽高比与目标画幅是否不一致（误差>2%）。读不出/画幅解析不了返回 False。"""
+    want = aspect_value(aspect)
+    if want is None or not src.is_file():
+        return False
+    try:
+        from PIL import Image
+        with Image.open(src) as im:
+            w, h = im.size
+        return bool(w and h and abs(w / h - want) / want > 0.02)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def outpaint_first_frame_relpath(project: Project, ep: str, aspect: str,
+                                 label: str) -> str:
+    """扩图补边首帧目标相对路径：制作成果/首帧/<段号>_<画幅>_outpaint.jpg。"""
+    safe = re.sub(r"[^0-9A-Za-z_\-]+", "_", label or "first")
+    out = (project.ep_dir(ep) / "制作成果" / "首帧"
+           / f"{safe}_{str(aspect).replace(':', 'x')}_outpaint.jpg")
+    return out.relative_to(project.root).as_posix()
+
+
+def cached_outpaint_first_frame(project: Project, ep: str, rel_path: str,
+                                aspect: str, label: str) -> str | None:
+    """已有扩图首帧缓存（存在且不比原图旧）返回相对路径，否则 None。"""
+    src = project.root / rel_path
+    rel = outpaint_first_frame_relpath(project, ep, aspect, label)
+    out = project.root / rel
+    if src.is_file() and out.is_file() and out.stat().st_mtime >= src.stat().st_mtime:
+        return rel
+    return None
+
+
 def fitted_first_frame(project: Project, ep: str, rel_path: str, aspect: str,
                        label: str, mode: str = "pad_blur") -> str | None:
-    """把项目内首帧图预处理到项目画幅，存 制作成果/首帧/，返回相对路径；无需处理返回 None。"""
+    """把项目内首帧图预处理到项目画幅，存 制作成果/首帧/，返回相对路径；无需处理返回 None。
+
+    只做本地 pad_blur/crop（A 套原配置无扩图能力时的兜底）；outpaint 扩图补边
+    由 Muse 套巡检两步流程完成，不在这里假装生成。"""
     if not rel_path:
         return None
     src = project.root / rel_path
@@ -676,8 +713,9 @@ def build_video_job(project: Project, plan: ShotPlan, *, ep: str, run_id: str,
     m = job["parameters"]["mode"]
     if m in ("reference_image", "first_last_frame") and not cap.get(m):
         raise MediaError(f"供应商 {p} 不支持 {m} 模式（能力矩阵未确认），请切换 wan3 或改模式")
-    # 首/尾帧画幅预处理（A 套）：登记照片方向与项目画幅不一致时先模糊填充到项目画幅，
-    # 避免生成画幅跟随首帧方向、各镜宽高不一致。原图路径保留在 source_path。
+    # 首/尾帧画幅预处理（A 套）：原配置无扩图补边能力，登记照片方向与项目画幅
+    # 不一致时保留 pad_blur 模糊填充兜底（不擅自接计费扩图），避免生成画幅跟随
+    # 首帧方向、各镜宽高不一致。原图路径保留在 source_path，aspect_fit 标明。
     ratio = job["parameters"]["ratio"]
     for b in bindings:
         if b.get("role") in ("first_frame", "last_frame"):

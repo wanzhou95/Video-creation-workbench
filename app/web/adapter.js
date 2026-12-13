@@ -1041,8 +1041,13 @@
         scene_photo: '场景参考', character: '人物参考', prop: '道具参考', product: '商品参考',
         style_reference: '画风参考', reference_image: '参考图' }[refFirst.role] || refFirst.role || '参考图';
       const refLabel = [refFirst.ref || '', refFirst.name || '', roleLabel].filter(Boolean).join(' · ');
+      const fitLabel = { outpaint: '首帧处理：扩图补边到项目画幅后再生成（巡检两步）',
+        outpaint_cached: '首帧处理：已扩图补边（复用扩图首帧）',
+        pad_blur: '首帧处理：模糊填充到项目画幅', crop: '首帧处理：裁切到项目画幅' }[refFirst.aspect_fit] || '';
       refHtml = '<div style="margin-top:8px"><div style="font-size:12px;color:var(--txt2)">所用参考图：' +
         esc(refLabel) + (refImgs.length > 1 ? '（共 ' + refImgs.length + ' 张参考图）' : '') + '</div>' +
+        (fitLabel ? '<div style="font-size:12px;color:var(--txt2)">' + esc(fitLabel) +
+          (refFirst.outpaint_target ? ' → ' + esc(refFirst.outpaint_target) : '') + '</div>' : '') +
         '<a href="' + refUrl + '" target="_blank" title="点击打开参考图原图">' +
         '<img src="' + refUrl + '" title="点击打开参考图原图" style="max-width:260px;width:100%;max-height:200px;' +
         'object-fit:contain;border-radius:8px;display:block;background:#111;cursor:zoom-in;margin-top:4px" ' +
@@ -1084,7 +1089,8 @@
       t.blocked_by, t.chain_prev, t.first_frame_source, !!(t.preview && t.preview.exists),
       (t.preview || {}).path || (t.target || {}).path || '',
       String((t.params || {}).user_instruction || ''),
-      (t.references || []).map(r => [(r.path || ''), (r.role || ''), (r.ref || ''), (r.name || '')].join(':')).join(',')]);
+      (t.references || []).map(r => [(r.path || ''), (r.role || ''), (r.ref || ''), (r.name || ''),
+        (r.aspect_fit || ''), (r.outpaint_target || '')].join(':')).join(',')]);
   }
   function museQueueSig(tasks) {
     return JSON.stringify([NODE.museAuto, (tasks || []).map(museTaskSig)]);

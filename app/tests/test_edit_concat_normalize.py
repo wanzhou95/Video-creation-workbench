@@ -101,7 +101,7 @@ def _make_image(path: Path, size, color=(200, 30, 30)):
 
 
 def test_first_frame_pad_blur_portrait_to_16x9(proj):
-    """竖图登记照 + 16:9 项目 → 建任务时首帧预处理为 16:9，原图完整保留在中间。"""
+    """显式 pad_blur（可选值）+ 竖图 + 16:9 项目 → 首帧模糊填充为 16:9，原图居中。"""
     from PIL import Image
     from app import media, nodes
     src = proj.root / "输入" / "实景" / "portrait.jpg"
@@ -109,7 +109,7 @@ def test_first_frame_pad_blur_portrait_to_16x9(proj):
     task = nodes._create_muse_task(
         proj, ep="EP001", kind="video", mode="first_frame", prompt="海湾空镜",
         node_type="segment", node_id="1-1", label="EP001 1-1",
-        params={"duration": 5, "ratio": "16:9"},
+        params={"duration": 5, "ratio": "16:9", "first_frame_aspect_fit": "pad_blur"},
         references=[{"path": "输入/实景/portrait.jpg", "role": "first_frame",
                      "ref": "REF-SCENE-01", "name": "坡道"}],
         category="", name="", character="", look="")["task"]
@@ -142,3 +142,66 @@ def test_first_frame_matching_aspect_untouched(proj):
     assert ref["path"] == "输入/实景/wide.jpg"
     assert "source_path" not in ref
     assert not (proj.ep_dir("EP001") / "制作成果" / "首帧").exists()
+
+
+def _muse_video_task(proj, node_id, ref_path, params=None):
+    from app import nodes
+    return nodes._create_muse_task(
+        proj, ep="EP001", kind="video", mode="first_frame", prompt="海湾空镜",
+        node_type="segment", node_id=node_id, label=f"EP001 {node_id}",
+        params={"duration": 5, "ratio": "16:9", **(params or {})},
+        references=[{"path": ref_path, "role": "first_frame",
+                     "ref": "REF-SCENE-01", "name": "坡道"}],
+        category="", name="", character="", look="")["task"]
+
+
+def test_first_frame_outpaint_default_portrait_to_16x9(proj):
+    """默认扩图补边：竖图+16:9 Muse 任务 references 传原图，prompt 含两步指令。"""
+    _make_image(proj.root / "输入" / "实景" / "portrait.jpg", (360, 640))
+    task = _muse_video_task(proj, "1-1", "输入/实景/portrait.jpg")
+    ref = task["references"][0]
+    assert task["params"]["first_frame_aspect_fit"] == "outpaint"
+    assert ref["path"] == "输入/实景/portrait.jpg"          # 原图，不用 pad_blur 图
+    assert ref["aspect_fit"] == "outpaint"
+    assert ref["outpaint_target"] == "剧集/EP001/制作成果/首帧/1-1_16x9_outpaint.jpg"
+    assert task["params"]["first_frame_outpaint_target"] == ref["outpaint_target"]
+    for text in (task["prompt"], task["generation_instruction"]):
+        assert "扩图补边" in text and "两步" in text
+        assert "1-1_16x9_outpaint.jpg" in text
+        assert "不加人物" in text and "不加新文字" in text
+    assert not (proj.ep_dir("EP001") / "制作成果" / "首帧" / "1-1_16x9_pad_blur.jpg").exists()
+
+
+def test_first_frame_outpaint_cached_reused(proj):
+    """扩图首帧缓存已存在 → 直接以它为首帧，不再要求扩图。"""
+    import os, time
+    src = proj.root / "输入" / "实景" / "portrait.jpg"
+    _make_image(src, (360, 640))
+    cached = proj.ep_dir("EP001") / "制作成果" / "首帧" / "1-3_16x9_outpaint.jpg"
+    _make_image(cached, (1280, 720))
+    future = time.time() + 10
+    os.utime(cached, (future, future))
+    task = _muse_video_task(proj, "1-3", "输入/实景/portrait.jpg")
+    ref = task["references"][0]
+    assert ref["aspect_fit"] == "outpaint_cached"
+    assert ref["source_path"] == "输入/实景/portrait.jpg"
+    assert ref["path"] == "剧集/EP001/制作成果/首帧/1-3_16x9_outpaint.jpg"
+    assert "两步流程" not in task["prompt"]
+
+
+def test_api_suite_first_frame_still_pad_blur(proj, monkeypatch):
+    """A 套无扩图能力：默认（及误传 outpaint）仍 pad_blur 兜底，不假装扩图。"""
+    from app import media, nodes
+    _make_image(proj.root / "输入" / "实景" / "portrait.jpg", (360, 640))
+    captured = {}
+    monkeypatch.setattr(media, "run_video_spec",
+                        lambda p, spec, ep: captured.update(spec=spec) or {"ok": True})
+    nodes.generate(proj, ep="EP001", suite="api", kind="video", mode="first_frame",
+                   prompt="海湾空镜", node_id="1-1", confirm=True,
+                   params={"duration": 5, "ratio": "16:9",
+                           "first_frame_aspect_fit": "outpaint"},
+                   references=[{"path": "输入/实景/portrait.jpg", "role": "first_frame"}])
+    ref = captured["spec"].references[0]
+    assert ref["aspect_fit"] == "pad_blur"
+    assert ref["source_path"] == "输入/实景/portrait.jpg"
+    assert "16x9_pad_blur" in ref["path"]
