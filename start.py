@@ -76,6 +76,8 @@ def main():
             "**/__pycache__/*", "__pycache__/*",
         ],
         log_level="info",
+        # Windows 控制台不处理 ANSI 颜色转义码，会显示成方框乱码，关闭颜色输出
+        use_colors=False,
     )
 
 if __name__ == "__main__":
