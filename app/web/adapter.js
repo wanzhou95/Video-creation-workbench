@@ -1219,14 +1219,18 @@
   }
 
   async function initCreateVideo() {
-    if (CV.bound || !cvEl('cvModel')) return;
+    if (CV.bound || CV.loading || !cvEl('cvModel')) return;
+    CV.loading = true;
+    // 视频/图片模型接口独立拉取：任一失败不拖垮另一组下拉（旧后端缺图片接口时视频仍可用）
+    const [vid, img] = await Promise.allSettled([
+      api('/api/create-video/models'), api('/api/create-image/models')]);
+    CV.loading = false;
+    if (vid.status === 'fulfilled') CV.models = vid.value.models || {};
+    if (img.status === 'fulfilled') CV.imageModels = img.value.models || {};
+    if (!CV.models && !CV.imageModels) return;  // 未绑定，下次进首页重试
+    CV.models = CV.models || { muse: { label: 'Muse（¥0）', modes: Object.keys(CV_MODE_LABEL), duration_min: 4, duration_max: 15, resolutions: ['720P'], ready: true } };
+    CV.imageModels = CV.imageModels || { muse: { label: 'Muse（¥0）', modes: ['text_to_image', 'reference_image'], ready: true } };
     CV.bound = true;
-    try {
-      const data = await api('/api/create-video/models');
-      CV.models = data.models || {};
-      const img = await api('/api/create-image/models');
-      CV.imageModels = img.models || {};
-    } catch (e) { return; }
     cvFillModels();
     if (cvEl('cvKind')) cvEl('cvKind').addEventListener('change', e => {
       CV.kind = e.target.value; cvFillModels(); cvSyncOptions();
