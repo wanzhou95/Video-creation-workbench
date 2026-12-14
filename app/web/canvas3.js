@@ -1,0 +1,594 @@
+/* 3.0 无限画布 + 生成视频页（对标即梦/LibTV，DOM 节点 + SVG 连线 + CSS transform 视口）
+   数据与节点工作台同源：派生节点来自 /api/projects/{pid}/canvas，
+   布局/连线/自由节点/分组存项目 剧集/<EP>/canvas.json；生成走双套+计费闸门。 */
+(function () {
+  const esc3 = s => String(s == null ? '' : s).replace(/[&<>"]/g,
+    c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  async function api3(path, opts) {
+    const res = await fetch(path, Object.assign(
+      { headers: { 'Content-Type': 'application/json' }, cache: 'no-store' }, opts));
+    if (!res.ok) {
+      let msg = res.status + ' ' + res.statusText;
+      try { const j = await res.json(); if (j.detail) msg = j.detail; } catch (e) {}
+      throw new Error(msg);
+    }
+    return res.status === 204 ? null : res.json();
+  }
+  const toast3 = m => (typeof toast === 'function' ? toast(m) : console.log(m));
+  const KIND_LABEL = { text: '文本', image: '图片', video: '视频', audio: '音频',
+    character: '角色', scene: '场景', storyboard: '分镜组' };
+  const ROLE_LABEL = { first_frame: '首帧', last_frame: '尾帧', reference: '参考图',
+    prompt: '提示词参考', chain: '尾帧接力', style: '风格参考' };
+  let C = null; // {pid, ep, data, nodes:Map, sel:Set, vp, snap, hideEdges, saveTimer}
+
+  function ensureStyle() {
+    if (document.getElementById('cv3-style')) return;
+    const s = document.createElement('style');
+    s.id = 'cv3-style';
+    s.textContent = `
+    .cv3-wrap{position:relative;height:calc(100vh - 190px);min-height:480px;overflow:hidden;
+      border:1px solid rgba(255,255,255,.08);border-radius:14px;background:#10141c}
+    .cv3-grid{position:absolute;inset:0;background-image:
+      radial-gradient(circle,rgba(255,255,255,.13) 1px,transparent 1px);
+      background-size:24px 24px}
+    .cv3-world{position:absolute;left:0;top:0;width:1px;height:1px;transform-origin:0 0}
+    .cv3-node{position:absolute;width:230px;border-radius:12px;padding:10px;
+      background:#1b2230;border:1px solid rgba(255,255,255,.12);color:#e8eef7;
+      box-shadow:0 8px 24px rgba(0,0,0,.35);cursor:grab;user-select:none}
+    .cv3-node.sel{border-color:#6ea8ff;box-shadow:0 0 0 2px rgba(110,168,255,.45)}
+    .cv3-node .hd{display:flex;gap:6px;align-items:center;font-size:12.5px;font-weight:600}
+    .cv3-node .tag{font-size:10px;padding:1px 6px;border-radius:8px;background:rgba(110,168,255,.18);color:#a9c8ff}
+    .cv3-node img,.cv3-node video{width:100%;border-radius:8px;margin-top:8px;background:#000}
+    .cv3-node textarea{width:100%;margin-top:8px;background:rgba(255,255,255,.05);color:#e8eef7;
+      border:1px solid rgba(255,255,255,.1);border-radius:8px;font-size:12px;padding:6px;box-sizing:border-box}
+    .cv3-node .meta{font-size:11px;color:#9fb3c8;margin-top:6px;line-height:1.6}
+    .cv3-port{position:absolute;right:-7px;top:50%;width:14px;height:14px;border-radius:50%;
+      background:#6ea8ff;border:2px solid #10141c;cursor:crosshair}
+    .cv3-bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+    .cv3-bar select,.cv3-bar button{font-size:12px}
+    .cv3-mini{position:absolute;right:12px;bottom:12px;width:180px;height:120px;
+      background:rgba(16,20,28,.9);border:1px solid rgba(255,255,255,.15);border-radius:10px;z-index:5}
+    .cv3-box{position:absolute;border:1px dashed #6ea8ff;background:rgba(110,168,255,.12);z-index:6}
+    .cv3-panel{margin-top:12px}
+    .cv3-panel table{width:100%;border-collapse:collapse;font-size:12px}
+    .cv3-panel td,.cv3-panel th{padding:5px 7px;border-bottom:1px solid rgba(255,255,255,.07);text-align:left}`;
+    document.head.appendChild(s);
+  }
+
+  function allNodes() {
+    const free = (C.data.layout.free_nodes || []).map(n => ({ ...n, derived: false }));
+    return [...C.data.nodes, ...free];
+  }
+  function posOf(id, i) {
+    const p = C.data.layout.positions[id];
+    if (p) return p;
+    const col = { text: 0, character: 1, scene: 1, image: 2, storyboard: 2,
+      video: 3, audio: 4 }[(C.nodes.get(id) || {}).kind] ?? 2;
+    return { x: 40 + col * 300, y: 40 + (i % 8) * 240 };
+  }
+  function saveSoon() {
+    clearTimeout(C.saveTimer);
+    C.saveTimer = setTimeout(async () => {
+      try {
+        await api3(`/api/projects/${encodeURIComponent(C.pid)}/canvas/layout?ep=${C.ep}`,
+          { method: 'PUT', body: JSON.stringify(C.data.layout) });
+      } catch (e) { toast3('画布布局保存失败：' + e.message); }
+    }, 500);
+  }
+  function fileUrl(path) {
+    return `/api/projects/${encodeURIComponent(C.pid)}/nodes/asset/file?path=${encodeURIComponent(path)}`;
+  }
+  function nodeHtml(n) {
+    let media = '';
+    if (n.path && ['image', 'character', 'scene'].includes(n.kind))
+      media = `<img src="${fileUrl(n.path)}" alt="">`;
+    else if (n.path && n.kind === 'video')
+      media = `<video controls preload="metadata" src="${fileUrl(n.path)}"></video>`;
+    else if (n.path && n.kind === 'audio')
+      media = `<audio controls style="width:100%;margin-top:8px" src="${fileUrl(n.path)}"></audio>`;
+    const prompt = ['video', 'image', 'character', 'scene', 'text', 'storyboard'].includes(n.kind)
+      ? `<textarea rows="3" data-cv3-prompt="${esc3(n.id)}" placeholder="提示词（生成时用）">${esc3(n.prompt || '')}</textarea>` : '';
+    const meta = [n.status, n.duration ? n.duration + '秒' : '',
+      n.selected_version ? '选定 v' + n.selected_version : '',
+      n.version ? 'v' + n.version : '', n.locked ? '已锁定' : '',
+      n.versions ? n.versions.length + ' 个版本' : ''].filter(Boolean).join(' · ');
+    const gen = ['video', 'image', 'character', 'scene'].includes(n.kind)
+      ? `<div style="display:flex;gap:6px;margin-top:8px">
+           <select data-cv3-suite="${esc3(n.id)}" class="cpill">
+             <option value="muse">Muse ¥0</option><option value="api">付费 API</option></select>
+           <button class="btn btn-primary btn-sm" data-cv3-gen="${esc3(n.id)}">生成</button>
+           ${n.versions && n.versions.length ? `<button class="btn btn-ghost btn-sm" data-cv3-vers="${esc3(n.id)}">版本</button>` : ''}
+         </div>` : '';
+    return `<div class="hd"><span class="tag">${KIND_LABEL[n.kind] || n.kind}</span>
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc3(n.title || n.id)}</span></div>
+      ${media}${prompt}${meta ? `<div class="meta">${esc3(meta)}</div>` : ''}${gen}
+      <span class="cv3-port" data-cv3-port="${esc3(n.id)}" title="拖到目标节点建引用连线"></span>`;
+  }
+  function edges() {
+    return [...(C.data.derived_edges || []), ...(C.data.layout.edges || [])];
+  }
+  function drawEdges() {
+    const svg = document.getElementById('cv3Svg');
+    if (!svg) return;
+    svg.style.display = C.hideEdges ? 'none' : '';
+    const W = 230;
+    svg.innerHTML = edges().map(e => {
+      const a = C.pos[e.source], b = C.pos[e.target];
+      if (!a || !b) return '';
+      const ax = a.x + W, ay = a.y + 40, bx = b.x, by = b.y + 40, mx = (ax + bx) / 2;
+      const color = e.role === 'chain' ? '#ffb86b' : e.role === 'first_frame' ? '#7ee2a8' : '#6ea8ff';
+      return `<path d="M${ax} ${ay} C${mx} ${ay},${mx} ${by},${bx} ${by}" fill="none"
+        stroke="${color}" stroke-width="1.8" data-cv3-edge="${esc3(e.id)}"/>
+        <text x="${mx}" y="${(ay + by) / 2 - 4}" fill="${color}" font-size="11"
+        text-anchor="middle">${ROLE_LABEL[e.role] || e.role}</text>`;
+    }).join('');
+  }
+  function applyVp() {
+    const w = document.getElementById('cv3World');
+    if (w) w.style.transform = `translate(${C.vp.x}px,${C.vp.y}px) scale(${C.vp.k})`;
+    const z = document.getElementById('cv3Zoom');
+    if (z) z.textContent = Math.round(C.vp.k * 100) + '%';
+    drawMini();
+  }
+  function drawMini() {
+    const cv = document.getElementById('cv3Mini');
+    if (!cv || !C) return;
+    const ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    const pts = Object.values(C.pos);
+    if (!pts.length) return;
+    const maxX = Math.max(...pts.map(p => p.x)) + 260, maxY = Math.max(...pts.map(p => p.y)) + 220;
+    const sx = cv.width / Math.max(maxX, 800), sy = cv.height / Math.max(maxY, 600);
+    ctx.fillStyle = '#6ea8ff';
+    pts.forEach(p => ctx.fillRect(p.x * sx, p.y * sy, 230 * sx, 60 * sy));
+    const wrap = document.getElementById('cv3Wrap');
+    if (wrap) {
+      ctx.strokeStyle = '#ffb86b';
+      ctx.strokeRect(-C.vp.x / C.vp.k * sx, -C.vp.y / C.vp.k * sy,
+        wrap.clientWidth / C.vp.k * sx, wrap.clientHeight / C.vp.k * sy);
+    }
+    cv.onclick = e => {
+      const r = cv.getBoundingClientRect();
+      C.vp.x = -(e.clientX - r.left) / sx * C.vp.k + wrap.clientWidth / 2;
+      C.vp.y = -(e.clientY - r.top) / sy * C.vp.k + wrap.clientHeight / 2;
+      applyVp(); persistVp();
+    };
+  }
+  function persistVp() { C.data.layout.viewport = { ...C.vp }; saveSoon(); }
+  function fit() {
+    const wrap = document.getElementById('cv3Wrap');
+    const pts = Object.values(C.pos);
+    if (!wrap || !pts.length) return;
+    const minX = Math.min(...pts.map(p => p.x)), minY = Math.min(...pts.map(p => p.y));
+    const maxX = Math.max(...pts.map(p => p.x)) + 250, maxY = Math.max(...pts.map(p => p.y)) + 220;
+    C.vp.k = Math.min(1.2, wrap.clientWidth / (maxX - minX), wrap.clientHeight / (maxY - minY));
+    C.vp.x = -minX * C.vp.k + 20; C.vp.y = -minY * C.vp.k + 20;
+    applyVp(); persistVp();
+  }
+  function organize() {
+    const cols = { text: 0, character: 1, scene: 1, image: 2, storyboard: 2, video: 3, audio: 4 };
+    const counters = {};
+    allNodes().forEach(n => {
+      const c = cols[n.kind] ?? 2;
+      const i = counters[c] = (counters[c] || 0) + 1;
+      C.data.layout.positions[n.id] = { x: 40 + c * 300, y: 40 + (i - 1) * 260 };
+      C.pos[n.id] = C.data.layout.positions[n.id];
+    });
+    paintNodes(); fit(); saveSoon();
+    toast3('已整理画布（文本→资产→图片→视频→音频分列）');
+  }
+  function paintNodes() {
+    const world = document.getElementById('cv3World');
+    if (!world) return;
+    const nodes = allNodes();
+    C.nodes = new Map(nodes.map(n => [n.id, n]));
+    C.pos = {};
+    nodes.forEach((n, i) => { C.pos[n.id] = posOf(n.id, i); });
+    world.innerHTML = `<svg id="cv3Svg" style="position:absolute;left:0;top:0;width:8000px;height:8000px;overflow:visible;pointer-events:none"></svg>` +
+      nodes.map(n => `<div class="cv3-node ${C.sel.has(n.id) ? 'sel' : ''}" data-cv3-node="${esc3(n.id)}"
+        style="left:${C.pos[n.id].x}px;top:${C.pos[n.id].y}px">${nodeHtml(n)}</div>`).join('');
+    drawEdges(); bindNodes();
+  }
+  function bindNodes() {
+    document.querySelectorAll('[data-cv3-node]').forEach(el => {
+      const id = el.dataset.cv3Node;
+      el.addEventListener('pointerdown', e => {
+        if (e.target.closest('textarea,select,button,video,audio,.cv3-port')) return;
+        e.stopPropagation();
+        if (!e.shiftKey && !C.sel.has(id)) C.sel = new Set([id]);
+        else if (e.shiftKey) C.sel.add(id);
+        paintSel();
+        const sx = e.clientX, sy = e.clientY;
+        const orig = {};
+        C.sel.forEach(sid => { orig[sid] = { ...C.pos[sid] }; });
+        const move = ev => {
+          let dx = (ev.clientX - sx) / C.vp.k, dy = (ev.clientY - sy) / C.vp.k;
+          if (C.snap) { dx = Math.round(dx / 20) * 20; dy = Math.round(dy / 20) * 20; }
+          C.sel.forEach(sid => {
+            C.pos[sid] = { x: orig[sid].x + dx, y: orig[sid].y + dy };
+            C.data.layout.positions[sid] = C.pos[sid];
+            const n = document.querySelector(`[data-cv3-node="${CSS.escape(sid)}"]`);
+            if (n) { n.style.left = C.pos[sid].x + 'px'; n.style.top = C.pos[sid].y + 'px'; }
+          });
+          drawEdges(); drawMini();
+        };
+        const up = () => {
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+          saveSoon();
+        };
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+      });
+    });
+    document.querySelectorAll('[data-cv3-port]').forEach(port => {
+      port.addEventListener('pointerdown', e => {
+        e.stopPropagation(); e.preventDefault();
+        const source = port.dataset.cv3Port;
+        const up = ev => {
+          document.removeEventListener('pointerup', up);
+          const t = document.elementFromPoint(ev.clientX, ev.clientY);
+          const nodeEl = t && t.closest('[data-cv3-node]');
+          if (!nodeEl || nodeEl.dataset.cv3Node === source) return;
+          const target = nodeEl.dataset.cv3Node;
+          const role = prompt('连线角色：first_frame 首帧 / last_frame 尾帧 / reference 参考图 / prompt 提示词参考 / chain 尾帧接力 / style 风格参考',
+            'reference');
+          if (!role || !ROLE_LABEL[role]) { toast3('已取消连线'); return; }
+          C.data.layout.edges.push({ id: 'e' + Date.now().toString(36),
+            source, target, role });
+          drawEdges(); saveSoon();
+          toast3(`已连线：${source} → ${target}（${ROLE_LABEL[role]}），生成时自动带入`);
+        };
+        document.addEventListener('pointerup', up);
+      });
+    });
+    document.querySelectorAll('[data-cv3-gen]').forEach(b =>
+      b.onclick = () => genNode(b.dataset.cv3Gen));
+    document.querySelectorAll('[data-cv3-vers]').forEach(b =>
+      b.onclick = () => showVersions(b.dataset.cv3Vers));
+    document.querySelectorAll('[data-cv3-prompt]').forEach(t =>
+      t.onchange = () => {
+        const n = C.nodes.get(t.dataset.cv3Prompt);
+        if (n) n.prompt = t.value;
+        const free = C.data.layout.free_nodes.find(f => f.id === t.dataset.cv3Prompt);
+        if (free) { free.prompt = t.value; saveSoon(); }
+      });
+  }
+  function paintSel() {
+    document.querySelectorAll('[data-cv3-node]').forEach(el =>
+      el.classList.toggle('sel', C.sel.has(el.dataset.cv3Node)));
+  }
+  async function genNode(id) {
+    const n = C.nodes.get(id);
+    const ta = document.querySelector(`[data-cv3-prompt="${CSS.escape(id)}"]`);
+    const promptText = (ta ? ta.value : n.prompt || '').trim();
+    if (!promptText) { toast3('先写提示词'); return; }
+    const suite = (document.querySelector(`[data-cv3-suite="${CSS.escape(id)}"]`) || {}).value || 'muse';
+    const isVideo = n.kind === 'video';
+    const body = { target_id: id, kind: isVideo ? 'video' : 'image',
+      mode: isVideo ? 'reference_image' : 'text_to_image', prompt: promptText,
+      suite, params: { duration: n.duration || 5 },
+      category: n.category || 'scene', name: n.kind === 'video' ? '' : (n.title || '').replace(/^REF-\S+\s*/, '') };
+    try {
+      const pv = await api3(`/api/projects/${encodeURIComponent(C.pid)}/canvas/generate?ep=${C.ep}`,
+        { method: 'POST', body: JSON.stringify({ ...body, preview: true }) });
+      const cost = pv.estimated_cost || 0;
+      const ok = window.appConfirm ? await window.appConfirm({
+        title: suite === 'muse' ? '用 Muse 生成（¥0）' : '确认计费生成', icon: '🎨',
+        message: `${n.title} · ${suite === 'muse' ? '建队列任务，巡检生成回写' : '预计 ¥' + cost.toFixed(2)}\n连线引用会自动带入（首帧/尾帧/参考图按角色）。`,
+        okText: suite === 'muse' ? '建任务' : '确认计费', cancelText: '取消' })
+        : confirm('确认生成？');
+      if (!ok) return;
+      await api3(`/api/projects/${encodeURIComponent(C.pid)}/canvas/generate?ep=${C.ep}`,
+        { method: 'POST', body: JSON.stringify({ ...body, confirm: true }) });
+      toast3(suite === 'muse' ? '已建 Muse 任务，生成后刷新画布看新版本' : '已生成，刷新画布');
+      loadCanvas();
+    } catch (e) { toast3('生成失败：' + e.message); }
+  }
+  function showVersions(id) {
+    const n = C.nodes.get(id);
+    if (!n || !n.versions) return;
+    const txt = n.versions.map(v =>
+      `v${v.version}${v.selected ? ' ★选定' : ''} · ${v.source || v.suite || ''} · ${v.path}`).join('\n');
+    if (window.appConfirm) window.appConfirm({ title: n.title + ' 版本', icon: '🗂️',
+      message: txt + '\n\n选定/对比在节点工作台视频页操作，画布与版本树同源。',
+      okText: '知道了', cancelText: '关闭' });
+    else alert(txt);
+  }
+  async function loadCanvas() {
+    const body = document.getElementById('canvasBody');
+    if (!body || !C) return;
+    try {
+      C.data = await api3(`/api/projects/${encodeURIComponent(C.pid)}/canvas?ep=${C.ep}`);
+    } catch (e) { body.innerHTML = '<div class="hint">画布加载失败：' + esc3(e.message) + '</div>'; return; }
+    C.vp = { ...C.data.layout.viewport };
+    paintCanvasShell();
+  }
+  function storyboardHtml() {
+    const rows = C.data.storyboard || [];
+    if (!rows.length) return '';
+    return `<div class="panel-box cv3-panel"><h3 style="margin:0 0 8px">分镜组（脚本节点 · 勾选批量生成段视频）</h3>
+      <table><tr><th></th><th>镜头</th><th>时长</th><th>运镜</th><th>起点</th><th>台词</th></tr>
+      ${rows.map((r, i) => `<tr><td><input type="checkbox" data-cv3-shot="${i}"></td>
+        <td>${esc3(r.shot)}</td><td>${r.duration || ''}s</td><td>${esc3(r.move)}</td>
+        <td>${esc3(r.start)}</td><td>${esc3(r.dialogue)}</td></tr>`).join('')}
+      </table>
+      <div style="margin-top:8px;display:flex;gap:6px">
+        <button class="btn btn-primary btn-sm" id="cv3Batch">整组执行（Muse ¥0 建任务）</button>
+        <span class="hint">按分镜顺序对应段节点生成；无对应段时先在节点工作台建段。</span></div></div>`;
+  }
+  function historyHtml() {
+    const rows = (C.data.history || []).slice(0, 20);
+    if (!rows.length) return '';
+    return `<div class="panel-box cv3-panel"><h3 style="margin:0 0 8px">生成历史（点击定位节点）</h3>
+      ${rows.map(h => `<div style="font-size:12px;padding:4px 0;cursor:pointer" data-cv3-hist="${esc3((h.node || {}).id || '')}">
+        ${esc3(h.kind || '')} · ${esc3(h.status || '')} · ${esc3((h.node || {}).label || (h.node || {}).id || '')}
+        <span style="color:#9fb3c8">${esc3(String(h.created_at || '').replace('T', ' ').slice(0, 19))}</span></div>`).join('')}
+      </div>`;
+  }
+  function paintCanvasShell() {
+    const body = document.getElementById('canvasBody');
+    const eps = C.data.episodes || [C.ep];
+    body.innerHTML = `
+    <div class="page-head"><button class="back" onclick="showPage('home')">←</button><h2>无限画布</h2>
+      <span class="sub">参考关系可视化 · 节点单独打磨 · 连线传首帧/尾帧/参考图</span></div>
+    <div class="cv3-bar">
+      <select id="cv3Proj" class="cpill"></select>
+      <select id="cv3Ep" class="cpill">${eps.map(e =>
+        `<option ${e === C.ep ? 'selected' : ''}>${e}</option>`).join('')}</select>
+      <button class="btn btn-ghost btn-sm" id="cv3Fit">适合屏幕</button>
+      <button class="btn btn-ghost btn-sm" id="cv3Reset">重置视图</button>
+      <span class="cpill" id="cv3Zoom">100%</span>
+      <button class="btn btn-ghost btn-sm" id="cv3Organize">整理画布</button>
+      <label style="font-size:12px"><input type="checkbox" id="cv3Snap" ${C.snap ? 'checked' : ''}> 网格吸附</label>
+      <label style="font-size:12px"><input type="checkbox" id="cv3Hide" ${C.hideEdges ? 'checked' : ''}> 隐藏连线</label>
+      <select id="cv3Add" class="cpill"><option value="">＋ 添加节点…</option>
+        ${Object.entries(KIND_LABEL).map(([k, v]) => `<option value="${k}">${v}节点</option>`).join('')}</select>
+      <button class="btn btn-ghost btn-sm" id="cv3Group">打组（选中）</button>
+      <button class="btn btn-ghost btn-sm" id="cv3Del">删除自由节点</button>
+      <span class="hint">拖空白平移 · 滚轮缩放 · Shift 拖框选 · 双击空白加节点 · 拖端口连线</span>
+    </div>
+    <div class="cv3-wrap" id="cv3Wrap"><div class="cv3-grid"></div>
+      <div class="cv3-world" id="cv3World"></div>
+      <canvas class="cv3-mini" id="cv3Mini" width="180" height="120"></canvas></div>
+    ${storyboardHtml()}${historyHtml()}`;
+    paintNodes(); applyVp();
+    const projSel = document.getElementById('cv3Proj');
+    api3('/api/projects').then(list => {
+      projSel.innerHTML = (list || []).map(p =>
+        `<option value="${esc3(p.id)}" ${p.id === C.pid ? 'selected' : ''}>${esc3(p.title || p.id)}</option>`).join('');
+    }).catch(() => {});
+    projSel.onchange = () => { C.pid = projSel.value; C.ep = 'EP001'; C.sel.clear(); loadCanvas(); };
+    document.getElementById('cv3Ep').onchange = e => { C.ep = e.target.value; C.sel.clear(); loadCanvas(); };
+    document.getElementById('cv3Fit').onclick = fit;
+    document.getElementById('cv3Reset').onclick = () => { C.vp = { x: 0, y: 0, k: 1 }; applyVp(); persistVp(); };
+    document.getElementById('cv3Organize').onclick = organize;
+    document.getElementById('cv3Snap').onchange = e => { C.snap = e.target.checked; };
+    document.getElementById('cv3Hide').onchange = e => { C.hideEdges = e.target.checked; drawEdges(); };
+    document.getElementById('cv3Add').onchange = e => {
+      if (e.target.value) addFree(e.target.value, 200, 200);
+      e.target.value = '';
+    };
+    document.getElementById('cv3Group').onclick = groupSel;
+    document.getElementById('cv3Del').onclick = delFree;
+    const batch = document.getElementById('cv3Batch');
+    if (batch) batch.onclick = batchShots;
+    document.querySelectorAll('[data-cv3-hist]').forEach(el => el.onclick = () => {
+      const id = [...C.nodes.keys()].find(k => k.endsWith(':' + el.dataset.cv3Hist) || k === el.dataset.cv3Hist);
+      if (!id || !C.pos[id]) { toast3('该任务节点不在当前画布'); return; }
+      const wrap = document.getElementById('cv3Wrap');
+      C.vp.x = -C.pos[id].x * C.vp.k + wrap.clientWidth / 2 - 115;
+      C.vp.y = -C.pos[id].y * C.vp.k + wrap.clientHeight / 2 - 60;
+      C.sel = new Set([id]); paintSel(); applyVp(); persistVp();
+    });
+    bindViewport();
+  }
+  function addFree(kind, x, y) {
+    const id = 'free-' + Date.now().toString(36);
+    C.data.layout.free_nodes.push({ id, kind, title: KIND_LABEL[kind] + '节点',
+      prompt: '', path: '', group: '' });
+    C.data.layout.positions[id] = { x, y };
+    paintNodes(); saveSoon();
+  }
+  function groupSel() {
+    if (C.sel.size < 2) { toast3('先框选或 Shift 点选至少 2 个节点'); return; }
+    const title = prompt('分组名', '分镜组');
+    if (!title) return;
+    C.data.layout.groups.push({ id: 'g' + Date.now().toString(36), title,
+      members: [...C.sel] });
+    saveSoon(); toast3(`已打组「${title}」（${C.sel.size} 个节点）`);
+  }
+  function delFree() {
+    const before = C.data.layout.free_nodes.length;
+    C.data.layout.free_nodes = C.data.layout.free_nodes.filter(n => !C.sel.has(n.id));
+    if (C.data.layout.free_nodes.length === before) {
+      toast3('派生节点不能在画布删（去节点工作台草稿箱）；只删自由节点'); return;
+    }
+    C.sel.clear(); paintNodes(); saveSoon(); toast3('自由节点已删除');
+  }
+  async function batchShots() {
+    const checked = [...document.querySelectorAll('[data-cv3-shot]:checked')]
+      .map(el => C.data.storyboard[+el.dataset.cv3Shot]);
+    if (!checked.length) { toast3('先勾选分镜'); return; }
+    const segs = allNodes().filter(n => n.kind === 'video');
+    let done = 0;
+    for (const shot of checked) {
+      const seg = segs[checked.indexOf(shot)] || segs.find(s =>
+        (s.prompt || '').includes(shot.shot));
+      if (!seg) continue;
+      try {
+        await api3(`/api/projects/${encodeURIComponent(C.pid)}/canvas/generate?ep=${C.ep}`,
+          { method: 'POST', body: JSON.stringify({ target_id: seg.id, kind: 'video',
+            mode: 'reference_image', suite: 'muse',
+            prompt: shot.first_frame_prompt || shot.start || seg.prompt || shot.title,
+            params: { duration: shot.duration || 5 } }) });
+        done++;
+      } catch (e) { toast3(shot.shot + ' 建任务失败：' + e.message); }
+    }
+    toast3(done ? `已整组建 ${done} 个 Muse 任务` : '没有对应段节点，先在节点工作台建段');
+    loadCanvas();
+  }
+  function bindViewport() {
+    const wrap = document.getElementById('cv3Wrap');
+    if (!wrap) return;
+    wrap.addEventListener('wheel', e => {
+      e.preventDefault();
+      const r = wrap.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      const k2 = Math.min(3, Math.max(0.1, C.vp.k * (e.deltaY < 0 ? 1.1 : 0.9)));
+      C.vp.x = mx - (mx - C.vp.x) * k2 / C.vp.k;
+      C.vp.y = my - (my - C.vp.y) * k2 / C.vp.k;
+      C.vp.k = k2; applyVp(); persistVp();
+    }, { passive: false });
+    wrap.addEventListener('dblclick', e => {
+      if (e.target.closest('.cv3-node')) return;
+      const r = wrap.getBoundingClientRect();
+      const kind = prompt('添加节点类型：text/image/video/audio/character/scene/storyboard', 'text');
+      if (!kind || !KIND_LABEL[kind]) return;
+      addFree(kind, (e.clientX - r.left - C.vp.x) / C.vp.k,
+        (e.clientY - r.top - C.vp.y) / C.vp.k);
+    });
+    wrap.addEventListener('pointerdown', e => {
+      if (e.target.closest('.cv3-node,.cv3-mini')) return;
+      const r = wrap.getBoundingClientRect();
+      if (e.shiftKey) { // 框选
+        const box = document.createElement('div');
+        box.className = 'cv3-box'; wrap.appendChild(box);
+        const sx = e.clientX - r.left, sy = e.clientY - r.top;
+        const move = ev => {
+          const x = ev.clientX - r.left, y = ev.clientY - r.top;
+          box.style.left = Math.min(sx, x) + 'px'; box.style.top = Math.min(sy, y) + 'px';
+          box.style.width = Math.abs(x - sx) + 'px'; box.style.height = Math.abs(y - sy) + 'px';
+        };
+        const up = ev => {
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+          const x1 = (Math.min(sx, ev.clientX - r.left) - C.vp.x) / C.vp.k;
+          const y1 = (Math.min(sy, ev.clientY - r.top) - C.vp.y) / C.vp.k;
+          const x2 = (Math.max(sx, ev.clientX - r.left) - C.vp.x) / C.vp.k;
+          const y2 = (Math.max(sy, ev.clientY - r.top) - C.vp.y) / C.vp.k;
+          C.sel = new Set(Object.entries(C.pos)
+            .filter(([, p]) => p.x >= x1 && p.x <= x2 && p.y >= y1 && p.y <= y2)
+            .map(([id]) => id));
+          box.remove(); paintSel();
+          toast3(`已框选 ${C.sel.size} 个节点`);
+        };
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+        return;
+      }
+      C.sel.clear(); paintSel();
+      const sx = e.clientX, sy = e.clientY, ox = C.vp.x, oy = C.vp.y;
+      const move = ev => { C.vp.x = ox + ev.clientX - sx; C.vp.y = oy + ev.clientY - sy; applyVp(); };
+      const up = () => {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        persistVp();
+      };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+    });
+    document.onkeydown = e => {
+      if (!document.getElementById('cv3Wrap') ||
+          e.target.closest('textarea,input,select')) return;
+      if (e.key === 'Delete' || e.key === 'Backspace') delFree();
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') { e.preventDefault(); groupSel(); }
+      else if (e.key === '0') fit();
+      else if (e.key === 'Escape') { C.sel.clear(); paintSel(); }
+    };
+  }
+
+  /* ---- 生成视频页（原视觉设定库入口，只看创作页无项目视频）---- */
+  async function paintCreationVideos() {
+    const body = document.getElementById('assetsBody');
+    if (!body) return;
+    body.innerHTML = '<div class="page-head"><button class="back" onclick="showPage(\'home\')">←</button>' +
+      '<h2>生成视频</h2><span class="sub">只看创作页生成的无项目视频</span></div><div class="hint">加载中…</div>';
+    let list = [];
+    try { list = await api3('/api/create-video/records?kind=video') || []; }
+    catch (e) { body.innerHTML += '<div class="hint">加载失败：' + esc3(e.message) + '</div>'; return; }
+    const st = { pending_confirm: '待确认计费', generating: '生成中', succeeded: '已完成', failed: '失败可重试' };
+    body.innerHTML = '<div class="page-head"><button class="back" onclick="showPage(\'home\')">←</button>' +
+      '<h2>生成视频</h2><span class="sub">只看创作页生成的无项目视频 · ' + list.length + ' 条</span></div>' +
+      (list.length
+        ? '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px">' +
+          list.map(r => `<div class="panel-box">
+            ${r.status === 'succeeded' && r.output_path
+              ? `<video controls preload="metadata" style="width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:10px;background:#000" src="/api/create-video/records/${r.id}/file?kind=output"></video>`
+              : `<div style="width:100%;aspect-ratio:16/9;border-radius:10px;background:rgba(255,255,255,.05);display:flex;align-items:center;justify-content:center;color:#9fb3c8">${st[r.status] || r.status}</div>`}
+            <div style="margin:8px 0 4px;font-size:13px">${esc3(r.prompt)}</div>
+            <div style="font-size:11.5px;color:#9fb3c8">${esc3(r.model)} · ${esc3(r.aspect)} · ${r.duration}秒 · ${st[r.status] || r.status}
+              ${r.attached ? ' · 已挂 ' + esc3(r.attached.project_id) + ' ' + esc3(r.attached.episode || '') + ' ' + esc3(r.attached.segment || '') : ''}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+              ${r.status === 'succeeded' ? `<a class="btn btn-ghost btn-sm" href="/api/create-video/records/${r.id}/file?kind=output&download=1">⬇ 下载</a>
+              <button class="btn btn-primary btn-sm" data-cv3-attach="${r.id}">挂到项目</button>` : ''}
+            </div></div>`).join('') + '</div>'
+        : '<div class="hint" style="padding:18px 0">还没有创作视频。去「创作」页写提示词生成第一条。</div>');
+    body.querySelectorAll('[data-cv3-attach]').forEach(b =>
+      b.onclick = () => window.__attachCreation(b.dataset.cv3Attach, 'video', paintCreationVideos));
+  }
+
+  /* ---- 作品挂项目对话框（图片选类别 / 视频选项目→剧集）---- */
+  window.__attachCreation = async function (rid, kind, done) {
+    let opts;
+    try { opts = await api3('/api/create/attach-options'); }
+    catch (e) { toast3('挂载选项加载失败：' + e.message); return; }
+    const projects = opts.projects || [];
+    if (!projects.length) { toast3('还没有可挂的项目，先建项目'); return; }
+    const pid = prompt('挂到哪个项目？\n' + projects.map(p => p.id).join('\n'), projects[0].id);
+    if (!pid) return;
+    const proj = projects.find(p => p.id === pid.trim());
+    if (!proj) { toast3('项目不存在：' + pid); return; }
+    const body = { project_id: proj.id };
+    if (kind === 'video') {
+      if (!proj.episodes.length) { toast3('该项目还没有剧集，先在工作室建集'); return; }
+      const ep = prompt('选剧集（视频必须选集）：\n' + proj.episodes.join('\n'), proj.episodes[0]);
+      if (!ep) return;
+      body.episode = ep.trim();
+      body.select = confirm('挂入后设为该段选定版？（参与拼接/尾帧接力）');
+    } else {
+      const cat = prompt('图片用途类别：character 角色 / scene 场景 / prop 道具 / product 商品', 'scene');
+      if (!cat) return;
+      body.category = cat.trim();
+      body.name = prompt('资产名称（留空用提示词）', '') || '';
+    }
+    try {
+      const out = await api3(`/api/create-video/records/${rid}/attach`,
+        { method: 'POST', body: JSON.stringify(body) });
+      const a = out.attached;
+      toast3(kind === 'video'
+        ? `已挂到 ${a.project_id} ${a.episode} 段 ${a.segment} v${a.version}${a.selected ? '（选定）' : ''}`
+        : `已挂到 ${a.project_id} 作参考图 ${a.ref}「${a.name}」`);
+      if (done) done();
+    } catch (e) { toast3('挂载失败：' + e.message); }
+  };
+
+  /* ---- 入口覆盖：画布页 / 生成视频页 + 左导航改名 ---- */
+  ensureStyle();
+  document.querySelectorAll('[data-nav="assets"] .lbl').forEach(el => { el.textContent = '生成视频'; });
+  document.querySelectorAll('.tabbar [data-nav="assets"]').forEach(el => {
+    el.childNodes.forEach(n => { if (n.nodeType === 3) n.textContent = '视频'; });
+  });
+  window.paintCanvas = async function () {
+    ensureStyle();
+    if (!C) {
+      let pid = new URLSearchParams(location.search).get('pid') || '';
+      if (!pid) {
+        try {
+          const list = await api3('/api/projects');
+          pid = (list && list[0] && list[0].id) || '';
+        } catch (e) { /* 未登录等 */ }
+      }
+      C = { pid, ep: 'EP001', data: null, nodes: new Map(), sel: new Set(),
+        vp: { x: 0, y: 0, k: 1 }, snap: true, hideEdges: false, pos: {} };
+    }
+    if (!C.pid) {
+      document.getElementById('canvasBody').innerHTML =
+        '<div class="page-head"><h2>无限画布</h2></div>' +
+        '<div class="hint" style="padding:18px 0">还没有项目。先建项目并跑出分镜，画布会把文本/资产/段视频铺成节点。</div>';
+      return;
+    }
+    loadCanvas();
+  };
+  window.paintAssets = paintCreationVideos;
+})();
