@@ -551,6 +551,25 @@ def _scene_anchor_covered(p: Project, ep: str, a: dict, plans=None, registry=Non
     return None
 
 
+def _product_anchor_covered(p: Project, a: dict):
+    """商品包装锚点是否已被用户上传的商品原图覆盖。
+
+    商品图在「商品图+卖点」步上传（输入/商品图/），带货视频必须原样挂载
+    作参考图；AI 重画包装会漂移文字/版式，故此类锚点无需出图。
+    单片等内容物锚点不算覆盖，仍正常出图。
+    """
+    if a.get("category") != "prop":
+        return None
+    if not media.is_product_packaging_anchor(a.get("name") or a.get("title") or ""):
+        return None
+    imgs = media.product_images(p.root)
+    if not imgs:
+        return None
+    return {"covered": True, "covered_ref": "REF-PROD-01",
+            "covered_place": a.get("name") or a.get("title") or "商品包装",
+            "covered_path": imgs[0], "covered_reason": "已有商品原图·无需出图"}
+
+
 def anchor_status(p: Project, ep: str = "EP001") -> dict:
     """锚点清单 + 登记/任务状态 + 当前套件与画幅（生产页按钮唯一数据源）。"""
     assets = list_assets(p)
@@ -572,11 +591,13 @@ def anchor_status(p: Project, ep: str = "EP001") -> dict:
         task = next((t for t in reversed(tasks)
                      if (t.get("node") or {}).get("id") == a["label"]
                      and t.get("status") not in ("cancelled", "failed")), None)
-        cov = None if entry else _scene_anchor_covered(p, ep, a, _plans, _registry)
+        cov = None if entry else (_scene_anchor_covered(p, ep, a, _plans, _registry)
+                                  or _product_anchor_covered(p, a))
         out.append({**{k: a[k] for k in ("label", "title", "category", "name", "look", "slot", "ref_hint")},
                     "covered": bool(cov), "covered_ref": (cov or {}).get("covered_ref", ""),
                     "covered_place": (cov or {}).get("covered_place", ""),
                     "covered_path": (cov or {}).get("covered_path", ""),
+                    "covered_reason": (cov or {}).get("covered_reason", "已有实景图·无需出图"),
                     "merged_labels": a.get("merged_labels", []), "prompt": a["prompt"],
                     "aspect": anchor_aspect(a, project_aspect(p)),
                     "registered": bool(entry), "asset_ref": (entry or {}).get("ref", ""),
@@ -628,7 +649,8 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
     for a in anchors:
         st = status.get(a["label"], {})
         if st.get("covered") and not regenerate:
-            skipped.append({"label": a["label"], "reason": "已有实景图·无需出图",
+            skipped.append({"label": a["label"],
+                            "reason": st.get("covered_reason") or "已有实景图·无需出图",
                             "covered_ref": st.get("covered_ref", ""),
                             "covered_path": st.get("covered_path", "")})
             continue

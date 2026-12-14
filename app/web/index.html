@@ -1217,9 +1217,9 @@ function s4Look(p){
     p.refs.map(r=>'<div class="asset"><div style="aspect-ratio:16/9;overflow:hidden">'+art(r.kind)+'</div>'+
       '<div class="ab"><div class="an">'+esc(r.place)+' <span class="tag der">REF</span></div>'+
       '<div class="ad">'+esc(r.anchor)+'</div></div></div>').join('')+
-    p.props.map(x=>'<div class="asset"><div style="aspect-ratio:16/9;overflow:hidden">'+art('doc')+'</div>'+
+    p.props.map(x=>{const prodImg=(window.__REAL__&&window.__REAL__.assets||[]).find(a=>a.category==='商品图');const isPack=/包装|商品|产品/.test(x.name)&&x.name.indexOf('单片')<0;return '<div class="asset"><div style="aspect-ratio:16/9;overflow:hidden">'+((isPack&&prodImg)?'<img src="'+prodImg.url+'" alt="'+esc(x.name)+'" style="width:100%;height:100%;object-fit:contain;background:#111;display:block">':art('doc'))+'</div>'+
       '<div class="ab"><div class="an">'+x.name+' <span class="tag '+(x.state.indexOf('缺')>=0?'miss':'gen')+'">道具</span></div>'+
-      '<div class="ad">'+esc(x.state)+'</div></div></div>').join('')+
+      '<div class="ad">'+esc(x.state)+'</div>'+((isPack&&prodImg)?'<div class="ad" style="color:#7ee2a8;margin-top:4px">已绑定上传商品原图，视频生成直接挂载，不 AI 重画包装</div>':'')+'</div></div>';}).join('')+
     '</div></div>';
   h += '<div class="panel-box"><h3>连戏锁 <span class="r">跨镜不变的外观 · 锁定词原样进提示词</span></h3>'+
     p.locks.map(l=>'<div class="lock"><span class="lid">'+l.id+'</span><span class="lw">“'+esc(l.word)+'”</span>'+

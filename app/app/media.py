@@ -442,6 +442,29 @@ def _anchor_core(name: str) -> str:
     return s.strip()
 
 
+_PRODUCT_IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+def product_images(project_root) -> list[str]:
+    """用户在「商品图+卖点」步上传的商品原图（项目相对路径，排序稳定）。
+
+    带货视频的商品包装必须用原图作参考，不许 AI 重画（包装文字/版式必漂移）。
+    """
+    d = Path(project_root) / "输入" / "商品图"
+    if not d.is_dir():
+        return []
+    return [f"输入/商品图/{f.name}" for f in sorted(d.iterdir())
+            if f.is_file() and f.suffix.lower() in _PRODUCT_IMG_EXTS]
+
+
+def is_product_packaging_anchor(name: str) -> bool:
+    """锚点名是否指商品包装本体（单片/单件内容物不算，仍需单独出图）。"""
+    s = name or ""
+    if "单片" in s or "单件" in s:
+        return False
+    return any(k in s for k in ("包装", "商品", "产品"))
+
+
 def registered_anchor_refs(project_root, plan: ShotPlan) -> tuple[list[dict], list[str]]:
     """待补参考图《锚点名》→ 设定集 assets.json 已登记且文件存在的资产。
 
@@ -474,6 +497,12 @@ def registered_anchor_refs(project_root, plan: ShotPlan) -> tuple[list[dict], li
             if hit["path"] not in [s["path"] for s in satisfied]:
                 satisfied.append({"name": name, "path": hit["path"], "ref": hit.get("ref", ""),
                                   "category": hit.get("category", "")})
+        elif is_product_packaging_anchor(name) and product_images(project_root):
+            # 商品包装锚点：用户上传的商品原图直接满足并挂载，不 AI 重画包装
+            path = product_images(project_root)[0]
+            if path not in [s["path"] for s in satisfied]:
+                satisfied.append({"name": name, "path": path, "ref": "REF-PROD-01",
+                                  "category": "prop"})
         else:
             missing.append(name)
     return satisfied, missing

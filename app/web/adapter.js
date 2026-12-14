@@ -3926,13 +3926,13 @@
         const list = anch?.anchors || [];
         if (list.length) {
           const muse = anch.suite === 'muse';
-          const stTxt = a => a.covered ? ' · 已有实景图·无需出图' + (a.covered_ref ? ' ' + a.covered_ref : '')
+          const stTxt = a => a.covered ? ' · ' + (a.covered_reason || '已有实景图·无需出图') + (a.covered_ref ? ' ' + a.covered_ref : '')
             : a.registered ? ' · 已登记' + (a.asset_ref ? ' ' + a.asset_ref : '')
             : a.task_id ? ' · 任务' + ({pending:'待认领',claimed:'生成中',generating:'生成中',written_back:'待确认',awaiting_confirm:'待确认',done:'已完成'}[a.task_status] || a.task_status) : '';
           imageBtns = `<div style="margin-top:10px"><b>🎨 出图锚点</b>（${list.length} 个 · 画幅按类别：人物主设定图3:2/表情道具1:1/特写4:5/场景${esc(anch.aspect || '')} · ${muse ? 'Muse 半自动 ¥0' : '原配置出图'}）
             <button class="btn btn-primary btn-sm" id="anchorAll" style="margin-left:8px">${muse ? '一键建 Muse 出图任务（全部未登记）' : '一键出图（全部未登记，计费确认）'}</button>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${list.map(a =>
-              `<button class="btn btn-ghost btn-sm imgAnchorBtn" data-label="${esc(a.label)}" data-title="${esc(a.title)}"${(a.covered || a.registered || ['pending','claimed','generating','written_back','awaiting_confirm'].includes(a.task_status)) ? ' disabled style="opacity:.55"' : ''} title="${a.covered ? '分镜已绑定场景登记实景照片作首帧，AI 出图不会被视频生成挂载，无需出图' : ''}">${esc(a.label)}${esc(stTxt(a))}</button>`
+              `<button class="btn btn-ghost btn-sm imgAnchorBtn" data-label="${esc(a.label)}" data-title="${esc(a.title)}"${(a.covered || a.registered || ['pending','claimed','generating','written_back','awaiting_confirm'].includes(a.task_status)) ? ' disabled style="opacity:.55"' : ''} title="${a.covered ? '已有真实照片覆盖此锚点，视频生成直接挂载原图，无需 AI 出图' : ''}">${esc(a.label)}${esc(stTxt(a))}</button>`
             ).join('')}</div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">${list.filter(a => a.registered && a.asset_path).map(a => {
               const u = '/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.asset_path);
@@ -4137,7 +4137,7 @@
       const anch = LAST_ANCHORS || await api(`/api/projects/${encodeURIComponent(PID)}/produce/anchors?ep=${META.episode}`);
       const covAnchor = label && !regen ? (anch.anchors || []).find(x => x.label === label && x.covered) : null;
       if (covAnchor) {
-        notify(`ℹ️ ${label} 已有实景图·无需出图：分镜已绑定场景登记照片${covAnchor.covered_ref ? ' ' + covAnchor.covered_ref : ''}作首帧，AI 出图不会被视频生成挂载`);
+        notify(`ℹ️ ${label} ${covAnchor.covered_reason || '已有实景图·无需出图'}：视频生成直接挂载原图${covAnchor.covered_ref ? ' ' + covAnchor.covered_ref : ''}，不 AI 重画`);
         if (btn) { btn.disabled = false; btn.textContent = btnText; }
         return;
       }
