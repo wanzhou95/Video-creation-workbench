@@ -1611,6 +1611,7 @@ class NodeShotIn(BaseModel):
 class NodeSuiteIn(BaseModel):
     suite: str = ""
     provider: str | None = None
+    ep: str | None = None  # 带 ep 时同时写当前集级套（集级优先于项目级，顶部切换须两级一起改才生效）
     model: str | None = None  # 顶部统一模型选择（muse/wan3/happywan/seedance/seedance-2.5/h3）
 
 
@@ -1669,8 +1670,13 @@ def put_node_suite(pid: str, body: NodeSuiteIn):
     p = _project(pid)
     if body.model:
         return _apply_studio_model(p, body.model)
-    return _node_call(lambda: {"suite": node_layer.set_project_suite(p, body.suite, body.provider),
-                               "provider": node_layer.project_provider(p)})
+    def _set():
+        suite = node_layer.set_project_suite(p, body.suite, body.provider)
+        out = {"suite": suite, "provider": node_layer.project_provider(p)}
+        if body.ep:
+            out["episode"] = node_layer.set_episode_suite(p, body.ep, suite)["episode"]
+        return out
+    return _node_call(_set)
 
 
 @app.post("/api/projects/{pid}/nodes/asset/upload", status_code=201)

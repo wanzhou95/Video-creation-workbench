@@ -1716,7 +1716,9 @@
     body.innerHTML = '<p style="color:var(--txt2)">加载节点…</p>';
     try {
       if (!_PROJECTS_CACHE.length) _PROJECTS_CACHE = await api('/api/projects').catch(() => []);
-      NODE.data = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes');
+      NODE.data = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes' +
+        (NODE.ep ? '?ep=' + encodeURIComponent(NODE.ep) : ''));
+      NODE.ep = NODE.data.episode;
       NODE.tree = await api('/api/projects/' + encodeURIComponent(PID) + '/video-tree').catch(() => null);
       const auto = await api('/api/muse-auto').catch(() => null);
       NODE.museAuto = auto ? !!auto.enabled : null; NODE.queueTasks = null; NODE.queueSig = '';
@@ -1752,10 +1754,16 @@
         esc(flow.studio_label) + ' · ' + esc(flow.flow_label || '') + '</span>' : '') +
       '<select id="nodePidSel" title="当前项目（与工作室共享，切换后工作室跟随）" ' +
       'style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
-      projOpts + '</select><span style="color:var(--txt2)">' + esc(d.episode) + '</span>' +
+      projOpts + '</select><select id="nodeEpSel" title="当前剧集" ' +
+      'style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+      (d.episodes && d.episodes.length ? d.episodes : [d.episode]).map(e =>
+        '<option value="' + esc(e) + '"' + (e === d.episode ? ' selected' : '') + '>' + esc(e) + '</option>').join('') +
+      '</select>' +
       '<span style="margin-left:auto;display:flex;gap:6px;align-items:center"><span style="color:var(--txt2);font-size:12px">生成套</span>' +
       suiteBtn('api', '原配置') + suiteBtn('muse', 'Muse') + '</span></div>' +
-      (d.suite === 'muse' ? '<p style="color:var(--txt2);font-size:12px">Muse 套：不产生 API 费用，生成只建任务清单，需到旁聊让 Muse 生成回写。</p>' : '') +
+      (d.suite === 'muse'
+        ? '<p style="color:var(--txt2);font-size:12px">Muse 套：不产生 API 费用，生成只建任务清单，需到旁聊让 Muse 生成回写。</p>'
+        : '<p style="color:var(--txt2);font-size:12px">原配置套：直接调用 API 生成，付费生成前有计费确认闸门。</p>') +
       '<div style="display:grid;grid-template-columns:150px minmax(0,1fr);gap:14px;align-items:start">' +
       '<aside style="display:flex;flex-direction:column;gap:4px">' +
       views.map(([v, label]) => '<button class="btn btn-sm ' + (NODE.view === v ? 'btn-primary' : 'btn-ghost') +
@@ -1763,11 +1771,20 @@
       '</aside><div id="nodeView">' + nodeViewHtml() + '</div></div>';
     body.innerHTML = h;
     const pidSel = document.getElementById('nodePidSel');
-    if (pidSel) pidSel.onchange = () => { PID = pidSel.value; NODE.doc = ''; NODE.view = 'texts'; openNodeWorkbench(); };
+    if (pidSel) pidSel.onchange = () => { PID = pidSel.value; NODE.doc = ''; NODE.view = 'texts'; NODE.ep = null; openNodeWorkbench(); };
+    const epSel = document.getElementById('nodeEpSel');
+    if (epSel) epSel.onchange = () => { NODE.ep = epSel.value; openNodeWorkbench(); };
     body.querySelectorAll('[data-suite]').forEach(b => b.onclick = async () => {
-      await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/suite',
-        { method: 'PUT', body: JSON.stringify({ suite: b.dataset.suite }) });
-      openNodeWorkbench();
+      if (b.dataset.suite === d.suite) return;
+      b.disabled = true;
+      try {
+        // 集级套优先于项目级：只改项目级会被集级覆盖，看起来点了没反应。
+        // 顶部切换同时写项目级与当前集级，生效套立即变化。
+        await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/suite',
+          { method: 'PUT', body: JSON.stringify({ suite: b.dataset.suite, ep: d.episode }) });
+        notify('生成套已切到' + (b.dataset.suite === 'muse' ? ' Muse（¥0 建任务）' : '原配置（API 生成，计费确认）'));
+        openNodeWorkbench();
+      } catch (e) { b.disabled = false; notify('生成套切换失败：' + e.message); }
     });
     body.querySelectorAll('[data-nview]').forEach(b => b.onclick = () => { NODE.view = b.dataset.nview; renderNodeWorkbench(); });
     bindNodeView();
@@ -2736,7 +2753,12 @@
     const segApi = (path, opts) => api('/api/projects/' + encodeURIComponent(PID) + '/video-tree' + path, opts);
     body.querySelectorAll('[data-ep-suite]').forEach(b => b.onclick = async () => {
       const [ep, suite] = b.dataset.epSuite.split('|');
-      await segApi('/episode-suite?ep=' + ep + '&suite=' + suite, { method: 'PUT' }); openNodeWorkbench();
+      b.disabled = true;
+      try {
+        await segApi('/episode-suite?ep=' + encodeURIComponent(ep) + '&suite=' + suite, { method: 'PUT' });
+        notify(ep + ' 剧集级生成套已切到' + (suite === 'muse' ? ' Muse' : '原配置'));
+        openNodeWorkbench();
+      } catch (e) { b.disabled = false; msg('剧集级生成套切换失败：' + e.message); }
     });
     body.querySelectorAll('[data-seg-select]').forEach(b => b.onclick = async () => {
       const [ep, seg, v] = b.dataset.segSelect.split('|');
