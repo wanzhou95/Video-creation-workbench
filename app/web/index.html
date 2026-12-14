@@ -1003,10 +1003,10 @@ function studioHead(k, steps, step){
 function paintStudio(k){
   const step = state.step[k];
   const p = PROJ[k];
-  const steps = k==='minsu'?M_STEPS:J_STEPS;
+  const steps = k==='minsu'?M_STEPS:(k==='product'&&window.P_STEPS)?window.P_STEPS:J_STEPS;
   let h = studioHead(k, steps, step);
-  if(step===1) h += k==='minsu' ? s1Minsu(p) : s1Manju(p);
-  if(step===2) h += k==='minsu' ? s2Minsu(p) : s2Manju(p);
+  if(step===1) h += k==='minsu' ? s1Minsu(p) : k==='product' ? s1Product(p) : s1Manju(p);
+  if(step===2) h += k==='minsu' ? s2Minsu(p) : k==='product' ? s2Product(p) : s2Manju(p);
   if(step===3) h += s3Script(p);
   if(step===4) h += s4Look(p);
   if(step===5) h += s5Board(p);
@@ -1053,6 +1053,50 @@ function s1Manju(p){
     '<div class="hint" style="margin-top:8px">有原著先快评："值不值得拆、怎么切集"；没有原著就从一句话点子起，走 develop 的题材钩子手册。粘贴内容自动保存，切换步骤/刷新不丢。</div></div>';
   h += '<div class="panel-box"><h3>项目结构</h3><div class="tree">'+esc((p.meta.name||'项目')+'/\n├─ 输入/ 小说.txt  对标/\n├─ 分集地图.md        ← develop\n└─ EP001/\n   ├─ 剧本.md 视觉设定.md 分镜.md\n   ├─ 图片提示词.md 视频提示词.md\n   ├─ 剪辑单.md\n   └─ 制作成果/')+'</div></div>';
   h += '</div><aside class="ws-side">'+skillCard('novel-analyze','抽样快评','章节索引 · 节奏分析 · 分集建议')+'</aside></div>';
+  return h;
+}
+
+/* ---------- S1 商品短剧：商品图 + 卖点（专属面板，不复用漫剧原著面板） ---------- */
+function s1Product(p){
+  let h = '<div class="ws"><div class="ws-main">';
+  h += '<div class="panel-box"><h3>① 商品图 + 卖点 <span class="r">$product-analyze</span></h3>'+
+    '<div class="row2"><div><div class="field-label">项目名</div><input class="input" value="'+esc(p.meta.name)+'"></div>'+
+    '<div><div class="field-label">画幅 / 时长</div><input class="input" value="'+esc(p.meta.aspect)+' · '+p.meta.dur+'s"></div></div>'+
+    '<div class="field-label">核心卖点（一条一行，至少 3 条）</div>'+
+    '<textarea class="input" placeholder="例：&#10;一擦就掉，不留水痕&#10;10 包 9.9，到手价&#10;宝妈 / 租房党囤货&#10;失焦自动保存到 输入/卖点.md" style="min-height:120px">'+esc(p.brief)+'</textarea>'+
+    '<div class="btn-row"><button class="btn btn-primary" onclick="var b=document.getElementById(\'genBtn\'); if(b) b.click(); else toast(\'右上角生成按钮未就绪，先选项目\')">生成商品剧情分析 →</button>'+
+    '<button class="btn btn-ghost btn-sm" onclick="jump(\'product\',2)">下一步：分集大纲</button></div>'+
+    '<div class="hint" style="margin-top:8px">先在上方上传商品图（正面 + 细节 + 使用场景），再写卖点，然后点右上角「建 Muse 任务 · 商品剧情分析」。卖点会逐字进剧情钩子，价格/功效不编造；分析确认后自动建分集任务。</div></div>';
+  h += '<div class="panel-box"><h3>项目结构</h3><div class="tree">'+esc((p.meta.name||'项目')+'/\n├─ 输入/\n│  ├─ 商品图/\n│  └─ 卖点.md\n├─ 项目开发/\n│  ├─ product-brief.md   ← product-analyze\n│  └─ creative-brief.md  ← develop\n└─ EP001/\n   ├─ 剧本.md 视觉设定.md 分镜.md\n   ├─ 图片提示词.md 视频提示词.md\n   ├─ 剪辑单.md\n   └─ 制作成果/')+'</div></div>';
+  h += '</div><aside class="ws-side">'+skillCard('product-analyze','商品剧情分析','卖点钩子 · 四幕结构 · CTA')+'</aside></div>';
+  return h;
+}
+/* ---------- S2 商品短剧：商品分析 + 分集大纲 ---------- */
+function s2Product(p){
+  const prod = realDoc('项目开发/product-brief.md');
+  const brief = realDoc('项目开发/creative-brief.md');
+  let h = '<div class="ws"><div class="ws-main">';
+  if(!prod && !brief){
+    h += emptyStage('还没有商品分析与分集结果',
+      '本页只显示当前项目的真实产物（项目开发/product-brief.md 与 creative-brief.md）。'+
+      (p.brief ? '卖点已保存 '+p.brief.length+' 字，先回①点右上角「建 Muse 任务 · 商品剧情分析」，确认后自动建分集任务。' : '先回①上传商品图并填写卖点，再生成商品剧情分析。'),
+      '<button class="btn btn-ghost btn-sm" onclick="jump(\'product\',1)">去①填商品图+卖点</button>'+
+      '<button class="btn btn-primary btn-sm" onclick="var b=document.getElementById(\'genBtn\'); if(b) b.click(); else toast(\'右上角生成按钮未就绪，先选项目\')">生成分集</button>');
+  } else {
+    if(prod) h += '<div class="panel-box"><h3>② 商品剧情分析 <span class="r">product-brief.md</span></h3><div class="md">'+esc(docExcerpt(prod,18))+'</div></div>';
+    if(brief) h += '<div class="panel-box"><h3>分集大纲 <span class="r">creative-brief.md</span></h3><div class="md">'+esc(docExcerpt(brief,22))+'</div></div>';
+    const gaps = [];
+    if(!p.chars.length) gaps.push('人物三视图（视觉设定阶段生成）');
+    if(!p.refs.length) gaps.push('场景锚点图（视觉设定/场景登记）');
+    if(!p.props.length) gaps.push('道具设定（视觉设定阶段生成）');
+    h += '<div class="panel-box"><h3>资产状态（来自真实文档）</h3>'+
+      '<div class="kv"><span class="k">人物</span><span class="v">'+(p.chars.length? esc(p.chars.map(c=>c.name).join(' / ')) : '未生成')+'</span></div>'+
+      '<div class="kv"><span class="k">场景</span><span class="v">'+(p.refs.length? esc(p.refs.map(r=>r.place).join(' / ')) : '未登记')+'</span></div>'+
+      '<div class="kv"><span class="k">道具</span><span class="v">'+(p.props.length? esc(p.props.map(x=>x.name).join(' / ')) : '未生成')+'</span></div>'+
+      (gaps.length? '<div class="hint" style="margin-top:8px">待补：'+esc(gaps.join('；'))+'</div>' : '')+'</div>';
+    h += '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\'product\',3)">去写第 1 集剧本 →</button></div>';
+  }
+  h += '</div><aside class="ws-side">'+skillCard('develop', (prod||brief)?'已产出':'未生成','核心矛盾 · 集尾钩子 · 导演阐述')+'</aside></div>';
   return h;
 }
 

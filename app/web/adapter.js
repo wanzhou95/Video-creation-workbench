@@ -4410,7 +4410,7 @@
       manjuPage.parentNode.insertBefore(sec, manjuPage.nextSibling);
     }
     // 3. 原型全局函数猴子补丁（不改 index.html 源码，运行时覆盖 window.showPage / render / paintStudio）
-    window.P_STEPS = ['商品图+卖点', 'product-analyze', '剧本', '视觉设定', '分镜', '提示词', '生产剪辑'];
+    window.P_STEPS = ['商品图+卖点', '分析分集', '剧本', '视觉设定', '分镜', '提示词', '生产剪辑'];
 
     // --- patch showPage：titles + meta + 工作室 tab 项目选择（每次都弹） ---
     const _origShowPage = window.showPage;
@@ -4551,8 +4551,8 @@
         const p = PROJ[k];
         const steps = k === 'minsu' ? M_STEPS : k === 'manju' ? J_STEPS : P_STEPS;
         let h = studioHead(k, steps, step);
-        if (step === 1) h += k === 'minsu' ? s1Minsu(p) : s1Manju(p);    // 商品短剧 step 1 复用漫剧（商品图+卖点 ≈ 原著/点子）
-        if (step === 2) h += k === 'minsu' ? s2Minsu(p) : s2Manju(p);
+        if (step === 1) h += k === 'minsu' ? s1Minsu(p) : k === 'product' ? s1Product(p) : s1Manju(p);
+        if (step === 2) h += k === 'minsu' ? s2Minsu(p) : k === 'product' ? s2Product(p) : s2Manju(p);
         if (step === 3) h += s3Script(p);
         if (step === 4) h += s4Look(p);
         if (step === 5) h += s5Board(p);
