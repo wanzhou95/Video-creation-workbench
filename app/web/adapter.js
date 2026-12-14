@@ -979,8 +979,208 @@
   }
 
   /** 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
+  /* =========================================================
+     创作页独立视频生成：Muse ¥0 / 付费模型，预览价格→确认计费→生成
+     ========================================================= */
+  let CV = { models: null, files: [], timer: null, bound: false };
+  const CV_MODE_LABEL = { text_to_video: '文生视频', first_frame: '首帧生视频',
+    first_last_frame: '首尾帧生视频', reference_image: '参考图生视频' };
+  const CV_STATUS_LABEL = { pending_confirm: '待确认计费', generating: '生成中',
+    succeeded: '已完成', failed: '失败可重试' };
+
+  function cvEl(id) { return document.getElementById(id); }
+  function cvSpec() { return (CV.models || {})[cvEl('cvModel').value] || {}; }
+
+  function cvSyncOptions() {
+    const spec = cvSpec();
+    const modeSel = cvEl('cvMode');
+    [...modeSel.options].forEach(o => {
+      o.disabled = !(spec.modes || []).includes(o.value);
+    });
+    if (modeSel.selectedOptions[0] && modeSel.selectedOptions[0].disabled) {
+      modeSel.value = (spec.modes || ['text_to_video'])[0];
+    }
+    const dur = cvEl('cvDuration'), keepD = dur.value;
+    dur.innerHTML = '';
+    for (let d = spec.duration_min || 4; d <= (spec.duration_max || 15); d++) {
+      dur.insertAdjacentHTML('beforeend', `<option value="${d}">${d} 秒</option>`);
+    }
+    dur.value = [...dur.options].some(o => o.value === keepD) ? keepD
+      : String(Math.min(10, spec.duration_max || 10));
+    const res = cvEl('cvResolution'), keepR = res.value;
+    res.innerHTML = (spec.resolutions || ['720P'])
+      .map(r => `<option>${r}</option>`).join('');
+    res.value = (spec.resolutions || []).includes(keepR) ? keepR : '720P';
+    const hint = cvEl('cvHint');
+    hint.style.display = spec.hint ? 'block' : 'none';
+    hint.textContent = spec.hint || '';
+    cvPreview();
+  }
+
+  function cvParams() {
+    return { prompt: (cvEl('mainInput').value || '').trim(),
+      model: cvEl('cvModel').value, mode: cvEl('cvMode').value,
+      duration: parseInt(cvEl('cvDuration').value, 10) || 10,
+      aspect: cvEl('cvAspect').value, resolution: cvEl('cvResolution').value,
+      image_count: CV.files.length };
+  }
+
+  async function cvPreview() {
+    const el = cvEl('cvPrice');
+    if (!el || !CV.models) return;
+    try {
+      const p = await api('/api/create-video/preview',
+        { method: 'POST', body: JSON.stringify(cvParams()) });
+      el.textContent = p.estimated_cost === 0 ? '¥0（Muse）'
+        : `约 ¥${p.estimated_cost.toFixed(2)}${p.price_estimated ? '（估算）' : ''}`;
+      el.title = `${p.label} · ${p.duration}秒 · ¥${p.unit_price_per_second}/秒，确认计费后才生成`;
+    } catch (e) {
+      el.textContent = '价格预览';
+      el.title = e.message;
+    }
+  }
+
+  function cvPaintThumbs() {
+    const box = cvEl('cvThumbs');
+    box.style.display = CV.files.length ? 'flex' : 'none';
+    box.innerHTML = CV.files.map((f, i) =>
+      `<span style="position:relative;display:inline-block">
+         <img src="${URL.createObjectURL(f)}" style="width:64px;height:64px;object-fit:cover;border-radius:8px">
+         <button data-cv-del="${i}" title="删除" style="position:absolute;top:-6px;right:-6px;border-radius:50%;width:20px;height:20px;border:none;cursor:pointer">×</button>
+         <span style="position:absolute;left:4px;bottom:4px;font-size:10px;background:rgba(0,0,0,.6);color:#fff;padding:1px 5px;border-radius:4px">${i + 1}</span>
+       </span>`).join('');
+    box.querySelectorAll('[data-cv-del]').forEach(b => b.onclick = () => {
+      CV.files.splice(parseInt(b.dataset.cvDel, 10), 1); cvPaintThumbs(); cvPreview();
+    });
+  }
+
+  async function cvPaintRecords() {
+    const box = cvEl('cvResults');
+    if (!box) return;
+    let list = [];
+    try { list = await api('/api/create-video/records') || []; }
+    catch (e) { box.innerHTML = ''; return; }
+    if (!list.length) {
+      box.innerHTML = '<div class="hint" style="text-align:center;padding:14px 0">还没有创作记录。写一句提示词，选 Muse（¥0）或付费模型，点 ↑ 生成第一条。</div>';
+      return;
+    }
+    box.innerHTML = '<h3 style="margin:0 0 12px">我的创作</h3>' + list.map(r => {
+      const when = new Date((r.created_at || 0) * 1000).toLocaleString();
+      const cost = r.estimated_cost === 0 ? '¥0' : `¥${Number(r.estimated_cost).toFixed(2)}${r.price_estimated ? '（估算）' : ''}`;
+      const st = CV_STATUS_LABEL[r.status] || r.status;
+      const task = r.task_status ? ` · 队列 ${esc(r.task_status)}` : '';
+      const media = r.status === 'succeeded' && r.output_path
+        ? `<video controls style="width:100%;max-height:420px;border-radius:10px;background:#000"
+             src="/api/create-video/records/${r.id}/file?kind=output"></video>
+           <div style="margin-top:6px"><a class="btn btn-ghost btn-sm"
+             href="/api/create-video/records/${r.id}/file?kind=output&download=1">⬇ 下载视频</a></div>`
+        : '';
+      const err = r.error ? `<div style="color:#ffb4ab;font-size:12px;margin-top:6px">${esc(r.error)}</div>` : '';
+      const retry = r.status === 'failed'
+        ? `<button class="btn btn-primary btn-sm" data-cv-retry="${r.id}">重试</button>` : '';
+      const imgs = (r.images || []).map((_, i) =>
+        `<img src="/api/create-video/records/${r.id}/file?kind=image&index=${i}"
+           style="width:44px;height:44px;object-fit:cover;border-radius:6px">`).join(' ');
+      return `<div class="panel-box" style="margin-bottom:12px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;color:#9fb3c8">
+          <b style="color:#eee">${esc((CV.models[r.model] || {}).label || r.model)}</b>
+          <span>${CV_MODE_LABEL[r.mode] || r.mode}</span><span>${esc(r.aspect)} · ${r.duration}秒 · ${esc(r.resolution)}</span>
+          <span>${cost}</span><span>${st}${task}</span><span>${when}</span>${retry}
+        </div>
+        <div style="margin:8px 0;font-size:13px;white-space:pre-wrap">${esc(r.prompt)}</div>
+        ${imgs ? `<div style="display:flex;gap:6px;margin-bottom:8px">${imgs}</div>` : ''}
+        ${media}${err}</div>`;
+    }).join('');
+    box.querySelectorAll('[data-cv-retry]').forEach(b => b.onclick = async () => {
+      try {
+        await api(`/api/create-video/records/${b.dataset.cvRetry}/retry`, { method: 'POST' });
+        notify('已重新提交生成'); cvPaintRecords(); cvPoll();
+      } catch (e) { notify('重试失败：' + e.message); }
+    });
+    if (list.some(r => r.status === 'generating')) cvPoll();
+  }
+
+  function cvPoll() {
+    if (CV.timer) return;
+    CV.timer = setInterval(async () => {
+      const box = cvEl('cvResults');
+      if (!box || !box.offsetParent) return;
+      await cvPaintRecords();
+      try {
+        const list = await api('/api/create-video/records') || [];
+        if (!list.some(r => r.status === 'generating')) {
+          clearInterval(CV.timer); CV.timer = null;
+        }
+      } catch (e) { /* 下轮再试 */ }
+    }, 6000);
+  }
+
+  async function cvSend() {
+    const p = cvParams();
+    if (!p.prompt) { notify('先写视频提示词'); cvEl('mainInput').focus(); return; }
+    let price;
+    try {
+      price = await api('/api/create-video/preview',
+        { method: 'POST', body: JSON.stringify(p) });
+    } catch (e) { notify(e.message); return; }
+    if (!price.ready) { notify(price.hint || '该模型未配置'); return; }
+    const ok = await appConfirm({
+      title: price.estimated_cost === 0 ? '用 Muse 生成（¥0）' : '确认计费生成',
+      icon: '🎬',
+      message: `${price.label} · ${CV_MODE_LABEL[p.mode]} · ${p.aspect} · ${p.duration}秒 · ${p.resolution}\n` +
+        (price.estimated_cost === 0
+          ? '建 Muse 队列任务，巡检自动生成回写，不花钱。'
+          : `预计 ¥${price.estimated_cost.toFixed(2)}${price.price_estimated ? '（token 换算估算）' : ''}（¥${price.unit_price_per_second}/秒），确认后立即调用生成。`),
+      okText: price.estimated_cost === 0 ? '建任务生成' : '确认计费',
+      cancelText: '取消' });
+    if (!ok) return;
+    const fd = new FormData();
+    Object.entries(p).forEach(([k, v]) => { if (k !== 'image_count') fd.append(k, v); });
+    CV.files.forEach(f => fd.append('files', f));
+    try {
+      const res = await fetch('/api/create-video/records', { method: 'POST', body: fd });
+      const rec = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(rec.detail || (res.status + ' ' + res.statusText));
+      await api(`/api/create-video/records/${rec.id}/confirm`, { method: 'POST' });
+      notify(p.model === 'muse' ? '已建 Muse 任务，巡检生成后在下方出现' : '已提交生成，下方看进度');
+      CV.files = []; cvPaintThumbs(); cvPreview();
+      cvPaintRecords(); cvPoll();
+    } catch (e) { notify('生成提交失败：' + e.message); }
+  }
+
+  async function initCreateVideo() {
+    if (CV.bound || !cvEl('cvModel')) return;
+    CV.bound = true;
+    try {
+      const data = await api('/api/create-video/models');
+      CV.models = data.models || {};
+    } catch (e) { return; }
+    const sel = cvEl('cvModel');
+    sel.innerHTML = Object.entries(CV.models)
+      .map(([k, s]) => `<option value="${k}">${esc(s.label)}${s.ready ? '' : '（未配置）'}</option>`).join('');
+    sel.value = 'muse';
+    ['cvModel', 'cvMode', 'cvAspect', 'cvDuration', 'cvResolution'].forEach(id =>
+      cvEl(id).addEventListener('change', () => {
+        if (id === 'cvModel') cvSyncOptions(); else cvPreview();
+      }));
+    cvEl('mainInput').addEventListener('input', cvPreview);
+    cvEl('cvPlus').onclick = () => cvEl('cvFiles').click();
+    cvEl('cvFiles').onchange = e => {
+      CV.files = CV.files.concat([...e.target.files]);
+      e.target.value = '';
+      const mode = cvEl('cvMode');
+      if (mode.value === 'text_to_video' && CV.files.length) {
+        mode.value = CV.files.length >= 2 ? 'reference_image' : 'first_frame';
+      }
+      cvPaintThumbs(); cvPreview();
+    };
+    cvEl('cvSend').onclick = cvSend;
+    cvSyncOptions();
+    cvPaintRecords();
+  }
+
   async function enhanceHome() {
-  
+    initCreateVideo();
   /* =========================================================
      2.0 第一期：节点化工作台外壳（左导航 + 文本/分镜/参考图节点 + 双套选择器）
      旧工作室入口保留；视频工作树/素材库/音频/草稿箱为后续期占位。
