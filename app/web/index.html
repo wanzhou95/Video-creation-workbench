@@ -409,7 +409,9 @@ select option:disabled{color:#6b7280}
 .cdur button{border:none;background:transparent;color:#a7adb7;cursor:pointer;border-radius:6px;padding:2px 6px;font-size:11.5px;line-height:1.4}
 .cdur button:hover{background:rgba(255,255,255,.1);color:#fff}
 .cdur button:disabled{opacity:.3;cursor:default;background:transparent}
-.cdur .cdur-val{color:#e9ebef;font-weight:600;min-width:38px;text-align:center}
+.cdur .cdur-val{color:#e9ebef;font-weight:600;width:42px;text-align:center;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:6px;padding:2px 2px;font-size:11.5px}
+.cdur input.cdur-val::-webkit-outer-spin-button,.cdur input.cdur-val::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.cdur input.cdur-val{-moz-appearance:textfield;appearance:textfield}
 .cdur .cdur-chip.on{background:rgba(127,139,255,.28);color:#fff}
 .cdur .cdur-sep{width:1px;height:14px;background:rgba(255,255,255,.14);margin:0 2px}
 .send-btn{width:30px;height:30px;border-radius:50%;background:#f2f3f5;color:#111;display:grid;place-items:center;font-size:14px;margin-left:auto}
@@ -576,7 +578,7 @@ select option:disabled{color:#6b7280}
             <textarea id="mainInput" placeholder="写视频提示词，如：一只橘猫坐在窗边看海，镜头缓推，海浪声。点 ＋ 可上传首帧/参考图"></textarea>
             <div class="crow" style="flex-wrap:wrap;gap:6px">
               <select id="cvKind" class="cpill" title="生成类型"><option value="video">视频生成</option><option value="image">图片生成</option></select>
-              <select id="cvModel" class="cpill" title="通道/模型"><option value="muse">Muse（¥0）</option></select>
+              <select id="cvModel" class="cpill" title="通道/模型"><option value="muse">Muse · ¥0 半自动</option><option value="wan3">Wan3</option><option value="happywan">HappyWan</option><option value="seedance">Seedance 2.0</option><option value="seedance-2.5">Seedance 2.5</option><option value="minimax-h3">MiniMax H3</option></select>
               <select id="cvMode" class="cpill" title="生成模式（首尾帧与参考图互斥）">
                 <option value="text_to_video">文生视频</option>
                 <option value="first_frame">首帧生视频</option>
@@ -587,9 +589,9 @@ select option:disabled{color:#6b7280}
                 <option>16:9</option><option>9:16</option><option>1:1</option>
                 <option>4:3</option><option>3:4</option><option>21:9</option>
               </select>
-              <span id="cvDuration" class="cdur" title="时长：点预设档位，或用 −/+ 逐秒微调"><button type="button" data-cdur-step="-1" title="减 1 秒">−</button><span class="cdur-val" id="cvDurationVal">10 秒</span><button type="button" data-cdur-step="1" title="加 1 秒">+</button><span class="cdur-sep"></span><span id="cvDurationPresets"><button type="button" class="cdur-chip" data-cdur-preset="5">5s</button><button type="button" class="cdur-chip on" data-cdur-preset="10">10s</button><button type="button" class="cdur-chip" data-cdur-preset="15">15s</button></span></span>
+              <span id="cvDuration" class="cdur" title="时长：点预设档位，或用 −/+ 逐秒微调"><button type="button" data-cdur-step="-1" title="减 1 秒">−</button><input class="cdur-val" id="cvDurationVal" type="number" min="4" max="15" step="1" value="10" title="可直接输入秒数，回车或失焦生效"><span>秒</span><button type="button" data-cdur-step="1" title="加 1 秒">+</button><span class="cdur-sep"></span><span id="cvDurationPresets"><button type="button" class="cdur-chip" data-cdur-preset="5">5s</button><button type="button" class="cdur-chip on" data-cdur-preset="10">10s</button><button type="button" class="cdur-chip" data-cdur-preset="15">15s</button></span></span>
               <select id="cvResolution" class="cpill" title="分辨率"><option>480P</option><option selected>720P</option><option>1080P</option></select>
-              <span class="cpill" id="cvPrice" title="先预览价格，确认计费后才生成">价格预览</span>
+              <button type="button" class="cpill" id="cvPrice" title="点击预览价格，确认计费后才生成" style="cursor:pointer">价格预览</button>
               <button class="send-btn" id="cvSend" title="预览并生成">↑</button>
             </div>
             <div id="cvHint" style="display:none;margin-top:6px;font-size:12px;color:#ffb4ab"></div>

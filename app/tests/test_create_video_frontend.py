@@ -33,16 +33,18 @@ def test_dropdown_options_visible_and_not_empty():
     assert "select option{color:#e9ebef;background:#1b1e26}" in INDEX
     # 生成类型含图片生成；模型/分辨率有静态兜底选项，JS 填充前不为空
     assert '<option value="image">图片生成</option>' in INDEX
-    assert '<option value="muse">Muse（¥0）</option>' in INDEX
+    assert '<option value="muse">Muse · ¥0 半自动</option>' in INDEX
+    assert '<option value="happywan">HappyWan</option>' in INDEX
     assert "<option selected>720P</option>" in INDEX
 
 
 def test_model_fetch_independent_and_retryable():
     # 视频/图片模型接口独立拉取，任一失败不拖垮整组下拉
     assert "Promise.allSettled" in ADAPTER
-    # 绑定标记只能在拉取成功后置位，失败可重试（不能先 bound 再 return）
+    # 控件绑定与模型拉取解耦：先绑（兜底注册表），拉取失败靠 modelsLoaded 标记重试
+    assert "function cvBind()" in ADAPTER
     init = ADAPTER[ADAPTER.index("async function initCreateVideo"):]
-    assert init.index("Promise.allSettled") < init.index("CV.bound = true")
+    assert "CV.modelsLoaded" in init and "CV.loadError" in init
 
 
 def test_duration_compact_presets_not_long_dropdown():

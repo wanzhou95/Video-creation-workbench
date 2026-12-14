@@ -500,6 +500,7 @@
       // 没选项目 → 设 window.__REAL__.pid = null，showPage 会拦截
       window.__REAL__ = { pid: null, meta: null, docs: {}, assets: data.assets || [], live: LIVE };
       PROJ.minsu = emptyProj(); PROJ.manju = emptyProj(); PROJ.product = emptyProj();
+      enhanceHome();  // 无项目也要绑创作页控件（模型/价格/发送），不能只剩静态兜底
       return;
     }
     // 三 tab 共用同一后端项目的真实文档
@@ -983,7 +984,22 @@
   /* =========================================================
      创作页独立视频生成：Muse ¥0 / 付费模型，预览价格→确认计费→生成
      ========================================================= */
-  let CV = { models: null, imageModels: null, kind: 'video', files: [], timer: null, bound: false, duration: 10 };
+  let CV = { models: null, imageModels: null, kind: 'video', files: [], timer: null, bound: false,
+    duration: 10, modelsLoaded: false, imageModelsLoaded: false, loadError: '' };
+  // 接口未返回/失败时的完整兜底注册表：付费模型不能消失；ready/hint 以后端返回为准覆盖。
+  const CV_FALLBACK_MODELS = {
+    muse: { label: 'Muse · ¥0 半自动', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 15, resolutions: ['720P'], ready: true, hint: '建队列任务，巡检自动生成回写（约 10 秒/条）' },
+    wan3: { label: 'Wan3.0（万相）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 2, duration_max: 30, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
+    happywan: { label: 'HappyWan', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 2, duration_max: 45, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
+    seedance: { label: 'Seedance 2.0（火山方舟）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 15, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
+    'seedance-2.5': { label: 'Seedance 2.5（火山方舟）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 30, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
+    'minimax-h3': { label: 'MiniMax H3', modes: ['text_to_video','first_frame'], duration_min: 4, duration_max: 15, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' } };
+  const CV_FALLBACK_IMAGE_MODELS = {
+    muse: { label: 'Muse · ¥0 半自动', modes: ['text_to_image','reference_image'], ready: true, hint: '建队列任务，巡检自动生成回写' },
+    volcengine: { label: '火山 Seedream-5.0-flash', modes: ['text_to_image','reference_image'], ready: false, hint: '模型状态加载中…' },
+    siliconflow: { label: '硅基流动 Kolors', modes: ['text_to_image'], ready: false, hint: '模型状态加载中…' },
+    'siliconflow-kontext': { label: '硅基流动 FLUX.1-Kontext-dev', modes: ['text_to_image','reference_image'], ready: false, hint: '模型状态加载中…' },
+    minimax: { label: 'MiniMax Image', modes: ['text_to_image'], ready: false, hint: '模型状态加载中…' } };
   const CV_MODE_LABEL = { text_to_video: '文生视频', first_frame: '首帧生视频',
     first_last_frame: '首尾帧生视频', reference_image: '参考图生视频' };
   const CV_STATUS_LABEL = { pending_confirm: '待确认计费', generating: '生成中',
@@ -1001,7 +1017,8 @@
     const [lo, hi] = cvDurationRange();
     CV.duration = Math.max(lo, Math.min(hi, parseInt(v, 10) || 10));
     const val = cvEl('cvDurationVal');
-    if (val) val.textContent = CV.duration + ' 秒';
+    if (val) { val.value = CV.duration; val.min = lo; val.max = hi;
+      val.title = `可直接输入秒数（${lo}–${hi} 秒），回车或失焦生效`; }
     const box = cvEl('cvDuration');
     if (box) {
       box.querySelectorAll('[data-cdur-preset]').forEach(b =>
@@ -1046,10 +1063,11 @@
     const res = cvEl('cvResolution'), keepR = res.value;
     res.innerHTML = (spec.resolutions || ['720P'])
       .map(r => `<option>${r}</option>`).join('');
-    res.value = (spec.resolutions || []).includes(keepR) ? keepR : '720P';
+    res.value = (spec.resolutions || []).includes(keepR) ? keepR : ((spec.resolutions || ['720P']).includes('720P') ? '720P' : (spec.resolutions || ['720P'])[0]);
     const hint = cvEl('cvHint');
-    hint.style.display = spec.hint ? 'block' : 'none';
-    hint.textContent = spec.hint || '';
+    const hintText = [CV.loadError, spec.hint].filter(Boolean).join('；');
+    hint.style.display = hintText ? 'block' : 'none';
+    hint.textContent = hintText;
     cvPreview();
   }
 
@@ -1061,20 +1079,26 @@
       image_count: CV.files.length };
   }
 
-  async function cvPreview() {
+  async function cvPreview(showDetail) {
     const el = cvEl('cvPrice');
-    if (!el || !CV.models) return;
+    if (!el) return;
+    if (showDetail) { el.textContent = '预览中…'; await initCreateVideo(); }
     try {
       const p = await api(CV.kind === 'image' ? '/api/create-image/preview' : '/api/create-video/preview',
         { method: 'POST', body: JSON.stringify(cvParams()) });
+      const detail = CV.kind === 'image'
+        ? `${p.label} · ${cvEl('cvAspect').value} · ¥${p.unit_price}/张`
+        : `${p.label} · ${CV_MODE_LABEL[p.mode] || p.mode} · ${p.aspect} · ${p.duration}秒 · ${p.resolution} · ¥${p.unit_price_per_second}/秒`;
       el.textContent = p.estimated_cost === 0 ? '¥0'
         : `约 ¥${p.estimated_cost.toFixed(2)}${p.price_estimated ? '（估算）' : ''}`;
-      el.title = CV.kind === 'image'
-        ? `${p.label} · ¥${p.unit_price}/张，确认计费后才生成`
-        : `${p.label} · ${p.duration}秒 · ¥${p.unit_price_per_second}/秒，确认计费后才生成`;
+      el.title = detail + '，确认计费后才生成';
+      if (showDetail) notify(p.ready ? `价格预览：${detail}，预计 ${el.textContent}`
+        : `价格预览：${detail}，预计 ${el.textContent}；但${p.hint || '该模型未配置'}`);
+      if (!p.ready && p.hint) { const h = cvEl('cvHint'); h.style.display = 'block'; h.textContent = p.hint; }
     } catch (e) {
       el.textContent = '价格预览';
-      el.title = e.message;
+      el.title = '点击重试：' + e.message;
+      if (showDetail) notify('价格预览失败：' + e.message + '（确认后端已重启到最新版）');
     }
   }
 
@@ -1235,27 +1259,21 @@
   function cvFillModels() {
     const sel = cvEl('cvModel');
     const models = CV.kind === 'image' ? CV.imageModels : CV.models;
+    const keep = sel.value;
     sel.innerHTML = Object.entries(models || {})
       .map(([k, s]) => `<option value="${k}">${esc(s.label)}${s.ready ? '' : '（未配置）'}</option>`).join('');
-    sel.value = 'muse';
+    sel.value = (models || {})[keep] ? keep : 'muse';
   }
 
-  async function initCreateVideo() {
-    if (CV.bound || CV.loading || !cvEl('cvModel')) return;
-    CV.loading = true;
-    // 视频/图片模型接口独立拉取：任一失败不拖垮另一组下拉（旧后端缺图片接口时视频仍可用）
-    const [vid, img] = await Promise.allSettled([
-      api('/api/create-video/models'), api('/api/create-image/models')]);
-    CV.loading = false;
-    if (vid.status === 'fulfilled') CV.models = vid.value.models || {};
-    if (img.status === 'fulfilled') CV.imageModels = img.value.models || {};
-    if (!CV.models && !CV.imageModels) return;  // 未绑定，下次进首页重试
-    CV.models = CV.models || { muse: { label: 'Muse（¥0）', modes: Object.keys(CV_MODE_LABEL), duration_min: 4, duration_max: 15, resolutions: ['720P'], ready: true } };
-    CV.imageModels = CV.imageModels || { muse: { label: 'Muse（¥0）', modes: ['text_to_image', 'reference_image'], ready: true } };
+  function cvBind() {
+    if (CV.bound || !cvEl('cvModel')) return;
     CV.bound = true;
+    if (!CV.models) CV.models = CV_FALLBACK_MODELS;
+    if (!CV.imageModels) CV.imageModels = CV_FALLBACK_IMAGE_MODELS;
     cvFillModels();
-    if (cvEl('cvKind')) cvEl('cvKind').addEventListener('change', e => {
+    cvEl('cvKind').addEventListener('change', e => {
       CV.kind = e.target.value; cvFillModels(); cvSyncOptions();
+      initCreateVideo();
     });
     ['cvModel', 'cvMode', 'cvAspect', 'cvResolution'].forEach(id =>
       cvEl(id).addEventListener('change', () => {
@@ -1269,20 +1287,57 @@
       else return;
       cvPreview();
     });
-    cvEl('mainInput').addEventListener('input', cvPreview);
+    const durInput = cvEl('cvDurationVal');
+    const applyDurInput = () => {
+      const raw = String(durInput.value).trim();
+      const n = parseInt(raw, 10);
+      const [lo, hi] = cvDurationRange();
+      if (!raw || Number.isNaN(n)) { notify(`秒数请输入 ${lo}–${hi} 的整数`); cvSetDuration(CV.duration); return; }
+      if (n < lo || n > hi) notify(`该模型时长 ${lo}–${hi} 秒，已调整为 ${Math.max(lo, Math.min(hi, n))} 秒`);
+      cvSetDuration(n); cvPreview();
+    };
+    durInput.addEventListener('change', applyDurInput);
+    durInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyDurInput(); durInput.blur(); } });
+    let inputTimer = null;
+    cvEl('mainInput').addEventListener('input', () => {
+      clearTimeout(inputTimer); inputTimer = setTimeout(() => cvPreview(), 500);
+    });
     cvEl('cvPlus').onclick = () => cvEl('cvFiles').click();
     cvEl('cvFiles').onchange = e => {
-      CV.files = CV.files.concat([...e.target.files]);
+      const picked = [...e.target.files].filter(f => f.type.startsWith('image/'));
+      if (picked.length !== e.target.files.length) notify('只接受图片文件，已忽略非图片');
+      CV.files = CV.files.concat(picked);
       e.target.value = '';
       const mode = cvEl('cvMode');
-      if (mode.value === 'text_to_video' && CV.files.length) {
+      if (CV.kind === 'image') {
+        if (mode.value === 'text_to_image' && CV.files.length) mode.value = 'reference_image';
+      } else if (mode.value === 'text_to_video' && CV.files.length) {
         mode.value = CV.files.length >= 2 ? 'reference_image' : 'first_frame';
       }
+      if (CV.files.length) notify(`已上传 ${CV.files.length} 张图，模式：${mode.selectedOptions[0].textContent}（首尾帧与参考图互斥）`);
       cvPaintThumbs(); cvPreview();
     };
+    cvEl('cvPrice').onclick = () => cvPreview(true);
     cvEl('cvSend').onclick = cvSend;
     cvSyncOptions();
-    cvPaintRecords();
+  }
+
+  async function initCreateVideo() {
+    if (!cvEl('cvModel')) return;
+    cvBind();
+    if (CV.loading || (CV.modelsLoaded && CV.imageModelsLoaded)) return;
+    CV.loading = true;
+    const [vid, img] = await Promise.allSettled([
+      api('/api/create-video/models'), api('/api/create-image/models')]);
+    CV.loading = false;
+    const errors = [];
+    if (vid.status === 'fulfilled' && vid.value.models) { CV.models = vid.value.models; CV.modelsLoaded = true; }
+    else errors.push('视频模型列表加载失败');
+    if (img.status === 'fulfilled' && img.value.models) { CV.imageModels = img.value.models; CV.imageModelsLoaded = true; }
+    else errors.push('图片模型列表加载失败');
+    CV.loadError = errors.length
+      ? errors.join('、') + '（付费模型先按兜底列表显示，配置状态以重启后端后为准；点「价格预览」可重试）' : '';
+    cvFillModels(); cvSyncOptions(); cvPaintRecords();
   }
 
   async function enhanceHome() {
@@ -5624,6 +5679,7 @@
 
   // 暴露给原型的 onclick（拼接/批量按钮动态注入，onclick 字符串引用 window.*）
   bindAccountAvatar();   // 页面加载即绑头像，不依赖选项目/登录态
+  initCreateVideo();     // 创作页控件页面加载即绑，不依赖选项目/模型接口成功
   window.concatEpisode = concatEpisode;
   window.batchProduce = batchProduce;
   window.renderProducePanel = renderProducePanel;

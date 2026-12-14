@@ -95,11 +95,11 @@ def image_models_payload() -> dict:
 
 
 def validate_image(*, prompt: str, model: str, mode: str, aspect: str,
-                   image_count: int) -> dict:
+                   image_count: int, allow_empty_prompt: bool = False) -> dict:
     spec = CREATE_IMAGE_MODELS.get((model or "").strip().lower())
     if not spec:
         raise ValueError(f"未知图片模型: {model}（可用: {', '.join(CREATE_IMAGE_MODELS)}）")
-    if not (prompt or "").strip():
+    if not (prompt or "").strip() and not allow_empty_prompt:
         raise ValueError("先写图片提示词")
     if mode not in IMAGE_MODES or mode not in spec["modes"]:
         raise ValueError(f"{spec['label']} 不支持该模式，请换模型或改模式")
@@ -112,7 +112,7 @@ def validate_image(*, prompt: str, model: str, mode: str, aspect: str,
 
 
 def preview_image(**kw) -> dict:
-    v = validate_image(**kw)
+    v = validate_image(allow_empty_prompt=True, **kw)
     spec = CREATE_IMAGE_MODELS[v["model"]]
     ready, hint = _image_ready(v["model"])
     return {**v, "label": spec["label"], "estimated_cost": spec["price"],
@@ -150,10 +150,11 @@ def _spec(model: str) -> dict:
 
 
 def validate(*, prompt: str, model: str, mode: str, duration: float,
-             aspect: str, resolution: str, image_count: int) -> dict:
+             aspect: str, resolution: str, image_count: int,
+             allow_empty_prompt: bool = False) -> dict:
     """参数校验（预览与确认共用）：模式/时长/参考图上限/互斥由 mode 单选保证。"""
     spec = _spec(model)
-    if not (prompt or "").strip():
+    if not (prompt or "").strip() and not allow_empty_prompt:
         raise ValueError("先写视频提示词")
     if mode not in MODES:
         raise ValueError(f"未知生成模式: {mode}")
@@ -177,7 +178,7 @@ def validate(*, prompt: str, model: str, mode: str, duration: float,
 
 
 def preview(**kw) -> dict:
-    v = validate(**kw)
+    v = validate(allow_empty_prompt=True, **kw)  # 预览只估价，空提示词也能看价
     spec = _spec(v["model"])
     if v["model"] == "minimax-h3":
         from .media import price_for
