@@ -129,7 +129,9 @@ def _project_lock_key(pid: str) -> str:
 JOB_TTL = 1800        # 内存缓存里已结束任务保留 30 分钟（库里永久保留）
 JOB_MAX = 200         # 内存缓存条数上限，超限只淘汰缓存、不删库
 # SSE 的终态集合：除了阶段任务的 done/error/blocked，还有生产子任务的 succeeded/failed/collected。
-_TERMINAL = {"done", "error", "blocked", "succeeded", "failed", "collected"}
+_TERMINAL = {"done", "error", "blocked", "succeeded", "failed", "collected", "cancelled"}
+# 阶段任务取消事件（只活内存、不进 JOBS 落库）：取消接口置位，引擎在每轮/写文件前检查
+_JOB_CANCEL: dict[str, threading.Event] = {}
 
 # Cookie session（多账号：sessions.json 存 token -> {username, role, created_at}，在 app/data/ 不入库）
 _SESSIONS_FILE = settings.app_data_dir / "sessions.json"
@@ -984,22 +986,48 @@ def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""
     holder = _acquire_lock(lock_key, jid, stage, pid)
     if holder:
         job.update(status="error", error=_lock_busy_error(holder), finished=time.time())
+        _JOB_CANCEL.pop(jid, None)
         return
+    cancel_event = _JOB_CANCEL.setdefault(jid, threading.Event())
+    # 运行前快照目标文档：取消后恢复，绝不让半成品覆盖已有内容
+    _st = STAGES[stage]
+    _target = ((p.root / _st.target) if getattr(_st, "target_scope", "ep") == "root"
+               else (p.ep_dir(ep) / _st.target))
+    _snapshot = _target.read_bytes() if _target.is_file() else None
     try:
         brief_file = p.resolve("输入/卖点.md")
         brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
         r = run_stage(p, ep, stage, brief, marketing=True,
                       duration_range=(settings.video_duration_min, settings.video_duration_max)
                       if stage == "storyboard" else None,
-                      on_turn=_emit, user_instruction=user_instruction)
-        # 只回传最近 12 条日志给前端展示；完整日志在 CLI 模式才落 .engine-<stage>.log
-        if job.get("status") == "running":   # 已被取消则不覆盖取消状态
+                      on_turn=_emit, user_instruction=user_instruction,
+                      cancel_event=cancel_event)
+        if cancel_event.is_set() or getattr(r, "cancelled", False):
+            # 真取消：恢复运行前快照（原来没有就删掉半成品），已有内容不被破坏
+            try:
+                if _snapshot is None:
+                    _target.unlink(missing_ok=True)
+                else:
+                    _target.parent.mkdir(parents=True, exist_ok=True)
+                    _target.write_bytes(_snapshot)
+            except OSError:
+                pass
+            job.update(status="cancelled", ok=False, turns=r.turns, tokens=r.usage,
+                       error="已被手动取消，结果未回写（已恢复生成前内容）",
+                       log=r.log[-12:], finished=time.time())
+        elif job.get("status") == "running":
+            # 只回传最近 12 条日志给前端展示；完整日志在 CLI 模式才落 .engine-<stage>.log
             job.update(status="done", ok=r.ok, turns=r.turns, tokens=r.usage,
                        check_output=r.check_output, log=r.log[-12:], finished=time.time())
     except Exception as e:  # noqa: BLE001 —— 线程内异常必须落到 job，否则前端轮询永远 running
-        if job.get("status") == "running":
+        if cancel_event.is_set():
+            job.update(status="cancelled", ok=False,
+                       error="已被手动取消，结果未回写（已恢复生成前内容）",
+                       finished=time.time())
+        elif job.get("status") == "running":
             job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
     finally:
+        _JOB_CANCEL.pop(jid, None)
         _release_lock(lock_key, jid)
 
 
@@ -1109,6 +1137,7 @@ def run_stage_api(pid: str, stage: str, ep: str = "EP001", auto_next: bool = Tru
                 "message": "已建 Muse 文本任务，等旁聊生成回写（不调文本 API，¥0）"}
     _prune_jobs()
     jid = uuid.uuid4().hex[:12]
+    _JOB_CANCEL[jid] = threading.Event()
     JOBS[jid] = {"id": jid, "stage": stage, "episode": ep, "status": "running",
                  "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
                  "model": settings.llm_model, "suite": "api",
@@ -1152,18 +1181,37 @@ def run_lock_status(pid: str):
 
 @app.post("/api/projects/{pid}/run-lock/cancel")
 def run_lock_cancel(pid: str):
-    """取消/重置运行锁（项目属主/管理员经中间件校验）。旧线程无法强杀，
-    但其结果不再覆盖取消状态，锁立即释放可重新运行。"""
+    """取消正在运行的阶段（项目属主/管理员经中间件校验）。
+
+    真取消语义：置取消事件，引擎在当前模型调用结束后停下、不执行写文件，
+    并恢复运行前快照；锁在线程真正退出后释放（避免旧线程与新运行并发写同一文档）。
+    当前这一轮模型调用无法强杀，其 token 费用已产生，后续轮次不再调用。"""
     _project(pid)
     key = _project_lock_key(pid)
     holder = _lock_holder(key)
     if not holder:
         return {"locked": False, "cancelled": False}
     job = JOBS.get(holder["jid"])
+    ev = _JOB_CANCEL.get(holder["jid"])
+    if ev is None:
+        # 无取消事件的旧任务（不应出现）：退回标记错误+释放锁
+        if job is not None and job.get("status") == "running":
+            job.update(status="cancelled", ok=False, error="已被手动取消",
+                       finished=time.time())
+        _release_lock(key, holder["jid"])
+        return {"locked": False, "cancelled": True, "stage": holder["stage"],
+                "status": "cancelled"}
+    ev.set()
     if job is not None and job.get("status") == "running":
-        job.update(status="error", error="已被手动取消（运行锁已释放）", finished=time.time())
-    _release_lock(key, holder["jid"])
-    return {"locked": False, "cancelled": True, "stage": holder["stage"]}
+        job.update(cancelling=True)
+        evts = job.get("events")
+        if evts is not None:
+            evts.append({"t": time.time(), "turn": 0, "action": "cancel",
+                         "chunk": "已请求取消：当前模型调用结束后停止，结果不回写",
+                         "usage": {}})
+    return {"locked": True, "cancelled": True, "stage": holder["stage"],
+            "status": "cancelling",
+            "message": "已请求取消：当前模型调用结束后停止，结果不回写并恢复生成前内容"}
 
 
 @app.post("/api/projects/{pid}/check")

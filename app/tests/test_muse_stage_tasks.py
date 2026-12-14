@@ -145,8 +145,9 @@ def test_stage_task_status_returns_newest_not_oldest(env):
     target = proj / "剧集/EP001/剧本.md"
     target.write_text("# 旧剧本\n", encoding="utf-8")
     old = c.post("/api/projects/manju_m/run/write").json()["muse_task"]
-    target.write_text("# 第一版剧本\n\n## SC001 公路\n", encoding="utf-8")
+    # pending 可取消；已回写（awaiting_confirm）不可取消，见 test_stage_confirm_cancel
     assert c.post(f"/api/projects/manju_m/muse-tasks/{old['task_id']}/cancel").json()["status"] == "cancelled"
+    target.write_text("# 第一版剧本\n\n## SC001 公路\n", encoding="utf-8")
     # 重新生成：新建 write 任务并回写新版
     new = c.post("/api/projects/manju_m/run/write").json()["muse_task"]
     assert new["task_id"] != old["task_id"]

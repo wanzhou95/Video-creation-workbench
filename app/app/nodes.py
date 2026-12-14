@@ -1817,8 +1817,11 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str,
             t["baseline"] = _target_baseline(p, (t.get("target") or {}).get("path", ""))
         return move("pending")
     if action == "cancel":
-        if st in ("done",):
-            raise NodeError("已完成任务不可取消")
+        if st in ("written_back", "awaiting_confirm"):
+            raise NodeError("任务已回写，不可取消（内容已落盘，取消撤不回）；"
+                            "请在页面确认回写，或重新生成覆盖")
+        if st not in ("pending", "claimed", "generating"):
+            raise NodeError(f"任务状态 {st} 不可取消")
         return move("cancelled")
     if action == "fail":
         return move("failed")

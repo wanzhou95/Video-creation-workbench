@@ -155,14 +155,17 @@ class StageResult:
     log: list[str] = field(default_factory=list)
     usage: dict = field(default_factory=dict)
     final_text: str = ""
+    cancelled: bool = False   # 用户取消：结果不回写（调用方恢复运行前快照）
 
 
 class _Toolkit:
     """把工具调用落到文件系统 / 校验脚本上，并强制白名单（读：输入类文档；写：仅本阶段目标文档）。"""
 
-    def __init__(self, project: Project, ep: str, stage: Stage, duration_range: tuple[int, int] | None = None):
+    def __init__(self, project: Project, ep: str, stage: Stage, duration_range: tuple[int, int] | None = None,
+                 cancel_event=None):
         self.project, self.ep, self.stage = project, ep, stage
         self.duration_range = duration_range
+        self.cancel_event = cancel_event   # threading.Event：置位后 write_file 一律拒绝
         self.ep_dir = project.ep_dir(ep)
         # target_scope="root" → 目标在项目根（novel-analyze/develop）；否则相对剧集/<EP>/
         if getattr(stage, "target_scope", "ep") == "root":
@@ -201,6 +204,8 @@ class _Toolkit:
 
     def write_file(self, path: str, content: str, mode: str = "overwrite") -> str:
         """write_file 工具实现：只允许写本阶段目标文档；append 追加、overwrite 覆盖。"""
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return "[已取消] 用户已取消本次生成，禁止回写"
         p = (self.project.root / path).resolve() if not Path(path).is_absolute() else Path(path).resolve()
         ep_path = (self.ep_dir / path).resolve()
         project_path = (self.project.root / path).resolve()
@@ -308,7 +313,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
               *, marketing: bool = False, max_turns: int | None = None, max_fix_rounds: int = 2,
               duration_range: tuple[int, int] | None = None,
               max_seconds: float | None = None,
-              on_turn=None, user_instruction: str = "") -> StageResult:
+              on_turn=None, user_instruction: str = "", cancel_event=None) -> StageResult:
     """跑一个阶段直到「目标文档写入 + 校验通过」，或触发早停转「待人工」。
 
     on_turn(turn, action, chunk, usage) 每轮结束被调用一次（可选），用于 SSE 推给前端或落日志。
@@ -321,7 +326,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         brief = (brief.rstrip() + "\n\n" + _pb) if brief.strip() else _pb
     # 每个阶段启动前都把实景目录 hash 文件名回填到场景登记.md —— 引擎运行看到的永远是最新场景
     sync_scene_registry(project)
-    kit = _Toolkit(project, ep, stage, duration_range=duration_range)
+    kit = _Toolkit(project, ep, stage, duration_range=duration_range, cancel_event=cancel_event)
     # 分镜阶段：按实景目录当前照片选参考图语法分支；其余阶段 photos 不参与
     messages = build_messages(
         stage, brief, kit.input_listing(), marketing,
@@ -351,7 +356,14 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     has_check_tool = stage_id not in _NO_CHECK_STAGES
     stop_hint = "重新写入后停下，系统会自动校验" if not has_check_tool else "重新写入，并再次 run_check"
 
+    def _cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
     for turn in range(1, turns + 1):
+        if _cancelled():
+            res.cancelled = True
+            res.log.append("用户取消：停止后续模型调用，结果不回写")
+            return res
         res.turns = turn
         # 每轮开头推一条 SSE：轮次 + 总 token 累计（供前端画进度条）
         if on_turn:
@@ -363,6 +375,13 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             res.log.append(f"超过单阶段时限 {int(budget)}s，早停转「待人工」（已产生费用不再继续）")
             return res
         reply: Reply = client.chat(messages, _NO_CHECK_TOOLS if stage_id in _NO_CHECK_STAGES else TOOLS)
+        if _cancelled():
+            # 当前模型调用无法强杀（该轮 token 已产生），但其工具调用/写文件一律不执行
+            res.cancelled = True
+            res.usage["prompt"] = res.usage.get("prompt", 0) + reply.usage.get("prompt", 0)
+            res.usage["completion"] = res.usage.get("completion", 0) + reply.usage.get("completion", 0)
+            res.log.append("用户取消：当前模型调用已结束，其结果不回写")
+            return res
         print(f"[{stage_id}] 第 {turn} 轮：工具调用 {len(reply.tool_calls)} 个"
               f"{'（已切换到兜底模型）' if getattr(client, 'used_fallback', False) else ''} "
               f"tokens={reply.usage.get('prompt', 0)}/{reply.usage.get('completion', 0)}", flush=True)

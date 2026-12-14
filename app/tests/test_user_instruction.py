@@ -55,5 +55,5 @@ def test_checker_allows_empty_shots_and_narration(tmp_path):
 
 def test_frontend_passes_instruction():
     js = (Path(__file__).resolve().parents[1] / "web" / "adapter.js").read_text(encoding="utf-8")
-    assert "runStage('write', '剧本', btn, { instruction: t })" in js
+    assert "runStage('write', '剧本', btn, { instruction: t, skipConfirm: true })" in js
     assert "instruction=" in js

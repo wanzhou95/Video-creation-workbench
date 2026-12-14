@@ -2176,7 +2176,7 @@
     body.querySelectorAll('[data-stage-gen]').forEach(b => b.onclick = () => {
       const [stage, label] = b.dataset.stageGen.split('|');
       const instr = (document.getElementById('nodeStageInstr') || {}).value || '';
-      runStage(stage, label, b, { ep: (NODE.data || {}).episode, instruction: instr })
+      runStage(stage, label, b, { ep: (NODE.data || {}).episode, instruction: instr, suite: (NODE.data || {}).suite })
         .then(() => openNodeWorkbench());
     });
     body.querySelectorAll('[data-goto-studio]').forEach(b => b.onclick = () => {
@@ -2288,7 +2288,8 @@
         if (model) await api('/api/projects/' + encodeURIComponent(PID) + '/product-drama/settings',
           { method: 'PUT', body: JSON.stringify({ target_model: model }) });
         await runStage('segment-prompts', '段视频提示词', genPromptsBtn,
-          { ep: (NODE.data || {}).episode, instruction: segInstrVal() });
+          { ep: (NODE.data || {}).episode, instruction: segInstrVal(),
+            suite: (NODE.data || {}).suite });
         openNodeWorkbench();
       } catch (e) { msg('生成段提示词失败：' + e.message); genPromptsBtn.disabled = false; }
     };
@@ -3446,7 +3447,6 @@
     btn.className = 'btn btn-primary btn-sm';
     btn.textContent = '按新' + (info.upstream_label || '上游') + '重新生成' + label;
     btn.onclick = async () => {
-      btn.disabled = true; btn.textContent = '正在建重生任务…';
       // 继承上游一句话指令（如无人物），避免重生又把人物写回来
       let instruction = '';
       try {
@@ -3523,12 +3523,18 @@
     cancel.className = 'btn btn-ghost btn-sm';
     cancel.textContent = '取消运行';
     cancel.onclick = async () => {
-      if (!confirm(`取消正在运行的 ${info.stage} 并释放运行锁？`)) return;
+      const ok = await appConfirm({ icon: '🛑', title: '取消正在运行的生成',
+        message: `取消「${info.stage_label || info.stage}」？当前模型调用结束后停止，` +
+          '结果不回写并恢复生成前内容；当前这一轮的 token 费用已产生。',
+        okText: '取消生成', cancelText: '继续生成', danger: true });
+      if (!ok) return;
+      cancel.disabled = true; cancel.textContent = '取消中…';
       try {
-        await api(`/api/projects/${encodeURIComponent(PID)}/run-lock/cancel`, { method: 'POST' });
-        notify('已取消运行，运行锁已释放');
-        await reload();
-      } catch (e) { notify('取消失败：' + e.message); }
+        const r = await api(`/api/projects/${encodeURIComponent(PID)}/run-lock/cancel`, { method: 'POST' });
+        bar.textContent = '🛑 ' + (r.message || '已请求取消，等待当前调用结束…');
+        notify(r.message || '已请求取消');
+        // 不立即 reload：等轮询确认锁释放（线程真正退出）后再刷新
+      } catch (e) { notify('取消失败：' + e.message); cancel.disabled = false; cancel.textContent = '取消运行'; }
     };
     head.appendChild(bar);
     head.appendChild(cancel);
@@ -3602,9 +3608,15 @@
       b.className = 'btn btn-sm ' + (primary ? 'btn-primary' : 'btn-ghost');
       b.textContent = text; b.onclick = () => act(action, okMsg); head.appendChild(b);
     };
-    if (['written_back', 'awaiting_confirm'].includes(t.status)) mk('确认回写', 'confirm', label + '已确认', true);
+    if (['written_back', 'awaiting_confirm'].includes(t.status)) {
+      mk('确认回写', 'confirm', label + '已确认', true);
+      const note = document.createElement('span');
+      note.style.cssText = 'font-size:12px;color:var(--txt2)';
+      note.textContent = '已回写不可取消：确认回写，或重新生成覆盖';
+      head.appendChild(note);
+    }
     if (['failed', 'cancelled'].includes(t.status)) mk('重试', 'retry', '已重试，等旁聊生成');
-    if (!['done', 'cancelled'].includes(t.status)) mk('取消任务', 'cancel', '已取消 Muse 任务');
+    if (['pending', 'claimed', 'generating'].includes(t.status)) mk('取消任务', 'cancel', '已取消 Muse 任务');
     if (['pending', 'claimed', 'generating'].includes(t.status)) btn.disabled = true;
     // 轮询状态流转（最多约 10 分钟），变化即刷新页面
     let tries = 0;
@@ -3621,9 +3633,66 @@
     }, 5000);
   }
 
-  /** 提交阶段任务：先 SSE 实时推进度，轮询作兜底。 */
+  /** 阶段生成确认框：模型/输入来源/费用/覆盖警告说清，确认后才真正触发。
+   *  所有阶段生成按钮（工作室①②③、节点工作台、过期横幅）共用这一套。 */
+  async function askStageConfirm(stage, label, btn, opts) {
+    const suite = (opts && opts.suite) || (META && META.generation_suite) || 'api';
+    const isMuse = suite === 'muse';
+    const ep = (opts && opts.ep) || (META && META.episode) || 'EP001';
+    const lines = [];
+    lines.push('生成内容：' + label + '（' + stage + ' · ' + ep + '）');
+    if (isMuse) {
+      lines.push('方式：Muse 半自动 —— 只建 Muse 任务（¥0，不调文本 API），巡检生成回写后回本页确认');
+    } else {
+      lines.push('模型：' + ((META && META.llm_model) || '原配置文本模型') +
+        '（硅基流动 API；顶部选的视频模型不写剧本）');
+      lines.push('费用：按文本 token 计费，无法精确预估（不是视频费用）；生成中可取消，取消后结果不回写');
+    }
+    // 商品短剧三阶段：输入来源/目标时长/目标视频模型
+    if (['script-source', 'product-implant', 'segment-prompts'].includes(stage) &&
+        META && META.product_drama) {
+      const pd = META.product_drama;
+      try {
+        const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
+        const cfg = d.settings || {};
+        if (stage === 'script-source') {
+          const ref = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-video`)
+            .catch(() => null);
+          lines.push('输入来源：' + (ref && ref.exists
+            ? '参考视频解析（' + ref.file + '，原片 ' + ref.duration + 's）还原剧本'
+            : '灵感原创' + (cfg.inspiration ? '：「' + String(cfg.inspiration).slice(0, 60) + '」' : '（未填灵感）')));
+        } else if (stage === 'product-implant') {
+          const prod = cfg.product || {};
+          lines.push('输入来源：原剧本 + 商品植入（' + (prod.name || '未填产品名') +
+            (prod.price ? ' · ' + prod.price : '') + '）');
+        } else {
+          lines.push('输入来源：植入版剧本 → 按目标模型硬格式拆段提示词');
+        }
+        lines.push('目标时长：约 ' + Math.round((cfg.target_seconds || pd.target_seconds || 600) / 60) +
+          ' 分钟 · 目标视频模型：' + (cfg.target_model || pd.target_model || '未选'));
+      } catch (e) { /* 设置拉不到不阻塞确认，基础信息已够 */ }
+    }
+    if (opts && opts.instruction) lines.push('修改意见（最高优先级）：' + opts.instruction);
+    const exists = /重新生成|重生/.test(btn.textContent || '');
+    if (exists) lines.push('⚠ 已有' + label + '：确认后将重新生成并覆盖当前内容（取消生成则恢复覆盖前内容）');
+    return appConfirm({
+      icon: isMuse ? '🟣' : '✨',
+      title: (exists ? '重新生成' : '生成') + label,
+      sub: isMuse ? 'Muse 任务 · ¥0' : '文本 API 生成 · 按 token 计费',
+      message: lines.join('\n'),
+      okText: isMuse ? '建 Muse 任务' : '确认生成',
+      cancelText: '先不生成',
+      danger: exists,
+    });
+  }
+
+  /** 提交阶段任务：先确认，再 SSE 实时推进度，轮询作兜底；生成中可取消。 */
   async function runStage(stage, label, btn, opts) {
     if (!LIVE) return notify('后端未连接，无法生成');
+    if (!(opts && opts.skipConfirm)) {
+      const ok = await askStageConfirm(stage, label, btn, opts);
+      if (!ok) { notify('已取消，未触发生成'); return false; }
+    }
     const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
     const body = document.querySelector('#' + curPage + 'Body .ws') || document.getElementById(curPage + 'Body')
       || document.getElementById('minsuBody');
@@ -3656,7 +3725,32 @@
         await reload();
         return;
       }
-      live.textContent = `⏳ ${job.stage_label || label}（${stage}）· 模型 ${job.model || ''}（原配置文本 API）· 已运行 0s`;
+      notify(`已提交${label}生成（模型 ${job.model || ''}），生成中可点「取消生成」`);
+      live.textContent = `⏳ 已提交 · ${job.stage_label || label}（${stage}）· 模型 ${job.model || ''}（原配置文本 API）· 已运行 0s`;
+      // 生成中取消按钮：真取消（后端停后续调用、不回写、恢复生成前内容）
+      let cancelBtn = document.getElementById('genCancelBtn');
+      if (cancelBtn) cancelBtn.remove();
+      cancelBtn = document.createElement('button');
+      cancelBtn.id = 'genCancelBtn';
+      cancelBtn.className = 'btn btn-ghost btn-sm';
+      cancelBtn.textContent = '取消生成';
+      cancelBtn.style.marginLeft = '8px';
+      cancelBtn.onclick = async () => {
+        const ok = await appConfirm({ icon: '🛑', title: '取消生成' + label,
+          message: '当前模型调用结束后停止，结果不回写并恢复生成前内容；当前这一轮的 token 费用已产生，后续轮次不再调用。',
+          okText: '取消生成', cancelText: '继续生成', danger: true });
+        if (!ok) return;
+        cancelBtn.disabled = true; cancelBtn.textContent = '取消中…';
+        try {
+          const r = await api(`/api/projects/${encodeURIComponent(PID)}/run-lock/cancel`, { method: 'POST' });
+          live.textContent = '🛑 ' + (r.message || '已请求取消，等待当前调用结束…');
+          notify(r.message || '已请求取消');
+        } catch (e) {
+          notify('取消失败：' + e.message);
+          cancelBtn.disabled = false; cancelBtn.textContent = '取消生成';
+        }
+      };
+      btn.parentElement.appendChild(cancelBtn);
       // 建 SSE：EventSource 自动重连，失败不影响主流程
       try {
         stream = new EventSource(`/api/jobs/${job.id}/stream`);
@@ -3688,9 +3782,12 @@
         j = await api('/api/jobs/' + job.id);
       }
       if (stream) { try { stream.close(); } catch (_) {} }
-      if (j.status === 'done' && j.ok) {
+      if (j.status === 'cancelled') {
         await reload();
-        notify(`《${label}》已生成 · ${j.turns} 轮 · ${(Date.now() - t0) / 1000 | 0}s`);
+        notify(`《${label}》已取消，结果未回写，已恢复生成前内容，可重新生成`);
+      } else if (j.status === 'done' && j.ok) {
+        await reload();
+        notify(`《${label}》已生成并回写 · ${j.turns} 轮 · ${(Date.now() - t0) / 1000 | 0}s`);
       } else if (j.status === 'done') {
         if (err) { err.style.display = 'block'; err.textContent = j.check_output || '校验未通过'; }
         notify('校验未通过，错误已显示在页面上');
@@ -3702,8 +3799,11 @@
     } finally {
       btn.disabled = false; btn.textContent = old;
       live.textContent = '';
+      const cb = document.getElementById('genCancelBtn');
+      if (cb) cb.remove();
       if (stream) try { stream.close(); } catch (_) {}
     }
+    return true;
   }
 
   /* ---------------- 原著输入持久化（漫剧 step1） ---------------- */
@@ -4743,7 +4843,7 @@
       const btn = document.getElementById('genBtn') || document.querySelector('.dsend');
       if (!btn || !btn.parentElement) return notify('找不到可用的运行按钮，请用页面顶部的生成按钮');
       inp.value = '';
-      return runStage('write', '剧本', btn, { instruction: t });
+      return runStage('write', '剧本', btn, { instruction: t, skipConfirm: true });
     }
 
     const sid = (typeof state !== 'undefined' && state.sel) ? state.sel : '';
