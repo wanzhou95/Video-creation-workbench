@@ -19,7 +19,7 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -39,6 +39,7 @@ from . import styles
 from . import users as user_store
 from . import muse_auto
 from . import product_drama
+from . import create_video
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
 WEB = APP_DIR / "web"                                      # 前端静态目录（唯一前端源，不再有生成产物）
@@ -549,7 +550,8 @@ def admin_reset_password(username: str, body: PasswordIn, request: Request):
 def projects(request: Request):
     """项目列表（首页卡片）：普通用户只看自己的，admin 看全部。"""
     user = _auth_user(request) or {}
-    return [_meta(p) for p in list_projects() if _can_access(user, p.root.name)]
+    return [_meta(p) for p in list_projects()
+            if p.root.name != "_create" and _can_access(user, p.root.name)]
 
 
 _PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -2014,6 +2016,86 @@ def get_capabilities():
     """供应商能力矩阵（前端下拉/灰化）：视频模式、图片/配音供应商与模型、单价。"""
     from .media import capabilities
     return capabilities()
+
+
+# ---- 创作页独立视频生成（Muse ¥0 / 付费模型，预览→确认计费）----
+class CreatePreviewIn(BaseModel):
+    prompt: str = ""
+    model: str = "muse"
+    mode: str = "text_to_video"
+    duration: float = 10
+    aspect: str = "16:9"
+    resolution: str = "720P"
+    image_count: int = 0
+
+
+@app.get("/api/create-video/models")
+def create_video_models():
+    return create_video.models_payload()
+
+
+@app.post("/api/create-video/preview")
+def create_video_preview(body: CreatePreviewIn):
+    try:
+        return create_video.preview(prompt=body.prompt, model=body.model, mode=body.mode,
+                                    duration=body.duration, aspect=body.aspect,
+                                    resolution=body.resolution,
+                                    image_count=body.image_count)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/create-video/records")
+def create_video_records(request: Request):
+    return create_video.list_records(_auth_user(request) or {})
+
+
+@app.post("/api/create-video/records", status_code=201)
+async def create_video_create(request: Request, prompt: str = Form(""),
+                              model: str = Form("muse"), mode: str = Form("text_to_video"),
+                              duration: float = Form(10), aspect: str = Form("16:9"),
+                              resolution: str = Form("720P"),
+                              files: list[UploadFile] = File(default=[])):
+    images = []
+    for f in files or []:
+        if not f.filename:
+            continue
+        data = await f.read()
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(400, f"图片过大: {f.filename}")
+        images.append((f.filename, data))
+    try:
+        return create_video.create_record(
+            _auth_user(request) or {}, prompt=prompt, model=model, mode=mode,
+            duration=duration, aspect=aspect, resolution=resolution, images=images)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/create-video/records/{rid}/confirm")
+def create_video_confirm(rid: str, request: Request):
+    try:
+        return create_video.confirm_record(_auth_user(request) or {}, rid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/create-video/records/{rid}/retry")
+def create_video_retry(rid: str, request: Request):
+    try:
+        return create_video.retry_record(_auth_user(request) or {}, rid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/create-video/records/{rid}/file")
+def create_video_file(rid: str, request: Request, kind: str = "output",
+                      index: int = 0, download: int = 0):
+    try:
+        f = create_video.file_path(_auth_user(request) or {}, rid, kind, index)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    return FileResponse(f, filename=f.name if download else None)
 
 
 class MuseAutoIn(BaseModel):
