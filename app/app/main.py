@@ -38,12 +38,13 @@ from . import nodes as node_layer
 from . import styles
 from . import users as user_store
 from . import muse_auto
+from . import product_drama
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
 WEB = APP_DIR / "web"                                      # 前端静态目录（唯一前端源，不再有生成产物）
 
 # 一集内允许读写的文档；「卖点 / 场景登记」在 输入/ 下，其余五份在 剧集/<EP>/ 下
-EP_DOCS = ("剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
+EP_DOCS = ("原剧本.md", "剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
 INPUT_DOCS = {"卖点": "输入/卖点.md", "场景登记": "输入/场景登记.md", "原著": "输入/原著.md"}
 
 # 项目 form 合法值（决定项目归属哪个工作室）
@@ -381,6 +382,7 @@ def _meta(p: Project) -> dict:
         "note": cfg.get("note", "") or "",
         "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员
         "form": p.form(),
+        "product_drama": p.product_drama(),
         "style": styles.style_payload(p, ep),
         "stage_stale": node_layer.stage_stale_map(p, ep),
         "prompt_language": fmt.get("prompt_language", "en"),
@@ -591,6 +593,11 @@ def create_project(body: ProjectIn, request: Request):
         (p.input_dir() / "实景").mkdir(exist_ok=True)
         if body.form or body.note:
             p.update_basic(form=body.form or None, note=body.note or None)
+        if any(k in (body.form or "") for k in _PRODUCT_KEYS):
+            # 商品短剧新项目默认进重构五步流程（旧项目无此标记，保持旧链）
+            p.set_product_drama({"flow": "drama10",
+                                 "target_seconds": body.target_seconds or 600,
+                                 "target_model": "wan3"})
     except FileExistsError:
         raise HTTPException(409, "项目已存在")
     except Exception as e:  # noqa: BLE001 —— init 失败原因（多为目录权限/名称非法）原样透出
@@ -1772,6 +1779,74 @@ async def post_style_detect(pid: str, file: UploadFile = File(...)):
 def get_style_detect(pid: str, file: str):
     """查画风识别状态：ready 带风格名/提示词块/负面/色彩光影/线条质感。"""
     return _node_call(lambda: node_layer.style_detect_status(_project(pid), file))
+
+
+class ProductDramaIn(BaseModel):
+    """商品短剧设置写回：只传要改的字段。"""
+    flow: str | None = None
+    target_seconds: float | None = None
+    target_model: str | None = None
+    inspiration: str | None = None
+    instruction: str | None = None
+    product: dict | None = None
+
+
+@app.get("/api/projects/{pid}/product-drama/settings")
+def product_drama_settings(pid: str):
+    p = _project(pid)
+    cfg = p.product_drama()
+    model = str(cfg.get("target_model") or "wan3")
+    if model not in product_drama.VIDEO_MODELS:
+        model = "wan3"
+    target = float(cfg.get("target_seconds") or product_drama.DEFAULT_TARGET_SECONDS)
+    return {"settings": cfg, "models": product_drama.VIDEO_MODELS,
+            "plan": product_drama.plan_segments(target, model)}
+
+
+@app.put("/api/projects/{pid}/product-drama/settings")
+def product_drama_settings_put(pid: str, body: ProductDramaIn):
+    p = _project(pid)
+    if body.target_model and body.target_model not in product_drama.VIDEO_MODELS:
+        raise HTTPException(400, f"未知目标模型: {body.target_model}")
+    cfg = p.set_product_drama(body.model_dump(exclude_none=True))
+    if body.target_seconds:
+        p.update_basic(target_seconds=int(body.target_seconds))
+    return {"settings": cfg}
+
+
+@app.post("/api/projects/{pid}/product-drama/reference-video", status_code=201)
+async def product_drama_reference_upload(pid: str, file: UploadFile = File(...)):
+    """上传参考视频并解析：时长/关键帧/音频/转写（可选）落 输入/参考视频/。"""
+    p = _project(pid)
+    name = Path(file.filename or "reference.mp4").name
+    if Path(name).suffix.lower() not in (".mp4", ".mov", ".mkv", ".webm", ".avi"):
+        raise HTTPException(400, "参考视频只支持 mp4/mov/mkv/webm/avi")
+    data = await file.read()
+    if len(data) > 2 * 1024 * 1024 * 1024:
+        raise HTTPException(413, "参考视频过大（上限 2GB）")
+    d = p.input_dir() / "参考视频"
+    d.mkdir(parents=True, exist_ok=True)
+    target = d / name
+    target.write_bytes(data)
+    rel = target.relative_to(p.root).as_posix()
+    try:
+        result = product_drama.analyze_reference_video(p.root, rel)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    p.set_product_drama({"reference": {"file": rel, "duration": result["duration"]}})
+    return result
+
+
+@app.get("/api/projects/{pid}/product-drama/reference-video")
+def product_drama_reference_status(pid: str):
+    p = _project(pid)
+    f = p.input_dir() / "参考视频" / "解析.json"
+    if not f.is_file():
+        return {"exists": False}
+    try:
+        return {"exists": True, **json.loads(f.read_text(encoding="utf-8"))}
+    except Exception:
+        return {"exists": False}
 
 
 @app.get("/api/capabilities")

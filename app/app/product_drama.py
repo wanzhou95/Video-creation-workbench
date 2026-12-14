@@ -321,3 +321,123 @@ def product_brief(cfg: dict, stage: str) -> str:
         lines.append("")
         lines.append(segment_format_block(model, target))
     return "\n".join(lines)
+
+
+# ------------------------------------------------------------ 参考视频解析
+def _ffmpeg_bin(name: str) -> str:
+    """ffmpeg/ffprobe 定位：PATH 优先，其次项目 tools/ 下的 essentials build。"""
+    found = shutil.which(name)
+    if found:
+        return found
+    from .config import REPO_DIR, settings
+    candidates = []
+    if str(settings.ffmpeg_dir):
+        candidates.append(Path(settings.ffmpeg_dir) / f"{name}.exe")
+        candidates.append(Path(settings.ffmpeg_dir) / name)
+    tools = REPO_DIR / "tools" / "ffmpeg"
+    if tools.exists():
+        candidates += sorted(tools.glob(f"*/bin/{name}.exe"))
+        candidates += sorted(tools.glob(f"*/bin/{name}"))
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return name
+
+
+def _run(cmd: list[str], timeout: int = 600) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=timeout)
+
+
+def probe_video(path: Path, runner=None) -> dict:
+    """ffprobe 读时长/画幅/帧率；失败抛 ValueError（不猜时长）。"""
+    run = runner or _run
+    r = run([_ffmpeg_bin("ffprobe"), "-v", "error", "-show_entries",
+             "format=duration:stream=codec_type,width,height,r_frame_rate",
+             "-of", "json", str(path)])
+    if r.returncode != 0:
+        raise ValueError(f"ffprobe 解析失败: {(r.stderr or '')[-300:]}")
+    data = json.loads(r.stdout or "{}")
+    duration = float((data.get("format") or {}).get("duration") or 0)
+    video = next((s for s in data.get("streams") or []
+                  if s.get("codec_type") == "video"), {})
+    if duration <= 0:
+        raise ValueError("参考视频时长读取失败（文件损坏或格式不支持）")
+    return {"duration": round(duration, 1),
+            "width": video.get("width"), "height": video.get("height"),
+            "has_audio": any(s.get("codec_type") == "audio"
+                             for s in data.get("streams") or [])}
+
+
+def _transcribe(audio: Path) -> tuple[str, str]:
+    """音频转写：装了 faster-whisper 才跑；没装如实标注，不装包不编造。"""
+    try:
+        from faster_whisper import WhisperModel
+    except Exception:
+        return "", "未安装 faster-whisper，未自动转写；可粘贴字幕文本到 输入/参考视频/字幕.txt，剧本还原会一并读取"
+    model = WhisperModel("small", device="cpu", compute_type="int8")
+    segments, _info = model.transcribe(str(audio), language="zh")
+    lines = [f"[{s.start:07.1f}s] {s.text.strip()}" for s in segments if s.text.strip()]
+    return "\n".join(lines), "faster-whisper small 本地转写"
+
+
+def analyze_reference_video(project_root: Path, video_rel: str, *,
+                            max_frames: int = 160, runner=None) -> dict:
+    """参考视频 → 输入/参考视频/解析.md + 解析.json + 关键帧/ + 音频.wav。
+
+    镜头切分用 ffmpeg scene 检测抽关键帧；帧太少时按时长均匀补抽。
+    转写可选（见 _transcribe）。产物供①剧本来源阶段还原完整剧本。
+    """
+    run = runner or _run
+    video = (project_root / video_rel).resolve()
+    if not video.is_file():
+        raise ValueError(f"参考视频不存在: {video_rel}")
+    info = probe_video(video, runner=runner)
+    out_dir = project_root / "输入" / "参考视频"
+    frames_dir = out_dir / "关键帧"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    for old in frames_dir.glob("*.jpg"):
+        old.unlink()
+    ffmpeg = _ffmpeg_bin("ffmpeg")
+    # scene 检测抽帧（阈值 0.4），文件名带时间戳便于还原场次顺序
+    r = run([ffmpeg, "-y", "-i", str(video), "-vf",
+             "select='gt(scene,0.4)',scale=640:-2", "-vsync", "vfr",
+             "-frames:v", str(max_frames), str(frames_dir / "f_%04d.jpg")])
+    frames = sorted(frames_dir.glob("*.jpg"))
+    if len(frames) < 8:
+        # 镜头变化少：按总时长均匀抽约每 10 秒一帧兜底
+        for old in frames:
+            old.unlink()
+        step = max(2.0, info["duration"] / max_frames)
+        run([ffmpeg, "-y", "-i", str(video), "-vf", f"fps=1/{step:.1f},scale=640:-2",
+             "-frames:v", str(max_frames), str(frames_dir / "f_%04d.jpg")])
+        frames = sorted(frames_dir.glob("*.jpg"))
+    audio_rel = ""
+    transcript, transcript_note = "", "无音轨，未转写"
+    if info["has_audio"]:
+        audio = out_dir / "音频.wav"
+        r = run([ffmpeg, "-y", "-i", str(video), "-vn", "-ac", "1", "-ar", "16000",
+                 str(audio)])
+        if r.returncode == 0 and audio.is_file():
+            audio_rel = audio.relative_to(project_root).as_posix()
+            transcript, transcript_note = _transcribe(audio)
+    frame_rels = [f.relative_to(project_root).as_posix() for f in frames]
+    result = {"file": video_rel, "duration": info["duration"],
+              "width": info["width"], "height": info["height"],
+              "frames": frame_rels, "audio": audio_rel,
+              "transcript": transcript, "transcript_note": transcript_note,
+              "analyzed_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    (out_dir / "解析.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    md = [f"# 参考视频解析：{Path(video_rel).name}", "",
+          f"- 原片时长：{info['duration']:.1f} 秒（约 {info['duration'] / 60:.1f} 分钟）",
+          f"- 画幅：{info['width']}×{info['height']}",
+          f"- 关键帧：{len(frame_rels)} 张（输入/参考视频/关键帧/，按时间顺序）",
+          f"- 音频：{audio_rel or '无'}",
+          f"- 转写：{transcript_note}", "",
+          "## 关键帧清单", ""]
+    md += [f"- {rel}" for rel in frame_rels]
+    md += ["", "## 台词转写", "", transcript or "（无自动转写；还原剧本时结合关键帧，"
+           "或先把字幕文本粘贴到 输入/参考视频/字幕.txt）", ""]
+    (out_dir / "解析.md").write_text("\n".join(md), encoding="utf-8")
+    return result
