@@ -3403,7 +3403,7 @@
     const conf = curStageConf();
     if (!conf) return;
     const head = root.querySelector('.studio-head .sact');
-    if (!head || head.querySelector('#genBtn')) return;
+    if (!head) return;
     const [stage, doc, label] = conf;
     const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
     const p = PROJ[curPage] || PROJ.minsu;
@@ -3411,15 +3411,16 @@
     const docContent = (typeof window.__REAL__ !== 'undefined' && window.__REAL__.docs)
       ? (window.__REAL__.docs[doc] || '') : '';
     const exists = docContent.length > 10;
-    const btn = document.createElement('button');
-    btn.id = 'genBtn';
+    // 已有按钮（切套/切步未重渲染时）更新文案与动作，不消失也不留旧套文案
+    const btn = head.querySelector('#genBtn') || document.createElement('button');
+    btn.id = 'genBtn'; btn.disabled = false;
     btn.className = 'btn btn-primary btn-sm';
     const isMuse = META && META.generation_suite === 'muse';
     btn.textContent = isMuse ? '建 Muse 任务 · ' + label + '（¥0）'
                              : (exists ? '重新生成' : '生成') + label +
                                '（' + ((META && META.llm_model) || '文本模型') + '）';
     btn.onclick = () => runStage(stage, label, btn);
-    head.insertBefore(btn, head.firstChild);
+    if (!btn.parentElement) head.insertBefore(btn, head.firstChild);
     checkRunLock(btn, head);
     if (isMuse) checkMuseStageTask(btn, head, stage, label);
   }
@@ -3653,6 +3654,14 @@
         META && META.product_drama) {
       const pd = META.product_drama;
       try {
+        // ①页改了时长/灵感还没失焦保存时，确认框前先落盘，保证显示与生成一致
+        const durEl = document.querySelector('#pdTargetMin');
+        if (stage === 'script-source' && durEl) {
+          const mins = parseFloat(durEl.value);
+          if (mins > 0) await pdSaveSettings({
+            target_seconds: Math.round(mins * 60),
+            inspiration: (document.querySelector('#pdInspiration') || {}).value || '' });
+        }
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
         const cfg = d.settings || {};
         if (stage === 'script-source') {
@@ -3668,8 +3677,9 @@
         } else {
           lines.push('输入来源：植入版剧本 → 按目标模型硬格式拆段提示词');
         }
-        lines.push('目标时长：约 ' + Math.round((cfg.target_seconds || pd.target_seconds || 600) / 60) +
-          ' 分钟 · 目标视频模型：' + (cfg.target_model || pd.target_model || '未选'));
+        const tsec = cfg.target_seconds || pd.target_seconds || 600;
+        lines.push('目标时长：' + (tsec / 60).toFixed(1).replace(/\.0$/, '') + ' 分钟（' + tsec +
+          ' 秒）· 目标视频模型：' + (cfg.target_model || pd.target_model || '未选'));
       } catch (e) { /* 设置拉不到不阻塞确认，基础信息已够 */ }
     }
     if (opts && opts.instruction) lines.push('修改意见（最高优先级）：' + opts.instruction);
@@ -3990,30 +4000,134 @@
       `段${models[k].segment_seconds}s · 参考图≤${models[k].ref_image_max} · ` +
       `720P ¥${models[k].price_per_second['720P']}/s${models[k].price_estimated ? '（估算）' : ''}</option>`).join('');
   }
+  function pdPlanText(mins, models, modelKey) {
+    const spec = (models || {})[modelKey] || {};
+    const seg = spec.segment_seconds || 11.8;
+    const target = Math.max(mins * 60, seg);
+    const count = Math.max(1, Math.ceil(target / seg));
+    const ad0 = Math.floor(count * 0.6) + 1, ad1 = Math.max(ad0, Math.ceil(count * 0.7));
+    return '规划：约 ' + count + ' 段 × ' + seg + 's，广告段约第 ' + ad0 + '–' + ad1 + ' 段';
+  }
+  function pdLoadError(root, box, e) {
+    // 加载失败不再无限「加载中」：可见错误 + 重试（清元素标记后重绑）
+    if (!box) return;
+    delete box.dataset.pdBound;
+    box.innerHTML = '<div class="hint" style="color:#ff8a8e">加载失败：' + esc(e.message || e) +
+      '（后端刚重启时稍等再试）</div><div class="btn-row">' +
+      '<button class="btn btn-ghost btn-sm pdRetry">重试加载</button></div>';
+    box.querySelector('.pdRetry').onclick = () => {
+      box.innerHTML = '<div class="hint">加载中…</div>'; bindProductDrama(root); };
+  }
+  function pdStepNav(root, step) {
+    // 五步上下步导航：与顶部步骤条一致，未完成点下一步先提示再跳（不无反应）
+    const main = root.querySelector('.ws-main');
+    if (!main || main.querySelector('#pdStepNav')) return;
+    const names = ['剧本来源', '商品植入', '段提示词', '设定图', '视频生成'];
+    const docs = (window.__REAL__ && window.__REAL__.docs) || {};
+    const doneDoc = { 1: '原剧本.md', 2: '剧本.md', 3: '视频提示词.md' }[step];
+    const incomplete = doneDoc && !(docs[doneDoc] || '').trim();
+    const nav = document.createElement('div');
+    nav.id = 'pdStepNav'; nav.className = 'btn-row';
+    nav.style.cssText = 'margin-top:14px;justify-content:space-between';
+    nav.innerHTML =
+      (step > 1 ? '<button class="btn btn-ghost" id="pdPrevStep">← 上一步：' + names[step - 2] + '</button>' : '<span></span>') +
+      (step < 5
+        ? '<button class="btn btn-primary" id="pdNextStep">下一步：' + names[step] + ' →</button>'
+        : '<button class="btn btn-primary" id="pdFinishStep">完成：拼接成片 / 回看①</button>');
+    main.appendChild(nav);
+    const prev = nav.querySelector('#pdPrevStep');
+    if (prev) prev.onclick = () => jump('product', step - 1);
+    const next = nav.querySelector('#pdNextStep');
+    if (next) next.onclick = async () => {
+      if (incomplete) {
+        const ok = await appConfirm({ icon: '⚠', title: '当前步还没完成',
+          message: '「' + names[step - 1] + '」还没有产物（' + doneDoc + ' 为空）。' +
+            '可以先去下一步看看，但生成会缺上游输入。仍要去「' + names[step] + '」吗？',
+          okText: '仍去下一步', cancelText: '留在本步' });
+        if (!ok) return;
+      }
+      jump('product', step + 1);
+    };
+    const fin = nav.querySelector('#pdFinishStep');
+    if (fin) fin.onclick = () => {
+      const sp = root.querySelector('#pdSplice');
+      if (sp) { sp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        notify('点「拼接成片」把选定段拼成成片'); }
+      else jump('product', 1);
+    };
+  }
   async function bindProductDrama(root) {
     if (!isDrama10Js() || !PID) return;
     const step = (state.step && state.step.product) || 1;
+    pdStepNav(root, step);
     const ep = META.episode || 'EP001';
     try {
-      if (step === 1 && root.querySelector('#pdSettings1') && !root.dataset.pd1) {
-        root.dataset.pd1 = '1';
+      const pdBox1 = root.querySelector('#pdSettings1');
+      if (step === 1 && pdBox1 && !pdBox1.dataset.pdBound) {
+        pdBox1.dataset.pdBound = '1';
+        // 灵感区旁时长先接线（不等设置接口）：接口失败也能选时长/保存
+        const durEl = root.querySelector('#pdTargetMin');
+        const planEl = root.querySelector('#pdPlanHint');
+        const modelsRef = { models: {}, model: (META.product_drama || {}).target_model || 'wan3',
+                            seconds: (META.product_drama || {}).target_seconds || 600 };
+        const syncDur = () => {
+          if (!durEl) return;
+          const mins = parseFloat(durEl.value) || 10;
+          if (planEl) planEl.textContent = pdPlanText(mins, modelsRef.models,
+            (root.querySelector('#pdModel') || {}).value || modelsRef.model);
+          root.querySelectorAll('.pdDurPreset').forEach(b => {
+            const on = Number(b.dataset.min) === mins;
+            b.style.borderColor = on ? '#7c6cff' : ''; b.style.color = on ? '#b7aaff' : ''; });
+        };
+        if (durEl && !durEl.dataset.pdDurBound) {
+          durEl.dataset.pdDurBound = '1';
+          durEl.addEventListener('input', syncDur);
+          durEl.addEventListener('change', async () => {
+            let mins = parseFloat(durEl.value);
+            if (!mins || mins <= 0) { durEl.value = modelsRef.seconds / 60; syncDur();
+              return notify('目标时长请填大于 0 的分钟数'); }
+            mins = Math.min(30, Math.max(0.5, mins)); durEl.value = mins; syncDur();
+            try { await pdSaveSettings({ target_seconds: Math.round(mins * 60) });
+              modelsRef.seconds = Math.round(mins * 60);
+              notify('目标时长已保存：' + mins + ' 分钟'); }
+            catch (e) { notify('时长保存失败：' + e.message); }
+          });
+          root.querySelectorAll('.pdDurPreset').forEach(b => {
+            b.onclick = () => { durEl.value = b.dataset.min;
+              durEl.dispatchEvent(new Event('change')); }; });
+        }
+        const insp = root.querySelector('#pdInspiration');
+        if (insp && !insp.dataset.pdBound) {
+          insp.dataset.pdBound = '1';
+          insp.addEventListener('change', async () => {
+            try { await pdSaveSettings({ inspiration: insp.value }); notify('灵感已保存'); }
+            catch (e) { notify('灵感保存失败：' + e.message); } });
+        }
+        syncDur();
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
         const cfg = d.settings || {};
-        root.querySelector('#pdSettings1').innerHTML =
-          '<div class="row2"><div><div class="field-label">目标时长（分钟）</div>' +
-          `<input class="input" id="pdTargetMin" type="number" min="1" max="30" step="0.5" value="${((cfg.target_seconds || 600) / 60)}"></div>` +
-          '<div><div class="field-label">目标视频模型</div>' +
-          `<select class="select" id="pdModel">${pdModelOptions(d.models, cfg.target_model || 'wan3')}</select></div></div>` +
-          `<div class="hint" style="margin-top:6px">规划：约 ${d.plan.count} 段 × ${d.plan.segment_seconds}s，` +
-          `广告段约第 ${d.plan.ad_segment_range[0]}–${d.plan.ad_segment_range[1]} 段</div>`;
-        const insp = root.querySelector('#pdInspiration');
-        if (insp) insp.value = cfg.inspiration || '';
+        modelsRef.models = d.models || {}; modelsRef.model = cfg.target_model || 'wan3';
+        modelsRef.seconds = cfg.target_seconds || 600;
+        pdBox1.innerHTML =
+          '<div class="field-label">目标视频模型</div>' +
+          `<select class="select" id="pdModel">${pdModelOptions(d.models, cfg.target_model || 'wan3')}</select>`;
+        if (insp && document.activeElement !== insp) insp.value = cfg.inspiration || '';
+        if (durEl && document.activeElement !== durEl) durEl.value = modelsRef.seconds / 60;
+        const modelEl = root.querySelector('#pdModel');
+        if (modelEl) modelEl.addEventListener('change', syncDur);
+        syncDur();
         const ref = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-video`).catch(() => null);
         const box = root.querySelector('#pdRefBox');
         box.innerHTML = (ref && ref.exists
-          ? `<div class="hint">已解析：${esc(ref.file)} · 原片 ${ref.duration}s · 关键帧 ${ref.frames.length} 张 · ${esc(ref.transcript_note || '')}</div>`
+          ? `<div class="hint">已解析：${esc(ref.file)} · 原片 ${ref.duration}s（约 ${(ref.duration / 60).toFixed(1)} 分钟）· 关键帧 ${ref.frames.length} 张 · ${esc(ref.transcript_note || '')}<br>生成时长按上方「目标时长」，可手动改覆盖原片时长。</div>`
           : '<div class="hint">未上传参考视频（也可以只填灵感）</div>') +
-          '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdUploadRef">上传参考视频并解析</button></div>';
+          '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdUploadRef">上传参考视频并解析</button>' +
+          (ref && ref.exists ? '<button class="btn btn-ghost btn-sm" id="pdUseRefDur">目标时长用原片时长</button>' : '') + '</div>';
+        const useRef = box.querySelector('#pdUseRefDur');
+        if (useRef) useRef.onclick = () => {
+          const el = root.querySelector('#pdTargetMin');
+          if (el) { el.value = Math.max(0.5, Math.round(ref.duration / 6) / 10);
+            el.dispatchEvent(new Event('change')); } };
         box.querySelector('#pdUploadRef').onclick = () => pickFiles('video/*', false, async (files) => {
           if (!files || !files.length) return;
           const fd = new FormData();
@@ -4042,8 +4156,9 @@
         };
         bindProductStep1(root);  // 商品图上传（可选，剧情铺垫参考）
       }
-      if (step === 2 && root.querySelector('#pdProductForm') && !root.dataset.pd2) {
-        root.dataset.pd2 = '1';
+      const pdBox2 = root.querySelector('#pdProductForm');
+      if (step === 2 && pdBox2 && !pdBox2.dataset.pdBound) {
+        pdBox2.dataset.pdBound = '1';
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
         const prod = (d.settings || {}).product || {};
         root.querySelector('#pdProductForm').innerHTML =
@@ -4067,8 +4182,9 @@
           } catch (e) { notify('保存失败：' + e.message); }
         };
       }
-      if (step === 3 && root.querySelector('#pdModelBox') && !root.dataset.pd3) {
-        root.dataset.pd3 = '1';
+      const pdBox3 = root.querySelector('#pdModelBox');
+      if (step === 3 && pdBox3 && !pdBox3.dataset.pdBound) {
+        pdBox3.dataset.pdBound = '1';
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
         const cfg = d.settings || {};
         root.querySelector('#pdModelBox').innerHTML =
@@ -4084,8 +4200,9 @@
           catch (e) { notify('切换失败：' + e.message); }
         };
       }
-      if (step === 4 && root.querySelector('#pdAssetsBox') && !root.dataset.pd4) {
-        root.dataset.pd4 = '1';
+      const pdBox4 = root.querySelector('#pdAssetsBox');
+      if (step === 4 && pdBox4 && !pdBox4.dataset.pdBound) {
+        pdBox4.dataset.pdBound = '1';
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets?ep=${ep}`);
         const kindLabel = { character: '人物', scene: '场景首帧', prop: '道具', product: '产品图（原图）', product_use: '产品使用图' };
         const box = root.querySelector('#pdAssetsBox');
@@ -4119,8 +4236,9 @@
           } catch (e) { notify('生成失败：' + e.message); genBtn.disabled = false; }
         };
       }
-      if (step === 5 && root.querySelector('#pdSegmentsBox') && !root.dataset.pd5) {
-        root.dataset.pd5 = '1';
+      const pdBox5 = root.querySelector('#pdSegmentsBox');
+      if (step === 5 && pdBox5 && !pdBox5.dataset.pdBound) {
+        pdBox5.dataset.pdBound = '1';
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments?ep=${ep}`);
         const box = root.querySelector('#pdSegmentsBox');
         if (!d.segments.length) {
@@ -4196,7 +4314,14 @@
           } catch (e) { notify('拼接失败：' + e.message); ev.target.disabled = false; }
         };
       }
-    } catch (e) { console.error('[product-drama]', e); }
+    } catch (e) {
+      console.error('[product-drama]', e);
+      ['#pdSettings1', '#pdProductForm', '#pdModelBox', '#pdAssetsBox', '#pdSegmentsBox']
+        .forEach(sel => { const b = root.querySelector(sel);
+          if (b && /加载/.test(b.textContent)) pdLoadError(root, b, e); });
+      const rb = root.querySelector('#pdRefBox');
+      if (rb && /加载解析状态/.test(rb.textContent)) pdLoadError(root, rb, e);
+    }
   }
 
   function bindProductStep1(root) {
@@ -4402,7 +4527,12 @@
     const curStep = (typeof state !== 'undefined' && state.step)
       ? (state.step[curPage] || state.step.minsu || 1) : 1;
     const root = document.getElementById(curPage + 'Body') || document.getElementById('minsuBody');
-    const sig = root ? root.innerHTML.slice(0, 120) + `|${curPage}|${curStep}` : '';
+    // 签名必须覆盖全文+套/模型：只取前120字时切模型/切步后头部相同，
+    // enhance 被误跳过 → 生成按钮消失、设置区永远「加载中」
+    let _h = 0; const _html = root ? root.innerHTML : '';
+    for (let i = 0; i < _html.length; i++) _h = ((_h << 5) - _h + _html.charCodeAt(i)) | 0;
+    const sig = root ? _h + ':' + _html.length +
+      `|${curPage}|${curStep}|${(META && META.generation_suite) || ''}|${(typeof state !== 'undefined' && state.model) || ''}` : '';
     if (sig === _enhanceSig) return;
     _enhanceSig = sig;
 
