@@ -67,3 +67,11 @@ def test_minsu_docs(tmp_path, monkeypatch):
     assert "原著分析.md" not in names and "商品分析.md" not in names
     labels = [v["label"] for v in agg["flow"]["views"]]
     assert "分镜创作" in labels and "视频创作" in labels
+
+
+def test_frontend_flow_align_wiring():
+    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    assert "flow.studio_label" in adapter and "flow.flow_label" in adapter
+    assert "data-goto-studio" in adapter and "nodeSegBox" in adapter
+    assert "③⑤ 段卡片" in adapter and "第④步「设定图」" in adapter
+    assert "other_texts" in adapter

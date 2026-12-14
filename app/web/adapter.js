@@ -1601,11 +1601,28 @@
     const d = NODE.data, body = document.getElementById('nodesBody');
     const suiteBtn = (v, label) => '<button class="btn btn-sm ' + (d.suite === v ? 'btn-primary' : 'btn-ghost') +
       '" data-suite="' + v + '">' + label + '</button>';
+    const flow = d.flow || {};
+    const studioTag = p => {
+      const st = studioOfForm(p.form || '');
+      const name = { minsu: '民宿', manju: '漫剧', product: '商品短剧' }[st] || '';
+      const drama = p.product_drama && p.product_drama.flow === 'drama10' ? '·五步' : '';
+      return name ? '【' + name + drama + '】' : '';
+    };
     const projOpts = (_PROJECTS_CACHE.length ? _PROJECTS_CACHE : [{ id: PID, title: PID }])
       .map(p => '<option value="' + esc(p.id) + '"' + (p.id === PID ? ' selected' : '') + '>' +
-        esc(p.title || p.id) + '（' + esc(p.id) + '）</option>').join('');
+        esc(studioTag(p) + (p.title || p.id)) + '（' + esc(p.id) + '）</option>').join('');
+    const views = (flow.views && flow.views.length)
+      ? flow.views.map(v => [v.id, v.label]) : NODE_VIEWS;
+    if (!views.some(([v]) => v === NODE.view)) NODE.view = 'texts';
+    if (!d.texts.some(t => t.name === NODE.doc) &&
+        !(d.other_texts || []).some(t => t.name === NODE.doc) && d.texts.length) {
+      NODE.doc = d.texts[0].name;
+    }
     let h = '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
       '<h2 style="margin:0">节点工作台</h2>' +
+      (flow.studio_label ? '<span style="background:rgba(139,92,246,.16);border:1px solid rgba(139,92,246,.45);' +
+        'border-radius:999px;padding:4px 12px;font-size:13px;font-weight:700">' +
+        esc(flow.studio_label) + ' · ' + esc(flow.flow_label || '') + '</span>' : '') +
       '<select id="nodePidSel" title="当前项目（与工作室共享，切换后工作室跟随）" ' +
       'style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
       projOpts + '</select><span style="color:var(--txt2)">' + esc(d.episode) + '</span>' +
@@ -1614,12 +1631,12 @@
       (d.suite === 'muse' ? '<p style="color:var(--txt2);font-size:12px">Muse 套：不产生 API 费用，生成只建任务清单，需到旁聊让 Muse 生成回写。</p>' : '') +
       '<div style="display:grid;grid-template-columns:150px minmax(0,1fr);gap:14px;align-items:start">' +
       '<aside style="display:flex;flex-direction:column;gap:4px">' +
-      NODE_VIEWS.map(([v, label]) => '<button class="btn btn-sm ' + (NODE.view === v ? 'btn-primary' : 'btn-ghost') +
+      views.map(([v, label]) => '<button class="btn btn-sm ' + (NODE.view === v ? 'btn-primary' : 'btn-ghost') +
         '" style="justify-content:flex-start;text-align:left" data-nview="' + v + '">' + label + '</button>').join('') +
       '</aside><div id="nodeView">' + nodeViewHtml() + '</div></div>';
     body.innerHTML = h;
     const pidSel = document.getElementById('nodePidSel');
-    if (pidSel) pidSel.onchange = () => { PID = pidSel.value; NODE.doc = '剧本.md'; openNodeWorkbench(); };
+    if (pidSel) pidSel.onchange = () => { PID = pidSel.value; NODE.doc = ''; NODE.view = 'texts'; openNodeWorkbench(); };
     body.querySelectorAll('[data-suite]').forEach(b => b.onclick = async () => {
       await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/suite',
         { method: 'PUT', body: JSON.stringify({ suite: b.dataset.suite }) });
@@ -1657,24 +1674,42 @@
       encodeURIComponent(name) + '" download>下载</a>';
     if (NODE.view === 'queue') return museQueueHtml();
     if (NODE.view === 'texts') {
-      const doc = d.texts.find(t => t.name === NODE.doc) || d.texts[0];
-      const stageLabel = { 'novel-analyze': '原著分析', develop: '分集大纲', 'product-analyze': '商品分析',
-        write: '剧本', assets: '视觉设定', storyboard: '分镜',
-        'image-prompts': '图片提示词', 'video-prompts': '视频提示词' }[doc.stage] || '';
+      const allDocs = d.texts.concat(d.other_texts || []);
+      const doc = allDocs.find(t => t.name === NODE.doc) || d.texts[0];
+      const stageLabel = doc.stage_label || { 'novel-analyze': '原著分析', develop: '分集大纲',
+        'product-analyze': '商品剧情分析', write: '剧本', assets: '视觉设定', storyboard: '分镜',
+        'image-prompts': '图片提示词', 'video-prompts': '视频提示词',
+        'script-source': '剧本来源', 'product-implant': '商品植入',
+        'segment-prompts': '段视频提示词' }[doc.stage] || '';
+      const flow = d.flow || {};
+      const gotoBtn = doc.step ? '<button class="btn btn-ghost btn-sm" data-goto-studio="' +
+        esc(flow.studio || '') + '|' + doc.step + '">↗ 去' + esc(flow.studio_label || '工作室') +
+        '第' + doc.step + '步（' + esc(doc.step_label || '') + '）</button>' : '';
       const emptyHint = doc.exists ? '' :
         '<div style="border:1px dashed var(--line);border-radius:12px;padding:16px;margin-bottom:10px;color:var(--txt2)">' +
         '<b style="color:var(--txt)">' + esc(doc.name) + ' 还没有内容</b>（' + esc(doc.path || '') + '）<br>' +
         (doc.stage
-          ? '它由「' + stageLabel + '」阶段（' + esc(doc.stage) + '）生成。当前生成套：' +
+          ? '对应' + esc(flow.studio_label || '') + '第' + doc.step + '步「' + esc(doc.step_label || '') +
+            '」，由「' + stageLabel + '」阶段（' + esc(doc.stage) + '）生成。当前生成套：' +
             (d.suite === 'muse' ? 'Muse 半自动，点下面建任务后到旁聊喊「生成队列里的任务」，回写后回页面确认。'
                                 : '原配置，点下面直接跑文本 API 生成。') +
             '<div style="margin-top:10px"><button class="btn btn-primary btn-sm" data-stage-gen="' +
             esc(doc.stage) + '|' + esc(stageLabel) + '">' +
-            (d.suite === 'muse' ? '建 Muse 任务生成' : '生成') + stageLabel + '</button></div>'
+            (d.suite === 'muse' ? '建 Muse 任务生成' : '生成') + stageLabel + '</button> ' + gotoBtn + '</div>'
           : '它在生产剪辑阶段生成，或直接在下面编辑保存。') + '</div>';
+      const docBtn = t => '<button class="btn btn-sm ' + (t.name === doc.name ? 'btn-primary' : 'btn-ghost') +
+        '" data-ndoc="' + esc(t.name) + '" title="对应第' + t.step + '步 ' + esc(t.step_label || '') + '">' +
+        esc((t.step_mark || '') + ' ' + t.name) +
+        (t.status_label && t.status_label !== '已生成' ? '（' + esc(t.status_label) + '）' : '') + '</button>';
+      const otherHtml = (d.other_texts || []).length
+        ? '<details style="margin-bottom:8px"><summary style="color:var(--txt2);font-size:12px;cursor:pointer">' +
+          '其他文档（不属于本流程，真实存在才显示）</summary>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' +
+          d.other_texts.map(t => '<button class="btn btn-sm ' + (t.name === doc.name ? 'btn-primary' : 'btn-ghost') +
+            '" data-ndoc="' + esc(t.name) + '">' + esc(t.name) + '</button>').join('') + '</div></details>' : '';
       return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
-        d.texts.map(t => '<button class="btn btn-sm ' + (t.name === doc.name ? 'btn-primary' : 'btn-ghost') +
-          '" data-ndoc="' + esc(t.name) + '">' + esc(t.name) + (t.exists ? '' : '（未生成）') + '</button>').join('') + '</div>' +
+        d.texts.map(docBtn).join('') + '</div>' + otherHtml +
+        (doc.exists && gotoBtn ? '<div style="margin-bottom:8px">' + gotoBtn + '</div>' : '') +
         emptyHint +
         '<textarea id="nodeText" style="width:100%;min-height:420px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:12px">' +
         esc(doc.content) + '</textarea>' +
@@ -1682,6 +1717,13 @@
         '<span id="nodeMsg" style="margin-left:10px;color:var(--txt2);font-size:12px"></span></div>';
     }
     if (NODE.view === 'shots') {
+      if ((d.flow || {}).key === 'product_drama') {
+        return '<h3 style="margin:4px 0 6px">③⑤ 段卡片（段提示词 → 段视频生成）</h3>' +
+          '<p style="color:var(--txt2);font-size:12px">与商品短剧工作室③段提示词、⑤视频生成同源数据：' +
+          '段、上传素材、缺图、版本与选定版都读同一登记。生成走计费确认/Muse 队列，与工作室一致。</p>' +
+          '<div id="nodeSegBox"><p style="color:var(--txt2)">加载段数据…</p></div>' +
+          '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
+      }
       if (!d.shots.length) return '<p style="color:var(--txt2)">暂无分镜，先跑分镜阶段或在项目文本里写 分镜.md。</p>';
       const f = (s, k, label) => '<label style="font-size:12px;color:var(--txt2)">' + label +
         '<input data-shot="' + esc(s.id) + '" data-field="' + k + '" value="' + esc(s[k] || '') +
@@ -1695,9 +1737,14 @@
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
     }
     if (NODE.view === 'assets') {
+      const pdBanner = (d.flow || {}).key === 'product_drama'
+        ? '<div style="border:1px solid rgba(139,92,246,.45);border-radius:10px;padding:10px;margin-bottom:10px;font-size:13px">' +
+          '对应商品短剧工作室<b>第④步「设定图」</b>：人物/场景/道具/产品图/产品使用图按段提示词素材清单提取，' +
+          '产品包装用上传原图。下面是已登记参考图；补齐缺图去工作室④一键生成。 ' +
+          '<button class="btn btn-primary btn-sm" data-goto-studio="product|4">↗ 去工作室第4步（设定图）</button></div>' : '';
       const list = d.assets.filter(a => NODE.cat === 'all' || a.category === NODE.cat);
       const inp = (id, ph) => '<input id="' + id + '" placeholder="' + ph + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">';
-      return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">' +
+      return pdBanner + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">' +
         [['all', '全部'], ['character', '角色创作'], ['scene', '场景创作'], ['prop', '道具创作'], ['product', '商品']].map(([v, l]) =>
           '<button class="btn btn-sm ' + (NODE.cat === v ? 'btn-primary' : 'btn-ghost') + '" data-ncat="' + v + '">' + l + '</button>').join('') + '</div>' +
         '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">' +
@@ -1934,7 +1981,91 @@
     body.querySelectorAll('[data-ndoc]').forEach(b => b.onclick = () => { NODE.doc = b.dataset.ndoc; renderNodeWorkbench(); });
     body.querySelectorAll('[data-stage-gen]').forEach(b => b.onclick = () => {
       const [stage, label] = b.dataset.stageGen.split('|');
-      runStage(stage, label, b).then(() => openNodeWorkbench());
+      runStage(stage, label, b, { ep: (NODE.data || {}).episode }).then(() => openNodeWorkbench());
+    });
+    body.querySelectorAll('[data-goto-studio]').forEach(b => b.onclick = () => {
+      const [studio, step] = b.dataset.gotoStudio.split('|');
+      if (!studio) return;
+      if (typeof state !== 'undefined' && state.projects) state.projects[studio] = PID;
+      if (typeof window.jump === 'function') window.jump(studio, Number(step) || 1);
+      else if (typeof window.showPage === 'function') window.showPage(studio);
+    });
+    const segBox = document.getElementById('nodeSegBox');
+    if (segBox && !segBox.dataset.loaded) {
+      segBox.dataset.loaded = '1';
+      (async () => {
+        try {
+          const ep = (NODE.data || {}).episode || 'EP001';
+          const sd = await api('/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/segments?ep=' + encodeURIComponent(ep));
+          if (!sd.segments.length) {
+            segBox.innerHTML = '<p style="color:var(--txt2)">还没有段：先完成③段提示词与④设定图。</p>' +
+              '<button class="btn btn-primary btn-sm" data-goto-studio="product|3">↗ 去工作室第3步（段提示词）</button>';
+            bindNodeView(); return;
+          }
+          const isMuse = (NODE.data || {}).suite === 'muse';
+          segBox.innerHTML = '<p style="color:var(--txt2);font-size:12px">模型 ' + esc(sd.model_label) +
+            ' · ' + esc(sd.resolution) + ' · 共 ' + sd.segments.length + ' 段 / ' + sd.total_seconds +
+            's · 可生成段预览总价 ¥' + sd.preview_total_cost + (sd.price_estimated ? '（估算）' : '') + '</p>' +
+            sd.segments.map(sg => {
+              const thumbs = sg.uploads.map(u => u.exists
+                ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+                  encodeURIComponent(u.path) + '" target="_blank" title="图' + u.n + ' ' + esc(u.name) + '">' +
+                  '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+                  encodeURIComponent(u.path) + '" style="width:72px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px"></a>'
+                : '<div style="width:72px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;' +
+                  'background:rgba(255,80,80,.08);color:#ff8a8e;border-radius:6px;font-size:11px">缺图' + u.n + '</div>').join('');
+              const sel = sg.versions.find(v => v.version === sg.selected);
+              const video = sel ? '<video controls preload="metadata" style="width:220px;max-width:100%;border-radius:8px;background:#000" src="/api/projects/' +
+                encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(sel.path) + '"></video>' : '';
+              return '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px">' +
+                '<b>段' + sg.index + '｜' + esc(sg.title) + '</b> <span style="color:var(--txt2);font-size:12px">' +
+                sg.duration + 's · ¥' + sg.price.cost +
+                (sg.muse_task ? ' · Muse任务 ' + esc(sg.muse_task.status) : '') +
+                (sg.selected ? ' · 已选定 v' + sg.selected : ' · 未选版') + '</span>' +
+                '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' + thumbs + '</div>' +
+                (sg.missing.length ? '<div style="color:#ff8a8e;font-size:12px;margin-top:4px">缺设定图：' +
+                  esc(sg.missing.join('、')) + '，先到④补齐</div>' : '') +
+                '<details style="margin-top:6px"><summary style="color:var(--txt2);font-size:12px;cursor:pointer">提示词</summary>' +
+                '<pre style="white-space:pre-wrap;font-size:12px">' + esc(sg.prompt) + '</pre></details>' +
+                '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
+                '<button class="btn btn-primary btn-sm" data-node-seg-gen="' + sg.index + '"' +
+                (sg.missing.length ? ' disabled' : '') + '>' +
+                (sg.versions.length ? '重新生成本段' : '生成本段') + (isMuse ? '（Muse ¥0）' : '') + '</button>' +
+                sg.versions.map(v => '<button class="btn btn-ghost btn-sm" data-node-seg-sel="' + sg.index + '|' + v.version + '"' +
+                  (v.version === sg.selected ? ' style="border-color:#7ee2a0;color:#7ee2a0"' : '') +
+                  '>v' + v.version + (v.version === sg.selected ? ' ✓选定' : '') + '</button>').join('') +
+                '</div>' + video + '</div>';
+            }).join('') +
+            '<button class="btn btn-ghost btn-sm" data-goto-studio="product|5">↗ 去工作室第5步（一键全部/拼接）</button>';
+          bindNodeView();
+        } catch (e) { segBox.innerHTML = '<p>段数据加载失败：' + esc(e.message) + '</p>'; }
+      })();
+    }
+    body.querySelectorAll('[data-node-seg-gen]').forEach(b => b.onclick = async () => {
+      const idx = Number(b.dataset.nodeSegGen);
+      const isMuse = (NODE.data || {}).suite === 'muse';
+      if (!isMuse && !confirm('API 套生成段' + idx + '，确认计费？')) return;
+      b.disabled = true;
+      try {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        const r = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/segments/' + idx + '/generate?ep=' + encodeURIComponent(ep),
+          { method: 'POST', body: JSON.stringify({ confirm: !isMuse, instruction: '' }) });
+        msg(isMuse ? '段' + idx + ' 已建 Muse 任务，巡检生成回写后确认选版'
+                   : '段' + idx + ' 生成中（job ' + r.id + '），稍后刷新看结果');
+        setTimeout(openNodeWorkbench, 800);
+      } catch (e) { msg('生成失败：' + e.message); b.disabled = false; }
+    });
+    body.querySelectorAll('[data-node-seg-sel]').forEach(b => b.onclick = async () => {
+      const [idx, ver] = b.dataset.nodeSegSel.split('|');
+      try {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/segments/' + idx + '/select?ep=' + encodeURIComponent(ep),
+          { method: 'POST', body: JSON.stringify({ version: Number(ver) }) });
+        msg('段' + idx + ' 已选定 v' + ver); openNodeWorkbench();
+      } catch (e) { msg('选版失败：' + e.message); }
     });
     body.querySelectorAll('[data-ncat]').forEach(b => b.onclick = () => { NODE.cat = b.dataset.ncat; renderNodeWorkbench(); });
     body.querySelectorAll('[data-qkind]').forEach(b => b.onclick = () => { NODE.qKind = b.dataset.qkind; renderNodeWorkbench(); });
@@ -2021,7 +2152,7 @@
     });
     const save = document.getElementById('nodeTextSave');
     if (save) save.onclick = async () => {
-      const doc = d.texts.find(t => t.name === NODE.doc);
+      const doc = d.texts.concat(d.other_texts || []).find(t => t.name === NODE.doc);
       try {
         const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/text', { method: 'PUT',
           body: JSON.stringify({ name: doc.name, content: document.getElementById('nodeText').value, expected_mtime: doc.mtime }) });
@@ -3015,7 +3146,7 @@
     try {
       if (stage === 'novel-analyze' && window.__saveNovel) await window.__saveNovel();
       const _instr = (opts && opts.instruction) ? '&instruction=' + encodeURIComponent(opts.instruction) : '';
-      const job = await api(`/api/projects/${encodeURIComponent(PID)}/run/${stage}?ep=${META.episode}${_instr}`, { method: 'POST' });
+      const job = await api(`/api/projects/${encodeURIComponent(PID)}/run/${stage}?ep=${(opts && opts.ep) || META.episode}${_instr}`, { method: 'POST' });
       if (job.suite === 'muse' || job.status === 'muse_task') {
         // Muse 套：只建了任务，不调文本 API；状态条接管后续流转显示
         notify(job.created === false
