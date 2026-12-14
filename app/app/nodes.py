@@ -21,7 +21,7 @@ from . import styles
 from .project import Project, parse_scene_registry, scene_registry_brief
 from .skills import MANJU_CHECKLIST, MANJU_STAGE_RULES, NODE_TEMPLATE_FRAGMENTS, STAGES
 
-TEXT_DOCS = ("剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
+TEXT_DOCS = ("原剧本.md", "剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
 # 项目根阶段产物也进项目文本：显示名 -> (相对路径, 产出阶段)
 ROOT_TEXT_DOCS = {
     "原著分析.md": ("项目开发/source-analysis/triage.md", "novel-analyze"),
@@ -32,6 +32,112 @@ ROOT_TEXT_DOCS = {
 TEXT_DOC_STAGE = {"剧本.md": "write", "视觉设定.md": "assets", "分镜.md": "storyboard",
                   "图片提示词.md": "image-prompts", "视频提示词.md": "video-prompts",
                   "剪辑单.md": ""}
+# ---- 工作室流程档案：节点工作台与各工作室步骤对齐（文档集/步号/阶段/左侧分类同源）----
+# step 与工作室步骤条一致：民宿 M_STEPS / 漫剧 J_STEPS / 商品旧 P_STEPS / drama10 PD_STEPS。
+# docs: (显示名, 相对路径模板, 产出阶段, 步号, 步骤名)；路径含 {ep} 为剧集内文档。
+FLOW_PROFILES = {
+    "minsu": {
+        "studio": "minsu", "studio_label": "民宿工作室", "flow_label": "实拍宣传片流程",
+        "docs": (
+            ("剧本.md", "剧集/{ep}/剧本.md", "write", 3, "剧本"),
+            ("视觉设定.md", "剧集/{ep}/视觉设定.md", "assets", 4, "视觉设定"),
+            ("分镜.md", "剧集/{ep}/分镜.md", "storyboard", 5, "分镜"),
+            ("图片提示词.md", "剧集/{ep}/图片提示词.md", "image-prompts", 6, "提示词"),
+            ("视频提示词.md", "剧集/{ep}/视频提示词.md", "video-prompts", 6, "提示词"),
+            ("剪辑单.md", "剧集/{ep}/剪辑单.md", "", 7, "生产剪辑"),
+        ),
+        "views": (("texts", "项目文本"), ("characters", "人物保存区"), ("assets", "图片创作"),
+                  ("shots", "分镜创作"), ("video", "视频创作"), ("materials", "素材库"),
+                  ("audio", "音频"), ("drafts", "草稿箱"), ("queue", "🤖 Muse 队列")),
+    },
+    "manju": {
+        "studio": "manju", "studio_label": "漫剧工作室", "flow_label": "小说改漫剧流程",
+        "docs": (
+            ("原著分析.md", "项目开发/source-analysis/triage.md", "novel-analyze", 2, "分析分集"),
+            ("分集大纲.md", "项目开发/creative-brief.md", "develop", 2, "分析分集"),
+            ("剧本.md", "剧集/{ep}/剧本.md", "write", 3, "剧本"),
+            ("视觉设定.md", "剧集/{ep}/视觉设定.md", "assets", 4, "视觉设定"),
+            ("分镜.md", "剧集/{ep}/分镜.md", "storyboard", 5, "分镜"),
+            ("图片提示词.md", "剧集/{ep}/图片提示词.md", "image-prompts", 6, "提示词"),
+            ("视频提示词.md", "剧集/{ep}/视频提示词.md", "video-prompts", 6, "提示词"),
+            ("剪辑单.md", "剧集/{ep}/剪辑单.md", "", 7, "生产剪辑"),
+        ),
+        "views": (("texts", "项目文本"), ("characters", "人物保存区"), ("assets", "图片创作"),
+                  ("shots", "分镜创作"), ("video", "视频创作"), ("materials", "素材库"),
+                  ("audio", "音频"), ("drafts", "草稿箱"), ("queue", "🤖 Muse 队列")),
+    },
+    "product": {
+        "studio": "product", "studio_label": "商品短剧工作室", "flow_label": "带货短片旧流程",
+        "docs": (
+            ("商品分析.md", "项目开发/product-brief.md", "product-analyze", 1, "商品图+卖点"),
+            ("分集大纲.md", "项目开发/creative-brief.md", "develop", 2, "分析分集"),
+            ("剧本.md", "剧集/{ep}/剧本.md", "write", 3, "剧本"),
+            ("视觉设定.md", "剧集/{ep}/视觉设定.md", "assets", 4, "视觉设定"),
+            ("分镜.md", "剧集/{ep}/分镜.md", "storyboard", 5, "分镜"),
+            ("图片提示词.md", "剧集/{ep}/图片提示词.md", "image-prompts", 6, "提示词"),
+            ("视频提示词.md", "剧集/{ep}/视频提示词.md", "video-prompts", 6, "提示词"),
+            ("剪辑单.md", "剧集/{ep}/剪辑单.md", "", 7, "生产剪辑"),
+        ),
+        "views": (("texts", "项目文本"), ("characters", "人物保存区"), ("assets", "图片创作"),
+                  ("shots", "分镜创作"), ("video", "视频创作"), ("materials", "素材库"),
+                  ("audio", "音频"), ("drafts", "草稿箱"), ("queue", "🤖 Muse 队列")),
+    },
+    "product_drama": {
+        "studio": "product", "studio_label": "商品短剧工作室", "flow_label": "10分钟植入五步",
+        "docs": (
+            ("原剧本.md", "剧集/{ep}/原剧本.md", "script-source", 1, "剧本来源"),
+            ("剧本.md", "剧集/{ep}/剧本.md", "product-implant", 2, "商品植入"),
+            ("视频提示词.md", "剧集/{ep}/视频提示词.md", "segment-prompts", 3, "段提示词"),
+        ),
+        "views": (("texts", "项目文本 ①②③"), ("characters", "人物保存区"),
+                  ("assets", "④ 设定图"), ("shots", "③⑤ 段卡片"),
+                  ("materials", "素材库"), ("audio", "音频"), ("drafts", "草稿箱"),
+                  ("queue", "🤖 Muse 队列")),
+    },
+}
+# 已知文档全集（流程外但真实存在时进「其他文档」，不冒充流程步骤）
+_KNOWN_DOCS = (
+    ("原剧本.md", "剧集/{ep}/原剧本.md", "script-source"),
+    ("剧本.md", "剧集/{ep}/剧本.md", "write"),
+    ("视觉设定.md", "剧集/{ep}/视觉设定.md", "assets"),
+    ("分镜.md", "剧集/{ep}/分镜.md", "storyboard"),
+    ("图片提示词.md", "剧集/{ep}/图片提示词.md", "image-prompts"),
+    ("视频提示词.md", "剧集/{ep}/视频提示词.md", "video-prompts"),
+    ("剪辑单.md", "剧集/{ep}/剪辑单.md", ""),
+    ("原著分析.md", "项目开发/source-analysis/triage.md", "novel-analyze"),
+    ("分集大纲.md", "项目开发/creative-brief.md", "develop"),
+    ("商品分析.md", "项目开发/product-brief.md", "product-analyze"),
+)
+_CIRCLED = "①②③④⑤⑥⑦⑧⑨"
+
+
+def flow_key(p: Project) -> str:
+    """项目所属工作室流程键：与 _stage_chain 同一判定口径。"""
+    form = ""
+    try:
+        form = p.form()
+    except Exception:  # noqa: BLE001 配置异常按民宿兜底
+        pass
+    if any(k in form for k in ("商品", "电商", "product", "ad_short")):
+        try:
+            if (p.product_drama() or {}).get("flow") == "drama10":
+                return "product_drama"
+        except Exception:  # noqa: BLE001
+            pass
+        return "product"
+    if any(k in form for k in ("漫", "comic", "guoman", "anime", "chibi", "ink")):
+        return "manju"
+    return "minsu"
+
+
+def flow_profile(p: Project) -> dict:
+    key = flow_key(p)
+    prof = FLOW_PROFILES[key]
+    return {"key": key, "studio": prof["studio"], "studio_label": prof["studio_label"],
+            "flow_label": prof["flow_label"],
+            "views": [{"id": v, "label": label} for v, label in prof["views"]]}
+
+
 SHOT_FIELDS = ("标题", "时长", "运镜", "起点", "动作", "终点", "台词", "输入参考图", "备注")
 ASSET_CATEGORIES = ("character", "scene", "prop", "product")
 _REF_PREFIX = {"character": "REF-CHAR", "scene": "REF-SCENE", "prop": "REF-PROP", "product": "REF-PROD"}
@@ -118,26 +224,50 @@ def _field(body: str, key: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def _doc_entry(p: Project, ep: str, name: str, rel_tmpl: str, stage: str,
+               step: int, step_label: str, tasks: list) -> dict:
+    rel = rel_tmpl.format(ep=ep)
+    f = p.root / rel
+    if not f.exists() and stage == "develop" and (p.root / "分集地图.md").exists():
+        f = p.root / "分集地图.md"
+        rel = "分集地图.md"
+    exists = f.exists() and f.stat().st_size > 0
+    # 状态与工作室同源：Muse 任务状态优先（待确认/生成中），否则按文件存在性
+    status, status_label = ("done", "已生成") if exists else ("missing", "未生成")
+    for t in tasks:
+        if t.get("kind") == "text" and (t.get("params") or {}).get("stage") == stage and stage:
+            st = t.get("status") or ""
+            if st in ("written_back", "awaiting_confirm"):
+                status, status_label = "awaiting_confirm", "待确认"
+            elif st in ("pending", "claimed", "generating"):
+                status, status_label = "generating", "生成中"
+            elif st == "done" and exists:
+                status, status_label = "done", "已确认"
+            break
+    return {"type": "text", "id": name, "name": name, "path": rel, "stage": stage,
+            "stage_label": STAGE_LABELS.get(stage, stage) if stage else "",
+            "step": step, "step_label": step_label,
+            "step_mark": _CIRCLED[step - 1] if 1 <= step <= len(_CIRCLED) else str(step),
+            "status": status, "status_label": status_label,
+            "exists": exists,
+            "mtime": int(f.stat().st_mtime) if f.exists() else 0,
+            "content": f.read_text(encoding="utf-8") if f.exists() else ""}
+
+
 def aggregate(p: Project, ep: str = "EP001") -> dict:
     ep_dir = p.ep_dir(ep)
-    texts = []
-    for name in TEXT_DOCS:
-        f = ep_dir / name
-        texts.append({"type": "text", "id": name, "name": name,
-                      "path": f"剧集/{ep}/{name}", "stage": TEXT_DOC_STAGE.get(name, ""),
-                      "exists": f.exists() and f.stat().st_size > 0,
-                      "mtime": int(f.stat().st_mtime) if f.exists() else 0,
-                      "content": f.read_text(encoding="utf-8") if f.exists() else ""})
-    for name, (rel, stage) in ROOT_TEXT_DOCS.items():
-        f = p.root / rel
-        # 旧路径兼容：分集大纲可能落在 分集地图.md
-        if not f.exists() and stage == "develop" and (p.root / "分集地图.md").exists():
-            f = p.root / "分集地图.md"
-            rel = "分集地图.md"
-        texts.append({"type": "text", "id": name, "name": name, "path": rel, "stage": stage,
-                      "exists": f.exists() and f.stat().st_size > 0,
-                      "mtime": int(f.stat().st_mtime) if f.exists() else 0,
-                      "content": f.read_text(encoding="utf-8") if f.exists() else ""})
+    tasks = sync_muse_tasks(p, ep)
+    prof = FLOW_PROFILES[flow_key(p)]
+    texts = [_doc_entry(p, ep, name, rel, stage, step, step_label, tasks)
+             for name, rel, stage, step, step_label in prof["docs"]]
+    in_flow = {t["name"] for t in texts}
+    other_texts = []
+    for name, rel, stage in _KNOWN_DOCS:
+        if name in in_flow:
+            continue
+        entry = _doc_entry(p, ep, name, rel, stage, 0, "其他文档", tasks)
+        if entry["exists"]:
+            other_texts.append(entry)
     shots = []
     board = ep_dir / "分镜.md"
     if board.exists():
@@ -156,8 +286,8 @@ def aggregate(p: Project, ep: str = "EP001") -> dict:
     eps = sorted(d.name for d in (p.root / "剧集").iterdir() if d.is_dir()) if (p.root / "剧集").exists() else [ep]
     return {"pid": p.root.name, "episode": ep, "episodes": eps,
             "suite": effective_suite(p, ep), "project_suite": project_suite(p), "video_provider": project_provider(p),
-            "texts": texts, "shots": shots, "assets": list_assets(p),
-            "muse_tasks": sync_muse_tasks(p, ep),
+            "flow": flow_profile(p), "texts": texts, "other_texts": other_texts, "shots": shots, "assets": list_assets(p),
+            "muse_tasks": tasks,
             "materials": list_materials(p), "audio": list_audio(p),
             "trash": list_trash(p),
             "characters": list_characters(p),
