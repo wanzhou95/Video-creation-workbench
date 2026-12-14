@@ -921,6 +921,7 @@
         form: q('pfForm').value,
         note: q('pfNote').value.trim(),
       };
+      let createdPid = '';
       try {
         if (isEdit) {
           await api('/api/projects/' + encodeURIComponent(proj.id), { method: 'PATCH', body: JSON.stringify(body) });
@@ -930,9 +931,18 @@
           if ((_PROJECTS_CACHE || []).some(x => x.id === pid)) { pfErr('⚠️ 项目 ID「' + pid + '」已存在，换一个'); q('pfPid').focus(); return; }
           if (!body.title) body.title = pid;
           await api('/api/projects', { method: 'POST', body: JSON.stringify(Object.assign({ id: pid }, body)) });
+          createdPid = pid;
         }
         closeGate();
-        showPage('projects');
+        if (createdPid) {
+          // 新建完成直接进入对应工作室的该项目第 1 步，不回项目列表让用户再找
+          const studio = studioOfForm(body.form);
+          if (typeof state !== 'undefined' && state.step) state.step[studio] = 1;
+          await window.__openProject(createdPid, body.form);
+          notify('项目已创建，已进入' + (STUDIO_LABEL[studio] || '工作室'));
+        } else {
+          showPage('projects');
+        }
       } catch (e) { pfErr('⚠️ ' + (isEdit ? '保存失败：' : '创建失败：') + e.message); }
     };
   }
