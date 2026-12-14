@@ -1045,7 +1045,7 @@
     box.style.display = CV.files.length ? 'flex' : 'none';
     box.innerHTML = CV.files.map((f, i) =>
       `<span style="position:relative;display:inline-block">
-         <img src="${URL.createObjectURL(f)}" style="width:64px;height:64px;object-fit:cover;border-radius:8px">
+         <img src="${URL.createObjectURL(f)}" style="width:64px;height:64px;object-fit:contain;border-radius:8px">
          <button data-cv-del="${i}" title="删除" style="position:absolute;top:-6px;right:-6px;border-radius:50%;width:20px;height:20px;border:none;cursor:pointer">×</button>
          <span style="position:absolute;left:4px;bottom:4px;font-size:10px;background:rgba(0,0,0,.6);color:#fff;padding:1px 5px;border-radius:4px">${i + 1}</span>
        </span>`).join('');
@@ -1080,7 +1080,7 @@
         ? `<button class="btn btn-primary btn-sm" data-cv-retry="${r.id}">重试</button>` : '';
       const imgs = (r.images || []).map((_, i) =>
         `<img src="/api/create-video/records/${r.id}/file?kind=image&index=${i}"
-           style="width:44px;height:44px;object-fit:cover;border-radius:6px">`).join(' ');
+           style="width:44px;height:44px;object-fit:contain;border-radius:6px">`).join(' ');
       return `<div class="panel-box" style="margin-bottom:12px">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;color:#9fb3c8">
           <b style="color:#eee">${esc((CV.models[r.model] || {}).label || r.model)}</b>
