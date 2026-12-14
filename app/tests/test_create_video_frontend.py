@@ -31,10 +31,9 @@ def test_wiring_preview_confirm_poll():
 def test_dropdown_options_visible_and_not_empty():
     # 原生下拉展开是白底，option 必须有深色底/浅字之外的可见配色，防白底白字
     assert "select option{color:#e9ebef;background:#1b1e26}" in INDEX
-    # 生成类型含图片生成；模型/时长/分辨率有静态兜底选项，JS 填充前不为空
+    # 生成类型含图片生成；模型/分辨率有静态兜底选项，JS 填充前不为空
     assert '<option value="image">图片生成</option>' in INDEX
     assert '<option value="muse">Muse（¥0）</option>' in INDEX
-    assert '<option value="10" selected>10 秒</option>' in INDEX
     assert "<option selected>720P</option>" in INDEX
 
 
@@ -44,3 +43,16 @@ def test_model_fetch_independent_and_retryable():
     # 绑定标记只能在拉取成功后置位，失败可重试（不能先 bound 再 return）
     init = ADAPTER[ADAPTER.index("async function initCreateVideo"):]
     assert init.index("Promise.allSettled") < init.index("CV.bound = true")
+
+
+def test_duration_compact_presets_not_long_dropdown():
+    # 时长不再是逐秒原生下拉（HappyWan 2-45 秒一长串），改预设档位+步进微调
+    assert '<select id="cvDuration"' not in INDEX
+    assert 'id="cvDuration" class="cdur"' in INDEX
+    assert "data-cdur-step" in INDEX and "data-cdur-preset" in INDEX
+    assert "CV_DURATION_PRESETS = [5, 10, 15, 20, 30, 45]" in ADAPTER
+    # 预设按模型范围过滤、当前值夹紧、价格预览联动、提交参数走 CV.duration
+    assert "cvPaintDuration" in ADAPTER and "cvSetDuration" in ADAPTER
+    assert "duration: CV.duration" in ADAPTER
+    # 图片模式隐藏时长控件
+    assert "cvEl('cvDuration').style.display = CV.kind === 'image' ? 'none' : ''" in ADAPTER

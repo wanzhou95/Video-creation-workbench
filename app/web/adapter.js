@@ -983,7 +983,7 @@
   /* =========================================================
      创作页独立视频生成：Muse ¥0 / 付费模型，预览价格→确认计费→生成
      ========================================================= */
-  let CV = { models: null, imageModels: null, kind: 'video', files: [], timer: null, bound: false };
+  let CV = { models: null, imageModels: null, kind: 'video', files: [], timer: null, bound: false, duration: 10 };
   const CV_MODE_LABEL = { text_to_video: '文生视频', first_frame: '首帧生视频',
     first_last_frame: '首尾帧生视频', reference_image: '参考图生视频' };
   const CV_STATUS_LABEL = { pending_confirm: '待确认计费', generating: '生成中',
@@ -991,6 +991,36 @@
 
   function cvEl(id) { return document.getElementById(id); }
   function cvSpec() { const m = CV.kind === 'image' ? CV.imageModels : CV.models; return (m || {})[cvEl('cvModel').value] || {}; }
+
+  const CV_DURATION_PRESETS = [5, 10, 15, 20, 30, 45];
+  function cvDurationRange() {
+    const spec = cvSpec();
+    return [spec.duration_min || 4, spec.duration_max || 15];
+  }
+  function cvSetDuration(v) {
+    const [lo, hi] = cvDurationRange();
+    CV.duration = Math.max(lo, Math.min(hi, parseInt(v, 10) || 10));
+    const val = cvEl('cvDurationVal');
+    if (val) val.textContent = CV.duration + ' 秒';
+    const box = cvEl('cvDuration');
+    if (box) {
+      box.querySelectorAll('[data-cdur-preset]').forEach(b =>
+        b.classList.toggle('on', parseInt(b.dataset.cdurPreset, 10) === CV.duration));
+      box.querySelectorAll('[data-cdur-step]').forEach(b => {
+        const step = parseInt(b.dataset.cdurStep, 10);
+        b.disabled = step < 0 ? CV.duration <= lo : CV.duration >= hi;
+      });
+    }
+  }
+  function cvPaintDuration() {
+    const [lo, hi] = cvDurationRange();
+    const presets = CV_DURATION_PRESETS.filter(d => d >= lo && d <= hi);
+    if (!presets.includes(hi)) presets.push(hi);
+    const box = cvEl('cvDurationPresets');
+    if (box) box.innerHTML = presets.map(d =>
+      `<button type="button" class="cdur-chip" data-cdur-preset="${d}">${d}s</button>`).join('');
+    cvSetDuration(CV.duration);
+  }
 
   function cvSyncOptions() {
     const spec = cvSpec();
@@ -1012,13 +1042,7 @@
     if (modeSel.selectedOptions[0] && modeSel.selectedOptions[0].disabled) {
       modeSel.value = (spec.modes || ['text_to_video'])[0];
     }
-    const dur = cvEl('cvDuration'), keepD = dur.value;
-    dur.innerHTML = '';
-    for (let d = spec.duration_min || 4; d <= (spec.duration_max || 15); d++) {
-      dur.insertAdjacentHTML('beforeend', `<option value="${d}">${d} 秒</option>`);
-    }
-    dur.value = [...dur.options].some(o => o.value === keepD) ? keepD
-      : String(Math.min(10, spec.duration_max || 10));
+    cvPaintDuration();  // 预设档位按模型范围过滤，当前值自动夹紧
     const res = cvEl('cvResolution'), keepR = res.value;
     res.innerHTML = (spec.resolutions || ['720P'])
       .map(r => `<option>${r}</option>`).join('');
@@ -1032,7 +1056,7 @@
   function cvParams() {
     return { prompt: (cvEl('mainInput').value || '').trim(),
       model: cvEl('cvModel').value, mode: cvEl('cvMode').value,
-      duration: parseInt(cvEl('cvDuration').value, 10) || 10,
+      duration: CV.duration || 10,
       aspect: cvEl('cvAspect').value, resolution: cvEl('cvResolution').value,
       image_count: CV.files.length };
   }
@@ -1134,9 +1158,7 @@
       if ((CV.kind === 'image' ? CV.imageModels : CV.models)[r.model]) { cvEl('cvModel').value = r.model; cvSyncOptions(); }
       cvEl('cvMode').value = r.mode;
       cvEl('cvAspect').value = r.aspect;
-      if ([...cvEl('cvDuration').options].some(o => o.value === String(r.duration))) {
-        cvEl('cvDuration').value = String(r.duration);
-      }
+      if (r.duration) cvSetDuration(r.duration);
       if ([...cvEl('cvResolution').options].some(o => o.value === r.resolution)) {
         cvEl('cvResolution').value = r.resolution;
       }
@@ -1235,10 +1257,18 @@
     if (cvEl('cvKind')) cvEl('cvKind').addEventListener('change', e => {
       CV.kind = e.target.value; cvFillModels(); cvSyncOptions();
     });
-    ['cvModel', 'cvMode', 'cvAspect', 'cvDuration', 'cvResolution'].forEach(id =>
+    ['cvModel', 'cvMode', 'cvAspect', 'cvResolution'].forEach(id =>
       cvEl(id).addEventListener('change', () => {
         if (id === 'cvModel') cvSyncOptions(); else cvPreview();
       }));
+    cvEl('cvDuration').addEventListener('click', e => {
+      const preset = e.target.closest('[data-cdur-preset]');
+      const step = e.target.closest('[data-cdur-step]');
+      if (preset) cvSetDuration(preset.dataset.cdurPreset);
+      else if (step && !step.disabled) cvSetDuration(CV.duration + parseInt(step.dataset.cdurStep, 10));
+      else return;
+      cvPreview();
+    });
     cvEl('mainInput').addEventListener('input', cvPreview);
     cvEl('cvPlus').onclick = () => cvEl('cvFiles').click();
     cvEl('cvFiles').onchange = e => {
