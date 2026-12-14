@@ -39,6 +39,7 @@ from . import styles
 from . import users as user_store
 from . import muse_auto
 from . import product_drama
+from . import canvas as canvas_layer
 from . import create_video
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
@@ -2045,8 +2046,8 @@ def create_video_preview(body: CreatePreviewIn):
 
 
 @app.get("/api/create-video/records")
-def create_video_records(request: Request):
-    return create_video.list_records(_auth_user(request) or {})
+def create_video_records(request: Request, kind: str = ""):
+    return create_video.list_records(_auth_user(request) or {}, kind=kind)
 
 
 @app.post("/api/create-video/records", status_code=201)
@@ -2103,6 +2104,130 @@ def create_video_file(rid: str, request: Request, kind: str = "output",
     except ValueError as e:
         raise HTTPException(404, str(e))
     return FileResponse(f, filename=f.name if download else None)
+
+
+# ---- 3.0 创作图片生成 + 作品挂项目（与视频同记录/同闸门，kind 区分）----
+class CreateImagePreviewIn(BaseModel):
+    prompt: str = ""
+    model: str = "muse"
+    mode: str = "text_to_image"
+    aspect: str = "16:9"
+    image_count: int = 0
+
+
+@app.get("/api/create-image/models")
+def create_image_models():
+    return create_video.image_models_payload()
+
+
+@app.post("/api/create-image/preview")
+def create_image_preview(body: CreateImagePreviewIn):
+    try:
+        return create_video.preview_image(prompt=body.prompt, model=body.model,
+                                          mode=body.mode, aspect=body.aspect,
+                                          image_count=body.image_count)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/create-image/records", status_code=201)
+async def create_image_create(request: Request, prompt: str = Form(""),
+                              model: str = Form("muse"),
+                              mode: str = Form("text_to_image"),
+                              aspect: str = Form("16:9"),
+                              files: list[UploadFile] = File(default=[])):
+    images = []
+    for f in files or []:
+        if not f.filename:
+            continue
+        data = await f.read()
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(400, f"图片过大: {f.filename}")
+        images.append((f.filename, data))
+    try:
+        return create_video.create_image_record(
+            _auth_user(request) or {}, prompt=prompt, model=model, mode=mode,
+            aspect=aspect, images=images)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/create/attach-options")
+def create_attach_options(request: Request):
+    """挂项目选择器数据：可见项目 + 各项目剧集（账号隔离）。"""
+    user = _auth_user(request) or {}
+    out = []
+    for proj in list_projects():
+        if not _can_access(user, proj.root.name):
+            continue
+        eps = sorted(d.name for d in (proj.root / "剧集").iterdir() if d.is_dir()) \
+            if (proj.root / "剧集").exists() else []
+        out.append({"id": proj.root.name, "episodes": eps})
+    return {"projects": out}
+
+
+class AttachIn(BaseModel):
+    project_id: str
+    episode: str = ""      # 视频必填（选剧集）
+    segment: str = ""      # 空=自动新建下一段
+    category: str = "scene"  # 图片：character/scene/prop/product
+    name: str = ""
+    select: bool = False
+
+
+@app.post("/api/create-video/records/{rid}/attach")
+def create_record_attach(rid: str, body: AttachIn, request: Request):
+    user = _auth_user(request) or {}
+    if not _can_access(user, body.project_id):
+        raise HTTPException(404, "项目不存在")
+    try:
+        return create_video.attach_record(
+            user, rid, _project(body.project_id), episode=body.episode,
+            segment=body.segment, category=body.category, name=body.name,
+            select=body.select)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# ---- 3.0 无限画布（布局持久化 + 节点生成，数据与节点工作台同源）----
+@app.get("/api/projects/{pid}/canvas")
+def get_canvas(pid: str, ep: str = "EP001"):
+    return canvas_layer.canvas_data(_project(pid), ep)
+
+
+class CanvasLayoutIn(BaseModel):
+    positions: dict = {}
+    edges: list = []
+    free_nodes: list = []
+    groups: list = []
+    viewport: dict = {}
+
+
+@app.put("/api/projects/{pid}/canvas/layout")
+def put_canvas_layout(pid: str, body: CanvasLayoutIn, ep: str = "EP001"):
+    return canvas_layer.save_layout(_project(pid), ep, body.model_dump())
+
+
+class CanvasGenerateIn(BaseModel):
+    target_id: str
+    kind: str = "video"
+    mode: str = "text_to_video"
+    prompt: str = ""
+    suite: str | None = None
+    params: dict = {}
+    preview: bool = False
+    confirm: bool = False
+    category: str = "scene"
+    name: str = ""
+
+
+@app.post("/api/projects/{pid}/canvas/generate")
+def canvas_generate(pid: str, body: CanvasGenerateIn, ep: str = "EP001"):
+    return _node_call(lambda: canvas_layer.generate_on_canvas(
+        _project(pid), ep, target_id=body.target_id, kind=body.kind,
+        mode=body.mode, prompt=body.prompt, suite=body.suite,
+        params=dict(body.params), preview=body.preview, confirm=body.confirm,
+        category=body.category, name=body.name))
 
 
 class MuseAutoIn(BaseModel):

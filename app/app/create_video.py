@@ -1,4 +1,4 @@
-"""创作页独立视频生成：不建项目、不跑流水线，输入提示词直接出视频。
+"""创作页独立生成（视频+图片，3.0）：不建项目、不跑流水线，输入提示词直接出视频。
 
 通道：Muse（¥0，队列任务巡检回写）/ Wan3 / HappyWan / Seedance / MiniMax H3。
 计费纪律：preview 只估价；confirm 后才建 Muse 任务或调用付费 API。
@@ -46,6 +46,78 @@ for _k in ("wan3", "happywan", "seedance", "seedance-2.5"):
         "price_per_second": _s["price_per_second"],
         "price_estimated": _s["price_estimated"],
     }
+
+
+# 3.0 创作图片生成：与视频同存储/同作品区（kind=image），双通道+计费闸门。
+IMAGE_MODES = ("text_to_image", "reference_image")
+CREATE_IMAGE_MODELS: dict[str, dict] = {
+    "muse": {"label": "Muse · ¥0 半自动", "provider": "muse", "model": "muse-image",
+             "modes": list(IMAGE_MODES), "ref_image_max": 10, "price": 0.0},
+    "volcengine": {"label": "火山 Seedream-5.0-flash", "provider": "volcengine",
+                   "model": "doubao-seedream-5-0-flash-260915",
+                   "modes": list(IMAGE_MODES), "ref_image_max": 1, "price": 0.12},
+    "siliconflow": {"label": "硅基流动 Kolors", "provider": "siliconflow",
+                    "model": "Kwai-Kolors/Kolors", "modes": ["text_to_image"],
+                    "ref_image_max": 0, "price": 0.0},
+    "siliconflow-kontext": {"label": "硅基流动 FLUX.1-Kontext-dev", "provider": "siliconflow",
+                            "model": "black-forest-labs/FLUX.1-Kontext-dev",
+                            "modes": list(IMAGE_MODES), "ref_image_max": 1, "price": 0.1},
+    "minimax": {"label": "MiniMax Image", "provider": "minimax", "model": "image-01-live",
+                "modes": ["text_to_image"], "ref_image_max": 0, "price": 0.0},
+}
+# 提示词全集注入（3.0 新入口延续 skills.py 口径：精选小文件、冲突以硬规则为准）
+SKILL_REFS = {
+    "image": ["02_影视分镜技能（film_storyboard）/02_Skills与模板/art-design-skill__SKILL.md",
+              "03_条漫技能（webtoon）/03_参考规则/reference-rules.md"],
+    "video": ["02_影视分镜技能（film_storyboard）/01_Agents角色/storyboard-artist.md",
+              "02_影视分镜技能（film_storyboard）/03_规则与契约文档/motion-transition.md"],
+}
+
+
+def _image_ready(model: str) -> tuple[bool, str]:
+    if model == "muse":
+        return True, "建队列任务，巡检自动生成回写"
+    if model == "volcengine" and not settings.volcengine_image_configured:
+        return False, "ARK_API_KEY 未配置（填 app/.env 后重启）"
+    if model.startswith("siliconflow") and not settings.siliconflow_api_key:
+        return False, "硅基流动 key 未配置（SILICONFLOW_API_KEY / LLM_API_KEY）"
+    if model == "minimax" and not settings.minimax_image_configured:
+        return False, "MINIMAX_IMAGE_URL 未配置（填 app/.env 后重启）"
+    return True, ""
+
+
+def image_models_payload() -> dict:
+    out = {}
+    for k, s in CREATE_IMAGE_MODELS.items():
+        ready, hint = _image_ready(k)
+        out[k] = {**s, "ready": ready, "hint": hint}
+    return {"models": out, "aspects": ASPECTS}
+
+
+def validate_image(*, prompt: str, model: str, mode: str, aspect: str,
+                   image_count: int) -> dict:
+    spec = CREATE_IMAGE_MODELS.get((model or "").strip().lower())
+    if not spec:
+        raise ValueError(f"未知图片模型: {model}（可用: {', '.join(CREATE_IMAGE_MODELS)}）")
+    if not (prompt or "").strip():
+        raise ValueError("先写图片提示词")
+    if mode not in IMAGE_MODES or mode not in spec["modes"]:
+        raise ValueError(f"{spec['label']} 不支持该模式，请换模型或改模式")
+    if aspect not in ASPECTS:
+        raise ValueError(f"不支持的比例: {aspect}")
+    need = (0, 0) if mode == "text_to_image" else (1, spec["ref_image_max"])
+    if image_count < need[0] or image_count > need[1]:
+        raise ValueError(f"该模式需 {need[0]}–{need[1]} 张参考图，当前 {image_count} 张")
+    return {"model": model, "mode": mode, "aspect": aspect, "image_count": image_count}
+
+
+def preview_image(**kw) -> dict:
+    v = validate_image(**kw)
+    spec = CREATE_IMAGE_MODELS[v["model"]]
+    ready, hint = _image_ready(v["model"])
+    return {**v, "label": spec["label"], "estimated_cost": spec["price"],
+            "unit_price": spec["price"], "price_estimated": False,
+            "ready": ready, "hint": hint, "skill_refs": SKILL_REFS["image"]}
 
 
 def models_payload() -> dict:
@@ -168,11 +240,12 @@ def _sync_muse(rec: dict) -> dict:
         return rec
     st = t.get("status") or ""
     rec["task_status"] = st
-    out = creation_home() / rec["id"] / "output.mp4"
+    ext = "png" if rec.get("kind") == "image" else "mp4"
+    out = creation_home() / rec["id"] / f"output.{ext}"
     if st in ("written_back", "awaiting_confirm", "done"):
         if out.is_file():
             rec["status"] = "succeeded"
-            rec["output_path"] = f"{rec['id']}/output.mp4"
+            rec["output_path"] = f"{rec['id']}/output.{ext}"
         else:
             rec["status"] = "generating"
     elif st == "failed":
@@ -186,12 +259,14 @@ def _sync_muse(rec: dict) -> dict:
     return rec
 
 
-def list_records(user: dict) -> list[dict]:
+def list_records(user: dict, kind: str = "") -> list[dict]:
     with _LOCK:
-        records = [_sync_muse(dict(r)) for r in _load()]
+        records = [_sync_muse({**r, "kind": r.get("kind") or "video"}) for r in _load()]
         _save(records)
     if user.get("role") != "admin":
         records = [r for r in records if r.get("owner") == user.get("username")]
+    if kind:
+        records = [r for r in records if r.get("kind") == kind]
     return sorted(records, key=lambda r: r.get("created_at", 0), reverse=True)
 
 
@@ -232,12 +307,12 @@ def create_record(user: dict, *, prompt: str, model: str, mode: str,
         rels.append(f"{rid}/inputs/{f.name}")
     price = preview(prompt=prompt, model=model, mode=mode, duration=duration,
                      aspect=aspect, resolution=resolution, image_count=len(images))
-    rec = {"id": rid, "owner": user.get("username") or "", "prompt": prompt.strip(),
+    rec = {"id": rid, "kind": "video", "owner": user.get("username") or "", "prompt": prompt.strip(),
            **v, "images": rels, "status": "pending_confirm",
            "estimated_cost": price["estimated_cost"],
            "price_estimated": price["price_estimated"],
            "output_path": "", "task_id": "", "task_status": "", "error": "",
-           "project_id": "",  # 二期挂项目预留，本期恒空
+           "project_id": "", "attached": None,  # 3.0 挂项目后回填
            "created_at": time.time()}
     with _LOCK:
         records = _load()
@@ -251,7 +326,8 @@ def confirm_record(user: dict, rid: str) -> dict:
     rec = get_record(user, rid)
     if rec["status"] in ("generating", "succeeded"):
         return rec
-    ready, hint = _ready(rec["model"])
+    ready, hint = (_image_ready(rec["model"]) if rec.get("kind") == "image"
+                   else _ready(rec["model"]))
     if not ready:
         raise ValueError(hint)
     if rec["model"] == "muse":
@@ -287,21 +363,28 @@ def _create_muse_task(rec: dict) -> dict:
         role = roles[rec["mode"]][i] if rec["mode"] in roles else "reference_image"
         refs.append({"path": _repo_rel(home / rel), "role": role,
                      "label": f"图{i + 1}"})
-    mode = {"text_to_video": "text_to_video", "first_frame": "first_frame",
-            "first_last_frame": "first_last_frame",
-            "reference_image": "reference_to_video"}[rec["mode"]]
-    out = home / rec["id"] / "output.mp4"
+    is_image = rec.get("kind") == "image"
+    mode = ({"text_to_image": "text_to_image",
+             "reference_image": "reference_to_image"}[rec["mode"]] if is_image else
+            {"text_to_video": "text_to_video", "first_frame": "first_frame",
+             "first_last_frame": "first_last_frame",
+             "reference_image": "reference_to_video"}[rec["mode"]])
+    out = home / rec["id"] / ("output.png" if is_image else "output.mp4")
     manifest = {
-        "task_id": task_id, "suite": "muse", "kind": "video", "mode": mode,
+        "task_id": task_id, "suite": "muse", "kind": "image" if is_image else "video", "mode": mode,
         "project": "__creation__", "episode": "",
         "node": {"type": "create", "id": rec["id"], "label": f"创作页 {rec['id']}"},
         "asset": None, "prompt": rec["prompt"],
         "generation_instruction": (
+            f"创作页独立图片（无项目）：按提示词生成 {rec['aspect']} 画幅图片，"
+            "写回 target.path（仓库相对路径）；参考图在 references，角色见 role。"
+            if is_image else
             f"创作页独立视频（无项目）：按提示词生成约 {rec['duration']} 秒、"
             f"{rec['aspect']} 画幅视频，写回 target.path（仓库相对路径）；"
             "参考图在 references（仓库相对路径），首帧/尾帧/参考图角色见 role。"),
+        "skill_refs": SKILL_REFS["image" if is_image else "video"],
         "aspect_ratio": rec["aspect"], "negative_prompt": "", "style": None,
-        "params": {"duration": rec["duration"], "aspect_ratio": rec["aspect"],
+        "params": {"duration": rec.get("duration", 0), "aspect_ratio": rec["aspect"],
                    "create_id": rec["id"]},
         "references": refs, "dialogue_voice": True, "chain_prev": "",
         "continuous_with_prev": False, "first_frame_source": "",
@@ -319,7 +402,7 @@ def _create_muse_task(rec: dict) -> dict:
 def _run_paid(rid: str) -> None:
     try:
         rec = next(r for r in _load() if r["id"] == rid)
-        out = run_paid(rec)
+        out = run_paid_image(rec) if rec.get("kind") == "image" else run_paid(rec)
         _update(rid, status="succeeded", output_path=out, error="")
     except Exception as e:  # noqa: BLE001 —— 真实错误落记录供页面重试
         _update(rid, status="failed", error=str(e)[:500])
@@ -430,3 +513,102 @@ def file_path(user: dict, rid: str, kind: str, index: int = 0) -> Path:
     if not f.is_file():
         raise ValueError("文件不存在")
     return f
+
+
+def create_image_record(user: dict, *, prompt: str, model: str, mode: str,
+                        aspect: str, images: list[tuple[str, bytes]]) -> dict:
+    """创作图片记录（不生成）：生成必须再过 confirm 计费闸门。"""
+    v = validate_image(prompt=prompt, model=model, mode=mode, aspect=aspect,
+                       image_count=len(images))
+    rid = "CI-" + uuid.uuid4().hex[:10]
+    img_dir = creation_home() / rid / "inputs"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    rels = []
+    for i, (name, data) in enumerate(images, 1):
+        ext = Path(name or "").suffix.lower()
+        if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+            raise ValueError(f"不支持的图片格式: {name}")
+        f = img_dir / f"{i:02d}{ext}"
+        f.write_bytes(data)
+        rels.append(f"{rid}/inputs/{f.name}")
+    price = preview_image(prompt=prompt, model=model, mode=mode, aspect=aspect,
+                          image_count=len(images))
+    rec = {"id": rid, "kind": "image", "owner": user.get("username") or "",
+           "prompt": prompt.strip(), **v, "duration": 0, "resolution": "",
+           "images": rels, "status": "pending_confirm",
+           "estimated_cost": price["estimated_cost"], "price_estimated": False,
+           "output_path": "", "task_id": "", "task_status": "", "error": "",
+           "project_id": "", "attached": None, "created_at": time.time()}
+    with _LOCK:
+        records = _load()
+        records.append(rec)
+        _save(records)
+    return rec
+
+
+def run_paid_image(rec: dict) -> str:
+    """付费图片生成（confirm 后）：复用 media.run_image 落创作目录。"""
+    from . import media
+    spec = CREATE_IMAGE_MODELS[rec["model"]]
+    home = creation_home()
+    ref = str(home / rec["images"][0]) if rec["images"] else None
+    job = media.run_image(rec["prompt"], pid="__creation__", ep="EP001",
+                          aspect_ratio=rec["aspect"], image_model=spec["model"],
+                          shot="output", out_dir=home / rec["id"],
+                          node_type="create_image", provider=spec["provider"],
+                          reference_image=ref)
+    src = Path(job["output_path"])
+    out = home / rec["id"] / f"output{src.suffix.lower()}"
+    if src.resolve() != out.resolve():
+        out.write_bytes(src.read_bytes())
+    return f"{rec['id']}/{out.name}"
+
+
+# ------------------------------------------------------------------ 挂项目
+def attach_record(user: dict, rid: str, project: Project, *, episode: str = "",
+                  segment: str = "", category: str = "scene", name: str = "",
+                  select: bool = False) -> dict:
+    """作品挂项目直接复用：图片登记三层资产作参考图；视频选集登记段版本+尾帧。"""
+    from . import nodes as node_layer
+    rec = get_record(user, rid)
+    if rec["status"] != "succeeded" or not rec.get("output_path"):
+        raise ValueError("作品还没生成完成，不能挂项目")
+    src = creation_home() / rec["output_path"]
+    if not src.is_file():
+        raise ValueError("作品文件不存在")
+    if rec.get("kind") == "image":
+        if category not in node_layer.ASSET_CATEGORIES:
+            raise ValueError(f"未知资产类别: {category}")
+        entry = node_layer.upload_asset(
+            project, src.read_bytes(), src.name, category=category,
+            name=(name or rec["prompt"][:24] or rid).strip())
+        attached = {"kind": "image", "project_id": project.root.name,
+                    "ref": entry["ref"], "category": category,
+                    "name": entry["name"], "path": entry["path"],
+                    "version": entry["version"]}
+    else:
+        ep = (episode or "").strip()
+        if not ep:
+            raise ValueError("视频挂项目必须选剧集")
+        if not (project.root / "剧集" / ep).is_dir():
+            raise ValueError(f"剧集不存在: {ep}")
+        seg = (segment or "").strip()
+        if not seg:  # 自动新建下一段
+            tree = node_layer.video_tree(project)
+            segs = next((e["segments"] for e in tree["episodes"]
+                         if e["episode"] == ep), [])
+            head = int(ep[2:]) if ep[2:].isdigit() else 1
+            nums = [int(s["seg"].split("-")[1]) for s in segs
+                    if s["seg"].startswith(f"{head}-")]
+            seg = f"{head}-{(max(nums) + 1) if nums else 1}"
+            node_layer.create_segment(project, ep, seg, prompt=rec["prompt"],
+                                      duration=int(rec.get("duration") or 5))
+        ver = node_layer.import_video(project, ep, seg, src.read_bytes(), src.name)
+        if select:
+            node_layer.select_video_version(project, ep, seg, ver["version"])
+        attached = {"kind": "video", "project_id": project.root.name,
+                    "episode": ep, "segment": seg, "version": ver["version"],
+                    "path": ver["path"], "tail_frame": ver.get("tail_frame", ""),
+                    "selected": bool(select)}
+    _update(rid, project_id=project.root.name, attached=attached)
+    return {"record": get_record(user, rid), "attached": attached}
