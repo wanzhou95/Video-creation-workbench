@@ -39,6 +39,7 @@ from . import styles
 from . import users as user_store
 from . import muse_auto
 from . import product_drama
+from . import pd_auto
 from . import canvas as canvas_layer
 from . import create_video
 
@@ -2183,6 +2184,68 @@ def product_drama_splice(pid: str, ep: str = "EP001"):
         return product_drama.splice_segments(_project(pid), ep)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+# ---- 商品短剧五步一键自动化（选跑到哪步/进度持久化/可取消续跑）----
+def _auto_stage_runner(p, ep: str, stage: str, cancel_event) -> dict:
+    """自动化 API 文本阶段：走既有 _run_job（项目锁/JOBS/快照/真取消），同步等完成。"""
+    pid = p.root.name
+    _prune_jobs()
+    jid = uuid.uuid4().hex[:12]
+    _JOB_CANCEL[jid] = cancel_event
+    JOBS[jid] = {"id": jid, "stage": stage, "episode": ep, "status": "running",
+                 "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
+                 "model": settings.llm_model, "suite": "api",
+                 "started": time.time(), "pid": pid, "autoflow": True}
+    _run_job(jid, pid, ep, stage, "")
+    job = JOBS.get(jid) or {}
+    if job.get("status") == "cancelled":
+        raise pd_auto._Cancelled()
+    if job.get("status") != "done" or not job.get("ok"):
+        raise pd_auto.AutoError(job.get("error") or job.get("check_output")
+                                or f"阶段 {stage} 生成失败")
+    return {"turns": job.get("turns"), "tokens": job.get("tokens")}
+
+
+pd_auto.STAGE_API_RUNNER = _auto_stage_runner
+
+
+class ProductAutoIn(BaseModel):
+    target_step: int = 5
+    confirm: bool = False
+
+
+@app.get("/api/projects/{pid}/product-drama/auto/preview")
+def product_drama_auto_preview(pid: str, ep: str = "EP001", target_step: int = 5):
+    try:
+        return pd_auto.preview(_project(pid), ep, target_step)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/projects/{pid}/product-drama/auto")
+def product_drama_auto_status(pid: str, ep: str = "EP001"):
+    _project(pid)
+    return {"state": pd_auto.public_state(_project(pid), ep)}
+
+
+@app.post("/api/projects/{pid}/product-drama/auto/start", status_code=202)
+def product_drama_auto_start(pid: str, body: ProductAutoIn, request: Request,
+                             ep: str = "EP001"):
+    """一键自动化启动：confirm=true 为选择框一次性确认（含费用预估与自动确认授权）。"""
+    user = _auth_user(request) or {}
+    try:
+        return {"state": pd_auto.start(_project(pid), ep, body.target_step,
+                                       confirm=body.confirm,
+                                       owner=user.get("username", ""))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/auto/cancel")
+def product_drama_auto_cancel(pid: str, ep: str = "EP001"):
+    _project(pid)
+    return pd_auto.cancel(_project(pid), ep)
 
 
 @app.get("/api/capabilities")

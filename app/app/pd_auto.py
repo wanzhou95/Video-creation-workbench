@@ -1,0 +1,506 @@
+"""商品短剧五步「一键自动化」：按序推进到指定步，进度持久化，可取消/续跑。
+
+复用现有生成逻辑，不另起炉灶：
+- ①②③文本阶段：Muse 套建阶段任务等巡检回写后自动确认（用户在自动化
+  确认框中明确授权自动确认推进）；API 套同步跑阶段引擎（可取消、不回写）。
+- ④设定图：product_drama.generate_assets（Muse 建任务等回写自动确认 /
+  API confirm 后生图）。
+- ⑤视频：逐段 Muse 建任务等回写自动确认登记选版 / API 逐段生成，
+  全部选定后 splice_segments 拼接成片。
+
+状态持久化在 剧集/<EP>/自动化运行.json，刷新/重启后可恢复显示与续跑。
+同一项目同一集同时只跑一个自动化。计费闸门：启动必须 confirm=true，
+确认框展示总预估（文本 token 无法精确预估、图片/视频按预览估算）。
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from . import nodes, product_drama as pd
+from .config import settings
+
+STEPS = [
+    {"step": 1, "label": "①原剧本", "stage": "script-source", "doc": "原剧本.md"},
+    {"step": 2, "label": "②植入版剧本", "stage": "product-implant", "doc": "剧本.md"},
+    {"step": 3, "label": "③段提示词", "stage": "segment-prompts", "doc": "视频提示词.md"},
+    {"step": 4, "label": "④设定图", "stage": "", "doc": ""},
+    {"step": 5, "label": "⑤视频生成（含拼接成片）", "stage": "", "doc": ""},
+]
+POLL_SEC = 3.0
+# main.py 注入的 API 文本阶段运行器（带项目锁/JOBS/快照）；缺省走本模块实现
+STAGE_API_RUNNER = None
+
+_RUNNING: dict[str, dict] = {}   # key -> {thread, cancel_event}
+_META_LOCK = threading.Lock()
+_SAVE_LOCK = threading.Lock()
+
+
+class AutoError(ValueError):
+    pass
+
+
+def _key(p, ep: str) -> str:
+    return f"{p.root.resolve()}|{ep}"
+
+
+def _state_path(p, ep: str) -> Path:
+    return p.ep_dir(ep) / "自动化运行.json"
+
+
+def load_state(p, ep: str = "EP001") -> dict | None:
+    f = _state_path(p, ep)
+    if not f.is_file():
+        return None
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _save_state(p, ep: str, state: dict) -> dict:
+    state["updated_at"] = time.time()
+    f = _state_path(p, ep)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with _SAVE_LOCK:
+        tmp = f.with_name(f.name + f".{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+                       encoding="utf-8")
+        for _ in range(20):
+            try:
+                tmp.replace(f)
+                break
+            except PermissionError:
+                time.sleep(0.05)
+        else:
+            tmp.replace(f)
+    return state
+
+
+def _doc_done(p, ep: str, doc: str) -> bool:
+    f = p.ep_dir(ep) / doc
+    return f.is_file() and len(f.read_text(encoding="utf-8", errors="replace").strip()) > 10
+
+
+def splice_path(p, ep: str) -> Path:
+    return p.ep_dir(ep) / "制作成果" / "成片" / f"{p.root.name}_{ep}_成片.mp4"
+
+
+def step_done(p, ep: str, step: int) -> bool:
+    if step in (1, 2):
+        return _doc_done(p, ep, STEPS[step - 1]["doc"])
+    if step == 3:
+        return bool(pd.load_segments(p.root, ep)["segments"])
+    if step == 4:
+        return bool(pd.assets_status(p, ep)["ready"])
+    if step == 5:
+        st = pd.segments_status(p, ep)
+        return bool(st["segments"]) and all(s["selected"] for s in st["segments"]) \
+            and splice_path(p, ep).is_file()
+    return False
+
+
+def _model_blockers(model: str) -> list[str]:
+    """⑤付费模型未配置提前拦截（不读 .env，只看 settings 就绪标记）。"""
+    if model == "happywan":
+        out = []
+        if not settings.wan3_configured:
+            out.append("HappyWan 未配置：DASHSCOPE_API_KEY 未填（app/.env 填后重启）")
+        if not settings.dashscope_workspace_id:
+            out.append("HappyWan 未配置：需在 app/.env 填 DASHSCOPE_WORKSPACE_ID"
+                       "（百炼业务空间 ID）后重启")
+        return out
+    if model == "wan3" and not settings.wan3_configured:
+        return ["Wan3 未配置：DASHSCOPE_API_KEY 未填（app/.env 填后重启）"]
+    if model in ("seedance", "seedance-2.5") and not settings.ark_api_key:
+        return [f"{pd.VIDEO_MODELS[model]['label']} 未开通/未配置："
+                "ARK_API_KEY 未填（火山方舟开通后填 app/.env 重启）"]
+    if model == "h3" and not settings.minimax_configured:
+        return ["MiniMax H3 未配置：MINIMAX_API_KEY 未填（app/.env 填后重启）"]
+    return []
+
+
+def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
+    """选择框数据源：当前完成步、将执行步、套/模型、费用预估、拦截项。"""
+    cfg = p.product_drama() or {}
+    if cfg.get("flow") != "drama10":
+        raise AutoError("一键自动化仅商品短剧五步（drama10）项目可用")
+    target_step = max(1, min(5, int(target_step or 5)))
+    suite = nodes.effective_suite(p, ep)
+    model = str(cfg.get("target_model") or "wan3")
+    if model not in pd.VIDEO_MODELS:
+        model = "wan3"
+    steps, blockers, notes = [], [], []
+    est_image = est_video = 0.0
+    for s in STEPS:
+        done = step_done(p, ep, s["step"])
+        will = s["step"] <= target_step and not done
+        steps.append({**s, "done": done, "will_run": will,
+                      "beyond_target": s["step"] > target_step})
+    will_steps = [s["step"] for s in steps if s["will_run"]]
+    if 1 in will_steps:
+        ref = p.input_dir() / "参考视频" / "解析.json"
+        if not (cfg.get("inspiration") or "").strip() and not ref.is_file():
+            blockers.append("①还没有灵感/参考视频：先在①填灵感或上传参考视频")
+    if 2 in will_steps:
+        prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
+        if not (prod.get("name") or "").strip():
+            blockers.append("②还没有产品名：先在②填产品名/卖点/价格")
+    if suite == "api":
+        if any(s in will_steps for s in (1, 2, 3)):
+            notes.append(f"①②③文本走 {settings.llm_model} API，按 token 计费"
+                         "（无法精确预估，不是视频费用）")
+            if not settings.llm_api_key:
+                blockers.append("文本 API 未配置：LLM_API_KEY 未填（app/.env 填后重启），"
+                                "或切 Muse 套 ¥0")
+        if 4 in will_steps:
+            from .media import IMAGE_PRICE
+            missing = [a for a in pd.assets_status(p, ep)["missing"]
+                       if a["kind"] != "product"]
+            # ③未跑时清单未知，按规划段数粗估设定图张数
+            n = len(missing) if missing else 8
+            unit = max(IMAGE_PRICE.values()) if IMAGE_PRICE else 0.12
+            est_image = round(n * unit, 2)
+            notes.append(f"④设定图约 {n} 张，图片预估约 ¥{est_image}（按最高单价估）")
+        if 5 in will_steps:
+            blockers += _model_blockers(model)
+            st = pd.segments_status(p, ep, model=model)
+            todo = [s for s in st["segments"] if not s["selected"]]
+            if todo:
+                est_video = round(sum(s["price"]["cost"] for s in todo), 2)
+            else:
+                plan = pd.plan_segments(
+                    float(cfg.get("target_seconds") or pd.DEFAULT_TARGET_SECONDS), model)
+                est_video = round(plan["total_seconds"]
+                                  * pd.segment_price(model, 1)["unit_price_per_second"], 2)
+            notes.append(f"⑤视频 {pd.VIDEO_MODELS[model]['label']} 720P 预估 "
+                         f"¥{est_video}{'（估算）' if pd.VIDEO_MODELS[model]['price_estimated'] else ''}")
+    else:
+        notes.append("Muse 套 ¥0：各步建任务等巡检生成回写，自动化将自动确认回写并推进"
+                     "（你在确认框确认即授权自动确认）")
+    state = load_state(p, ep)
+    return {"target_step": target_step, "suite": suite, "model": model,
+            "model_label": pd.VIDEO_MODELS[model]["label"],
+            "llm_model": settings.llm_model, "steps": steps,
+            "will_run": will_steps, "blockers": blockers, "notes": notes,
+            "estimate": {"image": est_image, "video": est_video,
+                         "total": round(est_image + est_video, 2)},
+            "running": bool(state and state.get("status") == "running"
+                            and _key(p, ep) in _RUNNING),
+            "state": public_state(p, ep)}
+
+
+def public_state(p, ep: str = "EP001") -> dict | None:
+    state = load_state(p, ep)
+    if not state:
+        return None
+    out = dict(state)
+    alive = _key(p, ep) in _RUNNING
+    out["alive"] = alive
+    if out.get("status") == "running" and not alive:
+        out["interrupted"] = True
+        out["detail"] = "自动化线程已中断（后端重启？），点「继续自动化」续跑（已完成步跳过）"
+    if out.get("started_at"):
+        end = out.get("finished_at") or time.time()
+        out["elapsed"] = round(end - out["started_at"], 1)
+    return out
+
+
+def start(p, ep: str = "EP001", target_step: int = 5, *, confirm: bool = False,
+          owner: str = "") -> dict:
+    if not confirm:
+        raise AutoError("一键自动化需在选择框确认后启动（confirm=true，含费用预估确认）")
+    pv = preview(p, ep, target_step)
+    if pv["blockers"]:
+        raise AutoError("；".join(pv["blockers"]))
+    key = _key(p, ep)
+    with _META_LOCK:
+        if key in _RUNNING:
+            raise AutoError("该项目已有自动化在运行，先等它完成或取消后再启动")
+        cancel_event = threading.Event()
+        state = {
+            "id": "AUTO-" + uuid.uuid4().hex[:10], "ep": ep,
+            "target_step": pv["target_step"], "suite": pv["suite"],
+            "model": pv["model"], "owner": owner, "status": "running",
+            "cancel_requested": False, "started_at": time.time(),
+            "finished_at": None, "detail": "自动化启动", "error": "",
+            "estimate": pv["estimate"],
+            "steps": [{"step": s["step"], "label": s["label"],
+                       "status": ("pending" if s["step"] <= pv["target_step"]
+                                  else "beyond_target"),
+                       "detail": "", "error": "",
+                       "started_at": None, "finished_at": None}
+                      for s in STEPS],
+            "task_ids": [],
+        }
+        _save_state(p, ep, state)
+        thread = threading.Thread(target=_run, args=(p, ep, state["id"], cancel_event),
+                                  daemon=True)
+        _RUNNING[key] = {"thread": thread, "cancel_event": cancel_event,
+                         "id": state["id"]}
+    thread.start()
+    return public_state(p, ep)
+
+
+def cancel(p, ep: str = "EP001") -> dict:
+    state = load_state(p, ep)
+    if not state or state.get("status") != "running":
+        return {"cancelled": False, "state": public_state(p, ep)}
+    state["cancel_requested"] = True
+    state["detail"] = "已请求取消：停止推进后续步，当前步按既有取消语义收尾"
+    _save_state(p, ep, state)
+    run = _RUNNING.get(_key(p, ep))
+    if run:
+        run["cancel_event"].set()
+    else:
+        # 线程已不在（重启中断）：直接落取消态
+        state["status"] = "cancelled"
+        state["finished_at"] = time.time()
+        for s in state["steps"]:
+            if s["status"] in ("pending", "running", "waiting"):
+                s["status"] = "cancelled"
+        _save_state(p, ep, state)
+    # Muse 未回写任务一并取消（已回写的不动，产物保留）
+    for tid in state.get("task_ids") or []:
+        try:
+            nodes.muse_task_action(p, ep, tid, "cancel")
+        except Exception:
+            pass
+    return {"cancelled": True, "state": public_state(p, ep)}
+
+
+# ---------------------------------------------------------------- 执行
+def _set_step(p, ep, state, step, status, detail="", error=""):
+    for s in state["steps"]:
+        if s["step"] == step:
+            s["status"] = status
+            if detail:
+                s["detail"] = detail
+            if error:
+                s["error"] = error
+            if status == "running" and not s["started_at"]:
+                s["started_at"] = time.time()
+            if status in ("done", "skipped", "failed", "cancelled"):
+                s["finished_at"] = time.time()
+    state["detail"] = detail or state.get("detail", "")
+    _save_state(p, ep, state)
+
+
+def _cancelled(p, ep, cancel_event) -> bool:
+    if cancel_event.is_set():
+        return True
+    state = load_state(p, ep) or {}
+    return bool(state.get("cancel_requested"))
+
+
+def _wait_muse_tasks(p, ep, state, step, task_ids, cancel_event,
+                     label="Muse 任务") -> None:
+    """等 Muse 任务回写并自动确认（用户已在自动化确认框授权自动确认）。"""
+    while True:
+        if _cancelled(p, ep, cancel_event):
+            raise _Cancelled()
+        tasks = {t["task_id"]: t for t in nodes.sync_muse_tasks(p, ep)}
+        pending, failed = [], []
+        for tid in task_ids:
+            t = tasks.get(tid)
+            if not t:
+                failed.append(f"{tid} 任务不存在")
+                continue
+            st = t.get("status")
+            if st in ("awaiting_confirm", "written_back"):
+                # 自动确认：checker 不过抛错 → 自动化停在该步说明，不硬闯
+                nodes.muse_task_action(p, ep, tid, "confirm",
+                                       regen_downstream=False)
+            elif st == "done":
+                continue
+            elif st in ("failed", "cancelled"):
+                failed.append(f"{tid} {st}：{t.get('error') or ''}")
+            else:
+                pending.append(f"{tid} {st}")
+        if failed:
+            raise AutoError(f"{label}失败：" + "；".join(failed))
+        if not pending:
+            return
+        _set_step(p, ep, state, step, "waiting",
+                  f"等待{label}回写（巡检生成中）：{'、'.join(pending)}")
+        time.sleep(POLL_SEC)
+
+
+class _Cancelled(Exception):
+    pass
+
+
+def _run_text_stage_api(p, ep, stage, cancel_event) -> dict:
+    """API 套文本阶段同步运行：取消不回写、恢复快照、checker 不过报错。"""
+    if STAGE_API_RUNNER is not None:
+        return STAGE_API_RUNNER(p, ep, stage, cancel_event)
+    from .engine import run_stage
+    from .skills import STAGES
+    st = STAGES[stage]
+    target = p.ep_dir(ep) / st.target
+    snapshot = target.read_bytes() if target.is_file() else None
+    brief_file = p.resolve("输入/卖点.md")
+    brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
+    r = run_stage(p, ep, stage, brief, marketing=True, cancel_event=cancel_event)
+    if cancel_event.is_set() or getattr(r, "cancelled", False):
+        try:
+            if snapshot is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(snapshot)
+        except OSError:
+            pass
+        raise _Cancelled()
+    if not r.ok:
+        raise AutoError("checker 校验未通过：" + (r.check_output or "")[-400:])
+    return {"turns": r.turns, "tokens": r.usage}
+
+
+def _run_step(p, ep, state, step, cancel_event) -> None:
+    suite, model = state["suite"], state["model"]
+    if step <= 3:
+        stage = STEPS[step - 1]["stage"]
+        if suite == "muse":
+            brief_file = p.resolve("输入/卖点.md")
+            brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
+            out = nodes.create_stage_task(p, ep=ep, stage=stage, brief=brief,
+                                          auto_next=False)
+            tid = out["task"]["task_id"]
+            state["task_ids"] = [tid]
+            _save_state(p, ep, state)
+            _wait_muse_tasks(p, ep, state, step, [tid], cancel_event,
+                             label=f"{STEPS[step-1]['label']} Muse 任务")
+        else:
+            _run_text_stage_api(p, ep, stage, cancel_event)
+        if not step_done(p, ep, step):
+            raise AutoError(f"{STEPS[step-1]['label']}生成后产物仍为空，停住检查")
+        return
+    if step == 4:
+        out = pd.generate_assets(p, ep, suite=suite, confirm=(suite != "muse"))
+        bad = [r for r in out["results"] if r["status"] == "missing_product_image"]
+        if bad:
+            raise AutoError("产品图缺失：先在①上传商品图（产品图用原图不 AI 重画）")
+        task_ids = [r["task_id"] for r in out["results"] if r.get("task_id")]
+        if task_ids:
+            state["task_ids"] = task_ids
+            _save_state(p, ep, state)
+            _wait_muse_tasks(p, ep, state, step, task_ids, cancel_event,
+                             label="设定图 Muse 任务")
+        if _cancelled(p, ep, cancel_event):
+            raise _Cancelled()
+        if not step_done(p, ep, 4):
+            missing = [a["file"] for a in pd.assets_status(p, ep)["missing"]]
+            raise AutoError(f"设定图仍缺：{'、'.join(missing)}")
+        return
+    # ⑤ 视频生成 + 拼接
+    st = pd.segments_status(p, ep, model=model)
+    if not st["segments"]:
+        raise AutoError("还没有段提示词，无法生成视频")
+    if st["errors"]:
+        raise AutoError("段提示词格式校验未通过：" + "；".join(st["errors"][:5]))
+    missing = [f"段{s['index']}缺{','.join(s['missing'])}"
+               for s in st["segments"] if s["missing"]]
+    if missing:
+        raise AutoError("设定图未齐：" + "；".join(missing))
+    todo = [s for s in st["segments"] if not s["selected"]]
+    total = len(st["segments"])
+    if suite == "muse":
+        task_ids = []
+        for s in todo:
+            if _cancelled(p, ep, cancel_event):
+                raise _Cancelled()
+            out = pd.create_segment_muse_task(p, ep, s["index"])
+            task_ids.append(out["task"]["task_id"])
+        state["task_ids"] = task_ids
+        _save_state(p, ep, state)
+        if task_ids:
+            _wait_muse_tasks(p, ep, state, step, task_ids, cancel_event,
+                             label="段视频 Muse 任务")
+        # Muse 确认只登记节点视频树；段版本表再登记选版，拼接才认
+        tasks = {t["task_id"]: t for t in nodes.sync_muse_tasks(p, ep)}
+        for s in todo:
+            tid = next((t for t in task_ids
+                        if (tasks.get(t, {}).get("node") or {}).get("id")
+                        == f"SEG-{s['index']:02d}"), None)
+            t = tasks.get(tid or "")
+            target = (t or {}).get("target", {}).get("path", "")
+            if target and (p.root / target).is_file():
+                pd.register_segment_version(p, ep, s["index"], p.root / target,
+                                            model="muse", cost=0.0, source="muse")
+    else:
+        for i, s in enumerate(todo):
+            if _cancelled(p, ep, cancel_event):
+                raise _Cancelled()
+            _set_step(p, ep, state, step, "running",
+                      f"段 {s['index']}/{total} 生成中（{model}，已完成 "
+                      f"{total - len(todo) + i}/{total}）")
+            pd.run_segment_api(p, ep, s["index"], model=model)
+            if _cancelled(p, ep, cancel_event):
+                raise _Cancelled()
+    st = pd.segments_status(p, ep, model=model)
+    unselected = [s["index"] for s in st["segments"] if not s["selected"]]
+    if unselected:
+        raise AutoError(f"段 {unselected} 还没有选定版视频，停住检查")
+    if _cancelled(p, ep, cancel_event):
+        raise _Cancelled()
+    _set_step(p, ep, state, step, "running", "全部段已选定，拼接成片中…")
+    out = pd.splice_segments(p, ep)
+    state["splice"] = out
+    _save_state(p, ep, state)
+
+
+def _run(p, ep, run_id, cancel_event) -> None:
+    key = _key(p, ep)
+    try:
+        state = load_state(p, ep)
+        if not state or state.get("id") != run_id:
+            return
+        for s in STEPS:
+            step = s["step"]
+            if step > state["target_step"]:
+                continue
+            if _cancelled(p, ep, cancel_event):
+                raise _Cancelled()
+            if step_done(p, ep, step):
+                _set_step(p, ep, state, step, "skipped",
+                          f"{s['label']}已完成，跳过")
+                continue
+            _set_step(p, ep, state, step, "running", f"{s['label']}生成中…")
+            _run_step(p, ep, state, step, cancel_event)
+            _set_step(p, ep, state, step, "done", f"{s['label']}完成")
+        state["status"] = "done"
+        state["finished_at"] = time.time()
+        state["detail"] = (f"一键自动化完成：已跑到"
+                           f"{STEPS[state['target_step']-1]['label']}"
+                           + (f"，成片 {state['splice']['path']}"
+                              if state.get("splice") else ""))
+        _save_state(p, ep, state)
+    except _Cancelled:
+        state = load_state(p, ep) or {}
+        state["status"] = "cancelled"
+        state["finished_at"] = time.time()
+        state["detail"] = "自动化已取消：后续步未推进，已完成步产物保留，可重新一键续跑"
+        for s in state.get("steps", []):
+            if s["status"] in ("pending", "running", "waiting"):
+                s["status"] = "cancelled"
+        _save_state(p, ep, state)
+    except Exception as e:  # noqa: BLE001 失败落状态供面板显示与重试
+        state = load_state(p, ep) or {}
+        state["status"] = "failed"
+        state["finished_at"] = time.time()
+        state["error"] = f"{type(e).__name__}: {e}"
+        state["detail"] = f"自动化停住：{e}（修正后点「继续自动化」重试该步）"
+        for s in state.get("steps", []):
+            if s["status"] in ("running", "waiting"):
+                s["status"] = "failed"
+                s["error"] = str(e)
+        _save_state(p, ep, state)
+    finally:
+        with _META_LOCK:
+            if (_RUNNING.get(key) or {}).get("id") == run_id:
+                _RUNNING.pop(key, None)

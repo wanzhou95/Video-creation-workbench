@@ -4056,10 +4056,168 @@
       else jump('product', 1);
     };
   }
+  /* ---------------- 商品短剧一键自动化（选跑到哪步/进度面板/取消） ---------------- */
+  let _pdAutoTimer = null, _pdAutoTerminalSeen = '';
+  const PD_AUTO_STATUS = { pending: '等待', running: '运行中', waiting: '等待回写',
+    done: '已完成', skipped: '已跳过（已完成）', failed: '失败',
+    cancelled: '已取消', beyond_target: '未选' };
+  function pdAutoRender(root, state) {
+    const panel = root.querySelector('#pdAutoPanel');
+    if (!panel) return;
+    if (!state) { panel.style.display = 'none'; panel.innerHTML = ''; return; }
+    panel.style.display = '';
+    const running = state.status === 'running' && state.alive;
+    const chips = (state.steps || []).map(s => {
+      const color = { done: '#7ee2a0', skipped: '#7ee2a0', running: '#b7aaff',
+        waiting: '#f5b301', failed: '#ff8a8e', cancelled: '#ff8a8e' }[s.status] || 'var(--txt2)';
+      return `<span style="border:1px solid ${color};color:${color};border-radius:999px;` +
+        `padding:2px 10px;font-size:12px">${esc(s.label)} · ${PD_AUTO_STATUS[s.status] || s.status}</span>`;
+    }).join(' ');
+    const elapsed = state.elapsed != null ? ` · 已运行 ${Math.round(state.elapsed)}s` : '';
+    panel.innerHTML =
+      `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">` +
+      `<strong>🤖 一键自动化</strong><span class="hint" style="margin:0">跑到 ` +
+      `${esc((state.steps[state.target_step - 1] || {}).label || '')} · ` +
+      `${state.suite === 'muse' ? 'Muse 套 ¥0' : 'API 套 ' + esc(state.model || '')}${elapsed}</span>` +
+      (running ? '<button class="btn btn-ghost btn-sm" id="pdAutoCancel" ' +
+        'style="margin-left:auto;color:#ff8a8e;border-color:#ff8a8e">取消自动化</button>' : '') +
+      (!running && state.status !== 'done'
+        ? '<button class="btn btn-primary btn-sm" id="pdAutoContinue" style="margin-left:auto">继续自动化</button>' : '') +
+      `</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${chips}</div>` +
+      `<div class="hint" style="margin-top:8px">${esc(state.detail || '')}` +
+      `${state.error ? '<br><span style="color:#ff8a8e">' + esc(state.error) + '</span>' : ''}` +
+      `${state.splice ? '<br>成片：' + esc(state.splice.path) : ''}</div>`;
+    const cancelBtn = panel.querySelector('#pdAutoCancel');
+    if (cancelBtn) cancelBtn.onclick = async () => {
+      const ok = await appConfirm({ icon: '🛑', title: '取消一键自动化',
+        message: '停止推进后续步；当前步按既有取消语义收尾（API 当前调用结束不回写、' +
+          'Muse 未回写任务取消、未提交的段不提交）。已完成步产物保留，可重新一键续跑。',
+        okText: '确认取消', cancelText: '继续跑' });
+      if (!ok) return;
+      cancelBtn.disabled = true;
+      try {
+        const ep = (META && META.episode) || 'EP001';
+        await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/auto/cancel?ep=${ep}`,
+          { method: 'POST', body: '{}' });
+        notify('已请求取消自动化');
+        pdAutoPoll(root, true);
+      } catch (e) { notify('取消失败：' + e.message); cancelBtn.disabled = false; }
+    };
+    const contBtn = panel.querySelector('#pdAutoContinue');
+    if (contBtn) contBtn.onclick = () => pdAutoOpenDialog(root, state.target_step || 5);
+  }
+  async function pdAutoPoll(root, once) {
+    if (!isDrama10Js() || !PID) return;
+    try {
+      const ep = (META && META.episode) || 'EP001';
+      const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/auto?ep=${ep}`);
+      pdAutoRender(root, d.state);
+      const st = d.state;
+      if (st && st.status === 'running' && st.alive) {
+        if (!_pdAutoTimer) _pdAutoTimer = setInterval(() => pdAutoPoll(root), 2500);
+      } else {
+        if (_pdAutoTimer) { clearInterval(_pdAutoTimer); _pdAutoTimer = null; }
+        // 终态后刷新一次页面数据（文档/设定图/段状态同步），防重复 reload
+        if (st && st.id && _pdAutoTerminalSeen !== st.id + st.status && !once) {
+          _pdAutoTerminalSeen = st.id + st.status;
+          if (st.status === 'done') notify('一键自动化完成：' + (st.detail || ''));
+          if (st.status === 'failed') notify('一键自动化停住：' + (st.error || st.detail || ''));
+          await reload();
+        }
+      }
+    } catch (e) { /* 轮询失败静默，下次 enhance 再试 */ }
+  }
+  async function pdAutoOpenDialog(root, presetTarget) {
+    const ep = (META && META.episode) || 'EP001';
+    let target = presetTarget || 5;
+    const el = document.createElement('div');
+    el.className = 'modal on'; el.id = 'pdAutoDialog';
+    document.body.appendChild(el);
+    const close = () => el.remove();
+    const paint = async () => {
+      el.innerHTML = '<div class="box" style="width:min(560px,100%)">' +
+        '<h3>🤖 一键自动化</h3><div class="hint">加载预估中…</div></div>';
+      let pv;
+      try {
+        pv = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/auto/preview` +
+          `?ep=${ep}&target_step=${target}`);
+      } catch (e) {
+        el.innerHTML = '<div class="box"><h3>🤖 一键自动化</h3>' +
+          `<div class="hint" style="color:#ff8a8e">${esc(e.message)}</div>` +
+          '<div class="cf-actions"><button class="btn btn-ghost" data-x="close">关闭</button></div></div>';
+        el.querySelector('[data-x]').onclick = close;
+        return;
+      }
+      const stepRows = pv.steps.map(s =>
+        `<label style="display:flex;gap:8px;align-items:center;padding:6px 0;cursor:pointer">` +
+        `<input type="radio" name="pdAutoTarget" value="${s.step}" ${s.step === target ? 'checked' : ''}>` +
+        `<span>跑到 ${esc(s.label)}</span>` +
+        `<span class="hint" style="margin:0">${s.done ? '✓ 已完成（跳过）'
+          : s.step <= target ? '将执行' : '不跑'}</span></label>`).join('');
+      el.innerHTML = '<div class="box" style="width:min(560px,100%)">' +
+        '<h3>🤖 一键自动化</h3>' +
+        `<div class="hint">当前套：${pv.suite === 'muse' ? 'Muse 半自动 ¥0（建任务巡检回写）'
+          : 'API 付费（文本 ' + esc(pv.llm_model) + ' · 视频 ' + esc(pv.model_label) + '）'}。` +
+        '已完成步自动跳过；checker 不过会停在该步说明，不硬闯。</div>' +
+        stepRows +
+        (pv.notes.length ? `<div class="cf-detail">${pv.notes.map(esc).join('<br>')}</div>` : '') +
+        (pv.suite !== 'muse'
+          ? `<div class="hint" style="margin-top:8px">图片+视频预估合计约 <strong>¥${pv.estimate.total}</strong>` +
+            '（文本 token 另计）；确认即一次性确认总预估，不再逐段弹框。</div>'
+          : '<div class="hint" style="margin-top:8px">确认即授权自动化自动确认 Muse 回写并推进到所选步。</div>') +
+        (pv.blockers.length
+          ? `<div class="hint" style="color:#ff8a8e;margin-top:8px">⚠ ${pv.blockers.map(esc).join('<br>⚠ ')}</div>` : '') +
+        '<div class="cf-actions"><button class="btn btn-ghost" data-x="close">先不跑</button>' +
+        `<button class="btn btn-primary" data-x="go" ${pv.blockers.length || pv.running ? 'disabled' : ''}>` +
+        `${pv.running ? '自动化运行中' : '确认开始自动化'}</button></div></div>`;
+      el.querySelectorAll('input[name=pdAutoTarget]').forEach(r => {
+        r.onchange = () => { target = Number(r.value); paint(); };
+      });
+      el.querySelector('[data-x=close]').onclick = close;
+      const go = el.querySelector('[data-x=go]');
+      if (go) go.onclick = async () => {
+        go.disabled = true;
+        try {
+          await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/auto/start?ep=${ep}`,
+            { method: 'POST', body: JSON.stringify({ target_step: target, confirm: true }) });
+          close();
+          notify('一键自动化已启动，进度看顶部面板，可随时取消');
+          _pdAutoTerminalSeen = '';
+          pdAutoPoll(root);
+        } catch (e) { notify('启动失败：' + e.message); go.disabled = false; }
+      };
+    };
+    el.onclick = (e) => { if (e.target === el) close(); };
+    paint();
+  }
+  function pdAutoEnsure(root) {
+    // 顶部按钮 + 进度面板：五步页面都在，切换步骤不消失，刷新恢复状态
+    const act = root.querySelector('.sact');
+    if (act && !act.querySelector('#pdAutoBtn')) {
+      const b = document.createElement('button');
+      b.id = 'pdAutoBtn';
+      b.className = 'btn btn-primary btn-sm';
+      b.textContent = '🤖 一键自动化';
+      b.title = '选跑到哪一步，自动按流程推进（可取消）';
+      b.onclick = () => pdAutoOpenDialog(root, 5);
+      act.insertBefore(b, act.firstChild);
+    }
+    const head = root.querySelector('.studio-head');
+    if (head && !root.querySelector('#pdAutoPanel')) {
+      const panel = document.createElement('div');
+      panel.id = 'pdAutoPanel';
+      panel.className = 'panel-box';
+      panel.style.cssText = 'margin:10px 0;display:none';
+      head.insertAdjacentElement('afterend', panel);
+    }
+    pdAutoPoll(root);
+  }
+
   async function bindProductDrama(root) {
     if (!isDrama10Js() || !PID) return;
     const step = (state.step && state.step.product) || 1;
     pdStepNav(root, step);
+    pdAutoEnsure(root);
     const ep = META.episode || 'EP001';
     try {
       const pdBox1 = root.querySelector('#pdSettings1');
