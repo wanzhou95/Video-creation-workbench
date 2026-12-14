@@ -381,6 +381,11 @@ def _meta(p: Project) -> dict:
         "seconds": fmt.get("target_seconds_per_episode") or 22,
         "generation_suite": cfg.get("generation_suite") or "",
         "video_provider": cfg.get("video_provider") or "",
+        # 顶部模型选择器与剧本生成标注同源：studio_model=当前选中通道，
+        # llm_model=原配置套文本阶段实际模型（非密钥，可下发前端展示）
+        "studio_model": _studio_model(cfg),
+        "llm_model": settings.llm_model,
+        "llm_fallback_model": settings.llm_fallback_model or None,
         "note": cfg.get("note", "") or "",
         "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员
         "form": p.form(),
@@ -393,6 +398,51 @@ def _meta(p: Project) -> dict:
         "shot_count": len(shots),
         "cover": cover,
     }
+
+
+STUDIO_MODELS = ("muse", "wan3", "happywan", "seedance", "seedance-2.5", "h3")
+
+
+def _studio_model(cfg: dict) -> str:
+    """顶部选择器当前值：Muse 套=muse；drama10 付费=target_model；其余按 provider。"""
+    if (cfg.get("generation_suite") or "") == "muse":
+        return "muse"
+    pd_cfg = cfg.get("product_drama") if isinstance(cfg.get("product_drama"), dict) else {}
+    if pd_cfg.get("flow") == "drama10" and pd_cfg.get("target_model") in product_drama.VIDEO_MODELS:
+        return str(pd_cfg["target_model"])
+    return "wan3" if cfg.get("video_provider") == "wan3" else "h3"
+
+
+def _apply_studio_model(p, model: str) -> dict:
+    """顶部模型选择持久化：muse=全流程半自动；付费模型=api 套 +
+    drama10 target_model（③段提示词规格与⑤段生产通道同源）+
+    wan3/h3 同步旧工作室 video_provider。文本阶段语义：muse 建任务巡检
+    生成（¥0），付费时走原配置文本模型 settings.llm_model。"""
+    model = (model or "").strip().lower()
+    if model not in STUDIO_MODELS:
+        raise HTTPException(400, f"未知模型: {model}（可用: {', '.join(STUDIO_MODELS)}）")
+    pd_cfg = p.product_drama() or {}
+    drama10 = pd_cfg.get("flow") == "drama10"
+    if model in ("happywan", "seedance", "seedance-2.5") and not drama10:
+        raise HTTPException(400, f"{model} 仅商品短剧五步流程可选（段提示词/段生产通道）")
+    if model == "muse":
+        node_layer.set_project_suite(p, "muse")
+    elif model == "wan3":
+        node_layer.set_project_suite(p, "api", "wan3")
+        if drama10:
+            p.set_product_drama({"target_model": "wan3"})
+    elif model == "h3":
+        node_layer.set_project_suite(p, "api", "minimax-h3")
+        if drama10:
+            p.set_product_drama({"target_model": "h3"})
+    else:
+        node_layer.set_project_suite(p, "api")
+        p.set_product_drama({"target_model": model})
+    cfg = json.loads(p.config_path.read_text(encoding="utf-8"))
+    return {"model": model, "suite": cfg.get("generation_suite") or "",
+            "provider": node_layer.project_provider(p),
+            "target_model": (p.product_drama() or {}).get("target_model") or "",
+            "llm_model": settings.llm_model}
 
 
 @app.get("/api/health")
@@ -1559,8 +1609,9 @@ class NodeShotIn(BaseModel):
 
 
 class NodeSuiteIn(BaseModel):
-    suite: str
+    suite: str = ""
     provider: str | None = None
+    model: str | None = None  # 顶部统一模型选择（muse/wan3/happywan/seedance/seedance-2.5/h3）
 
 
 class NodeGenerateIn(BaseModel):
@@ -1613,8 +1664,11 @@ def put_node_shot(pid: str, body: NodeShotIn, ep: str = "EP001"):
 
 @app.put("/api/projects/{pid}/nodes/suite")
 def put_node_suite(pid: str, body: NodeSuiteIn):
-    """项目级双套选择（存 short-drama.json generation_suite + video_provider）。"""
+    """项目级双套/顶部模型选择。带 model 时统一映射（见 _apply_studio_model）；
+    只带 suite/provider 时保持旧语义（节点工作台双套按钮）。"""
     p = _project(pid)
+    if body.model:
+        return _apply_studio_model(p, body.model)
     return _node_call(lambda: {"suite": node_layer.set_project_suite(p, body.suite, body.provider),
                                "provider": node_layer.project_provider(p)})
 
@@ -1801,8 +1855,12 @@ def product_drama_settings(pid: str):
     if model not in product_drama.VIDEO_MODELS:
         model = "wan3"
     target = float(cfg.get("target_seconds") or product_drama.DEFAULT_TARGET_SECONDS)
+    full = json.loads(p.config_path.read_text(encoding="utf-8"))
     return {"settings": cfg, "models": product_drama.VIDEO_MODELS,
-            "plan": product_drama.plan_segments(target, model)}
+            "plan": product_drama.plan_segments(target, model),
+            "suite": full.get("generation_suite") or "",
+            "studio_model": _studio_model(full),
+            "llm_model": settings.llm_model}
 
 
 @app.put("/api/projects/{pid}/product-drama/settings")
@@ -1810,7 +1868,13 @@ def product_drama_settings_put(pid: str, body: ProductDramaIn):
     p = _project(pid)
     if body.target_model and body.target_model not in product_drama.VIDEO_MODELS:
         raise HTTPException(400, f"未知目标模型: {body.target_model}")
+    old_model = str((p.product_drama() or {}).get("target_model") or "")
     cfg = p.set_product_drama(body.model_dump(exclude_none=True))
+    if body.target_model and body.target_model != old_model:
+        # ①③改目标模型 = 选付费通道：同步 api 套与顶部选择器（双向一致）；
+        # 未改模型只存其它设置时不动套件（Muse 套保存灵感不被踢出）
+        _apply_studio_model(p, body.target_model)
+        cfg = p.product_drama()
     if body.target_seconds:
         p.update_basic(target_seconds=int(body.target_seconds))
     return {"settings": cfg}

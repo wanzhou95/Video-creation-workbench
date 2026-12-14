@@ -51,6 +51,17 @@ VIDEO_MODELS: dict[str, dict] = {
         "price_per_second": {"480P": 0.46, "720P": 0.99, "1080P": 2.48},
         "price_estimated": True, "return_last_frame": True,
     },
+    "h3": {
+        "label": "MiniMax H3", "provider": "minimax",
+        "model_id": "MiniMax-H3", "prime_model_id": "",
+        "duration_min": 4, "duration_max": 15, "segment_seconds": 11.8,
+        "ref_image_max": 1, "ref_word": "图", "native_audio": True,
+        "resolutions": ["480P", "720P", "1080P"],
+        # H3 仅文生/首帧（能力矩阵已确认），段生产只挂图1场景首帧；
+        # 单价按 media 登记值（Lite 480P 0.16 / H3 0.50）估算，预览标注估算。
+        "price_per_second": {"480P": 0.16, "720P": 0.5, "1080P": 0.5},
+        "price_estimated": True, "return_last_frame": False,
+    },
     "seedance-2.5": {
         "label": "Seedance 2.5（火山方舟）", "provider": "ark",
         "model_id": "doubao-seedance-2-5-260628", "prime_model_id": "",
@@ -240,6 +251,12 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
     spec = model_spec(model)
     plan = plan_segments(target_seconds, model)
     word = spec["ref_word"]
+    upload_example = (
+        f"**上传素材**：{word} 1 = `s1_<场景名>.jpg`（场景首帧；H3 只支持首帧驱动，"
+        "每段只挂这一张，人物/产品靠提示词文字描述一致性）"
+        if model == "h3" else
+        f"**上传素材**：{word} 1 = `s1_<场景名>.jpg`（场景首帧）、"
+        f"{word} 2 = `01_<人物名>.jpg`（<人物名>）")
     return f"""# 【硬格式·段提示词】目标模型 {spec['label']}，逐段套用以下结构，写完自检
 全片约 {plan['count']} 段 × {plan['segment_seconds']} 秒 ≈ {plan['total_seconds']} 秒；
 广告/产品段落在第 {plan['ad_segment_range'][0]}–{plan['ad_segment_range'][1]} 段（全片 60%–70%），
@@ -253,13 +270,13 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
 
 每段格式（段号从 1 连续）：
 ## 段 1｜场 1｜<场景名> · <本段标题>
-**上传素材**：{word} 1 = `s1_<场景名>.jpg`（场景首帧）、{word} 2 = `01_<人物名>.jpg`（<人物名>）
+{upload_example}
 （参考图每段最多 {spec['ref_image_max']} 张；{word}1 固定场景首帧，其后按出场顺序排人物/道具/产品；
 产品段把产品图排入清单，文件名 `_ref_product.png`（<产品名>包装），包装以用户上传原图为准不重画）
 
 ```
 <整体描述：写实电影感短剧，场景，时间光线，色调。{plan['segment_seconds']} 秒，六个分镜，节奏…>
-人物形象参考{word}2（<人物名>），场景参考{word}1。
+{"人物形象靠文字描述锁定（外貌/服装/发型逐段一致），场景参考" + word + "1。" if model == "h3" else f"人物形象参考{word}2（<人物名>），场景参考{word}1。"}
 分镜1（0-2s）：<景别，机位，画面动作，人物说："台词">
 分镜2（2-3.9s）：…
 分镜3（3.9-5.9s）：…
@@ -747,6 +764,30 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
     if seg["missing"]:
         raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先到④补齐")
     spec = model_spec(model)
+    if spec["provider"] == "minimax":
+        # H3 段生产：首帧驱动（只挂图1），复用 media 适配器与计费登记
+        prompt_h3 = seg["prompt"]
+        if instruction.strip():
+            from .checker import video_instruction_block
+            prompt_h3 = video_instruction_block(instruction.strip()) + "\n" + prompt_h3
+        if status["negative"]:
+            prompt_h3 += f"\n负向清单：{status['negative']}"
+        first = seg["uploads"][0]["path"] if seg["uploads"] else None
+        vspec = media.VideoJobSpec(
+            prompt=prompt_h3, duration=int(round(seg["duration"])),
+            ratio=nodes.project_aspect(p), resolution=resolution,
+            provider="minimax-h3",
+            mode="first_frame" if first else "text_to_video",
+            first_frame=first, node_id=f"SEG-{index:02d}")
+        job = media.run_video_spec(p, vspec, ep=ep)
+        out_h3 = Path(job["output_path"])
+        entry = register_segment_version(
+            p, ep, index, out_h3, model=job.get("model") or spec["model_id"],
+            cost=job.get("cost") or segment_price(model, seg["duration"], resolution)["cost"],
+            source="api")
+        ver = entry["versions"][-1]["version"] if entry["versions"] else 1
+        return {"index": index, "path": out_h3.relative_to(p.root).as_posix(),
+                "version": ver, "cost": job.get("cost"), "entry": entry}
     prompt = seg["prompt"]
     if instruction.strip():
         from .checker import video_instruction_block

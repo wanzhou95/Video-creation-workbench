@@ -460,8 +460,9 @@
       }
       META = await api('/api/projects/' + encodeURIComponent(PID));
       if (typeof state !== 'undefined') {
-        state.model = META.generation_suite === 'muse' ? 'muse'
-          : META.video_provider === 'wan3' ? 'wan3' : 'h3';
+        state.model = META.studio_model
+          || (META.generation_suite === 'muse' ? 'muse'
+          : META.video_provider === 'wan3' ? 'wan3' : 'h3');
       }
       const got = await Promise.all(DOC_NAMES.map(n =>
         api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent(n)}?ep=${META.episode}`)
@@ -2953,7 +2954,8 @@
     btn.className = 'btn btn-primary btn-sm';
     const isMuse = META && META.generation_suite === 'muse';
     btn.textContent = isMuse ? '建 Muse 任务 · ' + label + '（¥0）'
-                             : (exists ? '重新生成' : '生成') + label;
+                             : (exists ? '重新生成' : '生成') + label +
+                               '（' + ((META && META.llm_model) || '文本模型') + '）';
     btn.onclick = () => runStage(stage, label, btn);
     head.insertBefore(btn, head.firstChild);
     checkRunLock(btn, head);
@@ -3296,19 +3298,27 @@
     })();
   }
 
-  /** 旧工作室顶部选择器 → 项目级双套：muse=suite muse；h3/wan3=suite api + provider。 */
+  /** 顶部统一模型选择器：muse=全流程半自动¥0；付费模型=api 套，
+   * drama10 同步 target_model（③段提示词规格/⑤段生产通道），
+   * ①②③文本走原配置文本模型 META.llm_model（不是视频模型写剧本）。 */
   window.__setSuiteModel = async function (k) {
-    const map = { muse: { suite: 'muse' }, h3: { suite: 'api', provider: 'minimax-h3' },
-                  wan3: { suite: 'api', provider: 'wan3' } };
-    const body = map[k];
-    if (!body || !LIVE || !PID) { render(); return; }
+    const names = { muse: 'Muse', wan3: 'Wan3', happywan: 'HappyWan',
+                    seedance: 'Seedance 2.0', 'seedance-2.5': 'Seedance 2.5', h3: 'MiniMax H3' };
+    if (!names[k] || !LIVE || !PID) { render(); return; }
     try {
       const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/suite',
-        { method: 'PUT', body: JSON.stringify(body) });
-      if (META) { META.generation_suite = r.suite; META.video_provider = r.provider || META.video_provider; }
+        { method: 'PUT', body: JSON.stringify({ model: k }) });
+      if (META) {
+        META.generation_suite = r.suite; META.studio_model = r.model;
+        META.video_provider = r.provider || META.video_provider;
+        if (r.llm_model) META.llm_model = r.llm_model;
+        if (META.product_drama && r.target_model) META.product_drama.target_model = r.target_model;
+      }
+      if (typeof state !== 'undefined') state.model = k;
       notify(k === 'muse'
-        ? '已切换 Muse 半自动（全流程）：文本阶段与图片/视频/配音都只建任务不计费，旁聊生成回写后回页面确认'
-        : '已切换原配置 ' + (k === 'wan3' ? 'Wan3' : 'MiniMax H3') + '：生产按该 provider 计费');
+        ? '已切换 Muse 半自动（全流程）：剧本/图片/视频都只建任务不计费，巡检生成回写后回页面确认'
+        : '已切换 ' + names[k] + '：③段提示词与⑤段生产走该模型；剧本由 ' +
+          ((META && META.llm_model) || '原配置文本模型') + ' API 生成');
     } catch (e) { notify('切换失败：' + e.message); }
     render(); enhance();
   };
@@ -3461,6 +3471,10 @@
               target_seconds: Math.round(parseFloat(root.querySelector('#pdTargetMin').value || '10') * 60),
               target_model: root.querySelector('#pdModel').value,
               inspiration: root.querySelector('#pdInspiration').value });
+            if (root.querySelector('#pdModel').value !== (cfg.target_model || 'wan3')) {
+              if (typeof state !== 'undefined') state.model = root.querySelector('#pdModel').value;
+              if (META) { META.generation_suite = 'api'; META.studio_model = state.model; }
+            }
             notify('设置已保存，点右上角生成原剧本');
             await reload();
           } catch (e) { notify('保存失败：' + e.message); }
@@ -3502,7 +3516,10 @@
           `<div class="hint" style="margin-top:6px">规划：约 ${d.plan.count} 段 × ${d.plan.segment_seconds}s ≈ ${d.plan.total_seconds}s，` +
           `广告段约第 ${d.plan.ad_segment_range[0]}–${d.plan.ad_segment_range[1]} 段</div>`;
         root.querySelector('#pdModel3').onchange = async (ev) => {
-          try { await pdSaveSettings({ target_model: ev.target.value }); notify('目标模型已切换，重新生成段提示词'); await reload(); }
+          try { await pdSaveSettings({ target_model: ev.target.value });
+            if (typeof state !== 'undefined') state.model = ev.target.value;
+            if (META) { META.generation_suite = 'api'; META.studio_model = ev.target.value; }
+            notify('目标模型已切换，重新生成段提示词'); await reload(); }
           catch (e) { notify('切换失败：' + e.message); }
         };
       }
@@ -3551,8 +3568,8 @@
         }
         const isMuse = META.generation_suite === 'muse';
         box.innerHTML =
-          `<div class="hint">模型 ${esc(d.model_label)} · ${d.resolution} · 共 ${d.segments.length} 段 / ${d.total_seconds}s · ` +
-          `可生成段预览总价 ¥${d.preview_total_cost}${d.price_estimated ? '（估算）' : ''}` +
+          `<div class="hint">${isMuse ? 'Muse 半自动 ¥0（目标模型 ' + esc(d.model_label) + ' 仅作段提示词规格）' : '模型 ' + esc(d.model_label)} · ${d.resolution} · 共 ${d.segments.length} 段 / ${d.total_seconds}s · ` +
+          (isMuse ? '建任务巡检生成，不计费' : `可生成段预览总价 ¥${d.preview_total_cost}${d.price_estimated ? '（估算）' : ''}`) +
           (d.errors && d.errors.length ? `<br><span style="color:#ff8a8e">格式问题：${esc(d.errors.slice(0, 5).join('；'))}</span>` : '') + '</div>' +
           '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAll">一键生成全部' +
           (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_total_cost}）`) + '</button>' +

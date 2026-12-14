@@ -764,8 +764,27 @@ const emptyStage = (title, desc, btns) => '<div class="panel-box" style="text-al
 const MODELS = {
   muse:    {name:'Muse 半自动', short:'Muse', price:0, builtin:true, res:['9:16','16:9'], note:'全流程半自动 · 不产生 API 费用 · 文本/图片/视频/配音都只建任务清单，旁聊生成回写后回页面确认'},
   h3:      {name:'MiniMax H3', short:'H3', price:0.16, builtin:true,  res:['480p','720p'],        note:'首帧驱动 · 单镜 · 原生音频'},
-  wan3:    {name:'Wan 3.0',    short:'Wan3', price:0.3, builtin:true, res:['480p','720p','1080p'], note:'多图参考 · 首尾帧 · 中文友好'}
+  wan3:    {name:'Wan 3.0',    short:'Wan3', price:0.3, builtin:true, res:['480p','720p','1080p'], note:'多图参考 · 首尾帧 · 中文友好'},
+  happywan:{name:'HappyWan',   short:'HappyWan', price:0.6, builtin:true, res:['480p','720p','1080p'], note:'段长2–45s · 参考图≤50（商品短剧五步）'},
+  seedance:{name:'Seedance 2.0', short:'Seedance 2.0', price:0.99, builtin:true, res:['480p','720p','1080p'], note:'火山方舟 · 参考图≤9 · 720P约¥0.99/s估算（商品短剧五步）'},
+  'seedance-2.5':{name:'Seedance 2.5', short:'Seedance 2.5', price:1.51, builtin:true, res:['480p','720p','1080p'], note:'火山方舟 · 参考图≤30 · 720P约¥1.51/s估算（商品短剧五步）'}
 };
+/* 顶部模型选择器选项：drama10 五步全模型；其它工作室只有其生产通道支持的三种。
+   语义：选 Muse=全流程建任务巡检生成¥0；选付费视频模型=③⑤走该模型，
+   ①②③文本阶段走原配置文本模型（meta.llm_model），不是视频模型写剧本。 */
+function studioModelOptions(k){
+  const drama10 = k==='product' && isDrama10();
+  const keys = drama10 ? ['muse','wan3','happywan','seedance','seedance-2.5','h3'] : ['muse','h3','wan3'];
+  const label = x => x==='muse' ? 'Muse · ¥0 半自动'
+    : MODELS[x].short + ' · 720P ¥' + ({wan3:0.6,happywan:0.6,seedance:0.99,'seedance-2.5':1.51,h3:0.5}[x]) + '/s' + (x.indexOf('seedance')===0||x==='h3' ? '（估算）' : '');
+  return keys.map(x=>'<option value="'+x+'" '+(state.model===x?'selected':'')+'>'+label(x)+'</option>').join('');
+}
+function pdTextModelNote(){
+  const m = (window.__REAL__ && window.__REAL__.meta) || {};
+  return m.generation_suite==='muse'
+    ? '剧本生成：Muse 任务 ¥0（建任务后巡检自动生成回写，页面确认）'
+    : '剧本生成：' + (m.llm_model || '原配置文本模型') + ' API（顶部选的是视频模型，不写剧本）';
+}
 /* price 为 null = 官方价未核，界面显示「待核价」，不参与费用估算。
    unit 缺省时只返回数字文本，避免 null 档位之外的模型拼出 "0.16undefined"。 */
 function mPrice(k, unit){ const M = MODELS[k]; return M.price == null ? '待核价' : M.price + (unit || ''); }
@@ -1011,8 +1030,9 @@ function studioHead(k, steps, step){
         (stale ? '<span style="color:#f5b301;font-weight:700">●过期</span>' : '')+'</div>';
     }).join('')+'</div>'+
     '<div class="sact">'+
-      '<select class="select" title="生成套：Muse 全流程半自动不计费（文本/图片/视频/配音都建任务旁聊回写）；H3/Wan3 走原配置计费" style="width:auto;padding:5px 8px;font-size:12.5px" onchange="setModel(this.value)">'+
-        ['muse','h3','wan3'].map(x=>'<option value="'+x+'" '+(state.model===x?'selected':'')+'>'+MODELS[x].short+' · '+(x==='muse'?'¥0 半自动':mPrice(x))+'</option>').join('')+'</select>'+
+      '<label style="font-size:12.5px;color:var(--txt2)">模型</label>'+
+      '<select class="select" id="studioModelSelect" title="生成模型/通道：Muse 全流程半自动不计费（文本/图片/视频都建任务巡检回写）；付费模型③段提示词与⑤段生产走该模型，①②③剧本走原配置文本模型" style="width:auto;padding:5px 28px 5px 8px;font-size:12.5px" onchange="setModel(this.value)">'+
+        studioModelOptions(k)+'</select>'+
       '<span class="cost" style="'+(errs?'color:#ff8a8e':'')+'" onclick="openGate()">'+(errs? '⚠ '+errs+' ERROR':'✓ 门禁通过')+'</span>'+
     '</div></div>';
 }
@@ -1061,6 +1081,7 @@ function pdDocPanel(title, doc, emptyHint){
 function s1Drama(p){
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>① 剧本来源 <span class="r">参考视频解析 / 灵感生成 · 约10分钟故事短剧</span></h3>'+
+    '<div class="hint" style="margin-bottom:8px">'+pdTextModelNote()+'</div>'+
     '<div id="pdSettings1"><div class="hint">加载设置…</div></div>'+
     '<div class="field-label">参考视频（上传后自动解析时长/关键帧/音频）</div>'+
     '<div id="pdRefBox"><div class="hint">加载解析状态…</div></div>'+
@@ -1075,6 +1096,7 @@ function s1Drama(p){
 function s2Drama(p){
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>② 商品植入 <span class="r">广告段60%–70% · 前面至少2处铺垫</span></h3>'+
+    '<div class="hint" style="margin-bottom:8px">'+pdTextModelNote()+'</div>'+
     '<div id="pdProductForm"><div class="hint">加载产品设置…</div></div>'+
     '<div class="field-label">剧本修改意见（改人名/改结局/剧情要求，最高优先级）</div>'+
     '<textarea class="input" id="pdInstruction" style="min-height:80px" placeholder="例：男主改名阿强；结尾女主自己开店，不要复合"></textarea>'+
@@ -1087,6 +1109,7 @@ function s2Drama(p){
 function s3Drama(p){
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>③ 段视频提示词 <span class="r">按目标模型渲染</span></h3>'+
+    '<div class="hint" style="margin-bottom:8px">'+pdTextModelNote()+'；段规格（段长/参考图/引用词）按下方目标视频模型</div>'+
     '<div id="pdModelBox"><div class="hint">加载模型与段规划…</div></div>'+
     '<div class="hint" style="margin-top:8px">每段 = 上传素材清单（图N=文件名）+ 六分镜代码块 + 通用负向词；'+
     '换模型后需重新生成本步（引用词/参考图上限不同）。</div></div>';
