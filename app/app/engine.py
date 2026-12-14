@@ -80,7 +80,8 @@ SC005 CTA：主理人对着镜头："搜「厦门环岛海景民宿」订房" ·
 
 # 图片提示词 / 视频提示词 / novel-analyze / develop / product-analyze — 这五个阶段不开放 run_check；
 # 分镜必须开放：生成后自检本阶段 ERROR 并自动修正，不把格式报错留给用户确认时。
-_NO_CHECK_STAGES = {"image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze"}
+_NO_CHECK_STAGES = {"image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze",
+                    "script-source", "product-implant", "segment-prompts"}
 _NO_CHECK_TOOLS = [t for t in TOOLS if t["function"]["name"] != "run_check"]
 
 # 分镜「输入参考图」硬规则——无实景照片分支（当前默认；0.4 实测踩坑后固化下来的版本）
@@ -241,6 +242,9 @@ _STAGE_TASKS = {
     # --- 商品短剧前置（民宿跳过 / 漫剧跳过）---
     "product-analyze": "任务：读取输入/商品图/（至少 1 张）+ 输入/卖点（至少 3 条），写出《product-brief.md》：商品信息卡（品类/卖点/目标用户/价格带）、剧情核心钩子（2 秒抓住信息流里的目标用户）、四幕式商品短片结构（钩子→冲突/痛点→解决方案→效果+CTA）、情绪曲线、风格关键词、角色建议、可用元素清单、待确认清单。卖点必须逐字来自商品图/卖点文本，钩子必须能在 2 秒内让目标用户停下来。",
     # --- M2 漫剧前置（民宿跳过 / 商品短剧可跳过或复用 develop）---
+    "script-source": "任务：按简报的剧本来源写出《原剧本.md》：有参考视频解析（输入/参考视频/解析.md）时按解析材料还原完整剧本，目标时长以简报为准；无参考视频时根据灵感原创。约 10 分钟故事性短剧：文件头（剧名/目标时长/人物表/场景表/梗概）+ 场次正文（动作+台词），开场 30 秒立冲突。简报含商品信息时只做剧情铺垫不写硬广。写完停下即可。",
+    "product-implant": "任务：读《原剧本.md》与产品输入，写出植入版《剧本.md》：广告段落全片 60%–70%，前面至少 2 处铺垫，产品是剧情解法；原产品整体替换、介绍台词改写，卖点/价格逐字来自输入不编造；简报的剧本修改意见是最高优先级硬约束（改名全局一致）。文件头后加植入说明（广告位置/铺垫点/卖点落点/意见落实）。写完停下即可。",
+    "segment-prompts": "任务：读植入版《剧本.md》，按简报注入的目标模型【硬格式·段提示词】写出《视频提示词.md》：通用负向词 + 逐段（上传素材清单图N=文件名 + 代码块整体描述/引用/六分镜时间戳台词/音效/风格）。台词逐字取自剧本，素材文件名全片一致，写完按硬格式自检清单逐段核对再结束。",
     "novel-analyze": "任务：分析小说/原著的改编可行性（triage.md）：给出核心看点、爽点梳理、主要改编难点、建议拆解区间。短篇直接快评，长篇先读前几章再给建议拆解范围。只读输入/ 下的原著文件，不要改写原文。",
     "develop": "任务：根据原著分析（若有）或创意点子，写出《creative-brief.md》：项目定位、核心看点、题材落位、核心冲突引擎、人物关系网、分集创意（每集一句话梗概）。轻量项目可合一简纲直接给方向，长篇连载建议写 episode-map.jsonl。写完停下即可。",
     # --- M1 民宿已有 / M2 漫剧共用 ---
@@ -311,6 +315,10 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     chunk 是「本轮做了什么」的简短描述（≤200 字），不是完整回复——避免 SSE 爆流量。
     """
     stage = STAGES[stage_id]
+    from . import product_drama as _pd
+    _pb = _pd.product_brief(project.product_drama() or {}, stage_id)
+    if _pb:
+        brief = (brief.rstrip() + "\n\n" + _pb) if brief.strip() else _pb
     # 每个阶段启动前都把实景目录 hash 文件名回填到场景登记.md —— 引擎运行看到的永远是最新场景
     sync_scene_registry(project)
     kit = _Toolkit(project, ep, stage, duration_range=duration_range)

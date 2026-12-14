@@ -282,3 +282,42 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
 5. 写完自检：段号连续、每段上传素材图号连续、参考图不超 {spec['ref_image_max']} 张、
    分镜时间戳相接、总时长≈目标时长；不合格逐段修正后再回写。
 """
+
+
+def product_brief(cfg: dict, stage: str) -> str:
+    """商品短剧阶段简报：项目设置（时长/模型/产品/意见）注入两套生成。
+
+    非新流程阶段返回空串，不影响民宿/漫剧/旧商品链。
+    """
+    if stage not in ("script-source", "product-implant", "segment-prompts"):
+        return ""
+    cfg = cfg or {}
+    target = float(cfg.get("target_seconds") or DEFAULT_TARGET_SECONDS)
+    model = str(cfg.get("target_model") or "wan3")
+    if model not in VIDEO_MODELS:
+        model = "wan3"
+    prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
+    lines = ["# 商品短剧设置（项目配置，硬约束）",
+             f"- 目标时长：{target:.0f} 秒（约 {target / 60:.1f} 分钟）",
+             f"- 目标视频模型：{VIDEO_MODELS[model]['label']}（{model}）"]
+    ref = cfg.get("reference") if isinstance(cfg.get("reference"), dict) else {}
+    if stage == "script-source":
+        if ref.get("file"):
+            dur = f"，原片时长 {float(ref['duration']):.0f} 秒" if ref.get("duration") else ""
+            lines.append(f"- 剧本来源：参考视频 {ref['file']}{dur}；"
+                         "解析材料在 输入/参考视频/解析.md 与关键帧目录")
+        if str(cfg.get("inspiration") or "").strip():
+            lines.append(f"- 灵感/想法：{str(cfg['inspiration']).strip()}")
+    if prod.get("name") or prod.get("selling_points") or prod.get("price"):
+        lines.append("- 产品信息（逐字使用，不编造）："
+                     f"名称「{prod.get('name') or ''}」；"
+                     f"卖点「{prod.get('selling_points') or ''}」；"
+                     f"价格「{prod.get('price') or ''}」；"
+                     "包装以 输入/商品图/ 上传原图为准，不 AI 重画")
+    if stage == "product-implant" and str(cfg.get("instruction") or "").strip():
+        lines.append("- 剧本修改意见（最高优先级硬约束，改名全局一致）："
+                     f"{str(cfg['instruction']).strip()}")
+    if stage == "segment-prompts":
+        lines.append("")
+        lines.append(segment_format_block(model, target))
+    return "\n".join(lines)

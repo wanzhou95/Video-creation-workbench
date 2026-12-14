@@ -1746,11 +1746,15 @@ def next_muse_batch(p: Project, ep: str = "EP001", limit: int = 6) -> list[dict]
 STAGE_LABELS = {"product-analyze": "商品剧情分析", "novel-analyze": "原著分析",
                 "develop": "分集大纲", "write": "剧本", "assets": "视觉设定",
                 "storyboard": "分镜", "image-prompts": "图片提示词",
-                "video-prompts": "视频提示词"}
+                "video-prompts": "视频提示词",
+                "script-source": "剧本来源", "product-implant": "商品植入",
+                "segment-prompts": "段视频提示词"}
 # 各工作室阶段链：确认后 auto_next 按此建下一阶段任务
 _STAGE_CHAINS = {
     "product": ("product-analyze", "develop", "write", "assets", "storyboard",
                 "image-prompts", "video-prompts"),
+    # 商品短剧重构新流程（product_drama.flow="drama10" 的项目）
+    "product_drama": ("script-source", "product-implant", "segment-prompts"),
     "manju": ("novel-analyze", "develop", "write", "assets", "storyboard",
               "image-prompts", "video-prompts"),
     "minsu": ("write", "assets", "storyboard", "image-prompts", "video-prompts"),
@@ -1764,6 +1768,11 @@ def _stage_chain(p: Project) -> tuple[str, ...]:
     except Exception:  # noqa: BLE001 配置异常按漫剧链兜底
         pass
     if any(k in form for k in ("商品", "电商", "product", "ad_short")):
+        try:
+            if (p.product_drama() or {}).get("flow") == "drama10":
+                return _STAGE_CHAINS["product_drama"]
+        except Exception:  # noqa: BLE001 配置异常按旧商品链兜底
+            pass
         return _STAGE_CHAINS["product"]
     if any(k in form for k in ("漫", "comic", "guoman", "anime", "chibi", "ink")):
         return _STAGE_CHAINS["manju"]
@@ -1885,6 +1894,15 @@ def _stage_inputs(p: Project, ep: str, stage: str) -> list[dict]:
     return out
 
 
+def _product_drama_brief(p: Project, stage: str) -> str:
+    from . import product_drama as pd
+    try:
+        cfg = p.product_drama() or {}
+    except Exception:  # noqa: BLE001 配置异常不阻断建任务
+        cfg = {}
+    return pd.product_brief(cfg, stage)
+
+
 def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
                       brief: str = "", auto_next: bool = True,
                       user_instruction: str = "") -> dict:
@@ -1948,10 +1966,12 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
             "不用场景图冒充首帧）；换场景/非连贯写 `- continuous_with_prev: false`"
             "（涉及登记场景时用场景登记图作首帧）。\n")
     from .checker import instruction_hard_block, split_user_instructions
+    product_brief = _product_drama_brief(p, stage)
     prompt = (
         instruction_hard_block(user_instruction)
         + f"你是 aivideo 的 Muse 半自动执行者。阶段：{stage}（{label}），项目 {p.root.name}，集 {ep}。\n"
         f"{task_card}\n"
+        + (product_brief + "\n" if product_brief else "")
         + continuity_rule
         + (style_brief + "\n" if style_brief else "")
         + (scene_brief + "\n" if scene_brief else "")
@@ -2027,6 +2047,11 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
              or (t.get("checker") or {}).get("user_instruction") or "")
     if (t.get("checker") or {}).get("no_check_stage"):
         errs = instruction_errors(stage, p.ep_dir(ep), instr)
+        if stage == "segment-prompts":
+            from . import product_drama as _pd
+            _model = str((p.product_drama() or {}).get("target_model") or "wan3")
+            _parsed = _pd.parse_segment_prompts(f.read_text(encoding="utf-8", errors="replace"))
+            errs = errs + _pd.validate_segments(_parsed, _model)
         if errs:
             raise NodeError("checker 软门禁未通过，修正回写后再确认：" + "；".join(errs))
         return

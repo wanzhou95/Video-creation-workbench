@@ -118,6 +118,10 @@ DEVELOP = Skill("short-drama-develop", ("manju-rules", "stage-contract.md", "epi
 
 # ========== 商品短剧前置（M2.5 新增 · 自建） ==========
 PRODUCT_ANALYZE = Skill("product-analyze")
+# 商品短剧重构（2026-12-14）：10 分钟故事短剧 + 广告植入五步流程前三步
+PRODUCT_SCRIPT_SOURCE = Skill("product-script-source")
+PRODUCT_IMPLANT = Skill("product-implant")
+PRODUCT_SEGMENT_PROMPTS = Skill("product-segment-prompts")
 
 # ========== M1 补漏 / M2 共用 ==========
 IMAGE_PROMPTS = Skill("short-drama-image-prompts", ("manju-rules", "stage-contract.md", "format-spec.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/art-designer.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/director-aesthetic-bible.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/prompt-genre-enhancement.md"))
@@ -130,6 +134,21 @@ STAGES: dict[str, Stage] = {
         "product-analyze", PRODUCT_ANALYZE, "项目开发/product-brief.md",
         inputs=("short-drama.json", "输入/商品图/*", "输入/卖点*", "项目文档/*"),
         target_scope="root",
+    ),
+    # --- 商品短剧重构阶段（新流程项目；旧 shortplay 走 product-analyze 链不变）---
+    "script-source": Stage(
+        "script-source", PRODUCT_SCRIPT_SOURCE, "原剧本.md",
+        inputs=("short-drama.json", "输入/参考视频/*", "输入/灵感*", "输入/商品图/*",
+                "输入/卖点*", "项目文档/*"),
+    ),
+    "product-implant": Stage(
+        "product-implant", PRODUCT_IMPLANT, "剧本.md",
+        inputs=("short-drama.json", "剧集/*/原剧本.md", "输入/商品图/*", "输入/卖点*",
+                "输入/产品信息*", "项目文档/*"),
+    ),
+    "segment-prompts": Stage(
+        "segment-prompts", PRODUCT_SEGMENT_PROMPTS, "视频提示词.md",
+        inputs=("short-drama.json", "剧集/*/剧本.md", "剧集/*/原剧本.md", "输入/商品图/*"),
     ),
     # --- 漫剧前置阶段（民宿跳过 / 商品短剧可跳过或复用 develop）---
     "novel-analyze": Stage(
