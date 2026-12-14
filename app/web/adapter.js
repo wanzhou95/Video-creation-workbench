@@ -1064,38 +1064,72 @@
       box.innerHTML = '<div class="hint" style="text-align:center;padding:14px 0">还没有创作记录。写一句提示词，选 Muse（¥0）或付费模型，点 ↑ 生成第一条。</div>';
       return;
     }
-    box.innerHTML = '<h3 style="margin:0 0 12px">我的创作</h3>' + list.map(r => {
+    box.innerHTML = '<h3 style="margin:0 0 12px">我的创作</h3>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px">' +
+      list.map(r => {
       const when = new Date((r.created_at || 0) * 1000).toLocaleString();
       const cost = r.estimated_cost === 0 ? '¥0' : `¥${Number(r.estimated_cost).toFixed(2)}${r.price_estimated ? '（估算）' : ''}`;
       const st = CV_STATUS_LABEL[r.status] || r.status;
       const task = r.task_status ? ` · 队列 ${esc(r.task_status)}` : '';
       const media = r.status === 'succeeded' && r.output_path
-        ? `<video controls style="width:100%;max-height:420px;border-radius:10px;background:#000"
-             src="/api/create-video/records/${r.id}/file?kind=output"></video>
-           <div style="margin-top:6px"><a class="btn btn-ghost btn-sm"
-             href="/api/create-video/records/${r.id}/file?kind=output&download=1">⬇ 下载视频</a></div>`
-        : '';
+        ? `<video controls preload="metadata" style="width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:10px;background:#000"
+             src="/api/create-video/records/${r.id}/file?kind=output"></video>`
+        : `<div style="width:100%;aspect-ratio:16/9;border-radius:10px;background:rgba(255,255,255,.05);
+             display:flex;align-items:center;justify-content:center;color:#9fb3c8;font-size:13px">
+             ${r.status === 'generating' ? '⏳ 生成中…' : r.status === 'failed' ? '⚠️ 生成失败' : '待生成'}</div>`;
       const err = r.error ? `<div style="color:#ffb4ab;font-size:12px;margin-top:6px">${esc(r.error)}</div>` : '';
-      const retry = r.status === 'failed'
-        ? `<button class="btn btn-primary btn-sm" data-cv-retry="${r.id}">重试</button>` : '';
       const imgs = (r.images || []).map((_, i) =>
         `<img src="/api/create-video/records/${r.id}/file?kind=image&index=${i}"
-           style="width:44px;height:44px;object-fit:contain;border-radius:6px">`).join(' ');
-      return `<div class="panel-box" style="margin-bottom:12px">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;color:#9fb3c8">
-          <b style="color:#eee">${esc((CV.models[r.model] || {}).label || r.model)}</b>
-          <span>${CV_MODE_LABEL[r.mode] || r.mode}</span><span>${esc(r.aspect)} · ${r.duration}秒 · ${esc(r.resolution)}</span>
-          <span>${cost}</span><span>${st}${task}</span><span>${when}</span>${retry}
+           style="width:36px;height:36px;object-fit:contain;border-radius:6px">`).join(' ');
+      return `<div class="panel-box">
+        ${media}
+        <div style="margin:8px 0 4px;font-size:13px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(r.prompt)}</div>
+        <div style="font-size:11.5px;color:#9fb3c8;line-height:1.7">
+          ${esc((CV.models[r.model] || {}).label || r.model)} · ${CV_MODE_LABEL[r.mode] || r.mode}<br>
+          ${esc(r.aspect)} · ${r.duration}秒 · ${esc(r.resolution)} · ${cost} · ${st}${task}<br>${when}
         </div>
-        <div style="margin:8px 0;font-size:13px;white-space:pre-wrap">${esc(r.prompt)}</div>
-        ${imgs ? `<div style="display:flex;gap:6px;margin-bottom:8px">${imgs}</div>` : ''}
-        ${media}${err}</div>`;
-    }).join('');
+        ${imgs ? `<div style="display:flex;gap:6px;margin-top:6px">${imgs}</div>` : ''}
+        ${err}
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+          ${r.status === 'succeeded' ? `<a class="btn btn-ghost btn-sm" href="/api/create-video/records/${r.id}/file?kind=output&download=1">⬇ 下载</a>` : ''}
+          ${r.status === 'failed' ? `<button class="btn btn-primary btn-sm" data-cv-retry="${r.id}">重试</button>` : ''}
+          <button class="btn btn-ghost btn-sm" data-cv-reuse="${r.id}">复用提示词</button>
+          ${r.status !== 'generating' ? `<button class="btn btn-ghost btn-sm" data-cv-delrec="${r.id}" style="color:#ff9d94">删除</button>` : ''}
+        </div></div>`;
+    }).join('') + '</div>';
     box.querySelectorAll('[data-cv-retry]').forEach(b => b.onclick = async () => {
       try {
         await api(`/api/create-video/records/${b.dataset.cvRetry}/retry`, { method: 'POST' });
         notify('已重新提交生成'); cvPaintRecords(); cvPoll();
       } catch (e) { notify('重试失败：' + e.message); }
+    });
+    box.querySelectorAll('[data-cv-reuse]').forEach(b => b.onclick = () => {
+      const r = list.find(x => x.id === b.dataset.cvReuse);
+      if (!r) return;
+      cvEl('mainInput').value = r.prompt;
+      if (CV.models[r.model]) { cvEl('cvModel').value = r.model; cvSyncOptions(); }
+      cvEl('cvMode').value = r.mode;
+      cvEl('cvAspect').value = r.aspect;
+      if ([...cvEl('cvDuration').options].some(o => o.value === String(r.duration))) {
+        cvEl('cvDuration').value = String(r.duration);
+      }
+      if ([...cvEl('cvResolution').options].some(o => o.value === r.resolution)) {
+        cvEl('cvResolution').value = r.resolution;
+      }
+      cvPreview();
+      cvEl('mainInput').focus();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      notify('已填回输入框，改完点 ↑ 重新生成（参考图需重新上传）');
+    });
+    box.querySelectorAll('[data-cv-delrec]').forEach(b => b.onclick = async () => {
+      const ok = await appConfirm({ title: '删除这条创作', icon: '🗑️',
+        message: '记录和视频文件会一并删除，不能恢复。',
+        okText: '删除', cancelText: '取消' });
+      if (!ok) return;
+      try {
+        await api(`/api/create-video/records/${b.dataset.cvDelrec}`, { method: 'DELETE' });
+        notify('已删除'); cvPaintRecords();
+      } catch (e) { notify('删除失败：' + e.message); }
     });
     if (list.some(r => r.status === 'generating')) cvPoll();
   }

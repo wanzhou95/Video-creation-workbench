@@ -63,8 +63,19 @@ def test_record_isolation_and_muse_task(home):
         cv.get_record(bob, rec["id"])
     out = cv.confirm_record(alice, rec["id"])
     assert out["status"] == "generating" and out["task_id"].startswith("MT-")
-    tasks = list((home / "projects" / "_create" / "剧集" / "EP001" / ".muse-tasks").glob("*.json"))
+    tasks = list((home / "data" / "creation_media" / ".muse-tasks").glob("*.json"))
     assert len(tasks) == 1
+    import json as _json
+    manifest = _json.loads(tasks[0].read_text(encoding="utf-8"))
+    assert manifest["project"] == "__creation__"
+    assert manifest["target"]["path"].endswith(f"{rec['id']}/output.mp4")
+    assert rec["project_id"] == ""  # 二期挂项目预留
+    # 删除：记录与文件一并清掉（生成中不可删，先模拟失败态）
+    manifest["status"] = "cancelled"
+    tasks[0].write_text(_json.dumps(manifest), encoding="utf-8")
+    assert cv.get_record(alice, rec["id"])["status"] == "failed"
+    assert cv.delete_record(alice, rec["id"])["ok"]
+    assert cv.list_records(alice) == []
 
 
 def test_paid_payload_roles(home, monkeypatch):
@@ -93,4 +104,4 @@ def test_paid_payload_roles(home, monkeypatch):
     out = cv.run_paid(rec, client=Client())
     types = [m["type"] for m in seen["payload"]["input"]["media"]]
     assert types == ["first_frame", "last_frame"]
-    assert (home / "projects" / "_create" / out).is_file()
+    assert (home / "data" / "creation_media" / out).is_file()

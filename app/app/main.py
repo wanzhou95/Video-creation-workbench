@@ -550,8 +550,7 @@ def admin_reset_password(username: str, body: PasswordIn, request: Request):
 def projects(request: Request):
     """项目列表（首页卡片）：普通用户只看自己的，admin 看全部。"""
     user = _auth_user(request) or {}
-    return [_meta(p) for p in list_projects()
-            if p.root.name != "_create" and _can_access(user, p.root.name)]
+    return [_meta(p) for p in list_projects() if _can_access(user, p.root.name)]
 
 
 _PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -2084,6 +2083,14 @@ def create_video_confirm(rid: str, request: Request):
 def create_video_retry(rid: str, request: Request):
     try:
         return create_video.retry_record(_auth_user(request) or {}, rid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/create-video/records/{rid}")
+def create_video_delete(rid: str, request: Request):
+    try:
+        return create_video.delete_record(_auth_user(request) or {}, rid)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

@@ -2,8 +2,10 @@
 
 通道：Muse（¥0，队列任务巡检回写）/ Wan3 / HappyWan / Seedance / MiniMax H3。
 计费纪律：preview 只估价；confirm 后才建 Muse 任务或调用付费 API。
-存储：记录 app/data/create_video.json（带 owner，账号隔离）；
-文件落 projects/_create/（隐藏承载项目，复用队列/版本/适配器，不进项目列表）。
+存储与项目完全解耦：记录 app/data/creation.json（带 owner，账号隔离，
+预留 project_id 字段供二期挂项目）；文件落 app/data/creation_media/<id>/；
+Muse 任务放 app/data/creation_media/.muse-tasks/（巡检按 .muse-tasks
+目录名全树扫描可达，回写 target.path 为仓库相对路径）。
 密钥只从 settings 读，绝不落盘。
 """
 from __future__ import annotations
@@ -119,7 +121,7 @@ def preview(**kw) -> dict:
 
 # ------------------------------------------------------------------ 存储
 def _records_path() -> Path:
-    return settings.app_data_dir / "create_video.json"
+    return settings.app_data_dir / "creation.json"
 
 
 def _load() -> list[dict]:
@@ -141,42 +143,46 @@ def _save(records: list[dict]) -> None:
     tmp.replace(p)
 
 
-def backing_project() -> Project:
-    """隐藏承载项目：复用 Muse 队列/版本命名/适配器，不出现在项目列表。"""
-    root = settings.projects_root / "_create"
-    (root / "剧集" / "EP001" / "制作成果" / "视频").mkdir(parents=True, exist_ok=True)
-    (root / "输入" / "创作").mkdir(parents=True, exist_ok=True)
-    cfg = root / "short-drama.json"
-    if not cfg.is_file():
-        cfg.write_text(json.dumps({"title": "创作页视频生成", "aspect_ratio": "16:9"},
-                                  ensure_ascii=False), encoding="utf-8")
-    return Project(root)
+def creation_home() -> Path:
+    """独立创作目录（项目外）：记录媒体与 Muse 任务都在这里。"""
+    home = settings.app_data_dir / "creation_media"
+    (home / ".muse-tasks").mkdir(parents=True, exist_ok=True)
+    return home
+
+
+def _repo_rel(path: Path) -> str:
+    """仓库相对路径（巡检回写定位用）：app/data/creation_media/..."""
+    return path.resolve().relative_to(settings.app_data_dir.parent.parent.resolve()).as_posix()
 
 
 def _sync_muse(rec: dict) -> dict:
     """Muse 任务状态同步回记录（巡检回写后页面轮询即可见）。"""
     if rec.get("model") != "muse" or not rec.get("task_id"):
         return rec
-    from . import nodes
-    for t in nodes.list_muse_tasks(backing_project(), "EP001"):
-        if t.get("task_id") != rec["task_id"]:
-            continue
-        st = t.get("status") or ""
-        rec["task_status"] = st
-        target = (t.get("target") or {}).get("path") or ""
-        if target:
-            rec["output_path"] = target
-        if st in ("written_back", "awaiting_confirm", "done"):
-            rec["status"] = "succeeded" if (backing_project().root / target).is_file() else "generating"
-        elif st == "failed":
-            rec["status"] = "failed"
-            rec["error"] = str((t.get("result") or {}).get("error") or "Muse 任务失败，可重试")
-        elif st == "cancelled":
-            rec["status"] = "failed"
-            rec["error"] = "任务已取消，可重试"
+    f = creation_home() / ".muse-tasks" / f"{rec['task_id']}.json"
+    if not f.is_file():
+        return rec
+    try:
+        t = json.loads(f.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return rec
+    st = t.get("status") or ""
+    rec["task_status"] = st
+    out = creation_home() / rec["id"] / "output.mp4"
+    if st in ("written_back", "awaiting_confirm", "done"):
+        if out.is_file():
+            rec["status"] = "succeeded"
+            rec["output_path"] = f"{rec['id']}/output.mp4"
         else:
             rec["status"] = "generating"
-        break
+    elif st == "failed":
+        rec["status"] = "failed"
+        rec["error"] = str((t.get("result") or {}).get("error") or "Muse 任务失败，可重试")
+    elif st == "cancelled":
+        rec["status"] = "failed"
+        rec["error"] = "任务已取消，可重试"
+    else:
+        rec["status"] = "generating"
     return rec
 
 
@@ -214,8 +220,7 @@ def create_record(user: dict, *, prompt: str, model: str, mode: str,
     v = validate(prompt=prompt, model=model, mode=mode, duration=duration,
                  aspect=aspect, resolution=resolution, image_count=len(images))
     rid = "CV-" + uuid.uuid4().hex[:10]
-    p = backing_project()
-    img_dir = p.root / "输入" / "创作" / rid
+    img_dir = creation_home() / rid / "inputs"
     img_dir.mkdir(parents=True, exist_ok=True)
     rels = []
     for i, (name, data) in enumerate(images, 1):
@@ -224,7 +229,7 @@ def create_record(user: dict, *, prompt: str, model: str, mode: str,
             raise ValueError(f"不支持的图片格式: {name}")
         f = img_dir / f"{i:02d}{ext}"
         f.write_bytes(data)
-        rels.append(f.relative_to(p.root).as_posix())
+        rels.append(f"{rid}/inputs/{f.name}")
     price = preview(prompt=prompt, model=model, mode=mode, duration=duration,
                      aspect=aspect, resolution=resolution, image_count=len(images))
     rec = {"id": rid, "owner": user.get("username") or "", "prompt": prompt.strip(),
@@ -232,6 +237,7 @@ def create_record(user: dict, *, prompt: str, model: str, mode: str,
            "estimated_cost": price["estimated_cost"],
            "price_estimated": price["price_estimated"],
            "output_path": "", "task_id": "", "task_status": "", "error": "",
+           "project_id": "",  # 二期挂项目预留，本期恒空
            "created_at": time.time()}
     with _LOCK:
         records = _load()
@@ -266,25 +272,48 @@ def retry_record(user: dict, rid: str) -> dict:
 
 
 def _create_muse_task(rec: dict) -> dict:
-    from . import nodes
-    p = backing_project()
+    """Muse 套：创作专属任务文件（creation_media/.muse-tasks，巡检全树扫描可达）。
+
+    target.path / references.path 均为仓库相对路径，巡检按此回写 output.mp4；
+    回写后状态 written_back/awaiting_confirm 即在作品区可见（不自行确认）。
+    """
+    from datetime import datetime, timezone
+    home = creation_home()
+    task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
+    roles = {"first_frame": ["first_frame"],
+             "first_last_frame": ["first_frame", "last_frame"]}
     refs = []
-    roles = {"first_frame": ["first_frame"], "first_last_frame": ["first_frame", "last_frame"]}
     for i, rel in enumerate(rec["images"]):
-        role = roles.get(rec["mode"], ["reference_image"] * len(rec["images"]))[i] \
-            if rec["mode"] in roles else "reference_image"
-        refs.append({"path": rel, "role": role, "label": f"图{i + 1}"})
+        role = roles[rec["mode"]][i] if rec["mode"] in roles else "reference_image"
+        refs.append({"path": _repo_rel(home / rel), "role": role,
+                     "label": f"图{i + 1}"})
     mode = {"text_to_video": "text_to_video", "first_frame": "first_frame",
             "first_last_frame": "first_last_frame",
             "reference_image": "reference_to_video"}[rec["mode"]]
-    out = nodes.generate(
-        p, ep="EP001", suite="muse", kind="video", mode=mode,
-        prompt=rec["prompt"], node_type="create", node_id=rec["id"],
-        label=f"创作页 {rec['id']}",
-        params={"duration": rec["duration"], "aspect_ratio": rec["aspect"],
-                "create_id": rec["id"]},
-        references=refs)
-    return out["task"]
+    out = home / rec["id"] / "output.mp4"
+    manifest = {
+        "task_id": task_id, "suite": "muse", "kind": "video", "mode": mode,
+        "project": "__creation__", "episode": "",
+        "node": {"type": "create", "id": rec["id"], "label": f"创作页 {rec['id']}"},
+        "asset": None, "prompt": rec["prompt"],
+        "generation_instruction": (
+            f"创作页独立视频（无项目）：按提示词生成约 {rec['duration']} 秒、"
+            f"{rec['aspect']} 画幅视频，写回 target.path（仓库相对路径）；"
+            "参考图在 references（仓库相对路径），首帧/尾帧/参考图角色见 role。"),
+        "aspect_ratio": rec["aspect"], "negative_prompt": "", "style": None,
+        "params": {"duration": rec["duration"], "aspect_ratio": rec["aspect"],
+                   "create_id": rec["id"]},
+        "references": refs, "dialogue_voice": True, "chain_prev": "",
+        "continuous_with_prev": False, "first_frame_source": "",
+        "blocked_by": "", "stale": False, "history": [],
+        "target": {"path": _repo_rel(out), "version": 1},
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "result": None,
+    }
+    (home / ".muse-tasks" / f"{task_id}.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return manifest
 
 
 def _run_paid(rid: str) -> None:
@@ -298,23 +327,29 @@ def _run_paid(rid: str) -> None:
 
 def run_paid(rec: dict, client=None) -> str:
     """付费生成（confirm 后调用）：返回承载项目内相对路径。"""
-    p = backing_project()
-    image_paths = [p.root / rel for rel in rec["images"]]
-    out_dir = p.ep_dir("EP001") / "制作成果" / "视频"
+    home = creation_home()
+    image_paths = [home / rel for rel in rec["images"]]
     from . import media
-    out, _version = media.versioned_output_path(out_dir, rec["id"], ".mp4")
+    out = home / rec["id"] / "output.mp4"
+    out.parent.mkdir(parents=True, exist_ok=True)
     if rec["model"] == "minimax-h3":
+        # H3 适配器需 Project 形态：用记录目录作临时根（与项目系统解耦）
+        root = home / rec["id"]
+        (root / "剧集" / "EP001").mkdir(parents=True, exist_ok=True)
+        cfg = root / "short-drama.json"
+        if not cfg.is_file():
+            cfg.write_text(json.dumps({"title": "创作页", "aspect_ratio": rec["aspect"]},
+                                      ensure_ascii=False), encoding="utf-8")
         spec = media.VideoJobSpec(
             prompt=rec["prompt"], duration=rec["duration"], ratio=rec["aspect"],
             resolution=rec["resolution"], provider="minimax-h3", mode=rec["mode"],
-            first_frame=rec["images"][0] if rec["images"] else None,
+            first_frame=rec["images"][0].split("/", 1)[1] if rec["images"] else None,
             node_id=rec["id"])
-        job = media.run_video_spec(p, spec)
+        job = media.run_video_spec(Project(root), spec)
         src = Path(job["output_path"])
         if src.resolve() != out.resolve():
-            out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(src.read_bytes())
-        return out.relative_to(p.root).as_posix()
+        return f"{rec['id']}/output.mp4"
     # Wan/HappyWan/Seedance：复用段生产 payload 骨架，图片角色按模式
     import httpx
     client = client or httpx.Client(timeout=120)
@@ -361,12 +396,25 @@ def run_paid(rec: dict, client=None) -> str:
             headers=headers, out=out,
             extract_url=lambda d: (d.get("status"),
                                    (d.get("content") or {}).get("video_url")))
-    return out.relative_to(p.root).as_posix()
+    return f"{rec['id']}/output.mp4"
+
+
+def delete_record(user: dict, rid: str) -> dict:
+    """删除创作记录与文件（账号隔离；生成中不可删）。"""
+    rec = get_record(user, rid)
+    if rec["status"] == "generating":
+        raise ValueError("生成中不能删除，等完成或失败后再删")
+    import shutil
+    shutil.rmtree(creation_home() / rid, ignore_errors=True)
+    if rec.get("task_id"):
+        (creation_home() / ".muse-tasks" / f"{rec['task_id']}.json").unlink(missing_ok=True)
+    with _LOCK:
+        _save([r for r in _load() if r["id"] != rid])
+    return {"ok": True, "id": rid}
 
 
 def file_path(user: dict, rid: str, kind: str, index: int = 0) -> Path:
     rec = get_record(user, rid)
-    p = backing_project()
     if kind == "output":
         rel = rec.get("output_path") or ""
     elif kind == "image":
@@ -375,7 +423,10 @@ def file_path(user: dict, rid: str, kind: str, index: int = 0) -> Path:
         rel = ""
     if not rel:
         raise ValueError("文件不存在")
-    f = p.resolve(rel)
+    home = creation_home().resolve()
+    f = (home / rel).resolve()
+    if home not in f.parents:
+        raise ValueError("文件不存在")
     if not f.is_file():
         raise ValueError("文件不存在")
     return f
