@@ -441,7 +441,7 @@
   /* ---------------- 载入 ---------------- */
   // 漫剧 + 商品短剧阶段文档列表（额外拉）
   const COMIC_DOCS = ['图片提示词.md', '视频提示词.md', '剪辑单.md', '项目开发/creative-brief.md', '项目开发/source-analysis/triage.md', '项目开发/product-brief.md'];
-  const DOC_NAMES = ['卖点', '原著', '场景登记', '剧本.md', '视觉设定.md', '分镜.md', ...COMIC_DOCS];
+  const DOC_NAMES = ['卖点', '原著', '场景登记', '原剧本.md', '剧本.md', '视觉设定.md', '分镜.md', ...COMIC_DOCS];
 
   /** 从后端拉项目元数据 + 全部文档；失败如实报错，不回落任何快照。 */
   async function fetchAll() {
@@ -2515,6 +2515,11 @@
     const curPage = typeof state !== 'undefined' ? state.page : 'minsu';
     const step = (typeof state !== 'undefined' && state.step)
       ? (state.step[curPage] || state.step.minsu || 1) : 1;
+    if (curPage === 'product' && META && META.product_drama && META.product_drama.flow === 'drama10') {
+      return { 1: ['script-source', '原剧本.md', '原剧本'],
+               2: ['product-implant', '剧本.md', '植入版剧本'],
+               3: ['segment-prompts', '视频提示词.md', '段提示词'] }[step];
+    }
     return (STEP_STAGE[curPage] || STEP_STAGE.minsu)[step];
   }
 
@@ -2986,6 +2991,224 @@
   }
 
   /* ---------------- 商品短剧 step1 专属：商品图上传 ---------------- */
+  /* ---------------- 商品短剧重构五步接线（drama10） ---------------- */
+  function isDrama10Js() {
+    return !!(META && META.product_drama && META.product_drama.flow === 'drama10');
+  }
+  async function pdSaveSettings(body) {
+    const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`,
+      { method: 'PUT', body: JSON.stringify(body) });
+    if (META) META.product_drama = r.settings;
+    return r.settings;
+  }
+  function pdModelOptions(models, cur) {
+    return Object.keys(models).map(k =>
+      `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(models[k].label)} · ` +
+      `段${models[k].segment_seconds}s · 参考图≤${models[k].ref_image_max} · ` +
+      `720P ¥${models[k].price_per_second['720P']}/s${models[k].price_estimated ? '（估算）' : ''}</option>`).join('');
+  }
+  async function bindProductDrama(root) {
+    if (!isDrama10Js() || !PID) return;
+    const step = (state.step && state.step.product) || 1;
+    const ep = META.episode || 'EP001';
+    try {
+      if (step === 1 && root.querySelector('#pdSettings1') && !root.dataset.pd1) {
+        root.dataset.pd1 = '1';
+        const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
+        const cfg = d.settings || {};
+        root.querySelector('#pdSettings1').innerHTML =
+          '<div class="row2"><div><div class="field-label">目标时长（分钟）</div>' +
+          `<input class="input" id="pdTargetMin" type="number" min="1" max="30" step="0.5" value="${((cfg.target_seconds || 600) / 60)}"></div>` +
+          '<div><div class="field-label">目标视频模型</div>' +
+          `<select class="select" id="pdModel">${pdModelOptions(d.models, cfg.target_model || 'wan3')}</select></div></div>` +
+          `<div class="hint" style="margin-top:6px">规划：约 ${d.plan.count} 段 × ${d.plan.segment_seconds}s，` +
+          `广告段约第 ${d.plan.ad_segment_range[0]}–${d.plan.ad_segment_range[1]} 段</div>`;
+        const insp = root.querySelector('#pdInspiration');
+        if (insp) insp.value = cfg.inspiration || '';
+        const ref = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-video`).catch(() => null);
+        const box = root.querySelector('#pdRefBox');
+        box.innerHTML = (ref && ref.exists
+          ? `<div class="hint">已解析：${esc(ref.file)} · 原片 ${ref.duration}s · 关键帧 ${ref.frames.length} 张 · ${esc(ref.transcript_note || '')}</div>`
+          : '<div class="hint">未上传参考视频（也可以只填灵感）</div>') +
+          '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdUploadRef">上传参考视频并解析</button></div>';
+        box.querySelector('#pdUploadRef').onclick = () => pickFiles('video/*', false, async (files) => {
+          if (!files || !files.length) return;
+          const fd = new FormData();
+          fd.append('file', files[0], files[0].name);
+          notify('参考视频上传解析中（大文件需等一会）…');
+          try {
+            const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-video`,
+              { method: 'POST', body: fd, headers: {} });
+            notify(`解析完成：原片 ${r.duration}s，关键帧 ${r.frames.length} 张`);
+            await reload();
+          } catch (e) { notify('解析失败：' + e.message); }
+        });
+        root.querySelector('#pdSave1').onclick = async () => {
+          try {
+            await pdSaveSettings({
+              target_seconds: Math.round(parseFloat(root.querySelector('#pdTargetMin').value || '10') * 60),
+              target_model: root.querySelector('#pdModel').value,
+              inspiration: root.querySelector('#pdInspiration').value });
+            notify('设置已保存，点右上角生成原剧本');
+            await reload();
+          } catch (e) { notify('保存失败：' + e.message); }
+        };
+        bindProductStep1(root);  // 商品图上传（可选，剧情铺垫参考）
+      }
+      if (step === 2 && root.querySelector('#pdProductForm') && !root.dataset.pd2) {
+        root.dataset.pd2 = '1';
+        const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
+        const prod = (d.settings || {}).product || {};
+        root.querySelector('#pdProductForm').innerHTML =
+          '<div class="row2"><div><div class="field-label">产品名</div>' +
+          `<input class="input" id="pdProdName" value="${esc(prod.name || '')}"></div>` +
+          '<div><div class="field-label">价格（逐字进台词）</div>' +
+          `<input class="input" id="pdProdPrice" value="${esc(prod.price || '')}" placeholder="例：10包9.9"></div></div>` +
+          '<div class="field-label">卖点（逐字使用，不编造功效）</div>' +
+          `<textarea class="input" id="pdProdPoints" style="min-height:70px">${esc(prod.selling_points || '')}</textarea>`;
+        const instr = root.querySelector('#pdInstruction');
+        if (instr) instr.value = (d.settings || {}).instruction || '';
+        root.querySelector('#pdSave2').onclick = async () => {
+          try {
+            await pdSaveSettings({
+              product: { name: root.querySelector('#pdProdName').value,
+                         price: root.querySelector('#pdProdPrice').value,
+                         selling_points: root.querySelector('#pdProdPoints').value },
+              instruction: root.querySelector('#pdInstruction').value });
+            notify('产品与修改意见已保存，点右上角生成植入版剧本');
+            await reload();
+          } catch (e) { notify('保存失败：' + e.message); }
+        };
+      }
+      if (step === 3 && root.querySelector('#pdModelBox') && !root.dataset.pd3) {
+        root.dataset.pd3 = '1';
+        const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
+        const cfg = d.settings || {};
+        root.querySelector('#pdModelBox').innerHTML =
+          '<div class="field-label">目标视频模型（换模型需重新生成本步）</div>' +
+          `<select class="select" id="pdModel3">${pdModelOptions(d.models, cfg.target_model || 'wan3')}</select>` +
+          `<div class="hint" style="margin-top:6px">规划：约 ${d.plan.count} 段 × ${d.plan.segment_seconds}s ≈ ${d.plan.total_seconds}s，` +
+          `广告段约第 ${d.plan.ad_segment_range[0]}–${d.plan.ad_segment_range[1]} 段</div>`;
+        root.querySelector('#pdModel3').onchange = async (ev) => {
+          try { await pdSaveSettings({ target_model: ev.target.value }); notify('目标模型已切换，重新生成段提示词'); await reload(); }
+          catch (e) { notify('切换失败：' + e.message); }
+        };
+      }
+      if (step === 4 && root.querySelector('#pdAssetsBox') && !root.dataset.pd4) {
+        root.dataset.pd4 = '1';
+        const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets?ep=${ep}`);
+        const kindLabel = { character: '人物', scene: '场景首帧', prop: '道具', product: '产品图（原图）', product_use: '产品使用图' };
+        const box = root.querySelector('#pdAssetsBox');
+        if (!d.assets.length) {
+          box.innerHTML = '<div class="hint">还没有素材清单：先完成③段提示词，这里会按上传素材清单提取设定图。</div>';
+          return;
+        }
+        box.innerHTML =
+          `<div class="hint">共 ${d.assets.length} 张设定图，已就绪 ${d.assets.length - d.missing.length} 张，缺 ${d.missing.length} 张</div>` +
+          '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
+          d.assets.map(a => {
+            const img = a.exists
+              ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}" target="_blank"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}" style="width:150px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px"></a>`
+              : '<div style="width:150px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;background:rgba(255,80,80,.08);color:#ff8a8e;border-radius:8px;font-size:12px">缺图 · 段' + a.segments.join(',') + '</div>';
+            return `<div>${img}<div class="hint" style="max-width:150px">${esc(a.file)}<br>${kindLabel[a.kind] || a.kind} · ${esc(a.name)}</div></div>`;
+          }).join('') + '</div>' +
+          (d.missing.length
+            ? '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAssets">生成全部缺图</button>' +
+              '<span class="hint" style="margin:0">Muse 套建任务巡检回写；API 套计费确认后生图；产品图直接复制上传原图</span></div>'
+            : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>');
+        const genBtn = box.querySelector('#pdGenAssets');
+        if (genBtn) genBtn.onclick = async () => {
+          const isMuse = META.generation_suite === 'muse';
+          if (!isMuse && !confirm(`API 套生成 ${d.missing.length} 张设定图（产品图复制原图不计费），确认计费生成？`)) return;
+          genBtn.disabled = true;
+          try {
+            const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/generate?ep=${ep}`,
+              { method: 'POST', body: JSON.stringify({ confirm: !isMuse }) });
+            notify('设定图处理完成：' + r.results.map(x => x.file + '=' + x.status).join('；'));
+            await reload();
+          } catch (e) { notify('生成失败：' + e.message); genBtn.disabled = false; }
+        };
+      }
+      if (step === 5 && root.querySelector('#pdSegmentsBox') && !root.dataset.pd5) {
+        root.dataset.pd5 = '1';
+        const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments?ep=${ep}`);
+        const box = root.querySelector('#pdSegmentsBox');
+        if (!d.segments.length) {
+          box.innerHTML = '<div class="hint">还没有段：先完成③段提示词与④设定图。</div>';
+          return;
+        }
+        const isMuse = META.generation_suite === 'muse';
+        box.innerHTML =
+          `<div class="hint">模型 ${esc(d.model_label)} · ${d.resolution} · 共 ${d.segments.length} 段 / ${d.total_seconds}s · ` +
+          `可生成段预览总价 ¥${d.preview_total_cost}${d.price_estimated ? '（估算）' : ''}` +
+          (d.errors && d.errors.length ? `<br><span style="color:#ff8a8e">格式问题：${esc(d.errors.slice(0, 5).join('；'))}</span>` : '') + '</div>' +
+          '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAll">一键生成全部' +
+          (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_total_cost}）`) + '</button>' +
+          '<button class="btn btn-ghost btn-sm" id="pdSplice">拼接成片</button>' +
+          '<input class="input" id="pdSegInstruction" placeholder="统一修改意见（可选，应用于生成）" style="flex:1;min-width:180px"></div>' +
+          d.segments.map(s => {
+            const thumbs = s.uploads.map(u => u.exists
+              ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" target="_blank" title="图${u.n} ${esc(u.name)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" style="width:72px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px"></a>`
+              : `<div style="width:72px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;background:rgba(255,80,80,.08);color:#ff8a8e;border-radius:6px;font-size:11px">缺图${u.n}</div>`).join('');
+            const vers = s.versions.map(v =>
+              `<button class="btn btn-ghost btn-sm pdSelVer" data-seg="${s.index}" data-ver="${v.version}" ${v.version === s.selected ? 'style="border-color:#7ee2a0;color:#7ee2a0"' : ''}>v${v.version}${v.version === s.selected ? ' ✓选定' : ''}</button>`).join(' ');
+            const sel = s.versions.find(v => v.version === s.selected);
+            const video = sel
+              ? `<video controls preload="metadata" style="width:220px;max-width:100%;border-radius:8px;background:#000" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
+            return `<div class="panel-box" style="margin-top:10px"><h3>段${s.index}｜${esc(s.title)} ` +
+              `<span class="r">${s.duration}s · ¥${s.price.cost}${s.muse_task ? ' · Muse任务 ' + esc(s.muse_task.status) : ''}</span></h3>` +
+              `<div style="display:flex;gap:6px;flex-wrap:wrap">${thumbs}</div>` +
+              (s.missing.length ? `<div class="hint" style="color:#ff8a8e">缺设定图：${esc(s.missing.join('、'))}，先到④补齐</div>` : '') +
+              `<details style="margin-top:6px"><summary class="hint">提示词</summary><pre style="white-space:pre-wrap;font-size:12px">${esc(s.prompt)}</pre></details>` +
+              `<div class="btn-row"><button class="btn btn-primary btn-sm pdGenSeg" data-seg="${s.index}" ${s.missing.length ? 'disabled' : ''}>${s.versions.length ? '重新生成本段' : '生成本段'}</button>${vers}</div>${video}</div>`;
+          }).join('');
+        const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
+        box.querySelectorAll('.pdGenSeg').forEach(b => {
+          b.onclick = async () => {
+            const idx = Number(b.dataset.seg);
+            if (!isMuse && !confirm(`API 套生成段${idx}，确认计费？`)) return;
+            b.disabled = true;
+            try {
+              const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/${idx}/generate?ep=${ep}`,
+                { method: 'POST', body: JSON.stringify({ confirm: !isMuse, instruction: instruction() }) });
+              notify(isMuse ? `段${idx} 已建 Muse 任务，巡检生成回写后确认选版` : `段${idx} 生成中（job ${r.id}），稍后刷新看结果`);
+              await reload();
+            } catch (e) { notify('生成失败：' + e.message); b.disabled = false; }
+          };
+        });
+        box.querySelectorAll('.pdSelVer').forEach(b => {
+          b.onclick = async () => {
+            try {
+              await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/${b.dataset.seg}/select?ep=${ep}`,
+                { method: 'POST', body: JSON.stringify({ version: Number(b.dataset.ver) }) });
+              notify(`段${b.dataset.seg} 已选定 v${b.dataset.ver}`);
+              await reload();
+            } catch (e) { notify('选版失败：' + e.message); }
+          };
+        });
+        box.querySelector('#pdGenAll').onclick = async (ev) => {
+          if (!isMuse && !confirm(`API 套一键生成全部可生成段，预览总价 ¥${d.preview_total_cost}，确认计费？`)) return;
+          ev.target.disabled = true;
+          try {
+            const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/generate-all?ep=${ep}`,
+              { method: 'POST', body: JSON.stringify({ confirm: !isMuse, instruction: instruction() }) });
+            notify(isMuse ? `已建 ${r.created.length} 个 Muse 段任务（巡检≤6段/批）` : `批量生成中（job ${r.id}，共 ${r.total} 段）`);
+            await reload();
+          } catch (e) { notify('一键生成失败：' + e.message); ev.target.disabled = false; }
+        };
+        box.querySelector('#pdSplice').onclick = async (ev) => {
+          ev.target.disabled = true;
+          try {
+            const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/splice?ep=${ep}`,
+              { method: 'POST', body: '{}' });
+            notify(`成片已拼接：${r.path}（${r.segments} 段）`);
+            await reload();
+          } catch (e) { notify('拼接失败：' + e.message); ev.target.disabled = false; }
+        };
+      }
+    } catch (e) { console.error('[product-drama]', e); }
+  }
+
   function bindProductStep1(root) {
     const curStep = (typeof state !== 'undefined' && state.step) ? (state.step.product || 1) : 1;
     if (curStep !== 1) return;
@@ -3220,9 +3443,9 @@
           addGenButton(root); addStaleBanner(root); bindConfirmNextButtons(root);
           addStyleButton(root);
           bindBrief(root);
-          bindProductStep1(root);
+          if (isDrama10Js()) { bindProductDrama(root); }
+          else { bindProductStep1(root); renderProducePanel(); }
           bindStep1Basic(root);
-          renderProducePanel();
           renderCostBoard();
         }
       }
@@ -4549,8 +4772,16 @@
       window.paintStudio = function (k) {
         const step = state.step[k] || 1;
         const p = PROJ[k];
-        const steps = k === 'minsu' ? M_STEPS : k === 'manju' ? J_STEPS : P_STEPS;
+        const drama10 = k === 'product' && typeof isDrama10 === 'function' && isDrama10();
+        const steps = drama10 ? PD_STEPS : k === 'minsu' ? M_STEPS : k === 'manju' ? J_STEPS : P_STEPS;
         let h = studioHead(k, steps, step);
+        if (drama10) {
+          if (step === 1) h += s1Drama(p);
+          if (step === 2) h += s2Drama(p);
+          if (step === 3) h += s3Drama(p);
+          if (step === 4) h += s4Drama(p);
+          if (step === 5) h += s5Drama(p);
+        } else {
         if (step === 1) h += k === 'minsu' ? s1Minsu(p) : k === 'product' ? s1Product(p) : s1Manju(p);
         if (step === 2) h += k === 'minsu' ? s2Minsu(p) : k === 'product' ? s2Product(p) : s2Manju(p);
         if (step === 3) h += s3Script(p);
@@ -4558,6 +4789,7 @@
         if (step === 5) h += s5Board(p);
         if (step === 6) h += s6Motion(p);
         if (step === 7) h += s7Prod(p);
+        }
         $('#' + k + 'Body').innerHTML = h;
         // 给 .sact 追加「📁 换项目」按钮（显式换项目才弹选择器）
         const act = document.querySelector('#' + k + 'Body .sact');

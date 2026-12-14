@@ -962,7 +962,9 @@ function studioHead(k, steps, step){
   const errs = g.filter(x=>x.lv==='ERROR').length;
   // 步骤门禁：按真实产物判定完成，未到前沿的后续步骤置灰不可点；已完成/当前前沿可进可回看
   const has = name => !!(realDoc(name) && realDoc(name).trim().length > 10);
-  const done = k==='minsu'
+  const done = (k==='product' && isDrama10())
+    ? [has('原剧本.md'), has('剧本.md'), has('视频提示词.md'), false, false]
+    : k==='minsu'
     ? [!!(p.brief && p.brief.trim()), has('场景登记'), has('剧本.md'), has('视觉设定.md'),
        has('分镜.md'), has('视频提示词.md'), false]
     : [!!(p.brief && p.brief.trim()),
@@ -978,7 +980,9 @@ function studioHead(k, steps, step){
       const cls = s===step?'on':(done[i]?'done':'');
       // 下游过期黄点：上游文档比本步产物新（后端 stage_stale 按文档时间判定）
       const staleMap = (window.__REAL__ && window.__REAL__.meta && window.__REAL__.meta.stage_stale) || {};
-      const stepStages = k==='minsu'
+      const stepStages = (k==='product' && isDrama10())
+        ? ['script-source','product-implant','segment-prompts',null,null]
+        : k==='minsu'
         ? [null,null,'write','assets','storyboard','video-prompts',null]
         : [null,'develop','write','assets','storyboard','video-prompts',null];
       const stg = stepStages[i];
@@ -1003,8 +1007,16 @@ function studioHead(k, steps, step){
 function paintStudio(k){
   const step = state.step[k];
   const p = PROJ[k];
-  const steps = k==='minsu'?M_STEPS:(k==='product'&&window.P_STEPS)?window.P_STEPS:J_STEPS;
+  const drama10 = k==='product' && isDrama10();
+  const steps = drama10 ? PD_STEPS : k==='minsu'?M_STEPS:(k==='product'&&window.P_STEPS)?window.P_STEPS:J_STEPS;
   let h = studioHead(k, steps, step);
+  if(drama10){
+    if(step===1) h += s1Drama(p);
+    if(step===2) h += s2Drama(p);
+    if(step===3) h += s3Drama(p);
+    if(step===4) h += s4Drama(p);
+    if(step===5) h += s5Drama(p);
+  } else {
   if(step===1) h += k==='minsu' ? s1Minsu(p) : k==='product' ? s1Product(p) : s1Manju(p);
   if(step===2) h += k==='minsu' ? s2Minsu(p) : k==='product' ? s2Product(p) : s2Manju(p);
   if(step===3) h += s3Script(p);
@@ -1012,9 +1024,71 @@ function paintStudio(k){
   if(step===5) h += s5Board(p);
   if(step===6) h += s6Motion(p);
   if(step===7) h += s7Prod(p);
+  }
   $('#'+k+'Body').innerHTML = h;
   if(step===5) paintInspector();
   if(step===7) paintTimeline();
+}
+
+/* ---------- 商品短剧重构五步（drama10）：剧本来源/植入/段提示词/设定图/视频生成 ---------- */
+function isDrama10(){
+  const m = window.__REAL__ && window.__REAL__.meta;
+  return !!(m && m.product_drama && m.product_drama.flow === 'drama10');
+}
+const PD_STEPS = ['剧本来源', '商品植入', '段提示词', '设定图', '视频生成'];
+function pdDocPanel(title, doc, emptyHint){
+  const c = realDoc(doc);
+  if(!c) return '<div class="panel-box"><h3>'+title+'</h3><div class="hint">'+emptyHint+'</div></div>';
+  return '<div class="panel-box"><h3>'+title+' <span class="r">'+doc+'</span></h3>'+
+    '<div class="md" style="white-space:pre-wrap;max-height:520px;overflow:auto">'+esc(c.slice(0,12000))+'</div></div>';
+}
+function s1Drama(p){
+  let h = '<div class="ws"><div class="ws-main">';
+  h += '<div class="panel-box"><h3>① 剧本来源 <span class="r">参考视频解析 / 灵感生成 · 约10分钟故事短剧</span></h3>'+
+    '<div id="pdSettings1"><div class="hint">加载设置…</div></div>'+
+    '<div class="field-label">参考视频（上传后自动解析时长/关键帧/音频）</div>'+
+    '<div id="pdRefBox"><div class="hint">加载解析状态…</div></div>'+
+    '<div class="field-label">或灵感 / 想法（无参考视频时按此原创）</div>'+
+    '<textarea class="input" id="pdInspiration" style="min-height:90px" placeholder="例：女主被婆家看不起，靠自己的小厂翻身…"></textarea>'+
+    '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdSave1">保存设置</button>'+
+    '<span class="hint" style="margin:0">保存后点右上角生成原剧本；商品图可在下方上传（可选，作剧情铺垫参考）</span></div></div>';
+  h += pdDocPanel('原剧本', '原剧本.md', '还没有原剧本：上传参考视频或填灵感，保存设置后点右上角生成。');
+  h += '</div><aside class="ws-side">'+skillCard('script-source','剧本来源','参考还原 / 灵感原创 · 完整场次台词')+'</aside></div>';
+  return h;
+}
+function s2Drama(p){
+  let h = '<div class="ws"><div class="ws-main">';
+  h += '<div class="panel-box"><h3>② 商品植入 <span class="r">广告段60%–70% · 前面至少2处铺垫</span></h3>'+
+    '<div id="pdProductForm"><div class="hint">加载产品设置…</div></div>'+
+    '<div class="field-label">剧本修改意见（改人名/改结局/剧情要求，最高优先级）</div>'+
+    '<textarea class="input" id="pdInstruction" style="min-height:80px" placeholder="例：男主改名阿强；结尾女主自己开店，不要复合"></textarea>'+
+    '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdSave2">保存产品与意见</button>'+
+    '<span class="hint" style="margin:0">商品图在①上传（包装用原图不重画）；保存后点右上角生成植入版剧本</span></div></div>';
+  h += pdDocPanel('植入版剧本', '剧本.md', '还没有植入版剧本：先完成①原剧本，再填产品生成。');
+  h += '</div><aside class="ws-side">'+skillCard('product-implant','商品植入','替换原产品 · 改介绍台词 · 铺垫清单')+'</aside></div>';
+  return h;
+}
+function s3Drama(p){
+  let h = '<div class="ws"><div class="ws-main">';
+  h += '<div class="panel-box"><h3>③ 段视频提示词 <span class="r">按目标模型渲染</span></h3>'+
+    '<div id="pdModelBox"><div class="hint">加载模型与段规划…</div></div>'+
+    '<div class="hint" style="margin-top:8px">每段 = 上传素材清单（图N=文件名）+ 六分镜代码块 + 通用负向词；'+
+    '换模型后需重新生成本步（引用词/参考图上限不同）。</div></div>';
+  h += pdDocPanel('视频提示词', '视频提示词.md', '还没有段提示词：选目标模型后点右上角生成。');
+  h += '</div><aside class="ws-side">'+skillCard('segment-prompts','段提示词','Wan/HappyWan/Seedance 按模型出词')+'</aside></div>';
+  return h;
+}
+function s4Drama(p){
+  return '<div class="ws"><div class="ws-main">'+
+    '<div class="panel-box"><h3>④ 设定图 <span class="r">文件名=素材ID · 产品图用上传原图</span></h3>'+
+    '<div id="pdAssetsBox"><div class="hint">加载设定图清单…</div></div></div>'+
+    '</div><aside class="ws-side">'+skillCard('assets','设定图','人物三视图/场景首帧/道具/产品/使用图')+'</aside></div>';
+}
+function s5Drama(p){
+  return '<div class="ws"><div class="ws-main">'+
+    '<div class="panel-box"><h3>⑤ 视频生成 <span class="r">逐段卡片 · 单段/一键全部 · 选版拼接</span></h3>'+
+    '<div id="pdSegmentsBox"><div class="hint">加载段卡片…</div></div></div>'+
+    '</div><aside class="ws-side">'+skillCard('produce','段生产','计费预览确认 · Muse队列 · 版本登记')+'</aside></div>';
 }
 
 /* ---------- S1 民宿：项目 & 卖点 ---------- */
