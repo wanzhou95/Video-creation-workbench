@@ -59,6 +59,10 @@ IMAGE_PROVIDERS = {
                                "black-forest-labs/FLUX.1-Kontext-dev"],
                     "reference_image": True,
                     "reference_models": ["black-forest-labs/FLUX.1-Kontext-dev"]},
+    # 火山方舟 Seedream-5.0-flash：文生图 + 参考图生图（最多 10 张参考图，官方文档 2026-12-14 核实）
+    "volcengine": {"models": ["doubao-seedream-5-0-flash-260915"],
+                   "reference_image": True,
+                   "reference_models": ["doubao-seedream-5-0-flash-260915"]},
 }
 SPEECH_PROVIDERS = {
     "minimax": {"models": ["speech-2.8-hd"], "voices": ["male-qn-qingse"]},
@@ -72,7 +76,9 @@ SPEECH_PROVIDERS = {
 IMAGE_PRICE = {"image-01-live": 0.0, "Kwai-Kolors/Kolors": 0.0,
                "black-forest-labs/FLUX.1-schnell": 0.0, "Tongyi-MAI/Z-Image-Turbo": 0.036,
                "black-forest-labs/FLUX.1-dev": 0.1,
-               "black-forest-labs/FLUX.1-Kontext-dev": 0.1}
+               "black-forest-labs/FLUX.1-Kontext-dev": 0.1,
+               # Seedream-5.0-flash 官方刊例 ¥0.12/张，输入参考图免费（2026-12-14 核实）
+               "doubao-seedream-5-0-flash-260915": 0.12}
 # 配音单价（元/千字，登记值；CosyVoice2 约 $7.15/百万UTF-8字节≈¥0.015/千字量级）
 SPEECH_PRICE_PER_1K = {"speech-2.8-hd": 0.0, "FunAudioLLM/CosyVoice2-0.5B": 0.015,
                        "IndexTeam/IndexTTS-2": 0.015, "fishaudio/fish-speech-1.5": 0.03}
@@ -82,6 +88,7 @@ def capabilities() -> dict:
     return {"video": VIDEO_CAPABILITIES, "video_provider": active_provider(),
             "image": IMAGE_PROVIDERS, "image_provider": settings.image_provider,
             "image_model": (settings.siliconflow_image_model if settings.image_provider == "siliconflow"
+                            else settings.seedream_image_model if settings.image_provider == "volcengine"
                             else settings.minimax_image_model),
             "speech": SPEECH_PROVIDERS, "speech_provider": settings.speech_provider,
             "speech_model": (settings.siliconflow_speech_model if settings.speech_provider == "siliconflow"
@@ -1108,8 +1115,13 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
                                       image_model=image_model, shot=shot,
                                       anchor_label=anchor_label, out_dir=out_dir,
                                       node_type=node_type, reference_image=reference_image)
+    if (provider or settings.image_provider) == "volcengine":
+        return _run_image_volcengine(prompt, pid=pid, ep=ep, aspect_ratio=aspect_ratio,
+                                     image_model=image_model, shot=shot,
+                                     anchor_label=anchor_label, out_dir=out_dir,
+                                     node_type=node_type, reference_image=reference_image)
     if reference_image:
-        raise MediaError("MiniMax Image 未确认参考图生图能力，已灰化；请切硅基流动 FLUX.1-Kontext-dev 或 Muse 套")
+        raise MediaError("MiniMax Image 未确认参考图生图能力，已灰化；请切火山 Seedream、硅基流动 FLUX.1-Kontext-dev 或 Muse 套")
     if not settings.minimax_image_configured:
         raise MediaError("MINIMAX_IMAGE_URL 未配置")
     if not prompt.strip():
@@ -1240,6 +1252,80 @@ def _run_image_siliconflow(prompt, *, pid, ep, aspect_ratio, image_model, shot,
     except Exception as e:  # noqa: BLE001
         _update_job(run_id, status="failed", error=str(e)[:300])
         raise MediaError(f"硅基流动图片下载失败: {e}")
+    _update_job(run_id, status="succeeded", output_path=str(out_path))
+    return get_job(run_id)
+
+
+# Seedream-5.0-flash 显式像素尺寸（官方 2K 档映射表；总像素须在 [921600, 4624220]）
+_SEEDREAM_SIZE = {"9:16": "1584x2816", "16:9": "2816x1584", "1:1": "2048x2048",
+                  "3:2": "2496x1664", "2:3": "1664x2496", "3:4": "1776x2368",
+                  "4:3": "2368x1776", "4:5": "1664x2080", "21:9": "3136x1344"}
+
+
+def _run_image_volcengine(prompt, *, pid, ep, aspect_ratio, image_model, shot,
+                          anchor_label, out_dir, node_type, reference_image=None) -> dict:
+    """火山方舟 Seedream 生图：文生图/参考图生图，¥0.12/张，输入图免费。
+
+    接口 POST {ARK_BASE_URL}/images/generations，Bearer ARK_API_KEY（只读 .env，
+    不进代码/日志）；watermark=false 去 AI 水印；返回 url 24 小时失效，立即下载落盘。
+    """
+    import requests
+    if not prompt.strip():
+        raise MediaError("prompt 不能为空")
+    if not settings.volcengine_image_configured:
+        raise MediaError("火山方舟 key 未配置：请在 app/.env 填 ARK_API_KEY 后重启后端")
+    model = (image_model or settings.seedream_image_model).strip()
+    node_id = shot or anchor_label or "image"
+    out_dir = out_dir or (settings.projects_root / pid / "剧集" / ep / "制作成果" / "图片")
+    out_path, version = versioned_output_path(out_dir, node_id, ".jpeg")
+    run_id = uuid.uuid4().hex[:12]
+    price = IMAGE_PRICE.get(model, 0.12)
+    _record_job(id=run_id, pid=pid, ep=ep, shot=node_id, provider="volcengine-image",
+                model=model, version=version, node_type=node_type, node_id=node_id,
+                seconds=0, price=price, cost=price, status="pending",
+                output_path=str(out_path), created_at=time.time())
+    try:
+        payload = {"model": model, "prompt": prompt,
+                   "size": _SEEDREAM_SIZE.get(aspect_ratio, "1584x2816"),
+                   "response_format": "url", "output_format": "jpeg",
+                   "watermark": False}
+        if reference_image:  # 参考图以 base64 data URI 传入（最多 10 张，这里单张）
+            import base64
+            ref = Path(reference_image)
+            if not ref.is_file():
+                ref = settings.projects_root / pid / reference_image
+            if not ref.is_file():
+                raise MediaError(f"参考图不存在: {reference_image}")
+            mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                    ".bmp": "image/bmp"}.get(ref.suffix.lower(), "image/png")
+            payload["image"] = f"data:{mime};base64," + base64.b64encode(ref.read_bytes()).decode()
+        r = requests.post(f"{settings.ark_base_url}/images/generations", json=payload,
+                          headers={"Authorization": f"Bearer {settings.ark_api_key}",
+                                   "Content-Type": "application/json"}, timeout=300)
+        data = r.json()
+    except MediaError:
+        _update_job(run_id, status="failed", error="参考图不存在")
+        raise
+    except Exception as e:  # noqa: BLE001
+        _update_job(run_id, status="failed", error=str(e)[:300])
+        raise MediaError(f"火山 Seedream 图片请求异常: {e}", submitted=False)
+    err = data.get("error") or {}
+    if err:
+        _update_job(run_id, status="failed",
+                    error=f"{err.get('code', '')} {err.get('message', '')}"[:300])
+        raise MediaError(f"火山 Seedream 生图失败: {err.get('message') or err.get('code')}")
+    imgs = data.get("data") or []
+    url = imgs[0].get("url") if imgs and isinstance(imgs[0], dict) else None
+    if not url:
+        _update_job(run_id, status="failed", error=json.dumps(data, ensure_ascii=False)[:300])
+        raise MediaError("火山 Seedream 响应里没找到图片 url")
+    try:
+        rd = requests.get(url, timeout=120)
+        rd.raise_for_status()
+        out_path.write_bytes(rd.content)
+    except Exception as e:  # noqa: BLE001
+        _update_job(run_id, status="failed", error=f"下载失败: {e}")
+        raise MediaError(f"火山 Seedream 图片下载失败: {e}")
     _update_job(run_id, status="succeeded", output_path=str(out_path))
     return get_job(run_id)
 

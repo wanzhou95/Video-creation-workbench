@@ -1483,11 +1483,11 @@
         '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         inp('naPrompt', '文生图/参考图生图提示词') +
         '<select id="naMode" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
-        '<option value="text_to_image">文生图</option><option value="image_to_image">参考图生图（硅基Kontext/Muse）</option></select>' +
+        '<option value="text_to_image">文生图</option><option value="image_to_image">参考图生图（Seedream/Kontext/Muse）</option></select>' +
         '<select id="naRef" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
         '<option value="">选参考图</option>' + d.assets.map(a => '<option value="' + esc(a.path) + '">' + esc(a.name) + (a.look ? '/' + esc(a.look) : '') + '</option>').join('') + '</select>' +
         '<select id="naProvider" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
-        '<option value="minimax">MiniMax Image</option><option value="siliconflow">硅基流动</option></select>' +
+        '<option value="minimax">MiniMax Image</option><option value="siliconflow">硅基流动</option><option value="volcengine">火山引擎 Seedream</option></select>' +
         '<select id="naModel" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></select>' +
         '<select id="naSuite" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
         '<option value="">跟随项目套（' + (d.suite === 'muse' ? 'Muse' : '原配置') + '）</option><option value="api">原配置</option><option value="muse">Muse</option></select>' +

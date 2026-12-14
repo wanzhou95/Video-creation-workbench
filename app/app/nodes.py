@@ -1077,11 +1077,12 @@ def _preview(p: Project, *, ep, suite, kind, mode, prompt, node_id, params, refe
             cap = media.IMAGE_PROVIDERS.get(prov, {})
             model0 = params.get("model") or ""
             if not cap.get("reference_image") or (model0 and model0 not in cap.get("reference_models", [])):
-                raise NodeError("该供应商/模型不支持参考图生图，已灰化；硅基流动请选 FLUX.1-Kontext-dev，或走 Muse 套")
+                raise NodeError("该供应商/模型不支持参考图生图，已灰化；请选火山 Seedream、硅基流动 FLUX.1-Kontext-dev，或走 Muse 套")
             if not (references or params.get("reference_image")):
                 raise NodeError("参考图生图需提供参考图")
-        model = params.get("model") or (settings.siliconflow_image_model
-                                        if (params.get("provider") or settings.image_provider) == "siliconflow"
+        _prov = params.get("provider") or settings.image_provider
+        model = params.get("model") or (settings.siliconflow_image_model if _prov == "siliconflow"
+                                        else settings.seedream_image_model if _prov == "volcengine"
                                         else settings.minimax_image_model)
         return {"suite": "api", "preview": True, "model": model,
                 "provider": params.get("provider") or settings.image_provider,
