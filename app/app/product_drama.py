@@ -441,3 +441,443 @@ def analyze_reference_video(project_root: Path, video_rel: str, *,
            "或先把字幕文本粘贴到 输入/参考视频/字幕.txt）", ""]
     (out_dir / "解析.md").write_text("\n".join(md), encoding="utf-8")
     return result
+
+
+# ------------------------------------------------------------ ④ 设定图
+def asset_home(project_root: Path, ep: str = "EP001") -> Path:
+    """设定图目录：文件名即素材 ID，与段提示词上传素材清单一一对应。"""
+    return project_root / "剧集" / ep / "设定图"
+
+
+def _prompts_path(project_root: Path, ep: str) -> Path:
+    return project_root / "剧集" / ep / "视频提示词.md"
+
+
+def load_segments(project_root: Path, ep: str = "EP001") -> dict:
+    f = _prompts_path(project_root, ep)
+    if not f.is_file():
+        return {"negative": "", "segments": [], "total_seconds": 0.0}
+    return parse_segment_prompts(f.read_text(encoding="utf-8", errors="replace"))
+
+
+def assets_status(p, ep: str = "EP001") -> dict:
+    """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
+    parsed = load_segments(p.root, ep)
+    home = asset_home(p.root, ep)
+    assets = []
+    for a in extract_assets(parsed):
+        f = home / a["file"]
+        assets.append({**a, "exists": f.is_file(),
+                       "path": f.relative_to(p.root).as_posix() if f.is_file() else "",
+                       "size": f.stat().st_size if f.is_file() else 0})
+    missing = [a for a in assets if not a["exists"]]
+    return {"assets": assets, "missing": missing,
+            "ready": bool(assets) and not missing,
+            "segment_count": len(parsed["segments"])}
+
+
+def _asset_prompt(a: dict, cfg: dict) -> str:
+    name, kind = a["name"], a["kind"]
+    prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
+    if kind == "character":
+        return (f"人物设定图：{name}，一张图含正面/侧面/背面三视图（全身）+4个表情特写"
+                "（喜/怒/哀/惊），同一人物同一服装同一发型，写实电影感，干净背景，"
+                "无文字无水印。外貌以剧本人物表为准。")
+    if kind == "scene":
+        return (f"场景首帧图：{name}，写实电影感，空镜无人物，光线色调与剧本一致，"
+                "无文字无水印。")
+    if kind == "product_use":
+        return (f"产品使用图：人物手持/使用{prod.get('name') or name}的真实使用场景，"
+                "包装正面清晰可读且与参考的商品原图完全一致，不改包装文字与版式，"
+                "写实摄影，无额外文字水印。")
+    return f"道具设定图：{name}，写实电影感，干净背景，主体完整，无文字无水印。"
+
+
+def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
+                    confirm: bool = False, files: list[str] | None = None) -> dict:
+    """缺图生成：产品图直接复制上传原图登记；其余 Muse 建任务 / API 生图（confirm 门禁）。
+
+    API 生图产物复制归位到 设定图/<素材文件名> 并登记资产表；
+    Muse 任务 target 同样指向该文件名，巡检回写即落位，确认后登记。
+    """
+    from . import media, nodes
+    status = assets_status(p, ep)
+    cfg = p.product_drama() or {}
+    home = asset_home(p.root, ep)
+    home.mkdir(parents=True, exist_ok=True)
+    todo = [a for a in status["missing"] if not files or a["file"] in files]
+    suite = nodes.effective_suite(p, ep, suite)
+    results = []
+    for a in todo:
+        if a["kind"] == "product":
+            imgs = media.product_images(p.root)
+            if not imgs:
+                results.append({**a, "status": "missing_product_image",
+                                "note": "先在②上传商品图，产品图用原图不 AI 重画"})
+                continue
+            src = p.root / imgs[0]
+            dst = home / a["file"]
+            shutil.copyfile(src, dst)
+            entry = nodes.register_asset(p, category="product", name=a["name"],
+                                         file_path=dst, version=1, source="upload",
+                                         locked=True)
+            results.append({**a, "status": "copied_original", "asset": entry})
+            continue
+        prompt = _asset_prompt(a, cfg)
+        refs = []
+        if a["kind"] == "product_use":
+            imgs = media.product_images(p.root)
+            if imgs:
+                refs = [{"path": imgs[0], "role": "reference_image",
+                         "label": "商品原图（包装以此为准）"}]
+        if suite == "muse":
+            out = nodes.generate(p, ep=ep, suite="muse", kind="image",
+                                 mode="image_to_image" if refs else "text_to_image",
+                                 prompt=prompt, node_type="asset",
+                                 node_id=Path(a["file"]).stem, label=a["name"],
+                                 params={"target_file": a["file"],
+                                         "asset_kind": a["kind"]},
+                                 references=refs,
+                                 category={"character": "character", "scene": "scene",
+                                           "prop": "prop", "product_use": "product"}[a["kind"]],
+                                 name=a["name"],
+                                 slot="turnaround" if a["kind"] == "character" else "")
+            # 任务目标改指设定图文件名，巡检回写即落位
+            task = out["task"]
+            task["target"] = {"path": (home / a["file"]).relative_to(p.root).as_posix(),
+                              "version": 1}
+            nodes._save_task(p, ep, task)
+            results.append({**a, "status": "muse_task", "task_id": task["task_id"]})
+        else:
+            if not confirm:
+                raise ValueError("A 套设定图生成需 confirm=true（计费闸门）")
+            res = media.run_image(prompt, pid=p.root.name, ep=ep,
+                                  aspect_ratio="3:2" if a["kind"] == "character"
+                                  else nodes.project_aspect(p),
+                                  anchor_label=Path(a["file"]).stem,
+                                  out_dir=home, node_type="asset",
+                                  reference_image=refs[0]["path"] if refs else None)
+            src = Path(res["output_path"])
+            dst = home / a["file"]
+            if src.resolve() != dst.resolve():
+                shutil.copyfile(src, dst)
+            entry = nodes.register_asset(
+                p, category={"character": "character", "scene": "scene",
+                             "prop": "prop", "product_use": "product"}[a["kind"]],
+                name=a["name"], file_path=dst, version=res.get("version", 1),
+                source="api", slot="turnaround" if a["kind"] == "character" else "")
+            results.append({**a, "status": "generated", "job": res, "asset": entry})
+    return {"suite": suite, "results": results,
+            "remaining_missing": [a["file"] for a in assets_status(p, ep)["missing"]]}
+
+
+# ------------------------------------------------------------ ⑤ 段生产
+def _seg_registry_path(project_root: Path, ep: str) -> Path:
+    return project_root / "剧集" / ep / "段版本.json"
+
+
+def _load_seg_registry(project_root: Path, ep: str) -> dict:
+    f = _seg_registry_path(project_root, ep)
+    if not f.is_file():
+        return {}
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_seg_registry(project_root: Path, ep: str, reg: dict) -> None:
+    f = _seg_registry_path(project_root, ep)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def register_segment_version(p, ep: str, index: int, path: Path, *,
+                             model: str = "", cost: float = 0.0,
+                             source: str = "api") -> dict:
+    reg = _load_seg_registry(p.root, ep)
+    key = str(index)
+    entry = reg.setdefault(key, {"versions": [], "selected": 0})
+    rel = path.relative_to(p.root).as_posix()
+    if not any(v.get("path") == rel for v in entry["versions"]):
+        version = len(entry["versions"]) + 1
+        entry["versions"].append({"version": version, "path": rel, "model": model,
+                                  "cost": cost, "source": source,
+                                  "created_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+        entry["selected"] = version
+    _save_seg_registry(p.root, ep, reg)
+    return entry
+
+
+def select_segment_version(p, ep: str, index: int, version: int) -> dict:
+    reg = _load_seg_registry(p.root, ep)
+    entry = reg.get(str(index))
+    if not entry or not any(v["version"] == version for v in entry["versions"]):
+        raise ValueError(f"段{index} 没有版本 v{version}")
+    entry["selected"] = version
+    _save_seg_registry(p.root, ep, reg)
+    return entry
+
+
+def segments_status(p, ep: str = "EP001", *, model: str | None = None,
+                    resolution: str = "720P") -> dict:
+    """段卡片数据源：提示词/按序图片/缺图/版本/选版/单段与总价预览。"""
+    cfg = p.product_drama() or {}
+    model = model or str(cfg.get("target_model") or "wan3")
+    spec = model_spec(model)
+    parsed = load_segments(p.root, ep)
+    home = asset_home(p.root, ep)
+    reg = _load_seg_registry(p.root, ep)
+    # Muse 任务状态（段视频任务 node_id=SEG-NN）
+    from . import nodes
+    task_by_seg: dict[int, dict] = {}
+    for t in nodes.list_muse_tasks(p, ep):
+        nid = str((t.get("node") or {}).get("id") or "")
+        m = re.match(r"SEG-(\d+)$", nid)
+        if m and t.get("kind") == "video":
+            task_by_seg[int(m.group(1))] = {"task_id": t.get("task_id"),
+                                            "status": t.get("status")}
+    segments, total = [], 0.0
+    for s in parsed["segments"]:
+        uploads, missing = [], []
+        for u in s["uploads"]:
+            f = home / u["file"]
+            uploads.append({**u, "exists": f.is_file(),
+                            "path": f.relative_to(p.root).as_posix() if f.is_file() else ""})
+            if not f.is_file():
+                missing.append(u["file"])
+        price = segment_price(model, s["duration"] or spec["segment_seconds"], resolution)
+        if not missing:
+            total += price["cost"]
+        entry = reg.get(str(s["index"]), {"versions": [], "selected": 0})
+        segments.append({**s, "uploads": uploads, "missing": missing,
+                         "price": price, "versions": entry["versions"],
+                         "selected": entry["selected"],
+                         "muse_task": task_by_seg.get(s["index"])})
+    return {"model": model, "model_label": spec["label"], "resolution": resolution,
+            "negative": parsed["negative"], "segments": segments,
+            "total_seconds": parsed["total_seconds"],
+            "errors": validate_segments(parsed, model) if segments else [],
+            "preview_total_cost": round(total, 2),
+            "price_estimated": spec["price_estimated"]}
+
+
+def _data_uri(path: Path) -> str:
+    mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".webp": "image/webp"}.get(path.suffix.lower(), "image/png")
+    return f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode()
+
+
+def dashscope_payload(model: str, prompt: str, image_paths: list[Path], *,
+                      duration: float, ratio: str, resolution: str,
+                      negative: str = "") -> dict:
+    """Wan3/HappyWan 同构 payload：media reference_image 数组，负向拼进提示词。"""
+    spec = model_spec(model)
+    full = prompt.strip()
+    if negative and negative not in full:
+        full += f"\n负向清单：{negative}"
+    return {
+        "model": spec["model_id"],
+        "input": {"prompt": full,
+                  "media": [{"type": "reference_image", "url": _data_uri(p)}
+                            for p in image_paths]},
+        "parameters": {"duration": int(round(duration)), "resolution": resolution,
+                       "ratio": ratio, "audio": True, "watermark": False,
+                       **({"return_last_frame": True} if spec["return_last_frame"] else {})},
+    }
+
+
+def seedance_payload(model: str, prompt: str, image_paths: list[Path], *,
+                     duration: float, ratio: str, resolution: str,
+                     negative: str = "") -> dict:
+    """Seedance payload：content 数组，图片 role=reference_image。"""
+    spec = model_spec(model)
+    full = prompt.strip()
+    if negative and negative not in full:
+        full += f"\n负向清单：{negative}"
+    content = [{"type": "text", "text": full}]
+    content += [{"type": "image_url", "image_url": {"url": _data_uri(p)},
+                 "role": "reference_image"} for p in image_paths]
+    return {"model": spec["model_id"], "content": content,
+            "resolution": resolution.lower(), "ratio": ratio,
+            "duration": int(round(duration)), "generate_audio": True,
+            "watermark": False, "return_last_frame": True}
+
+
+def dashscope_host() -> str:
+    """百炼端点：填了 WorkspaceId 用专属域名，否则回退 WAN3_API_HOST。"""
+    from .config import settings
+    if settings.dashscope_workspace_id:
+        return (f"https://{settings.dashscope_workspace_id}."
+                f"{settings.dashscope_region}.maas.aliyuncs.com")
+    return settings.wan3_api_host.rstrip("/")
+
+
+def _poll_and_download(client, *, poll_url: str, headers: dict, out: Path,
+                       extract_url, timeout: int = 1800, interval: int = 10) -> dict:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        r = client.get(poll_url, headers=headers)
+        r.raise_for_status()
+        data = r.json()
+        status, url = extract_url(data)
+        if status in ("SUCCEEDED", "succeeded") and url:
+            dl = client.get(url)
+            dl.raise_for_status()
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(dl.content)
+            return data
+        if status in ("FAILED", "failed", "CANCELED", "cancelled"):
+            raise ValueError(f"视频任务失败: {json.dumps(data, ensure_ascii=False)[:400]}")
+        time.sleep(interval)
+    raise ValueError("视频任务轮询超时")
+
+
+def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "720P",
+                    instruction: str = "", client=None) -> dict:
+    """API 套单段生成（调用方已过 confirm 门禁）：提交→轮询→下载→登记版本。"""
+    import httpx
+    from . import media, nodes
+    from .config import settings
+    status = segments_status(p, ep, model=model, resolution=resolution)
+    seg = next((s for s in status["segments"] if s["index"] == index), None)
+    if not seg:
+        raise ValueError(f"段{index} 不存在（先生成段提示词）")
+    if seg["missing"]:
+        raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先到④补齐")
+    spec = model_spec(model)
+    prompt = seg["prompt"]
+    if instruction.strip():
+        from .checker import video_instruction_block
+        prompt = video_instruction_block(instruction.strip()) + "\n" + prompt
+    image_paths = [p.root / u["path"] for u in seg["uploads"]]
+    ratio = nodes.project_aspect(p)
+    out_dir = p.ep_dir(ep) / "制作成果" / "视频"
+    out, version = media.versioned_output_path(out_dir, f"SEG-{index:02d}", ".mp4")
+    price = segment_price(model, seg["duration"], resolution)
+    client = client or httpx.Client(timeout=120)
+    if spec["provider"] == "dashscope":
+        if not settings.wan3_configured:
+            raise ValueError("DASHSCOPE_API_KEY 未配置（填 app/.env 后重启）")
+        headers = {"Authorization": f"Bearer {settings.dashscope_api_key}",
+                   "Content-Type": "application/json", "X-DashScope-Async": "enable"}
+        payload = dashscope_payload(model, prompt, image_paths,
+                                    duration=seg["duration"], ratio=ratio,
+                                    resolution=resolution, negative=status["negative"])
+        host = dashscope_host()
+        r = client.post(f"{host}/api/v1/services/aigc/video-generation/video-synthesis",
+                        headers=headers, json=payload)
+        r.raise_for_status()
+        task_id = (r.json().get("output") or {}).get("task_id")
+        if not task_id:
+            raise ValueError(f"百炼未返回 task_id: {r.text[:300]}")
+        _poll_and_download(
+            client, poll_url=f"{host}/api/v1/tasks/{task_id}", headers=headers,
+            out=out,
+            extract_url=lambda d: ((d.get("output") or {}).get("task_status"),
+                                   (d.get("output") or {}).get("video_url")))
+    else:
+        if not settings.ark_api_key:
+            raise ValueError("ARK_API_KEY 未配置（填 app/.env 后重启）")
+        headers = {"Authorization": f"Bearer {settings.ark_api_key}",
+                   "Content-Type": "application/json"}
+        payload = seedance_payload(model, prompt, image_paths,
+                                   duration=seg["duration"], ratio=ratio,
+                                   resolution=resolution, negative=status["negative"])
+        if model == "seedance" and settings.seedance_model:
+            payload["model"] = settings.seedance_model
+        base = settings.ark_base_url.rstrip("/")
+        r = client.post(f"{base}/contents/generations/tasks",
+                        headers=headers, json=payload)
+        r.raise_for_status()
+        task_id = r.json().get("id")
+        if not task_id:
+            raise ValueError(f"方舟未返回任务 id: {r.text[:300]}")
+        _poll_and_download(
+            client, poll_url=f"{base}/contents/generations/tasks/{task_id}",
+            headers=headers, out=out,
+            extract_url=lambda d: (d.get("status"),
+                                   (d.get("content") or {}).get("video_url")))
+    entry = register_segment_version(p, ep, index, out, model=spec["model_id"],
+                                     cost=price["cost"], source="api")
+    try:
+        media._record_job(id=f"SEG-{index:02d}-v{version}-{int(time.time())}",
+                          pid=p.root.name, ep=ep, shot=f"SEG-{index:02d}",
+                          provider=model, model=spec["model_id"],
+                          seconds=seg["duration"], price=price["unit_price_per_second"],
+                          cost=price["cost"], status="succeeded", suite="api",
+                          version=version, node_type="segment",
+                          node_id=f"SEG-{index:02d}", task_file="",
+                          params_json=json.dumps({"resolution": resolution,
+                                                  "instruction": instruction},
+                                                 ensure_ascii=False),
+                          output_path=str(out), created_at=time.time())
+    except Exception:
+        pass
+    return {"index": index, "path": out.relative_to(p.root).as_posix(),
+            "version": version, "cost": price["cost"], "entry": entry}
+
+
+def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "") -> dict:
+    """Muse 套单段：建视频任务进队列（巡检生成回写，≤6 段/批由巡检控制）。"""
+    from . import nodes
+    status = segments_status(p, ep)
+    seg = next((s for s in status["segments"] if s["index"] == index), None)
+    if not seg:
+        raise ValueError(f"段{index} 不存在（先生成段提示词）")
+    if seg["missing"]:
+        raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先到④补齐")
+    prompt = seg["prompt"]
+    if status["negative"]:
+        prompt += f"\n负向清单：{status['negative']}"
+    refs = [{"path": u["path"], "role": "reference_image",
+             "label": f"图{u['n']} {u['name']}"} for u in seg["uploads"]]
+    return nodes.generate(p, ep=ep, suite="muse", kind="video",
+                          mode="reference_to_video", prompt=prompt,
+                          node_type="segment", node_id=f"SEG-{index:02d}",
+                          label=f"段{index} {seg['title']}",
+                          params={"duration": int(round(seg["duration"])),
+                                  "user_instruction": instruction},
+                          references=refs)
+
+
+def splice_segments(p, ep: str = "EP001", *, runner=None) -> dict:
+    """按段序拼接选定版成片（统一转码归一化画幅，缺段报错不拼残片）。"""
+    from . import nodes
+    run = runner or _run
+    status = segments_status(p, ep)
+    if not status["segments"]:
+        raise ValueError("还没有段提示词，无法拼接")
+    clips = []
+    for s in status["segments"]:
+        sel = next((v for v in s["versions"] if v["version"] == s["selected"]), None)
+        if not sel:
+            raise ValueError(f"段{s['index']} 还没有选定版视频，先生成并选版")
+        f = p.root / sel["path"]
+        if not f.is_file():
+            raise ValueError(f"段{s['index']} 选定版文件不存在: {sel['path']}")
+        clips.append(f)
+    aspect = nodes.project_aspect(p)
+    w, h = (720, 1280) if aspect == "9:16" else (1280, 720)
+    out_dir = p.ep_dir(ep) / "制作成果" / "成片"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{p.root.name}_{ep}_成片.mp4"
+    inputs: list[str] = []
+    filters = []
+    for i, c in enumerate(clips):
+        inputs += ["-i", str(c)]
+        filters.append(
+            f"[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p[v{i}];"
+            f"[{i}:a]aresample=48000[a{i}]")
+    concat = "".join(f"[v{i}][a{i}]" for i in range(len(clips)))
+    filters.append(f"{concat}concat=n={len(clips)}:v=1:a=1[v][a]")
+    r = run([_ffmpeg_bin("ffmpeg"), "-y", *inputs,
+             "-filter_complex", ";".join(filters),
+             "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-c:a", "aac",
+             str(out)], timeout=1800)
+    if r.returncode != 0 or not out.is_file():
+        raise ValueError(f"拼接失败: {(r.stderr or '')[-400:]}")
+    return {"path": out.relative_to(p.root).as_posix(), "segments": len(clips),
+            "size": out.stat().st_size}

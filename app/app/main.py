@@ -1849,7 +1849,167 @@ def product_drama_reference_status(pid: str):
         return {"exists": False}
 
 
+class ProductAssetsIn(BaseModel):
+    suite: str | None = None
+    confirm: bool = False
+    files: list[str] | None = None
+
+
+@app.get("/api/projects/{pid}/product-drama/assets")
+def product_drama_assets(pid: str, ep: str = "EP001"):
+    return product_drama.assets_status(_project(pid), ep)
+
+
+@app.post("/api/projects/{pid}/product-drama/assets/generate")
+def product_drama_assets_generate(pid: str, body: ProductAssetsIn, ep: str = "EP001"):
+    try:
+        return product_drama.generate_assets(
+            _project(pid), ep, suite=body.suite, confirm=body.confirm,
+            files=body.files)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class SegmentGenerateIn(BaseModel):
+    model: str | None = None
+    resolution: str = "720P"
+    suite: str | None = None
+    confirm: bool = False
+    instruction: str = ""
+    only_missing: bool = True
+
+
+@app.get("/api/projects/{pid}/product-drama/segments")
+def product_drama_segments(pid: str, ep: str = "EP001",
+                           model: str | None = None, resolution: str = "720P"):
+    try:
+        return product_drama.segments_status(_project(pid), ep, model=model,
+                                             resolution=resolution)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/segments/{index}/generate", status_code=202)
+def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn,
+                                   ep: str = "EP001"):
+    """单段生成：Muse 套建队列任务；API 套 confirm 后后台生成（计费闸门）。"""
+    p = _project(pid)
+    cfg = p.product_drama() or {}
+    model = body.model or str(cfg.get("target_model") or "wan3")
+    suite = node_layer.effective_suite(p, ep, body.suite)
+    try:
+        if suite == "muse":
+            out = product_drama.create_segment_muse_task(
+                p, ep, index, instruction=body.instruction)
+            return {"suite": "muse", "task": out["task"]}
+        if not body.confirm:
+            raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+        status = product_drama.segments_status(p, ep, model=model,
+                                               resolution=body.resolution)
+        seg = next((x for x in status["segments"] if x["index"] == index), None)
+        if not seg:
+            raise HTTPException(404, f"段{index} 不存在")
+        if seg["missing"]:
+            raise HTTPException(400, f"段{index} 缺设定图 {seg['missing']}")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    jid = "SEG-" + uuid.uuid4().hex[:10]
+    JOBS[jid] = {"id": jid, "kind": "segment_produce", "stage": "produce",
+                 "episode": ep, "status": "running", "started": time.time(),
+                 "pid": pid, "segment": index, "model": model,
+                 "cost": seg["price"]["cost"]}
+
+    def _run():
+        try:
+            res = product_drama.run_segment_api(
+                Project(settings.projects_root / pid), ep, index, model=model,
+                resolution=body.resolution, instruction=body.instruction)
+            JOBS[jid].update(status="done", ok=True, result=res,
+                             finished=time.time())
+        except Exception as e:  # noqa: BLE001 后台失败落 job 供前端轮询
+            JOBS[jid].update(status="error", error=f"{type(e).__name__}: {e}",
+                             finished=time.time())
+    threading.Thread(target=_run, daemon=True).start()
+    return JOBS[jid]
+
+
+@app.post("/api/projects/{pid}/product-drama/segments/generate-all", status_code=202)
+def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
+                                        ep: str = "EP001"):
+    """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台顺序生成。"""
+    p = _project(pid)
+    cfg = p.product_drama() or {}
+    model = body.model or str(cfg.get("target_model") or "wan3")
+    suite = node_layer.effective_suite(p, ep, body.suite)
+    try:
+        status = product_drama.segments_status(p, ep, model=model,
+                                               resolution=body.resolution)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    todo = [x for x in status["segments"] if not x["missing"]
+            and (not body.only_missing or not x["versions"])]
+    skipped = [{"index": x["index"], "missing": x["missing"]}
+               for x in status["segments"] if x["missing"]]
+    if suite == "muse":
+        created = []
+        for x in todo:
+            out = product_drama.create_segment_muse_task(
+                p, ep, x["index"], instruction=body.instruction)
+            created.append(out["task"]["task_id"])
+        return {"suite": "muse", "created": created, "skipped": skipped,
+                "total_cost": 0}
+    if not body.confirm:
+        raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+    if not todo:
+        raise HTTPException(400, "没有待生成的段（缺图段先补设定图）")
+    jid = "SEGB-" + uuid.uuid4().hex[:10]
+    JOBS[jid] = {"id": jid, "kind": "segment_batch", "stage": "produce",
+                 "episode": ep, "status": "running", "started": time.time(),
+                 "pid": pid, "total": len(todo), "done": 0, "model": model,
+                 "total_cost": round(sum(x["price"]["cost"] for x in todo), 2),
+                 "skipped": skipped}
+
+    def _run_all():
+        proj = Project(settings.projects_root / pid)
+        for i, x in enumerate(todo):
+            try:
+                product_drama.run_segment_api(
+                    proj, ep, x["index"], model=model,
+                    resolution=body.resolution, instruction=body.instruction)
+            except Exception as e:  # noqa: BLE001 单段失败记录后继续其余段
+                JOBS[jid].setdefault("errors", []).append(
+                    {"index": x["index"], "error": f"{type(e).__name__}: {e}"})
+            JOBS[jid]["done"] = i + 1
+        JOBS[jid].update(status="done", ok=not JOBS[jid].get("errors"),
+                         finished=time.time())
+    threading.Thread(target=_run_all, daemon=True).start()
+    return JOBS[jid]
+
+
+class SegmentSelectIn(BaseModel):
+    version: int
+
+
+@app.post("/api/projects/{pid}/product-drama/segments/{index}/select")
+def product_drama_segment_select(pid: str, index: int, body: SegmentSelectIn,
+                                 ep: str = "EP001"):
+    try:
+        return product_drama.select_segment_version(_project(pid), ep, index,
+                                                    body.version)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/splice")
+def product_drama_splice(pid: str, ep: str = "EP001"):
+    try:
+        return product_drama.splice_segments(_project(pid), ep)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/capabilities")
+
 def get_capabilities():
     """供应商能力矩阵（前端下拉/灰化）：视频模式、图片/配音供应商与模型、单价。"""
     from .media import capabilities

@@ -59,6 +59,7 @@ class Settings:
     # 商品短剧重构：HappyWan 与 Wan 同百炼 key/API；官方要求业务空间专属域名
     # {WorkspaceId}.{region}.maas.aliyuncs.com，填 DASHSCOPE_WORKSPACE_ID 后自动拼域名，
     # 未填时回退 WAN3_API_HOST（旧 dashscope 域名，HappyWan 官方不支持，需实测）。
+    dashscope_api_key: str = _env("DASHSCOPE_API_KEY")
     dashscope_workspace_id: str = _env("DASHSCOPE_WORKSPACE_ID")
     dashscope_region: str = _env("DASHSCOPE_REGION", "cn-beijing")
     happywan_model: str = _env("HAPPYWAN_MODEL", "happywan")
