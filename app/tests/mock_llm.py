@@ -18,6 +18,9 @@ _DOC_ROOT = {
 _DOC_EXTRA = {
     "image-prompts": "图片提示词.md",
     "video-prompts": "视频提示词.md",
+    "script-source": "原剧本.md",
+    "product-implant": "剧本.md",
+    "segment-prompts": "视频提示词.md",
 }
 # 新四阶段的硬编码占位文本（让引擎以为完成）
 _HARDCODE = {
@@ -26,6 +29,9 @@ _HARDCODE = {
     "develop": "# creative-brief\n\n项目定位：漫剧《xxx》\n核心看点：xxx\n题材：悬疑\n分集：3 集 × 20s\n",
     "image-prompts": "## IMG-CHAR-01 · 主角\n- 参考：无（待补参考图：主角参考照片）\n### 可复制提示词\n一张穿着xxx服装的年轻男子，正面，表情严肃\n",
     "video-prompts": "## MOTION-SHOT-EP001-01 · 开场\n- 参考：IMG-CHAR-01\n### 可复制提示词\n主角缓缓抬头，看到xxx，镜头推近，4s\n",
+    "script-source": "# EP001 原剧本\n\n## 场1 外景·街道 日\n人物：主角\n主角：我回来了。\n",
+    "product-implant": "# EP001 剧本（植入版）\n\n## 植入说明\n产品：测试品\n## 场1 外景·街道 日\n主角：这东西真好用。\n",
+    "segment-prompts": "通用负向词：字幕，水印\n\n## 段1｜开场（0:00-0:12，12秒）\n上传素材：\n图1=CHAR-主角.jpg\n```text\n整体描述：开场。\n引用：图1 主角。\n分镜1（0-2秒）：主角抬头。\n分镜2（2-4秒）：走近。\n分镜3（4-6秒）：停步。\n分镜4（6-8秒）：开口。\n分镜5（8-10秒）：反应。\n分镜6（10-12秒）：收尾。\n音效：环境声。\n风格：写实。\n```\n",
 }
 
 
@@ -43,7 +49,8 @@ class MockLLM:
         all_stages = [*_DOC_ROOT, *_DOC, *_DOC_EXTRA]
         stage = None
         for s in all_stages:
-            if f"技能说明：{s}" in sysmsg or f"技能说明：short-drama-{s}" in sysmsg:
+            if (f"技能说明：{s}" in sysmsg or f"技能说明：short-drama-{s}" in sysmsg
+                    or f"技能说明：product-{s}" in sysmsg):
                 stage = s
                 break
         if stage is None:
@@ -54,7 +61,7 @@ class MockLLM:
             self.stage, self.step = stage, 0
 
         # storyboard 也没有 run_check 工具（引擎侧 _NO_CHECK_STAGES）
-        _NO_CHECK = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze"}
+        _NO_CHECK = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze", "script-source", "product-implant", "segment-prompts"}
 
         # 真实样例阶段（write/assets 有 run_check）
         if stage in _DOC and stage not in _NO_CHECK:
