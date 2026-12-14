@@ -2052,6 +2052,63 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
     return JOBS[jid]
 
 
+class ProductCustomAssetIn(BaseModel):
+    kind: str = "character"
+    name: str = ""
+    file_id: str = ""
+    prompt: str = ""
+    suite: str | None = None
+    confirm: bool = False
+    provider: str | None = None
+    model: str | None = None
+    aspect: str = ""
+    reference_path: str = ""
+    preview: bool = False
+
+
+@app.post("/api/projects/{pid}/product-drama/assets/custom")
+def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, ep: str = "EP001"):
+    """节点页④独立传提示词生成设定图（预览/确认计费/Muse 建任务）。"""
+    try:
+        return product_drama.custom_asset(
+            _project(pid), ep, kind=body.kind, name=body.name,
+            file_id=body.file_id, prompt=body.prompt, suite=body.suite,
+            confirm=body.confirm, provider=body.provider, model=body.model,
+            aspect=body.aspect, reference_path=body.reference_path,
+            preview=body.preview)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/assets/upload", status_code=201)
+async def product_drama_asset_upload(pid: str, file: UploadFile = File(...),
+                                     kind: str = "prop", name: str = "",
+                                     file_id: str = "", ep: str = "EP001"):
+    """节点页④上传/替换设定图（旧图备份历史，登记同源）。"""
+    data = await file.read()
+    try:
+        return product_drama.upload_custom_asset(
+            _project(pid), ep, data, file.filename or "asset.png",
+            kind=kind, name=name, file_id=file_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class SegmentPromptIn(BaseModel):
+    prompt: str
+
+
+@app.put("/api/projects/{pid}/product-drama/segments/{index}/prompt")
+def product_drama_segment_prompt(pid: str, index: int, body: SegmentPromptIn,
+                                 ep: str = "EP001"):
+    """节点页③⑤页内改单段提示词，写回 视频提示词.md。"""
+    try:
+        return product_drama.update_segment_prompt(_project(pid), ep, index,
+                                                   body.prompt)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class SegmentSelectIn(BaseModel):
     version: int
 

@@ -487,6 +487,16 @@ def assets_status(p, ep: str = "EP001") -> dict:
         assets.append({**a, "exists": f.is_file(),
                        "path": f.relative_to(p.root).as_posix() if f.is_file() else "",
                        "size": f.stat().st_size if f.is_file() else 0})
+    # 节点页独立生成的自定义设定图（不在段清单里）也同源显示，工作室④可见
+    known = {a["file"] for a in assets}
+    if home.is_dir():
+        for f in sorted(home.iterdir()):
+            if f.is_file() and f.name not in known and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                assets.append({"file": f.name, "name": f.stem,
+                               "kind": asset_kind(f.name, f.stem), "segments": [],
+                               "custom": True, "exists": True,
+                               "path": f.relative_to(p.root).as_posix(),
+                               "size": f.stat().st_size})
     missing = [a for a in assets if not a["exists"]]
     return {"assets": assets, "missing": missing,
             "ready": bool(assets) and not missing,
@@ -586,6 +596,185 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             results.append({**a, "status": "generated", "job": res, "asset": entry})
     return {"suite": suite, "results": results,
             "remaining_missing": [a["file"] for a in assets_status(p, ep)["missing"]]}
+
+
+# ------------------------------------------------------------ 节点页独立操作
+_ASSET_KINDS = ("character", "scene", "prop", "product", "product_use")
+_KIND_CATEGORY = {"character": "character", "scene": "scene", "prop": "prop",
+                  "product": "product", "product_use": "product"}
+
+
+def _safe_asset_file(file_id: str, name: str = "") -> str:
+    """素材ID/文件名清洗：只留文件名，默认 .png，禁路径穿越。"""
+    raw = Path(str(file_id or "").strip()).name
+    if not raw:
+        raw = re.sub(r"[^\w\-\u4e00-\u9fff]+", "_", str(name or "asset").strip()) or "asset"
+    if Path(raw).suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        raw = Path(raw).stem + ".png"
+    return raw
+
+
+def _backup_asset_file(home: Path, fname: str) -> str:
+    """已有设定图被替换/重生前备份到 设定图/历史/，版本不丢。"""
+    src = home / fname
+    if not src.is_file():
+        return ""
+    hist = home / "历史"
+    hist.mkdir(parents=True, exist_ok=True)
+    n = len(list(hist.glob(src.stem + "_v*" + src.suffix))) + 1
+    dst = hist / f"{src.stem}_v{n}{src.suffix}"
+    shutil.copyfile(src, dst)
+    return dst.name
+
+
+def _next_asset_version(p, category: str, name: str) -> int:
+    from . import nodes
+    cur = next((a for a in nodes.list_assets(p)
+                if a.get("category") == category and a.get("name") == name), None)
+    return int((cur or {}).get("version") or 0) + 1
+
+
+def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "",
+                 prompt: str = "", suite: str | None = None, confirm: bool = False,
+                 provider: str | None = None, model: str | None = None,
+                 aspect: str = "", reference_path: str = "",
+                 preview: bool = False) -> dict:
+    """节点页④独立传提示词生成设定图：落 设定图/<素材ID> 并登记资产表，
+    与工作室④同源。产品图复制上传原图不重画；Muse 建任务 ¥0；
+    API 需 confirm，preview 只估价不生成。"""
+    from . import media, nodes
+    if kind not in _ASSET_KINDS:
+        raise ValueError(f"未知设定图类别: {kind}（可用: {', '.join(_ASSET_KINDS)}）")
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("设定图名称不能为空")
+    fname = _safe_asset_file(file_id, name)
+    home = asset_home(p.root, ep)
+    home.mkdir(parents=True, exist_ok=True)
+    dst = home / fname
+    category = _KIND_CATEGORY[kind]
+    suite = nodes.effective_suite(p, ep, suite)
+    if kind == "product":
+        if preview:
+            return {"suite": suite, "preview": True, "estimated_cost": 0,
+                    "note": "产品图复制上传原图，不 AI 重画、不计费", "file": fname}
+        imgs = media.product_images(p.root)
+        if not imgs:
+            raise ValueError("还没有上传商品图：产品图必须用上传原图，先上传商品图")
+        _backup_asset_file(home, fname)
+        shutil.copyfile(p.root / imgs[0], dst)
+        entry = nodes.register_asset(p, category=category, name=name, file_path=dst,
+                                     version=_next_asset_version(p, category, name),
+                                     source="upload", locked=True)
+        return {"suite": suite, "status": "copied_original", "file": fname,
+                "path": dst.relative_to(p.root).as_posix(), "asset": entry}
+    prompt = str(prompt or "").strip() or _asset_prompt(
+        {"name": name, "kind": kind}, p.product_drama() or {})
+    refs = []
+    if reference_path:
+        ref = (p.root / reference_path).resolve()
+        if p.root.resolve() not in ref.parents or not ref.is_file():
+            raise ValueError(f"参考图不存在或越界: {reference_path}")
+        refs = [{"path": reference_path, "role": "reference_image",
+                 "label": "节点页上传/选定的参考图"}]
+    elif kind == "product_use":
+        imgs = media.product_images(p.root)
+        if imgs:
+            refs = [{"path": imgs[0], "role": "reference_image",
+                     "label": "商品原图（包装以此为准）"}]
+    mode = "image_to_image" if refs else "text_to_image"
+    params = {"provider": provider, "model": model,
+              "aspect_ratio": aspect or None, "target_file": fname,
+              "asset_kind": kind}
+    if preview:
+        out = nodes.generate(p, ep=ep, suite=suite, kind="image", mode=mode,
+                             prompt=prompt, node_type="asset",
+                             node_id=Path(fname).stem, label=name, params=params,
+                             references=refs, category=category, name=name,
+                             preview=True,
+                             slot="turnaround" if kind == "character" else "")
+        return {**out, "file": fname}
+    if suite == "muse":
+        _backup_asset_file(home, fname)
+        out = nodes.generate(p, ep=ep, suite="muse", kind="image", mode=mode,
+                             prompt=prompt, node_type="asset",
+                             node_id=Path(fname).stem, label=name, params=params,
+                             references=refs, category=category, name=name,
+                             slot="turnaround" if kind == "character" else "")
+        task = out["task"]
+        task["target"] = {"path": dst.relative_to(p.root).as_posix(),
+                          "version": _next_asset_version(p, category, name)}
+        nodes._save_task(p, ep, task)
+        return {"suite": "muse", "status": "muse_task", "file": fname,
+                "task_id": task["task_id"], "task": task}
+    if not confirm:
+        raise ValueError("A 套设定图生成需 confirm=true（计费闸门）；先 preview 看估价")
+    res = media.run_image(prompt, pid=p.root.name, ep=ep,
+                          aspect_ratio=aspect or ("3:2" if kind == "character"
+                                                  else nodes.project_aspect(p)),
+                          image_model=model, provider=provider,
+                          anchor_label=Path(fname).stem, out_dir=home,
+                          node_type="asset",
+                          reference_image=refs[0]["path"] if refs else None)
+    src = Path(res["output_path"])
+    _backup_asset_file(home, fname)
+    if src.resolve() != dst.resolve():
+        shutil.copyfile(src, dst)
+    entry = nodes.register_asset(p, category=category, name=name, file_path=dst,
+                                 version=_next_asset_version(p, category, name),
+                                 source="api",
+                                 slot="turnaround" if kind == "character" else "")
+    return {"suite": "api", "status": "generated", "file": fname,
+            "path": dst.relative_to(p.root).as_posix(), "job": res, "asset": entry}
+
+
+def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
+                        name: str, file_id: str = "") -> dict:
+    """节点页④上传/替换设定图：落 设定图/<素材ID>，旧图备份历史并登记。"""
+    from . import nodes
+    if kind not in _ASSET_KINDS:
+        raise ValueError(f"未知设定图类别: {kind}")
+    if Path(filename or "").suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise ValueError(f"不支持的图片格式: {filename}")
+    if len(data) > 30 * 1024 * 1024:
+        raise ValueError("文件过大（单张上限 30MB）")
+    name = str(name or "").strip() or Path(filename).stem
+    fname = _safe_asset_file(file_id or filename, name)
+    home = asset_home(p.root, ep)
+    home.mkdir(parents=True, exist_ok=True)
+    _backup_asset_file(home, fname)
+    dst = home / fname
+    dst.write_bytes(data)
+    category = _KIND_CATEGORY[kind]
+    entry = nodes.register_asset(p, category=category, name=name, file_path=dst,
+                                 version=_next_asset_version(p, category, name),
+                                 source="upload", locked=(kind == "product"))
+    return {"status": "uploaded", "file": fname,
+            "path": dst.relative_to(p.root).as_posix(), "asset": entry}
+
+
+def update_segment_prompt(p, ep: str, index: int, prompt: str) -> dict:
+    """节点页③⑤页内改单段提示词：只替换该段代码块，写回 视频提示词.md 同源文档。"""
+    f = _prompts_path(p.root, ep)
+    if not f.is_file():
+        raise ValueError("还没有视频提示词.md，先在节点页生成段提示词")
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        raise ValueError("段提示词不能为空")
+    text = f.read_text(encoding="utf-8", errors="replace")
+    heads = list(_SEG_HEAD.finditer(text))
+    for i, h in enumerate(heads):
+        if int(h.group(1)) != index:
+            continue
+        start, end = h.end(), (heads[i + 1].start() if i + 1 < len(heads) else len(text))
+        body = text[start:end]
+        if _CODE_BLOCK.search(body):
+            body = _CODE_BLOCK.sub(lambda m: "```text\n" + prompt + "\n```", body, count=1)
+        else:
+            body = body.rstrip() + "\n\n```text\n" + prompt + "\n```\n"
+        f.write_text(text[:start] + body + text[end:], encoding="utf-8")
+        return {"index": index, "segments": segments_status(p, ep)["segments"]}
+    raise ValueError(f"段{index} 不存在")
 
 
 # ------------------------------------------------------------ ⑤ 段生产

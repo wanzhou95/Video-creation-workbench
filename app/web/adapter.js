@@ -1754,20 +1754,26 @@
         'script-source': '剧本来源', 'product-implant': '商品植入',
         'segment-prompts': '段视频提示词' }[doc.stage] || '';
       const flow = d.flow || {};
-      const gotoBtn = doc.step ? '<button class="btn btn-ghost btn-sm" data-goto-studio="' +
-        esc(flow.studio || '') + '|' + doc.step + '">↗ 去' + esc(flow.studio_label || '工作室') +
-        '第' + doc.step + '步（' + esc(doc.step_label || '') + '）</button>' : '';
+      const gotoBtn = doc.step ? '<button class="btn btn-ghost btn-sm" style="font-size:11px;opacity:.65" data-goto-studio="' +
+        esc(flow.studio || '') + '|' + doc.step + '" title="次要入口：工作室全流程自动化页">↗ 工作室第' + doc.step + '步</button>' : '';
+      const stageGenBar = doc.stage
+        ? '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;' +
+          'border:1px solid var(--line);border-radius:12px;padding:10px">' +
+          '<b style="font-size:13px">' + (doc.step_mark || '') + ' ' + esc(stageLabel) + '节点</b>' +
+          '<input id="nodeStageInstr" placeholder="修改意见（可选，最高优先级，如：男主改名阿强）" ' +
+          'style="flex:1;min-width:220px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+          '<button class="btn btn-primary btn-sm" data-stage-gen="' + esc(doc.stage) + '|' + esc(stageLabel) + '">' +
+          (d.suite === 'muse' ? '建 Muse 任务' : '原配置生成') + (doc.exists ? '重新生成' : '生成') + stageLabel + '</button>' +
+          gotoBtn + '<span style="color:var(--txt2);font-size:12px">在本页直接生成/编辑，不用跳工作室</span></div>'
+        : '';
       const emptyHint = doc.exists ? '' :
         '<div style="border:1px dashed var(--line);border-radius:12px;padding:16px;margin-bottom:10px;color:var(--txt2)">' +
         '<b style="color:var(--txt)">' + esc(doc.name) + ' 还没有内容</b>（' + esc(doc.path || '') + '）<br>' +
         (doc.stage
           ? '对应' + esc(flow.studio_label || '') + '第' + doc.step + '步「' + esc(doc.step_label || '') +
             '」，由「' + stageLabel + '」阶段（' + esc(doc.stage) + '）生成。当前生成套：' +
-            (d.suite === 'muse' ? 'Muse 半自动，点下面建任务后到旁聊喊「生成队列里的任务」，回写后回页面确认。'
-                                : '原配置，点下面直接跑文本 API 生成。') +
-            '<div style="margin-top:10px"><button class="btn btn-primary btn-sm" data-stage-gen="' +
-            esc(doc.stage) + '|' + esc(stageLabel) + '">' +
-            (d.suite === 'muse' ? '建 Muse 任务生成' : '生成') + stageLabel + '</button> ' + gotoBtn + '</div>'
+            (d.suite === 'muse' ? 'Muse 半自动：用上面生成条建任务，巡检自动生成回写后回本页确认。'
+                                : '原配置：用上面生成条直接跑文本 API 生成。')
           : '它在生产剪辑阶段生成，或直接在下面编辑保存。') + '</div>';
       const docBtn = t => '<button class="btn btn-sm ' + (t.name === doc.name ? 'btn-primary' : 'btn-ghost') +
         '" data-ndoc="' + esc(t.name) + '" title="对应第' + t.step + '步 ' + esc(t.step_label || '') + '">' +
@@ -1780,9 +1786,7 @@
           d.other_texts.map(t => '<button class="btn btn-sm ' + (t.name === doc.name ? 'btn-primary' : 'btn-ghost') +
             '" data-ndoc="' + esc(t.name) + '">' + esc(t.name) + '</button>').join('') + '</div></details>' : '';
       return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
-        d.texts.map(docBtn).join('') + '</div>' + otherHtml +
-        (doc.exists && gotoBtn ? '<div style="margin-bottom:8px">' + gotoBtn + '</div>' : '') +
-        emptyHint +
+        d.texts.map(docBtn).join('') + '</div>' + otherHtml + stageGenBar + emptyHint +
         '<textarea id="nodeText" style="width:100%;min-height:420px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:12px">' +
         esc(doc.content) + '</textarea>' +
         '<div style="margin-top:8px"><button class="btn btn-primary btn-sm" id="nodeTextSave">保存回 ' + esc(doc.name) + '</button>' +
@@ -1796,7 +1800,13 @@
           '<div id="nodeSegBox"><p style="color:var(--txt2)">加载段数据…</p></div>' +
           '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
       }
-      if (!d.shots.length) return '<p style="color:var(--txt2)">暂无分镜，先跑分镜阶段或在项目文本里写 分镜.md。</p>';
+      if (!d.shots.length) return '<div style="border:1px dashed var(--line);border-radius:12px;padding:16px;color:var(--txt2)">' +
+        '<b style="color:var(--txt)">暂无分镜</b>，在本页直接生成，或到「项目文本」手写 分镜.md。' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">' +
+        '<input id="nodeStageInstr" placeholder="修改意见（可选）" style="flex:1;min-width:200px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<button class="btn btn-primary btn-sm" data-stage-gen="storyboard|分镜">' +
+        (d.suite === 'muse' ? '建 Muse 任务生成分镜' : '生成分镜') + '</button></div></div>' +
+        '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
       const f = (s, k, label) => '<label style="font-size:12px;color:var(--txt2)">' + label +
         '<input data-shot="' + esc(s.id) + '" data-field="' + k + '" value="' + esc(s[k] || '') +
         '" style="width:100%;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></label>';
@@ -1809,15 +1819,45 @@
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
     }
     if (NODE.view === 'assets') {
-      const pdBanner = (d.flow || {}).key === 'product_drama'
+      const isPd = (d.flow || {}).key === 'product_drama';
+      const pdBanner = isPd
         ? '<div style="border:1px solid rgba(139,92,246,.45);border-radius:10px;padding:10px;margin-bottom:10px;font-size:13px">' +
-          '对应商品短剧工作室<b>第④步「设定图」</b>：人物/场景/道具/产品图/产品使用图按段提示词素材清单提取，' +
-          '产品包装用上传原图。下面是已登记参考图；补齐缺图去工作室④一键生成。 ' +
-          '<button class="btn btn-primary btn-sm" data-goto-studio="product|4">↗ 去工作室第4步（设定图）</button></div>' : '';
+          '对应商品短剧<b>第④步「设定图」</b>，在本页独立操作：直接传提示词生成设定图、上传替换、补齐段清单缺图，' +
+          '结果登记回项目（工作室④同源可见）。产品包装用上传原图不重画。 ' +
+          '<button class="btn btn-ghost btn-sm" style="font-size:11px;opacity:.65" data-goto-studio="product|4">↗ 工作室第4步</button>' +
+          '<div id="nodePdAssetsBox" style="margin-top:10px"><p style="color:var(--txt2)">加载设定图清单…</p></div></div>' : '';
+      const pdCustomForm = isPd
+        ? '<div id="nodePdAssetForm" style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px">' +
+          '<b>直接传提示词生成设定图</b><span style="color:var(--txt2);font-size:12px">（不用先有段提示词；生成后登记进项目设定图）</span>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">' +
+          '<select id="pdKind" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+          '<option value="character">人物</option><option value="scene">场景</option><option value="prop">道具</option>' +
+          '<option value="product">产品图（上传原图）</option><option value="product_use">产品使用图</option></select>' +
+          '<input id="pdName" placeholder="名称（如：阿强/客厅/湿巾使用）" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+          '<input id="pdFileId" placeholder="素材ID/文件名（可选，如 01_阿强.jpg）" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px;min-width:200px">' +
+          '<select id="pdAspect" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+          '<option value="">比例（默认）</option><option>3:2</option><option>9:16</option><option>16:9</option><option>1:1</option><option>4:5</option></select>' +
+          '<select id="pdSuite" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+          '<option value="">跟随项目套（' + (d.suite === 'muse' ? 'Muse ¥0' : '原配置') + '）</option>' +
+          '<option value="muse">Muse ¥0</option><option value="api">原配置 API</option></select>' +
+          '<select id="pdProvider" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+          '<option value="volcengine">火山 Seedream</option><option value="siliconflow">硅基流动 Kolors/Kontext</option>' +
+          '<option value="minimax">MiniMax Image</option></select>' +
+          '<select id="pdModel" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></select></div>' +
+          '<textarea id="pdPrompt" placeholder="设定图提示词（如：阿强，30岁，黑框眼镜，灰色卫衣，三视图+4表情，干净浅灰背景，无文字）" ' +
+          'style="width:100%;min-height:76px;margin-top:8px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:9px"></textarea>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">' +
+          '<label style="font-size:12px;color:var(--txt2)">参考图上传（参考图生图）<input type="file" id="pdRefFile" accept="image/*"></label>' +
+          '<select id="pdRefPath" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+          '<option value="">或选已有参考图</option>' + d.assets.map(a => '<option value="' + esc(a.path) + '">' + esc(a.name) + '</option>').join('') + '</select>' +
+          '<button class="btn btn-ghost btn-sm" id="pdCustomPreview">预览价</button>' +
+          '<button class="btn btn-primary btn-sm" id="pdCustomGen">生成设定图</button>' +
+          '<label class="btn btn-ghost btn-sm">上传图片作设定图<input type="file" id="pdUploadFile" accept="image/*" style="display:none"></label>' +
+          '<span id="pdCustomMsg" style="color:var(--txt2);font-size:12px"></span></div></div>' : '';
       const list = d.assets.filter(a => NODE.cat === 'all' || a.category === NODE.cat);
       const inp = (id, ph) => '<input id="' + id + '" placeholder="' + ph + '" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">';
-      return pdBanner + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">' +
-        [['all', '全部'], ['character', '角色创作'], ['scene', '场景创作'], ['prop', '道具创作'], ['product', '商品']].map(([v, l]) =>
+      return pdBanner + pdCustomForm + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">' +
+        [['all', '全部'], ['character', '角色创作'], ['scene', '场景创作'], ['prop', '道具创作'], ['product', '商品/产品使用']].map(([v, l]) =>
           '<button class="btn btn-sm ' + (NODE.cat === v ? 'btn-primary' : 'btn-ghost') + '" data-ncat="' + v + '">' + l + '</button>').join('') + '</div>' +
         '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">' +
         list.map(a => '<div style="border:1px solid var(--line);border-radius:12px;padding:8px">' +
@@ -1844,7 +1884,11 @@
         '<option value="closeup">特写</option><option value="identity">身份图</option><option value="look">造型图</option></select>' +
         '<input type="file" id="naFile" accept="image/*"><button class="btn btn-ghost btn-sm" id="naUpload">上传/替换</button></div>' +
         '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
-        inp('naPrompt', '文生图/参考图生图提示词') +
+        '<textarea id="naPrompt" placeholder="直接传提示词：文生图/参考图生图（如：女主三视图+4表情，干净背景）" ' +
+        'style="flex:1;min-width:260px;min-height:54px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px"></textarea>' +
+        '<select id="naAspect" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<option value="">比例（默认）</option><option>3:2</option><option>9:16</option><option>16:9</option><option>1:1</option><option>4:5</option></select>' +
+        '<label style="font-size:12px;color:var(--txt2)">参考图上传<input type="file" id="naRefFile" accept="image/*"></label>' +
         '<select id="naMode" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
         '<option value="text_to_image">文生图</option><option value="image_to_image">参考图生图（Seedream/Kontext/Muse）</option></select>' +
         '<select id="naRef" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
@@ -1854,8 +1898,8 @@
         '<select id="naModel" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></select>' +
         '<select id="naSuite" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
         '<option value="">跟随项目套（' + (d.suite === 'muse' ? 'Muse' : '原配置') + '）</option><option value="api">原配置</option><option value="muse">Muse</option></select>' +
-        '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="naConfirm"> 确认计费（原配置）</label>' +
-        '<button class="btn btn-primary btn-sm" id="naGen">生成参考图</button><span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>';
+        '<button class="btn btn-ghost btn-sm" id="naPreview">预览价</button>' +
+        '<button class="btn btn-primary btn-sm" id="naGen">生成设定图/参考图</button><span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>';
     }
     if (NODE.view === 'video') {
       const tasks = (d.muse_tasks || []).filter(t => t.kind === 'video');
@@ -1918,12 +1962,18 @@
         sel('nvProvider', [['wan3', 'Wan3'], ['minimax-h3', 'MiniMax-H3']]) +
         sel('nvSuite', [['', '跟随项目套'], ['api', '原配置'], ['muse', 'Muse']]) +
         inp2('nvChain', '连续上一镜ID（尾帧接力，可空）') +
+        '<label style="font-size:12px;color:var(--txt2)">时长s<input id="nvDuration" type="number" min="2" max="30" value="5" style="width:64px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></label>' +
+        sel('nvAspect', [['', '比例（项目）'], ['9:16', '9:16'], ['16:9', '16:9'], ['1:1', '1:1']]) +
+        sel('nvRes', [['720P', '720P'], ['480P', '480P'], ['1080P', '1080P']]) +
+        '<select id="nvFirst" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<option value="">首帧图（首帧/首尾帧模式）</option>' + d.assets.map(a => '<option value="' + esc(a.path) + '">' + esc(a.name) + '</option>').join('') + '</select>' +
+        '<select id="nvLast" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+        '<option value="">尾帧图（首尾帧模式）</option>' + d.assets.map(a => '<option value="' + esc(a.path) + '">' + esc(a.name) + '</option>').join('') + '</select>' +
         '<span style="font-size:12px;color:var(--txt2)">参考图多选：' +
         (d.assets.length ? d.assets.map(a => '<label style="margin-right:6px"><input type="checkbox" class="nvRef" value="' +
           esc(a.path) + '" data-role="' + esc(a.category) + '"> ' + esc(a.name) + (a.look ? '/' + esc(a.look) : '') + '</label>').join('')
           : '暂无资产') + '</span>' +
         '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="nvDialogue" checked> 台词声音</label>' +
-        '<label style="font-size:12px;color:var(--txt2)"><input type="checkbox" id="nvConfirm"> 确认计费（原配置）</label>' +
         '<button class="btn btn-ghost btn-sm" id="nvPreview">Preview估价</button>' +
         '<button class="btn btn-primary btn-sm" id="nvGen">生成视频节点</button>' +
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span></div>' +
@@ -2053,7 +2103,9 @@
     body.querySelectorAll('[data-ndoc]').forEach(b => b.onclick = () => { NODE.doc = b.dataset.ndoc; renderNodeWorkbench(); });
     body.querySelectorAll('[data-stage-gen]').forEach(b => b.onclick = () => {
       const [stage, label] = b.dataset.stageGen.split('|');
-      runStage(stage, label, b, { ep: (NODE.data || {}).episode }).then(() => openNodeWorkbench());
+      const instr = (document.getElementById('nodeStageInstr') || {}).value || '';
+      runStage(stage, label, b, { ep: (NODE.data || {}).episode, instruction: instr })
+        .then(() => openNodeWorkbench());
     });
     body.querySelectorAll('[data-goto-studio]').forEach(b => b.onclick = () => {
       const [studio, step] = b.dataset.gotoStudio.split('|');
@@ -2066,27 +2118,62 @@
     if (segBox && !segBox.dataset.loaded) {
       segBox.dataset.loaded = '1';
       (async () => {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        const isMuse = (NODE.data || {}).suite === 'muse';
+        const modelOpts = (models, cur) => Object.keys(models || {}).map(k =>
+          '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' +
+          esc(models[k].label) + ' · 段' + models[k].segment_seconds + 's · 参考图≤' +
+          models[k].ref_image_max + '</option>').join('');
         try {
-          const ep = (NODE.data || {}).episode || 'EP001';
-          const sd = await api('/api/projects/' + encodeURIComponent(PID) +
-            '/product-drama/segments?ep=' + encodeURIComponent(ep));
+          const [sd, settings] = await Promise.all([
+            api('/api/projects/' + encodeURIComponent(PID) + '/product-drama/segments?ep=' + encodeURIComponent(ep)),
+            api('/api/projects/' + encodeURIComponent(PID) + '/product-drama/settings').catch(() => ({}))]);
+          const models = settings.models || {};
+          const curModel = sd.model || (settings.settings || {}).target_model || 'wan3';
+          const headBar =
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;border:1px solid var(--line);' +
+            'border-radius:12px;padding:10px;margin-bottom:10px">' +
+            '<b style="font-size:13px">③ 段提示词节点</b>' +
+            '<select id="nodeSegModel" title="目标视频模型" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+            modelOpts(models, curModel) + '</select>' +
+            '<input id="nodeSegInstr" placeholder="修改意见（可选，生成段提示词/视频时最高优先级）" ' +
+            'style="flex:1;min-width:220px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+            '<button class="btn btn-primary btn-sm" id="nodeSegGenPrompts">' +
+            (isMuse ? '建 Muse 任务' : '原配置') + (sd.segments.length ? '重新生成' : '生成') + '段提示词</button>' +
+            '<span style="color:var(--txt2);font-size:12px">在本页直接生成，不用跳工作室；需先有②植入版剧本</span></div>';
           if (!sd.segments.length) {
-            segBox.innerHTML = '<p style="color:var(--txt2)">还没有段：先完成③段提示词与④设定图。</p>' +
-              '<button class="btn btn-primary btn-sm" data-goto-studio="product|3">↗ 去工作室第3步（段提示词）</button>';
+            segBox.innerHTML = headBar +
+              '<p style="color:var(--txt2)">还没有段：选目标模型、填修改意见，点上面在本页生成段提示词；' +
+              '设定图可先到左侧「④ 设定图」直接传提示词生成。</p>';
             bindNodeView(); return;
           }
-          const isMuse = (NODE.data || {}).suite === 'muse';
-          segBox.innerHTML = '<p style="color:var(--txt2);font-size:12px">模型 ' + esc(sd.model_label) +
-            ' · ' + esc(sd.resolution) + ' · 共 ' + sd.segments.length + ' 段 / ' + sd.total_seconds +
-            's · 可生成段预览总价 ¥' + sd.preview_total_cost + (sd.price_estimated ? '（估算）' : '') + '</p>' +
+          segBox.innerHTML = headBar +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">' +
+            '<b style="font-size:13px">⑤ 段视频生成</b>' +
+            '<select id="nodeSegSuite" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+            '<option value="">跟随项目套（' + (isMuse ? 'Muse ¥0' : '原配置') + '）</option>' +
+            '<option value="muse">Muse ¥0</option><option value="api">原配置 API</option></select>' +
+            '<span style="color:var(--txt2);font-size:12px">模型 ' + esc(sd.model_label) + ' · ' + esc(sd.resolution) +
+            ' · 共 ' + sd.segments.length + ' 段 / ' + sd.total_seconds + 's · 可生成段预览总价 ¥' +
+            sd.preview_total_cost + (sd.price_estimated ? '（估算）' : '') + '</span>' +
+            '<button class="btn btn-primary btn-sm" id="nodeSegGenAll">一键生成全部</button>' +
+            '<button class="btn btn-ghost btn-sm" id="nodeSegSplice">拼接成片</button>' +
+            '<button class="btn btn-ghost btn-sm" style="font-size:11px;opacity:.65" data-goto-studio="product|5">↗ 工作室第5步</button></div>' +
+            (sd.errors && sd.errors.length
+              ? '<p style="color:#ff8a8e;font-size:12px">格式问题：' + esc(sd.errors.slice(0, 5).join('；')) + '</p>' : '') +
             sd.segments.map(sg => {
-              const thumbs = sg.uploads.map(u => u.exists
+              const thumbs = sg.uploads.map(u => '<div style="text-align:center">' + (u.exists
                 ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
                   encodeURIComponent(u.path) + '" target="_blank" title="图' + u.n + ' ' + esc(u.name) + '">' +
                   '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
                   encodeURIComponent(u.path) + '" style="width:72px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px"></a>'
                 : '<div style="width:72px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;' +
-                  'background:rgba(255,80,80,.08);color:#ff8a8e;border-radius:6px;font-size:11px">缺图' + u.n + '</div>').join('');
+                  'background:rgba(255,80,80,.08);color:#ff8a8e;border-radius:6px;font-size:11px">缺图' + u.n + '</div>') +
+                '<div style="font-size:11px;color:var(--txt2);max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
+                esc(u.file) + '">图' + u.n + ' ' + esc(u.name) + '</div>' +
+                '<label class="btn btn-ghost btn-sm" style="font-size:11px;padding:2px 6px">' + (u.exists ? '换图' : '上传') +
+                '<input type="file" accept="image/*" style="display:none" data-node-seg-upload="' +
+                esc(u.file) + '|' + esc(u.name) + '"></label></div>').join('');
               const sel = sg.versions.find(v => v.version === sg.selected);
               const video = sel ? '<video controls preload="metadata" style="width:220px;max-width:100%;border-radius:8px;background:#000" src="/api/projects/' +
                 encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(sel.path) + '"></video>' : '';
@@ -2095,40 +2182,114 @@
                 sg.duration + 's · ¥' + sg.price.cost +
                 (sg.muse_task ? ' · Muse任务 ' + esc(sg.muse_task.status) : '') +
                 (sg.selected ? ' · 已选定 v' + sg.selected : ' · 未选版') + '</span>' +
-                '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' + thumbs + '</div>' +
+                '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">' + thumbs + '</div>' +
                 (sg.missing.length ? '<div style="color:#ff8a8e;font-size:12px;margin-top:4px">缺设定图：' +
-                  esc(sg.missing.join('、')) + '，先到④补齐</div>' : '') +
-                '<details style="margin-top:6px"><summary style="color:var(--txt2);font-size:12px;cursor:pointer">提示词</summary>' +
-                '<pre style="white-space:pre-wrap;font-size:12px">' + esc(sg.prompt) + '</pre></details>' +
+                  esc(sg.missing.join('、')) + '，在上面上传，或到左侧「④ 设定图」传提示词生成</div>' : '') +
+                '<textarea data-node-seg-prompt="' + sg.index + '" style="width:100%;min-height:110px;margin-top:8px;' +
+                'background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:9px;font-size:12px">' +
+                esc(sg.prompt) + '</textarea>' +
                 '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
+                '<button class="btn btn-ghost btn-sm" data-node-seg-prompt-save="' + sg.index + '">保存本段提示词</button>' +
                 '<button class="btn btn-primary btn-sm" data-node-seg-gen="' + sg.index + '"' +
                 (sg.missing.length ? ' disabled' : '') + '>' +
-                (sg.versions.length ? '重新生成本段' : '生成本段') + (isMuse ? '（Muse ¥0）' : '') + '</button>' +
-                sg.versions.map(v => '<button class="btn btn-ghost btn-sm" data-node-seg-sel="' + sg.index + '|' + v.version + '"' +
+                (sg.versions.length ? '重新生成本段' : '生成本段') + '</button>' +
+                sg.versions.map(v => '<span><button class="btn btn-ghost btn-sm" data-node-seg-sel="' + sg.index + '|' + v.version + '"' +
                   (v.version === sg.selected ? ' style="border-color:#7ee2a0;color:#7ee2a0"' : '') +
-                  '>v' + v.version + (v.version === sg.selected ? ' ✓选定' : '') + '</button>').join('') +
+                  '>v' + v.version + (v.version === sg.selected ? ' ✓选定' : '') + '</button>' +
+                  ' <a class="btn btn-ghost btn-sm" href="/api/projects/' + encodeURIComponent(PID) +
+                  '/nodes/asset/file?path=' + encodeURIComponent(v.path) + '&download=1&dl_name=' +
+                  encodeURIComponent(PID + '_' + ep + '_段' + sg.index + '_v' + v.version) + '" download>下载</a></span>').join('') +
                 '</div>' + video + '</div>';
-            }).join('') +
-            '<button class="btn btn-ghost btn-sm" data-goto-studio="product|5">↗ 去工作室第5步（一键全部/拼接）</button>';
+            }).join('');
           bindNodeView();
         } catch (e) { segBox.innerHTML = '<p>段数据加载失败：' + esc(e.message) + '</p>'; }
       })();
     }
+    const segSuiteVal = () => (document.getElementById('nodeSegSuite') || {}).value || null;
+    const segInstrVal = () => (document.getElementById('nodeSegInstr') || {}).value || '';
+    const segModelVal = () => (document.getElementById('nodeSegModel') || {}).value || null;
+    const genPromptsBtn = document.getElementById('nodeSegGenPrompts');
+    if (genPromptsBtn) genPromptsBtn.onclick = async () => {
+      genPromptsBtn.disabled = true;
+      try {
+        const model = segModelVal();
+        if (model) await api('/api/projects/' + encodeURIComponent(PID) + '/product-drama/settings',
+          { method: 'PUT', body: JSON.stringify({ target_model: model }) });
+        await runStage('segment-prompts', '段视频提示词', genPromptsBtn,
+          { ep: (NODE.data || {}).episode, instruction: segInstrVal() });
+        openNodeWorkbench();
+      } catch (e) { msg('生成段提示词失败：' + e.message); genPromptsBtn.disabled = false; }
+    };
+    body.querySelectorAll('[data-node-seg-prompt-save]').forEach(b => b.onclick = async () => {
+      const idx = b.dataset.nodeSegPromptSave;
+      const ta = body.querySelector('[data-node-seg-prompt="' + idx + '"]');
+      try {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        await api('/api/projects/' + encodeURIComponent(PID) + '/product-drama/segments/' + idx +
+          '/prompt?ep=' + encodeURIComponent(ep),
+          { method: 'PUT', body: JSON.stringify({ prompt: ta.value }) });
+        msg('段' + idx + ' 提示词已保存回 视频提示词.md');
+      } catch (e) { msg('保存提示词失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-node-seg-upload]').forEach(inp => inp.onchange = async () => {
+      const [file, name] = inp.dataset.nodeSegUpload.split('|');
+      if (!inp.files[0]) return;
+      const ep = (NODE.data || {}).episode || 'EP001';
+      const kind = file.startsWith('s') && /s\d+_/.test(file) ? 'scene'
+        : (/使用/.test(name) ? 'product_use' : (/产品|包装/.test(name) ? 'product' : 'prop'));
+      const qs = new URLSearchParams({ kind, name, file_id: file, ep });
+      const fd = new FormData(); fd.append('file', inp.files[0]);
+      const res = await fetch('/api/projects/' + encodeURIComponent(PID) +
+        '/product-drama/assets/upload?' + qs, { method: 'POST', body: fd });
+      if (!res.ok) { msg('上传失败：' + res.status); return; }
+      msg('已上传/替换 ' + file + '（旧图备份历史）'); openNodeWorkbench();
+    });
     body.querySelectorAll('[data-node-seg-gen]').forEach(b => b.onclick = async () => {
       const idx = Number(b.dataset.nodeSegGen);
-      const isMuse = (NODE.data || {}).suite === 'muse';
-      if (!isMuse && !confirm('API 套生成段' + idx + '，确认计费？')) return;
+      const suite = segSuiteVal();
+      const useMuse = suite === 'muse' || (!suite && (NODE.data || {}).suite === 'muse');
+      if (!useMuse && !confirm('API 套生成段' + idx + '，确认计费？')) return;
       b.disabled = true;
       try {
         const ep = (NODE.data || {}).episode || 'EP001';
         const r = await api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/segments/' + idx + '/generate?ep=' + encodeURIComponent(ep),
-          { method: 'POST', body: JSON.stringify({ confirm: !isMuse, instruction: '' }) });
-        msg(isMuse ? '段' + idx + ' 已建 Muse 任务，巡检生成回写后确认选版'
+          { method: 'POST', body: JSON.stringify({ confirm: !useMuse, suite,
+            model: segModelVal(), instruction: segInstrVal() }) });
+        msg(useMuse ? '段' + idx + ' 已建 Muse 任务，巡检生成回写后确认选版'
                    : '段' + idx + ' 生成中（job ' + r.id + '），稍后刷新看结果');
         setTimeout(openNodeWorkbench, 800);
       } catch (e) { msg('生成失败：' + e.message); b.disabled = false; }
     });
+    const genAllBtn = document.getElementById('nodeSegGenAll');
+    if (genAllBtn) genAllBtn.onclick = async () => {
+      const suite = segSuiteVal();
+      const useMuse = suite === 'muse' || (!suite && (NODE.data || {}).suite === 'muse');
+      if (!useMuse && !confirm('API 套一键生成全部可生成段，确认计费？')) return;
+      genAllBtn.disabled = true;
+      try {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        const r = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/segments/generate-all?ep=' + encodeURIComponent(ep),
+          { method: 'POST', body: JSON.stringify({ confirm: !useMuse, suite,
+            model: segModelVal(), instruction: segInstrVal() }) });
+        msg(useMuse ? '已建 ' + r.created.length + ' 个 Muse 段任务（巡检≤6段/批）'
+                    : '批量生成中（job ' + r.id + '，共 ' + r.total + ' 段）');
+        setTimeout(openNodeWorkbench, 800);
+      } catch (e) { msg('一键生成失败：' + e.message); genAllBtn.disabled = false; }
+    };
+    const spliceBtn = document.getElementById('nodeSegSplice');
+    if (spliceBtn) spliceBtn.onclick = async () => {
+      spliceBtn.disabled = true;
+      try {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        const r = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/splice?ep=' + encodeURIComponent(ep),
+          { method: 'POST', body: '{}' });
+        msg('成片已拼接：' + r.path + '（' + r.segments + ' 段）');
+        setTimeout(openNodeWorkbench, 600);
+      } catch (e) { msg('拼接失败：' + e.message); spliceBtn.disabled = false; }
+    };
     body.querySelectorAll('[data-node-seg-sel]').forEach(b => b.onclick = async () => {
       const [idx, ver] = b.dataset.nodeSegSel.split('|');
       try {
@@ -2139,6 +2300,157 @@
         msg('段' + idx + ' 已选定 v' + ver); openNodeWorkbench();
       } catch (e) { msg('选版失败：' + e.message); }
     });
+    // ④设定图节点页内独立操作：清单/补缺图/传提示词生成/上传替换
+    const pdBox = document.getElementById('nodePdAssetsBox');
+    if (pdBox && !pdBox.dataset.loaded) {
+      pdBox.dataset.loaded = '1';
+      (async () => {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        try {
+          const d = await api('/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/assets?ep=' + encodeURIComponent(ep));
+          const kindLabel = { character: '人物', scene: '场景首帧', prop: '道具',
+                              product: '产品图（原图）', product_use: '产品使用图' };
+          if (!d.assets.length) {
+            pdBox.innerHTML = '<p style="color:var(--txt2);font-size:12px">还没有设定图清单：' +
+              '用下面表单直接传提示词生成第一张，或生成③段提示词后这里按素材清单列缺图。</p>';
+            return;
+          }
+          pdBox.innerHTML =
+            '<p style="color:var(--txt2);font-size:12px">设定图清单共 ' + d.assets.length +
+            ' 张，已就绪 ' + (d.assets.length - d.missing.length) + '，缺 ' + d.missing.length +
+            (d.missing.length ? ' <button class="btn btn-primary btn-sm" id="nodePdGenMissing">在本页生成全部缺图</button>' : '') + '</p>' +
+            '<div style="display:flex;flex-wrap:wrap;gap:10px">' + d.assets.map(a =>
+              '<div style="width:150px">' + (a.exists
+                ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+                  encodeURIComponent(a.path) + '" target="_blank"><img src="/api/projects/' +
+                  encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
+                  '" style="width:150px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px"></a>'
+                : '<div style="width:150px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;' +
+                  'background:rgba(255,80,80,.08);color:#ff8a8e;border-radius:8px;font-size:12px">缺图' +
+                  (a.segments.length ? ' · 段' + a.segments.join(',') : '') + '</div>') +
+              '<div style="font-size:12px;color:var(--txt2)">' + esc(a.file) + '<br>' +
+              esc(kindLabel[a.kind] || a.kind) + ' · ' + esc(a.name) + (a.custom ? ' · 自定义' : '') + '</div>' +
+              '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">' +
+              '<button class="btn btn-ghost btn-sm" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
+              '|' + esc(a.name) + '">' + (a.exists ? '改提示词重生' : '传提示词生成') + '</button>' +
+              '<label class="btn btn-ghost btn-sm">上传替换<input type="file" accept="image/*" style="display:none" ' +
+              'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '"></label></div></div>').join('') + '</div>';
+          bindNodeView();
+        } catch (e) { pdBox.innerHTML = '<p>设定图清单加载失败：' + esc(e.message) + '</p>'; }
+      })();
+    }
+    const pdFillModels = () => {
+      const prov = document.getElementById('pdProvider'), sel = document.getElementById('pdModel');
+      if (!prov || !sel) return;
+      const models = (((d.capabilities || {}).image || {})[prov.value] || {}).models || [];
+      sel.innerHTML = models.map(m => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('');
+    };
+    const pdProv = document.getElementById('pdProvider');
+    if (pdProv && !pdProv.dataset.wired) { pdProv.dataset.wired = '1'; pdProv.onchange = pdFillModels; pdFillModels(); }
+    const pdCustomBody = async (preview, confirm) => {
+      let refPath = (document.getElementById('pdRefPath') || {}).value || '';
+      const refFile = (document.getElementById('pdRefFile') || {}).files;
+      if (!preview && refFile && refFile[0]) {
+        const fd = new FormData(); fd.append('file', refFile[0]);
+        const qs = new URLSearchParams({ category: 'prop',
+          name: '参考图_' + ((document.getElementById('pdName') || {}).value || '设定图') });
+        const res = await fetch('/api/projects/' + encodeURIComponent(PID) +
+          '/nodes/asset/upload?' + qs, { method: 'POST', body: fd });
+        if (!res.ok) throw new Error('参考图上传失败：' + res.status);
+        refPath = (await res.json()).path;
+      } else if (preview && refFile && refFile[0] && !refPath) {
+        refPath = '输入/参考图/待上传.png';  // 预览只估价，参考图生图能力校验用占位路径
+      }
+      return { kind: document.getElementById('pdKind').value,
+        name: document.getElementById('pdName').value.trim(),
+        file_id: document.getElementById('pdFileId').value.trim(),
+        prompt: document.getElementById('pdPrompt').value,
+        suite: document.getElementById('pdSuite').value || null,
+        provider: document.getElementById('pdProvider').value,
+        model: document.getElementById('pdModel').value || null,
+        aspect: document.getElementById('pdAspect').value,
+        reference_path: refPath, preview, confirm };
+    };
+    const pdMsg = t => { const el = document.getElementById('pdCustomMsg');
+      if (el) el.textContent = t; notify(t); };
+    const pdPreviewBtn = document.getElementById('pdCustomPreview');
+    if (pdPreviewBtn) pdPreviewBtn.onclick = async () => {
+      try {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        const r = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/assets/custom?ep=' + encodeURIComponent(ep),
+          { method: 'POST', body: JSON.stringify(await pdCustomBody(true, false)) });
+        pdMsg('预览价：' + (r.suite === 'muse' ? 'Muse ¥0 建任务' :
+          (r.provider || '') + ' ' + (r.model || '') + ' 预估 ¥' + (r.estimated_cost ?? 0)) +
+          (r.note ? '（' + r.note + '）' : ''));
+      } catch (e) { pdMsg('预览失败：' + e.message); }
+    };
+    const pdGenBtn = document.getElementById('pdCustomGen');
+    if (pdGenBtn) pdGenBtn.onclick = async () => {
+      const suite = document.getElementById('pdSuite').value;
+      const useMuse = suite === 'muse' || (!suite && d.suite === 'muse');
+      const kind = document.getElementById('pdKind').value;
+      if (!useMuse && kind !== 'product' && !confirm('原配置 API 生成设定图，确认计费？')) return;
+      pdGenBtn.disabled = true;
+      try {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        const r = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/assets/custom?ep=' + encodeURIComponent(ep),
+          { method: 'POST', body: JSON.stringify(await pdCustomBody(false, !useMuse)) });
+        pdMsg(r.status === 'muse_task' ? '已建 Muse 设定图任务 ' + r.task_id + '，巡检回写后确认登记'
+          : r.status === 'copied_original' ? '已用上传原图登记产品图 ' + r.file
+          : '设定图已生成并登记：' + r.file);
+        setTimeout(openNodeWorkbench, 700);
+      } catch (e) { pdMsg('生成失败：' + e.message); pdGenBtn.disabled = false; }
+    };
+    const pdUpload = document.getElementById('pdUploadFile');
+    if (pdUpload) pdUpload.onchange = async () => {
+      if (!pdUpload.files[0]) return;
+      const ep = (NODE.data || {}).episode || 'EP001';
+      const qs = new URLSearchParams({ kind: document.getElementById('pdKind').value,
+        name: document.getElementById('pdName').value.trim() || pdUpload.files[0].name,
+        file_id: document.getElementById('pdFileId').value.trim(), ep });
+      const fd = new FormData(); fd.append('file', pdUpload.files[0]);
+      const res = await fetch('/api/projects/' + encodeURIComponent(PID) +
+        '/product-drama/assets/upload?' + qs, { method: 'POST', body: fd });
+      if (!res.ok) { pdMsg('上传失败：' + res.status); return; }
+      pdMsg('设定图已上传登记'); openNodeWorkbench();
+    };
+    body.querySelectorAll('[data-pd-asset-gen]').forEach(b => b.onclick = () => {
+      const [file, kind, name] = b.dataset.pdAssetGen.split('|');
+      document.getElementById('pdKind').value = kind;
+      document.getElementById('pdName').value = name;
+      document.getElementById('pdFileId').value = file;
+      const ta = document.getElementById('pdPrompt');
+      ta.focus(); ta.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      pdMsg('已填入 ' + file + '，改提示词后点「生成设定图」');
+    });
+    body.querySelectorAll('[data-pd-asset-upload]').forEach(inp => inp.onchange = async () => {
+      const [file, kind, name] = inp.dataset.pdAssetUpload.split('|');
+      if (!inp.files[0]) return;
+      const ep = (NODE.data || {}).episode || 'EP001';
+      const qs = new URLSearchParams({ kind, name, file_id: file, ep });
+      const fd = new FormData(); fd.append('file', inp.files[0]);
+      const res = await fetch('/api/projects/' + encodeURIComponent(PID) +
+        '/product-drama/assets/upload?' + qs, { method: 'POST', body: fd });
+      if (!res.ok) { msg('上传失败：' + res.status); return; }
+      msg('已上传替换 ' + file); openNodeWorkbench();
+    });
+    const pdMissingBtn = document.getElementById('nodePdGenMissing');
+    if (pdMissingBtn) pdMissingBtn.onclick = async () => {
+      const isMuse = d.suite === 'muse';
+      if (!isMuse && !confirm('API 套生成全部缺图（产品图复制原图不计费），确认计费？')) return;
+      pdMissingBtn.disabled = true;
+      try {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        const r = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/assets/generate?ep=' + encodeURIComponent(ep),
+          { method: 'POST', body: JSON.stringify({ confirm: !isMuse }) });
+        msg('缺图处理完成：' + r.results.map(x => x.file + '=' + x.status).join('；'));
+        setTimeout(openNodeWorkbench, 700);
+      } catch (e) { msg('生成缺图失败：' + e.message); pdMissingBtn.disabled = false; }
+    };
     body.querySelectorAll('[data-ncat]').forEach(b => b.onclick = () => { NODE.cat = b.dataset.ncat; renderNodeWorkbench(); });
     body.querySelectorAll('[data-qkind]').forEach(b => b.onclick = () => { NODE.qKind = b.dataset.qkind; renderNodeWorkbench(); });
     body.querySelectorAll('[data-qstatus]').forEach(b => b.onclick = () => { NODE.qStatus = b.dataset.qstatus; renderNodeWorkbench(); });
@@ -2262,20 +2574,50 @@
       if (!res.ok) { msg('上传失败：' + res.status); return; }
       openNodeWorkbench();
     };
+    const naBody = async (preview, confirm) => {
+      let refPath = document.getElementById('naRef').value;
+      const refFile = (document.getElementById('naRefFile') || {}).files;
+      if (!preview && refFile && refFile[0]) {
+        const fd = new FormData(); fd.append('file', refFile[0]);
+        const qs = new URLSearchParams({ category: 'prop',
+          name: '参考图_' + (document.getElementById('naName').value || '设定图') });
+        const res = await fetch('/api/projects/' + encodeURIComponent(PID) +
+          '/nodes/asset/upload?' + qs, { method: 'POST', body: fd });
+        if (!res.ok) throw new Error('参考图上传失败：' + res.status);
+        refPath = (await res.json()).path;
+      } else if (preview && refFile && refFile[0] && !refPath) {
+        refPath = '输入/参考图/待上传.png';
+      }
+      const mode = refPath ? 'image_to_image' : document.getElementById('naMode').value;
+      return { suite: document.getElementById('naSuite').value || null, kind: 'image',
+        mode, prompt: document.getElementById('naPrompt').value,
+        references: refPath ? [{ path: refPath, role: 'reference_image' }] : [],
+        category: document.getElementById('naCat').value, name: document.getElementById('naName').value,
+        character: document.getElementById('naChar').value, look: document.getElementById('naLook').value,
+        slot: document.getElementById('naSlot').value,
+        node_type: document.getElementById('naCat').value,
+        params: { provider: document.getElementById('naProvider').value,
+                  model: document.getElementById('naModel').value || null,
+                  aspect_ratio: document.getElementById('naAspect').value || null },
+        confirm, preview };
+    };
+    const naPreviewBtn = document.getElementById('naPreview');
+    if (naPreviewBtn) naPreviewBtn.onclick = async () => {
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate',
+          { method: 'POST', body: JSON.stringify(await naBody(true, false)) });
+        msg('预览价：' + (r.suite === 'muse' ? 'Muse ¥0 建任务' :
+          (r.provider || '') + ' ' + (r.model || '') + ' 预估 ¥' + (r.estimated_cost ?? 0)));
+      } catch (e) { msg('预览失败：' + e.message); }
+    };
     const gen = document.getElementById('naGen');
     if (gen) gen.onclick = async () => {
+      const suite = document.getElementById('naSuite').value;
+      const useMuse = suite === 'muse' || (!suite && d.suite === 'muse');
+      if (!useMuse && !confirm('原配置 API 生成设定图，确认计费？')) return;
       try {
-        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate', { method: 'POST',
-          body: JSON.stringify({ suite: document.getElementById('naSuite').value || null, kind: 'image',
-            mode: document.getElementById('naMode').value, prompt: document.getElementById('naPrompt').value,
-            references: document.getElementById('naRef').value ? [{ path: document.getElementById('naRef').value, role: 'character' }] : [],
-            category: document.getElementById('naCat').value, name: document.getElementById('naName').value,
-            character: document.getElementById('naChar').value, look: document.getElementById('naLook').value,
-            slot: document.getElementById('naSlot').value,
-            node_type: document.getElementById('naCat').value,
-            params: { provider: document.getElementById('naProvider').value,
-                      model: document.getElementById('naModel').value || null },
-            confirm: document.getElementById('naConfirm').checked }) });
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate',
+          { method: 'POST', body: JSON.stringify(await naBody(false, !useMuse)) });
         msg(r.suite === 'muse' ? '已加入 Muse 任务队列：' + r.task.task_id : '已生成并保存到项目');
         setTimeout(openNodeWorkbench, 600);
       } catch (e) { msg('生成失败：' + e.message); }
@@ -2292,11 +2634,16 @@
       kind: 'video', mode: document.getElementById('nvMode').value,
       prompt: document.getElementById('nvPrompt').value,
       node_type: 'shot', node_id: document.getElementById('nvShot').value,
-      params: { provider: document.getElementById('nvProvider').value, duration: 5,
+      params: { provider: document.getElementById('nvProvider').value,
+        duration: Number(document.getElementById('nvDuration').value || 5),
+        ratio: document.getElementById('nvAspect').value || undefined,
+        resolution: document.getElementById('nvRes').value,
+        first_frame: document.getElementById('nvFirst').value || undefined,
+        last_frame: document.getElementById('nvLast').value || undefined,
         dialogue_voice: document.getElementById('nvDialogue').checked,
         chain_prev: document.getElementById('nvChain').value },
       references: [...document.querySelectorAll('.nvRef:checked')].map(c => ({ path: c.value, role: c.dataset.role })),
-      confirm: document.getElementById('nvConfirm').checked, preview });
+      confirm: !preview, preview });
     const nvP = document.getElementById('nvPreview');
     if (nvP) nvP.onclick = async () => {
       try {
@@ -2307,6 +2654,9 @@
     };
     const nvG = document.getElementById('nvGen');
     if (nvG) nvG.onclick = async () => {
+      const suite = document.getElementById('nvSuite').value;
+      const useMuse = suite === 'muse' || (!suite && d.suite === 'muse');
+      if (!useMuse && !confirm('原配置 API 生成视频，确认计费？（先点 Preview 估价）')) return;
       try {
         const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate',
           { method: 'POST', body: JSON.stringify(nvBody(false)) });
