@@ -311,6 +311,8 @@ def save_text(p: Project, ep: str, name: str, content: str, expected_mtime: int 
         f = p.ep_dir(ep) / name
     else:
         raise NodeError(f"未知文本节点: {name}")
+    if not (content or "").strip():
+        raise NodeError(f"内容为空，已拦截：不要存空文档覆盖 {name}，粘贴正文后再保存")
     _check_mtime(f, expected_mtime)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(content, encoding="utf-8")

@@ -31,7 +31,9 @@ def test_refresh_docs_if_stale_compares_and_reloads_with_notice():
 def test_enter_studio_and_jump_and_focus_trigger_freshness_check():
     s = _src()
     assert "if (STUDIO_PAGES[id] && !_skipPick) refreshDocsIfStale()" in s
-    assert "window.jump = function (k, step) { _origJump(k, step); refreshDocsIfStale(); }" in s
+    # jump 带未保存编辑守卫（2026-12-16 点击编辑）：确认放弃后才跳步并核对新鲜度
+    assert "window.jump = async function (k, step)" in s
+    assert "_origJump(k, step); refreshDocsIfStale();" in s
     assert "window.addEventListener('focus'" in s
 
 

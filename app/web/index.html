@@ -1117,9 +1117,29 @@ function isDrama10(){
 const PD_STEPS = ['剧本来源', '商品植入', '段提示词', '设定图', '视频生成'];
 function pdDocPanel(title, doc, emptyHint){
   const c = realDoc(doc);
-  if(!c) return '<div class="panel-box"><h3>'+title+'</h3><div class="hint">'+emptyHint+'</div></div>';
-  return '<div class="panel-box"><h3>'+title+' <span class="r">'+doc+'</span></h3>'+
-    '<div class="md" style="white-space:pre-wrap;max-height:520px;overflow:auto">'+esc(c.slice(0,12000))+'</div></div>';
+  const editor = '<div data-pd-doc-editor style="display:none">'+
+    '<textarea class="input" data-pd-doc-text spellcheck="false" '+
+    'placeholder="点击这里粘贴全部'+title+'，保存后即可进下一步" '+
+    'style="width:100%;box-sizing:border-box;min-height:420px;max-height:70vh;overflow:auto;'+
+    'font-family:ui-monospace,Consolas,monospace;font-size:13px;line-height:1.7;white-space:pre"></textarea>'+
+    '<div class="btn-row" style="align-items:center">'+
+    '<button class="btn btn-primary btn-sm" data-pd-doc-save disabled>保存'+title+'</button>'+
+    '<button class="btn btn-ghost btn-sm" data-pd-doc-cancel>取消</button>'+
+    '<span class="hint" data-pd-doc-status style="margin:0">无改动</span></div></div>';
+  const head = '<h3>'+title+' <span class="r">'+doc+'</span>'+
+    '<button class="btn btn-ghost btn-sm" data-pd-doc-edit style="float:right">'+
+    (c ? '✏️ 编辑' : '粘贴/编辑')+'</button></h3>';
+  if(!c) return '<div class="panel-box" data-pd-doc-panel="'+doc+'">'+head+
+    '<div data-pd-doc-view data-pd-doc-edit title="点击粘贴/编辑'+title+'" '+
+    'style="border:1px dashed var(--line);border-radius:12px;padding:22px 16px;cursor:text;text-align:center">'+
+    '<div style="font-size:15px;font-weight:600;margin-bottom:6px">点击这里粘贴全部'+title+'，保存后即可进下一步</div>'+
+    '<div class="hint">'+emptyHint+'</div></div>'+editor+'</div>';
+  const trunc = c.length > 12000
+    ? '<div class="hint" style="margin-top:6px">全文共 '+c.length+' 字，这里只显示前 12000 字；点击内容或「编辑」看全文修改。</div>' : '';
+  return '<div class="panel-box" data-pd-doc-panel="'+doc+'">'+head+
+    '<div class="md" data-pd-doc-view data-pd-doc-edit title="点击编辑'+title+'" '+
+    'style="white-space:pre-wrap;max-height:520px;overflow:auto;cursor:text">'+esc(c.slice(0,12000))+'</div>'+
+    trunc+editor+'</div>';
 }
 function s1Drama(p){
   let h = '<div class="ws"><div class="ws-main">';

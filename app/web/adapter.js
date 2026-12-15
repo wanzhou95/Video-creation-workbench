@@ -748,6 +748,7 @@
    *  进入工作室/切换步骤/窗口聚焦时先比对磁盘 mtime+内容，变了才 reload 并提示，
    *  没变不重渲染（不打扰正在输入的内容）。与节点工作台共用同一 /docs 数据源。 */
   let _docFreshChecking = false;
+  let _pdDocEdit = null;  // 商品短剧①②③文档点击编辑态 {doc, original, mtime, dirty, promptedMtime}
   async function refreshDocsIfStale() {
     if (!LIVE || !PID || _docFreshChecking) return;
     const real = window.__REAL__;
@@ -761,6 +762,36 @@
       const stale = DOC_NAMES.some((n, i) => got[i] &&
         ((got[i].content || '') !== (real.docs[n] || '') ||
          (got[i].mtime || 0) !== ((real.doc_mtimes || {})[n] || 0)));
+      if (stale && _pdDocEdit) {
+        // 正在编辑文档：自动刷新绝不冲掉编辑内容。被编辑文档被外部写回时
+        // 提示用户选保留编辑（保存时覆盖新版）还是载入新版；其他文档变化先不刷。
+        const i = DOC_NAMES.indexOf(_pdDocEdit.doc);
+        const g = i >= 0 ? got[i] : null;
+        if (g && (g.mtime || 0) !== _pdDocEdit.mtime &&
+            _pdDocEdit.promptedMtime !== (g.mtime || 0)) {
+          _pdDocEdit.promptedMtime = g.mtime || 0;
+          const loadNew = await appConfirm({ icon: '📄', title: _pdDocEdit.doc + ' 已更新',
+            message: '这份文档刚被生成/别处写回了新版，你正在编辑的内容还没保存。' +
+              '载入新版会丢弃当前编辑；保留编辑则继续改，保存时会覆盖新版。',
+            okText: '载入新版', cancelText: '保留编辑' });
+          if (loadNew && _pdDocEdit) {
+            _pdDocEdit.original = g.content || '';
+            _pdDocEdit.mtime = g.mtime || 0;
+            const ta = document.querySelector('[data-pd-doc-panel="' + _pdDocEdit.doc +
+              '"] [data-pd-doc-text]');
+            if (ta) { ta.value = _pdDocEdit.original; ta.dispatchEvent(new Event('input')); }
+            if (window.__REAL__ && window.__REAL__.docs) {
+              window.__REAL__.docs[_pdDocEdit.doc] = _pdDocEdit.original;
+              if (window.__REAL__.doc_mtimes) window.__REAL__.doc_mtimes[_pdDocEdit.doc] = _pdDocEdit.mtime;
+            }
+            notify('已载入最新版 ' + _pdDocEdit.doc);
+          } else if (_pdDocEdit) {
+            _pdDocEdit.mtime = g.mtime || 0;  // 用户明确选保留编辑：保存时按新版 mtime 覆盖
+            notify('保留你的编辑，保存时会覆盖刚写回的新版');
+          }
+        }
+        return;
+      }
       if (stale) await reload(true);
     } catch (e) { /* 检查失败不打扰当前页面，下次进入再查 */ }
     finally { _docFreshChecking = false; }
@@ -2136,7 +2167,7 @@
             '" data-ndoc="' + esc(t.name) + '">' + esc(t.name) + '</button>').join('') + '</div></details>' : '';
       return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
         d.texts.map(docBtn).join('') + '</div>' + otherHtml + stageGenBar + emptyHint +
-        '<textarea id="nodeText" style="width:100%;min-height:420px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:12px">' +
+        '<textarea id="nodeText" placeholder="点击这里粘贴全部内容，保存后即可进下一步" style="width:100%;min-height:420px;max-height:70vh;overflow:auto;font-family:ui-monospace,Consolas,monospace;white-space:pre;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:12px">' +
         esc(doc.content) + '</textarea>' +
         '<div style="margin-top:8px"><button class="btn btn-primary btn-sm" id="nodeTextSave">保存回 ' + esc(doc.name) + '</button>' +
         '<span id="nodeMsg" style="margin-left:10px;color:var(--txt2);font-size:12px"></span></div>';
@@ -2939,6 +2970,9 @@
     const save = document.getElementById('nodeTextSave');
     if (save) save.onclick = async () => {
       const doc = d.texts.concat(d.other_texts || []).find(t => t.name === NODE.doc);
+      if (!document.getElementById('nodeText').value.trim()) {
+        return msg('内容为空，已拦截：不要存空文档覆盖 ' + doc.name + '，粘贴正文后再保存');
+      }
       try {
         const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/text', { method: 'PUT',
           body: JSON.stringify({ name: doc.name, content: document.getElementById('nodeText').value, expected_mtime: doc.mtime }) });
@@ -4990,12 +5024,152 @@
     pdAutoPoll(root);
   }
 
+  /* 商品短剧①②③文档点击编辑/空白粘贴：点内容或「编辑/粘贴/编辑」进编辑态，
+     保存走节点文本接口（文档名白名单 + expected_mtime 防冲突，整篇落盘同源文档，
+     下游靠 mtime 标过期）；③保存前用上传预览解析校验，0 段警告确认；
+     空内容拦截不存空文档。保存不计费、不触发生成，付费禁用账号可用。 */
+  function bindPdDocEditor(root, ep) {
+    const panel = root.querySelector('[data-pd-doc-panel]');
+    if (!panel || panel.dataset.pdDocBound) return;
+    panel.dataset.pdDocBound = '1';
+    const doc = panel.dataset.pdDocPanel;
+    const view = panel.querySelector('[data-pd-doc-view]');
+    const editor = panel.querySelector('[data-pd-doc-editor]');
+    const ta = panel.querySelector('[data-pd-doc-text]');
+    const saveBtn = panel.querySelector('[data-pd-doc-save]');
+    const cancelBtn = panel.querySelector('[data-pd-doc-cancel]');
+    const status = panel.querySelector('[data-pd-doc-status]');
+    if (!view || !editor || !ta || !saveBtn || !cancelBtn) return;
+    const syncState = () => {
+      if (!_pdDocEdit || _pdDocEdit.doc !== doc) return;
+      _pdDocEdit.dirty = ta.value !== _pdDocEdit.original;
+      saveBtn.disabled = !_pdDocEdit.dirty;
+      if (status) status.textContent = _pdDocEdit.dirty
+        ? '有未保存改动（' + ta.value.length + ' 字）' : '无改动';
+    };
+    const exitEdit = () => {
+      _pdDocEdit = null;
+      editor.style.display = 'none';
+      view.style.display = '';
+      panel.querySelectorAll('[data-pd-doc-edit]').forEach(b => {
+        if (b.tagName === 'BUTTON') b.style.display = '';
+      });
+    };
+    const enterEdit = async () => {
+      if (_pdDocEdit && _pdDocEdit.doc === doc) { ta.focus(); return; }
+      // 拉全文 + 最新 mtime 再进编辑（只读区只显示前 12000 字，不能拿截断版改）
+      let content = (window.__REAL__ && window.__REAL__.docs || {})[doc] || '';
+      let mtime = ((window.__REAL__ && window.__REAL__.doc_mtimes) || {})[doc] || 0;
+      try {
+        const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
+        content = fresh.content || ''; mtime = fresh.mtime || 0;
+      } catch (e) { /* 拉不到就用内存快照，保存时 mtime 冲突会拦截 */ }
+      _pdDocEdit = { doc, original: content, mtime, dirty: false, promptedMtime: null };
+      ta.value = content;
+      view.style.display = 'none';
+      panel.querySelectorAll('button[data-pd-doc-edit]').forEach(b => { b.style.display = 'none'; });
+      editor.style.display = '';
+      syncState();
+      ta.focus();
+      if (!content) notify('直接粘贴全部内容，保存后即可进下一步');
+    };
+    panel.querySelectorAll('[data-pd-doc-edit]').forEach(el => {
+      el.addEventListener('click', enterEdit);
+    });
+    ta.addEventListener('input', syncState);
+    cancelBtn.onclick = async () => {
+      if (_pdDocEdit && _pdDocEdit.dirty) {
+        const ok = await appConfirm({ icon: '✏️', title: '放弃未保存改动？',
+          message: doc + ' 有未保存的改动，取消编辑会丢弃这些改动，恢复原文。',
+          okText: '放弃改动', cancelText: '继续编辑', danger: true });
+        if (!ok) return;
+      }
+      exitEdit();
+    };
+    saveBtn.onclick = async () => {
+      if (!_pdDocEdit || _pdDocEdit.doc !== doc) return;
+      const content = ta.value;
+      if (!content.trim()) {
+        return notify('内容为空，已拦截：不要存空文档覆盖 ' + doc + '，粘贴正文后再保存');
+      }
+      if (content === _pdDocEdit.original) return notify('无改动，不用保存');
+      saveBtn.disabled = true;
+      try {
+        if (doc === '视频提示词.md') {
+          // 保存前轻校验：复用上传预览解析（只解析不落盘），0 段警告确认
+          const fd = new FormData();
+          fd.append('file', new Blob([content], { type: 'text/markdown' }), '视频提示词.md');
+          const pv = await api('/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/segment-prompts/preview-upload?ep=' + encodeURIComponent(ep),
+            { method: 'POST', body: fd, headers: {} });
+          if (!pv.segment_count) {
+            const go = await appConfirm({ icon: '⚠️', title: '解析不到段落',
+              message: '这份视频提示词解析不到任何段（需「## 段 N｜场 M｜场景 · 标题」），' +
+                '保存后④设定图与⑤段卡片将无段可用。仍要保存吗？',
+              okText: '仍要保存', cancelText: '返回修改', danger: true });
+            if (!go) { syncState(); return; }
+          } else if (pv.errors && pv.errors.length) {
+            notify('解析到 ' + pv.segment_count + ' 段，有 ' + pv.errors.length +
+              ' 条格式问题，保存后到⑤顶部看详情');
+          }
+        }
+        const r = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/nodes/text?ep=' + encodeURIComponent(ep),
+          { method: 'PUT', body: JSON.stringify({ name: doc, content,
+            expected_mtime: _pdDocEdit.mtime }) });
+        if (window.__REAL__ && window.__REAL__.pid === PID && window.__REAL__.docs) {
+          window.__REAL__.docs[doc] = content;
+          if (window.__REAL__.doc_mtimes) window.__REAL__.doc_mtimes[doc] = r.mtime;
+        }
+        exitEdit();
+        notify('已保存 ' + doc + '，下游已有产物标过期，可进下一步');
+        await reload();
+      } catch (e) {
+        syncState();
+        if (e.status === 409) {
+          const loadNew = await appConfirm({ icon: '📄', title: doc + ' 已被修改',
+            message: '保存冲突：这份文档在你编辑期间被别处写回了新版。' +
+              '载入新版会丢弃当前编辑；保留编辑可继续改，再保存时会覆盖新版。',
+            okText: '载入新版', cancelText: '保留编辑' });
+          if (loadNew) {
+            try {
+              const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
+                '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
+              _pdDocEdit.original = fresh.content || '';
+              _pdDocEdit.mtime = fresh.mtime || 0;
+              ta.value = _pdDocEdit.original;
+              syncState();
+              notify('已载入最新版 ' + doc);
+            } catch (e2) { notify('载入新版失败：' + e2.message); }
+          } else {
+            try {
+              const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
+                '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
+              _pdDocEdit.mtime = fresh.mtime || 0;
+            } catch (e2) { /* 拿不到新 mtime 就保持原值，下次保存再冲突提示 */ }
+            notify('保留你的编辑，再点保存会覆盖新版');
+          }
+        } else {
+          notify('保存失败：' + e.message);
+        }
+      }
+    };
+    if (!window.__pdDocUnloadBound) {
+      window.__pdDocUnloadBound = true;
+      window.addEventListener('beforeunload', (e) => {
+        if (_pdDocEdit && _pdDocEdit.dirty) { e.preventDefault(); e.returnValue = ''; }
+      });
+    }
+  }
+
   async function bindProductDrama(root) {
     if (!isDrama10Js() || !PID) return;
     const step = (state.step && state.step.product) || 1;
     pdStepNav(root, step);
     pdAutoEnsure(root);
     const ep = META.episode || 'EP001';
+    bindPdDocEditor(root, ep);
     try {
       const pdBox1 = root.querySelector('#pdSettings1');
       if (step === 1 && pdBox1 && !pdBox1.dataset.pdBound) {
@@ -6929,7 +7103,16 @@
       // 切换步骤（jump）同样核对：停在工作室期间巡检写回，点下一步即看到新版
       if (typeof window.jump === 'function' && !window.__jumpFreshPatched) {
         const _origJump = window.jump;
-        window.jump = function (k, step) { _origJump(k, step); refreshDocsIfStale(); };
+        window.jump = async function (k, step) {
+          if (_pdDocEdit && _pdDocEdit.dirty) {
+            const ok = await appConfirm({ icon: '✏️', title: '有未保存改动',
+              message: _pdDocEdit.doc + ' 正在编辑且未保存，切换步骤会丢弃这些改动。确定离开吗？',
+              okText: '放弃改动离开', cancelText: '留在本步保存', danger: true });
+            if (!ok) return;
+            _pdDocEdit = null;
+          }
+          _origJump(k, step); refreshDocsIfStale();
+        };
         window.__jumpFreshPatched = true;
       }
       // 窗口重新聚焦（去旁聊等巡检写回后切回来）也核对一次
