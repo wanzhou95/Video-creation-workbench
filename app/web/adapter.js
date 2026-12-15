@@ -2754,6 +2754,7 @@
               truncLine(a.file) +
               truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name + (a.custom ? ' · 自定义' : '')) +
               (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
+              (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
               truncLine('请上传同名文件：' + a.file, ';color:#e8c476') + '</div>' +
               '<div style="display:flex;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
@@ -2851,14 +2852,23 @@
       if (!res.ok) { pdMsg('上传失败：' + res.status); return; }
       pdMsg('设定图已上传登记'); openNodeWorkbench();
     };
-    body.querySelectorAll('[data-pd-asset-gen]').forEach(b => b.onclick = () => {
+    body.querySelectorAll('[data-pd-asset-gen]').forEach(b => b.onclick = async () => {
       const [file, kind, name] = b.dataset.pdAssetGen.split('|');
       document.getElementById('pdKind').value = kind;
       document.getElementById('pdName').value = name;
       document.getElementById('pdFileId').value = file;
       const ta = document.getElementById('pdPrompt');
+      // 回填按③引用段总结的专属提示词（场景空镜/人物外貌），可改后生成
+      try {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        const dd = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/assets?ep=' + encodeURIComponent(ep));
+        const hit = (dd.assets || []).find(x => x.file === file) || {};
+        if (hit.prompt) ta.value = hit.prompt;
+        pdMsg('已填入 ' + file + ' 的总结提示词，确认/改后点「生成设定图」' +
+          (hit.prompt_note ? '；⚠ ' + hit.prompt_note : ''));
+      } catch (e) { pdMsg('已填入 ' + file + '，改提示词后点「生成设定图」'); }
       ta.focus(); ta.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      pdMsg('已填入 ' + file + '，改提示词后点「生成设定图」');
     });
     body.querySelectorAll('[data-pd-asset-upload]').forEach(inp => inp.onchange = async () => {
       const [file, kind, name] = inp.dataset.pdAssetUpload.split('|');
@@ -5359,6 +5369,7 @@
             return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}` +
               `<div class="hint" style="line-height:1.5">${truncLine(a.file)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name)}` +
               (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
+              (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
               `${truncLine('请上传同名文件：' + a.file, ';color:#e8c476')}</div>` +
               '<div style="display:flex;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
@@ -5394,7 +5405,8 @@
               title: (a.exists ? '重新生成设定图' : '生成设定图'), icon: '🖼',
               sub: `${name}（${file}）· ${channel}` +
                 (a.exists ? ' · 覆盖旧图，旧图备份到设定图/历史/' : '') +
-                (kind === 'product_use' ? ' · 以商品原图为参考，包装不改' : ''),
+                (kind === 'product_use' ? ' · 以商品原图为参考，包装不改' : '') +
+                (a.prompt_note ? ' · ⚠ ' + a.prompt_note : ' · 提示词已按③段提示词总结，可改'),
               okText: isMuse ? '建 Muse 任务' : '确认计费生成',
               fields: [
                 { key: 'prompt', label: '设定提示词（可改）', type: 'textarea', value: a.prompt || '' },

@@ -498,16 +498,22 @@ def assets_status(p, ep: str = "EP001") -> dict:
     assets = []
     for a in extract_assets(parsed):
         f = home / a["file"]
+        # 缺图预备：从③引用段总结专属图片提示词（场景空镜/人物外貌），
+        # ③变更后未生成图的总结随之更新；提取不足带 prompt_note 提醒补充
+        raw, note = (("", "") if a["kind"] == "product"
+                     else summarize_asset_prompt(a, parsed, cfg))
         assets.append({**a, "exists": f.is_file(),
                        "path": f.relative_to(p.root).as_posix() if f.is_file() else "",
                        "size": f.stat().st_size if f.is_file() else 0,
                        # 切画风前生成的图：卡面标「旧画风·已过期」，不误认新图
                        "style_stale": bool(f.is_file() and style_changed
                                            and f.stat().st_mtime < style_changed),
+                       "prompt_raw": raw, "prompt_note": note,
                        # 单张生成确认框展示的最终提示词（画风硬约束已注入；
                        # 产品图不 AI 重画）
                        "prompt": ("产品图用上传原图，不 AI 重画" if a["kind"] == "product"
-                                  else _final_asset_prompt(p, ep, a, cfg))})
+                                  else _final_asset_prompt(
+                                      p, ep, {**a, "prompt_raw": raw}, cfg))})
     # 节点页独立生成的自定义设定图（不在段清单里）也同源显示，工作室④可见
     known = {a["file"] for a in assets}
     known_stems = {Path(x).stem for x in known}
@@ -520,6 +526,10 @@ def assets_status(p, ep: str = "EP001") -> dict:
                 continue
             if f.is_file() and f.name not in known and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
                 kind = asset_kind(f.name, f.stem)
+                raw, note = (("", "") if kind == "product" else
+                             summarize_asset_prompt(
+                                 {"file": f.name, "name": f.stem, "kind": kind},
+                                 parsed, cfg))
                 assets.append({"file": f.name, "name": f.stem,
                                "kind": kind, "segments": [],
                                "custom": True, "exists": True,
@@ -527,9 +537,11 @@ def assets_status(p, ep: str = "EP001") -> dict:
                                "size": f.stat().st_size,
                                "style_stale": bool(style_changed
                                                    and f.stat().st_mtime < style_changed),
+                               "prompt_raw": raw, "prompt_note": note,
                                "prompt": ("产品图用上传原图，不 AI 重画" if kind == "product"
                                           else _final_asset_prompt(
-                                              p, ep, {"name": f.stem, "kind": kind}, cfg))})
+                                              p, ep, {"name": f.stem, "kind": kind,
+                                                      "prompt_raw": raw}, cfg))})
     missing = [a for a in assets if not a["exists"]]
     from . import media as _media
     from .config import settings as _settings
@@ -552,14 +564,16 @@ def _asset_image_provider(provider: str | None = None) -> str:
     return _media.default_image_provider(provider)
 
 
-def _final_asset_prompt(p, ep: str, a: dict, cfg: dict) -> str:
+def _final_asset_prompt(p, ep: str, a: dict, cfg: dict,
+                        parsed: dict | None = None) -> str:
     """确认框展示 = 实际发出的最终提示词（画风硬约束已注入）。"""
     from . import styles as _styles
-    return _styles.apply_style_to_prompt(
-        _asset_prompt(a, cfg), _styles.project_style(p, ep))
+    raw = a.get("prompt_raw") or summarize_asset_prompt(a, parsed, cfg)[0]
+    return _styles.apply_style_to_prompt(raw, _styles.project_style(p, ep))
 
 
 def _asset_prompt(a: dict, cfg: dict) -> str:
+    """无段提示词可总结时的兜底模板（节点页自定义素材等）。"""
     name, kind = a["name"], a["kind"]
     prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
     if kind == "character":
@@ -567,13 +581,182 @@ def _asset_prompt(a: dict, cfg: dict) -> str:
                 "（喜/怒/哀/惊），同一人物同一服装同一发型，干净背景，"
                 "无文字无水印。外貌以剧本人物表为准。")
     if kind == "scene":
-        return (f"场景首帧图：{name}，空镜无人物，光线色调与剧本一致，"
-                "无文字无水印。")
+        return (f"场景首帧空镜图：{name}，严格空镜，画面中没有任何人物、"
+                "无人脸、无人影，光线色调与剧本一致，无文字无水印。")
     if kind == "product_use":
         return (f"产品使用图：人物手持/使用{prod.get('name') or name}的真实使用场景，"
                 "包装正面清晰可读且与参考的商品原图完全一致，不改包装文字与版式，"
                 "写实摄影，无额外文字水印。")
     return f"道具图：{name}，干净背景，主体完整，无文字无水印。"
+
+
+# ---------------------------------------------- 设定图提示词总结（规则提取）
+# 根因（2026-12-16 实测）：旧 _asset_prompt 只用文件名+类别套模板，
+# 「场景首帧图：路口救人，空镜无人物」没带任何场景描述，模型按
+# 「救人」生成了人物特写。缺图预备时必须从③段提示词引用该素材的
+# 段落里总结专属图片提示词：场景取环境空镜、人物取外貌服装、
+# 道具取物件本身。规则提取，不加付费文本调用；提取不到足够描述
+# 时返回 prompt_note 让用户在确认框补充，不编造无关描述。
+_ENV_WORDS = ("路口", "街道", "马路", "斑马线", "积水", "水洼", "雨", "雪",
+              "车内", "轿车", "汽车", "方向盘", "挡风玻璃", "后座", "副驾",
+              "车窗", "车门", "走廊", "病房", "医院", "急诊", "抢救室",
+              "工厂", "车间", "仓库", "办公室", "客厅", "卧室", "厨房",
+              "门口", "门外", "窗", "灯", "桌", "椅", "柜", "货架", "地面",
+              "墙", "天光", "清晨", "黄昏", "夜晚", "夜", "阳光", "阴沉",
+              "冷灰", "色调", "早市", "菜叶", "纸箱", "柏油", "地砖",
+              "楼", "店", "站台", "码头", "海边", "沙滩", "山", "桥")
+_PERSON_WORDS = ("老人", "三人", "两人", "她", "他", "手指", "指尖", "眼睛",
+                 "瞳孔", "睫毛", "脸", "护士", "司机", "男人", "女人",
+                 "女孩", "男孩", "人物", "人影", "手背", "喉结", "眉头",
+                 "看向", "盯着", "转身", "中景", "近景", "特写", "过肩",
+                 "侧拍", "平视", "仰拍", "俯拍")
+# 场景陈设名词：引用段里出现即作为空镜画面要素（车内场景靠它补齐）
+_SCENE_NOUNS = ("方向盘", "手刹", "后视镜", "化妆镜", "挡风玻璃", "车窗",
+                "车门把手", "后座", "副驾", "驾驶座", "斑马线", "红绿灯",
+                "路灯", "招牌", "柜台", "货架", "病床", "手术灯", "办公桌",
+                "沙发", "茶几", "餐桌", "灶台", "货车", "轿车", "纸箱")
+_APPEAR_WORDS = ("岁", "身高", "身材", "高挑", "清瘦", "微胖", "头发", "发梢",
+                 "发型", "长发", "短发", "马尾", "盘发", "刘海", "眼镜",
+                 "口红", "妆", "耳环", "珍珠", "项链", "手表", "穿", "大衣",
+                 "外套", "裙", "西装", "衬衫", "夹克", "毛衣", "棉袄",
+                 "制服", "工装", "鞋", "围巾", "帽", "胡须", "领带")
+
+
+def _clean_desc(text: str) -> str:
+    """去掉台词引文与图号引用，只留画面描述。"""
+    t = re.sub(r"[^，。；：:]{0,12}说\s*[:：]\s*[\"“][^\"”]*[\"”]", "", text or "")
+    t = re.sub(r"[\"“][^\"”]*[\"”]", "", t)
+    t = re.sub(r"(?:人物形象参考|场景参考|参考)?\s*(?:图|图片)\s*\d+"
+               r"(?:\s*[（(][^）)]*[）)])?", "", t)
+    return re.sub(r"\s+", " ", t).strip(" ，,；;。")
+
+
+def _clauses(text: str) -> list[str]:
+    return [c.strip() for c in re.split(r"[，。；;]", _clean_desc(text))
+            if len(c.strip()) >= 3]
+
+
+def _seg_env_line(seg: dict) -> str:
+    """段代码块的整体描述行 → 环境短语（去掉时长/分镜/节奏说明）。"""
+    parts = []
+    for line in (seg.get("prompt") or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith(("分镜", "音效", "风格")) \
+                or "人物形象参考" in line or "场景参考" in line:
+            if parts:
+                break
+            continue
+        parts.append(line)
+    keep = [c for c in _clauses("。".join(parts))
+            if not re.search(r"\d+(?:\.\d+)?\s*秒|分镜|节奏", c)
+            and c not in ("写实电影感短剧", "写实电影感", "电影感短剧")]
+    return "，".join(dict.fromkeys(keep))
+
+
+def _seg_style_line(seg: dict) -> str:
+    m = re.search(r"^风格\s*[:：]\s*(.+)$", seg.get("prompt") or "", re.M)
+    return _clean_desc(m.group(1)) if m else ""
+
+
+def summarize_asset_prompt(a: dict, parsed: dict | None,
+                           cfg: dict) -> tuple[str, str]:
+    """从③段提示词引用该素材的段落总结专属图片提示词。
+
+    返回 (提示词, 不完整提醒)；提醒非空表示规则提取不到足够描述，
+    确认框要提示用户补充，提醒本身不发给生图模型。
+    """
+    kind, name = a.get("kind") or "prop", a.get("name") or ""
+    segs = [s for s in (parsed or {}).get("segments") or []
+            if any(u.get("file") == a.get("file") for u in s.get("uploads") or [])]
+    if not segs:
+        return _asset_prompt(a, cfg), (
+            "提示词不完整：③段提示词里没有引用这张图的段落，"
+            "请在确认框补充画面描述再生成" if parsed else "")
+    char_names = {u["name"] for s in (parsed or {}).get("segments") or []
+                  for u in s.get("uploads") or []
+                  if asset_kind(u["file"], u["name"]) == "character"}
+    if kind == "scene":
+        scene_name = next((s["scene"] for s in segs if s.get("scene")), name)
+        env = list(dict.fromkeys(
+            x for x in (_seg_env_line(s) for s in segs) if x))[:2]
+        elems: list[str] = []
+        for s in segs:
+            for sh in s.get("shots") or []:
+                for c in _clauses(sh["text"]):
+                    if any(w in c for w in _ENV_WORDS) \
+                            and not any(n in c for n in char_names) \
+                            and not any(w in c for w in _PERSON_WORDS) \
+                            and c not in elems:
+                        elems.append(c)
+            if len(elems) >= 6:
+                break
+        nouns = [n for n in _SCENE_NOUNS
+                 if any(n in (s.get("prompt") or "") for s in segs)
+                 and not any(n in e for e in elems)]
+        if nouns:
+            elems.append("陈设：" + "、".join(nouns[:8]))
+        if "车内" in name:
+            scene_name = "轿车车内空间"
+        style = next((_seg_style_line(s) for s in segs if _seg_style_line(s)), "")
+        body = "；".join(x for x in [
+            f"场景首帧空镜图：{scene_name}",
+            ("环境：" + "；".join(env)) if env else "",
+            ("画面要素：" + "，".join(elems[:6])) if elems else "",
+            "机位：广角全景建立镜头，交代空间布局与纵深",
+            ("光线色调：" + style) if style else "",
+            "严格空镜：画面中没有任何人物、无人脸、无人影、无手部特写，"
+            "不要出现任何角色，无文字无水印"] if x)
+        note = "" if (env or elems) else (
+            "提示词不完整：引用段里没提取到场景环境描述，"
+            "请在确认框补充地点/时间/光线/陈设再生成")
+        return body + "。", note
+    if kind == "character":
+        clues: list[str] = []
+        for s in segs:
+            for sh in s.get("shots") or []:
+                if name not in sh["text"]:
+                    continue
+                for c in _clauses(sh["text"]):
+                    # 只留本人线索：含其他人物名的子句是别人的外貌，不能混入
+                    if any(w in c for w in _APPEAR_WORDS) and c not in clues \
+                            and not any(n in c for n in char_names if n != name):
+                        clues.append(c)
+            if len(clues) >= 5:
+                break
+        body = (f"人物定妆图：{name}，一张图含正面/侧面/背面全身照"
+                "+4个表情特写（喜/怒/哀/惊），同一人物同一服装同一发型")
+        if clues:
+            clues.sort(key=lambda c: name not in c)  # 本人名的线索优先
+            body += "。外貌服装线索（来自段提示词）：" + "；".join(clues[:5])
+        body += "。干净浅灰背景，不带具体场景剧情，无文字无水印。"
+        note = "" if clues else (
+            f"提示词不完整：段提示词未描述{name}的外貌/年龄/发型/服装，"
+            "请在确认框补充再生成，避免生成随机长相")
+        return body, note
+    if kind == "product_use":
+        prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
+        env = next((_seg_env_line(s) for s in segs if _seg_env_line(s)), "")
+        body = _asset_prompt(a, cfg)
+        if env:
+            body = body.rstrip("。") + f"。使用场景环境：{env}。"
+        return body, ""
+    # 道具：取引用段里提到该物件的描述子句
+    key = re.sub(r"^\d+[_-]", "", name)
+    clues = []
+    for s in segs:
+        for sh in s.get("shots") or []:
+            if key and key in sh["text"]:
+                for c in _clauses(sh["text"]):
+                    if key in c and c not in clues:
+                        clues.append(c)
+    body = f"道具图：{name}"
+    if clues:
+        body += "，" + "；".join(clues[:3])
+    body += "。干净背景，主体完整居中，无人物，无文字无水印。"
+    note = "" if clues else (
+        "提示词不完整：引用段里没提取到该道具的描述，"
+        "请在确认框补充材质/形状/颜色再生成")
+    return body, note
 
 
 def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
@@ -628,7 +811,9 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             continue
         if force:
             _backup_asset_file(home, a["file"])
-        prompt = _asset_prompt(a, cfg)
+        # 与单张同一口径：用从③引用段总结的专属提示词，不用文件名套模板
+        prompt = a.get("prompt_raw") or summarize_asset_prompt(
+            a, load_segments(p.root, ep), cfg)[0]
         refs = []
         if a["kind"] == "product_use":
             imgs = media.product_images(p.root)
@@ -750,8 +935,15 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                                      source="upload", locked=True)
         return {"suite": suite, "status": "copied_original", "file": fname,
                 "path": dst.relative_to(p.root).as_posix(), "asset": entry}
-    prompt = str(prompt or "").strip() or _asset_prompt(
-        {"name": name, "kind": kind}, p.product_drama() or {})
+    # 未传提示词：若是③清单里的素材，从引用段总结专属提示词
+    # （场景空镜/人物外貌），不要只按文件名套模板生成错图
+    prompt_note = ""
+    if not str(prompt or "").strip():
+        parsed = load_segments(p.root, ep)
+        hit = next((x for x in extract_assets(parsed) if x["file"] == fname),
+                   {"file": fname, "name": name, "kind": kind})
+        prompt, prompt_note = summarize_asset_prompt(
+            hit, parsed, p.product_drama() or {})
     refs = []
     if reference_path:
         ref = (p.root / reference_path).resolve()
@@ -777,7 +969,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                              preview=True,
                              slot="turnaround" if kind == "character" else "")
         from . import styles as _styles
-        return {**out, "file": fname,
+        return {**out, "file": fname, "prompt_note": prompt_note,
                 "final_prompt": _styles.apply_style_to_prompt(
                     prompt, _styles.project_style(p, ep))}
     if suite == "muse":
