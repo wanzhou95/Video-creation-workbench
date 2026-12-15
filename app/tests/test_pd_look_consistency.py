@@ -160,3 +160,45 @@ def test_frontend_group_and_warning_wiring():
     assert "a.consistency_note" in adapter
     assert "a.group || a.name" in adapter
     assert "s.ref_warnings" in adapter
+
+
+
+def test_look_card_segments_split_by_look(tmp_path, monkeypatch):
+    # 回归：后期卡曾标「段1、2、3等64段引用」与前期重复——展开时
+    # 每套造型复制了人物全部引用段。引用段须按造型拆分，未标注段
+    # 归第一套并注明，不同时算给两张卡。
+    p = _proj(tmp_path, monkeypatch)
+    ep = p.root / "剧集" / "EP001"
+    (ep / "视频提示词.md").write_text(
+        PROMPTS +
+        "## 段 3｜场 3｜室内 · 谈话\n\n"
+        "**上传素材**：图 1 = `s3_室内.jpg`（场景首帧）、"
+        "图 2 = `01_苏晚.jpg`（苏晚）\n\n"
+        "```text\n室内谈话。人物形象参考图2（苏晚），场景参考图1。\n"
+        "分镜1（0-2s）：苏晚坐在桌边说话。\n```\n" +
+        "## 段 4｜场 4｜医院走廊 · 垫付\n\n"
+        "**上传素材**：图 1 = `s4_医院.jpg`（场景首帧）、"
+        "图 2 = `01_苏晚.jpg`（苏晚）\n\n"
+        "```text\n医院走廊。人物形象参考图2（苏晚），场景参考图1。\n"
+        "分镜1（0-2s）：苏晚站在缴费窗口前。\n```\n",
+        encoding="utf-8")
+    assets = product_drama.assets_status(p, "EP001")["assets"]
+    by = {a["file"]: a for a in assets}
+    early, late = by["01_苏晚_前期.jpg"], by["01_苏晚_后期.jpg"]
+    # 段1标注前期、段4场景词医院命中前期、段3未标注暂按前期；段2后期
+    assert early["segments"] == [1, 3, 4], early["segments"]
+    assert late["segments"] == [2], late["segments"]
+    assert early["segments_unmarked"] == [3]
+    assert "未标注造型·暂按前期" in early["segments_note"]
+    assert late["segments_note"] == ""
+    # 两张卡引用段不重叠、合计等于人物全部引用段
+    assert not set(early["segments"]) & set(late["segments"])
+    # ⑤缺图同口径：后期图缺失只影响段2，前期段不报后期图缺失
+    st = product_drama.segments_status(p, "EP001", model="seedance-2.5")
+    missing = {s["index"]: s["missing"] for s in st["segments"]}
+    assert "01_苏晚_后期.jpg" in missing[2]
+    assert all("01_苏晚_后期.jpg" not in missing[i] for i in (1, 3, 4))
+    # 前端缺图占位显示未标注说明
+    adapter = (Path(__file__).resolve().parent.parent / "web"
+               / "adapter.js").read_text(encoding="utf-8")
+    assert "a.segments_note" in adapter

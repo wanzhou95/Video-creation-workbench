@@ -154,6 +154,50 @@ def detect_segment_look(seg: dict, name: str, looks: list[dict]) -> tuple[int, b
     return 0, False
 
 
+def assign_look_segments(assets: list[dict], segments: list[dict],
+                         characters: dict | None) -> None:
+    """多造型人物卡的引用段按造型拆分（原地修改 assets）。
+
+    展开时每套造型复制了人物全部引用段，后期卡会标「段1、2、3等
+    64段引用」与前期重复。按 detect_segment_look 逐段判定归属：
+    清单文件名造型段/段造型标注/造型场景词命中算明确；判不出归
+    第一套并记 segments_unmarked + segments_note「未标注·暂按前期」，
+    不把全部段同时算给每套造型。⑤缺图判定走 resolve_segment_refs
+    同一判定，后期图缺失只影响真正引用后期的段。
+    """
+    groups: dict[tuple, list[dict]] = {}
+    for a in assets:
+        if a.get("kind") == "character" and a.get("look_tag"):
+            groups.setdefault((a.get("character") or a.get("name") or "",
+                               a.get("base_file") or ""), []).append(a)
+    for (name, base), group in groups.items():
+        if len(group) <= 1:
+            continue
+        group.sort(key=lambda x: x.get("look_index") or 0)
+        looks = character_looks((characters or {}).get(name))
+        files = {base} | {a["file"] for a in group}
+        for a in group:
+            a["segments"] = []
+            a["segments_unmarked"] = []
+            a["segments_note"] = ""
+        for seg in segments or []:
+            if not any(u.get("name") == name or u.get("file") in files
+                       for u in seg.get("uploads") or []):
+                continue
+            idx, explicit = detect_segment_look(seg, name, looks)
+            target = group[min(idx, len(group) - 1)]
+            if seg["index"] not in target["segments"]:
+                target["segments"].append(seg["index"])
+            if not explicit:
+                target["segments_unmarked"].append(seg["index"])
+        for a in group:
+            a["segments"].sort()
+            if a["segments_unmarked"]:
+                a["segments_note"] = (
+                    f"含{len(a['segments_unmarked'])}段未标注造型·"
+                    f"暂按{a.get('look_tag') or '第一套'}")
+
+
 def resolve_segment_refs(seg: dict, *, home: Path, project_root: Path,
                          characters: dict | None, asset_kind_fn,
                          max_refs: int) -> dict:

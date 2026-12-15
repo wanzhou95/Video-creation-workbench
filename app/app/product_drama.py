@@ -523,6 +523,12 @@ CHARACTER_TABLE_RULE = (
     "正红）、鞋、配饰与标志物（粗金链（假金）、手机壳发黄、黑框眼镜"
     "+黑色公文包、挂工牌+围裙袖套、脸蛋冻得通红、疤/胡须）；禁止"
     "只写「普通服装/日常打扮/穿着得体」这类空话。\n"
+    "·造型只写基础造型常态：服装款式颜色、发型、妆容常态、鞋、"
+    "标志配饰；场景临时状态不进造型列——淋雨打湿、衣角沾雨渍/沾泥、"
+    "头发散乱、唇色/脸色苍白、哭花妆、受伤血迹、某场临时披的外套"
+    "等只属于单场戏的状态，写进性格/功能备注或留给段提示词，"
+    "否则人物图会生成湿漉漉/狼狈的样子，后续干燥场景全错；"
+    "起球、洗得发白、脏球鞋、袖口常卷起这类长期生活质感是常态，保留。\n"
     "·多造型：身份/场景转变导致换装的分阶段写并标注场景，如「前期"
     "（工厂/家里）：素色针织衫+深色工装外套+直筒长裤+平底鞋，低马尾、"
     "几乎素颜；后期（公司）：深灰西装套装+白衬衫，头发盘起，极简耳钉，"
@@ -914,6 +920,50 @@ def _identity_visual(identity: str) -> str:
     return "身份气质：" + "、".join(hits[:2]) if hits else ""
 
 
+# 场景临时状态词：单场戏状态（淋雨/狼狈/受伤），不进人物图基础造型；
+# 起球/洗得发白/脏球鞋/袖口常卷起/脸蛋冻得通红是长期生活质感，保留。
+_TRANSIENT_STATE_WORDS = ("打湿", "淋湿", "淋雨", "雨渍", "湿透", "滴水",
+                          "沾泥", "泥点", "哭花", "泪痕", "血迹", "散乱",
+                          "苍白")
+_TRANSIENT_STRIP = (r"雨水打湿[^，,；;、]*", r"打湿[^，,；;、]*",
+                    r"衣角沾雨渍", r"沾雨渍", r"沾泥", r"泥点",
+                    r"但发型略显散乱", r"发型略显散乱", r"略显散乱", r"散乱",
+                    r"唇色苍白", r"脸色苍白", r"苍白", r"哭花了?妆",
+                    r"泪痕", r"淋湿", r"湿透", r"还在滴水", r"滴水")
+
+
+def _strip_transient_state(desc: str) -> tuple[str, list]:
+    """造型文本剔除场景临时状态，返回（常态造型， 剔除项）。
+
+    补生成人物表可能把段提示词的单场状态（雨水打湿裙摆、衣角沾
+    雨渍、低马尾散乱、唇色苍白）写进造型列；人物图按常态生成，
+    临时状态留给段提示词表达。礼服裙+工装外套这类真实搭配保留。
+    """
+    removed = []
+
+    def _paren(m):
+        if any(w in m.group(0) for w in _TRANSIENT_STATE_WORDS):
+            removed.append(m.group(0).strip("（）()"))
+            return ""
+        return m.group(0)
+
+    text = re.sub(r"[（(][^）)]*[）)]", _paren, desc or "")
+    clauses = []
+    for clause in re.split(r"[，,；;]", text):
+        cleaned = clause.strip()
+        for pat in _TRANSIENT_STRIP:
+            m = re.search(pat, cleaned)
+            if m:
+                removed.append(m.group(0))
+                cleaned = re.sub(pat, "", cleaned).strip(" ，,、；;+")
+        if any(w in cleaned for w in _TRANSIENT_STATE_WORDS):
+            removed.append(cleaned)
+            continue
+        if len(cleaned) >= 2:
+            clauses.append(cleaned)
+    return "，".join(clauses), removed
+
+
 def character_table_prompt_part(info: dict, look_index: int = 0) -> tuple[str, str]:
     """人物表 → 人物图提示词片段 + 提醒。
 
@@ -930,13 +980,19 @@ def character_table_prompt_part(info: dict, look_index: int = 0) -> tuple[str, s
         first = looks[min(max(look_index, 0), len(looks) - 1)]
         label = f"本套造型{first['label']}" if first.get("label") else "造型"
         desc = re.sub(r"[（(]造型为推断[^）)]*[）)]", "", first["desc"])
+        desc, removed = _strip_transient_state(desc)
         bits.append(f"{label}：{desc.strip(' ，,；;')}")
+        if removed:
+            note = ("已剔除场景临时状态（"
+                    + "、".join(dict.fromkeys(removed))
+                    + "），人物图按常态造型生成；临时状态由段提示词表达。")
         if len(looks) > 1 and look_index == 0:
             others = "；".join(
                 f"{x['label'] or f'造型{i + 2}'}："
-                + re.sub(r"[（(]造型为推断[^）)]*[）)]", "", x["desc"])
+                + _strip_transient_state(re.sub(
+                    r"[（(]造型为推断[^）)]*[）)]", "", x["desc"]))[0]
                 for i, x in enumerate(looks[1:]))
-            note = (f"人物表含多套造型，本图默认用"
+            note = (note + f"人物表含多套造型，本图默认用"
                     f"{first['label'] or '第一套'}；其他造型可切换"
                     f"（把提示词默认造型段替换为对应段）：{others}")
     ident = _identity_visual(info.get("identity") or "")
@@ -984,6 +1040,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
             expanded.extend(_looks.expand_character_asset(a, characters))
         else:
             expanded.append(a)
+    # 多造型引用段按造型拆分：后期卡不再重复标全部段引用
+    _looks.assign_look_segments(expanded, parsed["segments"], characters)
     for a in expanded:
         f = home / a["file"]
         # 缺图预备：从③引用段总结专属图片提示词（场景空镜/人物外貌），
@@ -1285,7 +1343,11 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                     continue
                 for c in _clauses(sh["text"]):
                     # 只留本人线索：含其他人物名的子句是别人的外貌，不能混入
+                    # 场景临时状态线索（雨水打湿裙摆/滴水）不进人物图
                     if any(w in c for w in _APPEAR_WORDS) and c not in clues \
+                            and not any(w in c for w in
+                                        _TRANSIENT_STATE_WORDS
+                                        + ("雨水", "积水", "湿冷")) \
                             and not any(n in c for n in char_names if n != name):
                         clues.append(c)
             if len(clues) >= 5:
@@ -1378,9 +1440,14 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
         + "已有文档写明的年龄/身份/隐藏信息/外貌逐字保留；文档没写明"
           "的造型按人物身份、年龄与剧情合理推断（服装状态/发型/妆容/"
           "配饰标志物齐全，禁止「普通服装」等空话），不编造与剧本矛盾"
-          "的设定；推断的人物在表格下方另起一行标注「推断说明：<人名>"
-          "造型为推断，可改」；同一人物全片造型一致，有造型变化分前期/"
-          "后期并标注场景。\n"
+          "的设定；同一造型服装必须多段交叉验证：多段描述一致才写为"
+          "常态，段间不一致时以出现频次高/首现为准，不把单段场景细节"
+          "（淋雨打湿、沾雨渍、头发散乱、唇色苍白、临时披外套等临时"
+          "状态）当常态写进造型列；只有段提示词、没有剧本时尤其注意，"
+          "段里多是单场状态。推断的人物在表格下方另起一行标注「推断"
+          "说明：<人名>造型为推断，可改」，并逐项写明具体存疑点（如"
+          "礼服裙+工装外套是否为常态搭配存疑、发型鞋款为推断）；同一"
+          "人物全片造型一致，有造型变化分前期/后期并标注场景。\n"
         + "输入文档：" + "、".join(f"剧集/{ep}/{f}" for f, _ in docs))
     if preview:
         return {"preview": True, "suite": suite,

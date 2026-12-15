@@ -339,3 +339,73 @@ def test_frontend_character_table_view_edit_wiring():
     main = (Path(__file__).resolve().parent.parent / "app" / "main.py").read_text(
         encoding="utf-8")
     assert '"/api/projects/{pid}/product-drama/character-table"' in main
+
+
+# 补生成把雨中临时状态写进基础造型回归（2026-12-16 用户核查）：
+# 无剧本只有③时，推断把段1雨中状态（打湿/雨渍/散乱/苍白）拼进
+# 造型列，人物图会生成湿漉漉的样子。规则只写常态、补生成多段
+# 交叉验证+存疑标注、④组装再过滤一层。
+def test_transient_state_not_in_base_look(tmp_path, monkeypatch):
+    rule = product_drama.CHARACTER_TABLE_RULE
+    for token in ("基础造型常态", "场景临时状态不进造型列", "淋雨打湿",
+                  "沾雨渍", "头发散乱", "唇色/脸色苍白", "临时披的外套",
+                  "长期生活质感是常态"):
+        assert token in rule, token
+    for stage in ("script-source", "product-implant"):
+        assert "场景临时状态不进造型列" in engine._STAGE_TASKS[stage]
+    # 补生成指令：多段交叉验证 + 具体存疑点 + 无剧本提醒
+    p = _proj(tmp_path, monkeypatch, suite="muse")
+    out = product_drama.generate_character_table(p, "EP001")
+    manifest = json.loads(
+        (p.root / "剧集" / "EP001" / ".muse-tasks"
+         / f"{out['task_id']}.json").read_text(encoding="utf-8"))
+    for token in ("多段交叉验证", "出现频次", "不把单段场景细节",
+                  "只有段提示词、没有剧本", "具体存疑点", "存疑"):
+        assert token in manifest["prompt"], token
+
+
+def test_prompt_part_strips_transient_state():
+    table = (
+        "## 人物表\n\n"
+        "| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+        "|---|---|---|---|---|\n"
+        "| 林小雨 | 26 | 工厂厂长 | 前期（路口/医院）：香槟色礼服裙"
+        "（雨水打湿裙摆发梢）+蓝色工装外套（衣角沾雨渍），低马尾散乱，"
+        "几乎素颜，唇色苍白，平底浅口鞋，手指戴订婚戒指；后期（车间）："
+        "蓝色工装外套+素色针织衫+直筒长裤，低马尾，挂工牌，袖口常卷起 "
+        "| 善良果决；产品实测第一人 |\n"
+        "| 老周 | 68 | 节俭老人 | 洗得发白的旧棉袄，旧黑布鞋沾泥 "
+        "| 节俭执拗 |\n")
+    t = product_drama.parse_character_table(table)
+    part, note = product_drama.character_table_prompt_part(t["林小雨"])
+    # 真实搭配与常态保留，临时状态剔除
+    for token in ("香槟色礼服裙", "蓝色工装外套", "低马尾", "几乎素颜",
+                  "平底浅口鞋", "订婚戒指"):
+        assert token in part, (token, part)
+    for token in ("打湿", "雨渍", "散乱", "苍白"):
+        assert token not in part, (token, part)
+    assert "已剔除场景临时状态" in note and "按常态造型生成" in note
+    # 其他造型提醒同样过滤、后期常态完整
+    assert "袖口常卷起" in note and "打湿" not in note.split("其他造型")[1]
+    # 长期生活质感保留，沾泥剔除
+    part, _ = product_drama.character_table_prompt_part(t["老周"])
+    assert "洗得发白的旧棉袄" in part and "旧黑布鞋" in part
+    assert "沾泥" not in part
+
+
+
+def test_character_clues_skip_transient_state():
+    # 段线索叠加不能把雨中临时状态带回人物图提示词
+    parsed = {"segments": [{
+        "index": 1, "scene": "城市路口", "title": "城市路口 · 路口救人",
+        "uploads": [{"n": 1, "file": "01_林小雨.jpg", "name": "林小雨"}],
+        "prompt": "", "duration": 11.8,
+        "shots": [{"n": 1, "start": 0, "end": 2,
+                   "text": "林小雨穿香槟色礼服裙，雨水瞬间打湿了她的裙摆，"
+                           "裙摆还在往下滴水，低马尾散乱"}]}]}
+    raw, _ = product_drama.summarize_asset_prompt(
+        {"file": "01_林小雨.jpg", "name": "林小雨", "kind": "character"},
+        parsed, {}, None, characters={})
+    assert "礼服裙" in raw
+    for token in ("打湿", "滴水", "雨水", "散乱"):
+        assert token not in raw, (token, raw)

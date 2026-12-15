@@ -88,6 +88,9 @@
     (a.segments && a.segments.length
       ? '<div style="color:var(--txt2);font-size:11px;line-height:1.4;max-width:100%;overflow:hidden;' +
         'text-overflow:ellipsis;white-space:nowrap">' + esc(segRefText(a.segments)) + '</div>' : '') +
+    (a.segments_note
+      ? '<div style="color:var(--txt2);font-size:10px;line-height:1.4;max-width:100%;overflow:hidden;' +
+        'text-overflow:ellipsis;white-space:nowrap">' + esc(a.segments_note) + '</div>' : '') +
     '</div>';
   /* 段卡片小缩略缺图（54px 紧凑网格）：只标图号，文件名进 title */
   const missingThumbBox = u =>
