@@ -95,7 +95,7 @@
     const gen = ['video', 'image', 'character', 'scene'].includes(n.kind)
       ? `<div style="display:flex;gap:6px;margin-top:8px">
            <select data-cv3-suite="${esc3(n.id)}" class="cpill">
-             <option value="muse">Muse ¥0</option><option value="api">付费 API</option></select>
+             <option value="muse">Muse ¥0</option><option value="api"${window.__PAID_ENABLED === false ? ' disabled' : ''}>付费 API${window.__PAID_ENABLED === false ? '（未开通付费功能）' : ''}</option></select>
            <button class="btn btn-primary btn-sm" data-cv3-gen="${esc3(n.id)}">生成</button>
            ${n.versions && n.versions.length ? `<button class="btn btn-ghost btn-sm" data-cv3-vers="${esc3(n.id)}">版本</button>` : ''}
          </div>` : '';
@@ -272,6 +272,10 @@
     try {
       const pv = await api3(`/api/projects/${encodeURIComponent(C.pid)}/canvas/generate?ep=${C.ep}`,
         { method: 'POST', body: JSON.stringify({ ...body, preview: true }) });
+      if (suite !== 'muse' && pv.paid_allowed === false) {
+        toast3('该账号未开通付费功能，请联系管理员开通（Muse ¥0 通道仍可用）');
+        return;
+      }
       const cost = pv.estimated_cost || 0;
       const ok = window.appConfirm ? await window.appConfirm({
         title: suite === 'muse' ? '用 Muse 生成（¥0）' : '确认计费生成', icon: '🎨',

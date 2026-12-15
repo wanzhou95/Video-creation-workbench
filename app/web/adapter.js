@@ -11,6 +11,20 @@
   let LAST_ANCHORS = null;   // 最近一次 /produce/anchors（套件/画幅/锚点状态）
   let LAST_ERROR = '';       // 最近一次后端错误（连不上时展示，不再假装有数据）
   let NEED_LOGIN = false;    // 401 未登录（与后端真断连区分：未登录不挂红色横幅，登录卡已说明）
+  let PAID_ENABLED = true;   // 当前账号付费功能权限（/api/session 下发；false 时付费选项置灰）
+  let PAID_STATE_LOADED = false;
+  const PAID_DENIED_MSG = '该账号未开通付费功能，请联系管理员开通（Muse ¥0 通道仍可用）';
+  function setPaidEnabled(v) {
+    PAID_ENABLED = v !== false;
+    window.__PAID_ENABLED = PAID_ENABLED;  // index.html 顶部模型选择器据此置灰
+  }
+  async function refreshPaidState() {
+    try {
+      const s = await api('/api/session');
+      if (s.authed) { setPaidEnabled(s.paid_enabled); PAID_STATE_LOADED = true; }
+    } catch (e) {}
+    return PAID_ENABLED;
+  }
   let _PROJECTS_CACHE = [];   // /api/projects 缓存：用于同步判断某项目归属哪个工作室
 
   /* ---------------- 基础 ---------------- */
@@ -1065,7 +1079,9 @@
       .map(r => `<option>${r}</option>`).join('');
     res.value = (spec.resolutions || []).includes(keepR) ? keepR : ((spec.resolutions || ['720P']).includes('720P') ? '720P' : (spec.resolutions || ['720P'])[0]);
     const hint = cvEl('cvHint');
-    const hintText = [CV.loadError, spec.hint].filter(Boolean).join('；');
+    const hintText = [CV.loadError,
+      PAID_ENABLED ? '' : '该账号未开通付费功能：付费模型已禁用，Muse ¥0 仍可用，请联系管理员开通',
+      spec.hint].filter(Boolean).join('；');
     hint.style.display = hintText ? 'block' : 'none';
     hint.textContent = hintText;
     cvPreview();
@@ -1094,7 +1110,13 @@
       el.title = detail + '，确认计费后才生成';
       if (showDetail) notify(p.ready ? `价格预览：${detail}，预计 ${el.textContent}`
         : `价格预览：${detail}，预计 ${el.textContent}；但${p.hint || '该模型未配置'}`);
+      if (p.paid_allowed === false) setPaidEnabled(false);
+      else if (p.paid_allowed === true) setPaidEnabled(true);
       if (!p.ready && p.hint) { const h = cvEl('cvHint'); h.style.display = 'block'; h.textContent = p.hint; }
+      if (p.paid_allowed === false && cvParams().model !== 'muse') {
+        const h = cvEl('cvHint'); h.style.display = 'block'; h.textContent = PAID_DENIED_MSG;
+        if (showDetail) notify(PAID_DENIED_MSG);
+      }
     } catch (e) {
       el.textContent = '价格预览';
       el.title = '点击重试：' + e.message;
@@ -1179,7 +1201,10 @@
       CV.kind = r.kind || 'video';
       if (cvEl('cvKind')) cvEl('cvKind').value = CV.kind;
       cvFillModels();
-      if ((CV.kind === 'image' ? CV.imageModels : CV.models)[r.model]) { cvEl('cvModel').value = r.model; cvSyncOptions(); }
+      if (r.model !== 'muse' && !PAID_ENABLED) {
+        cvEl('cvModel').value = 'muse'; cvSyncOptions();
+        notify('原记录是付费模型，该账号未开通付费功能，已切回 Muse ¥0');
+      } else if ((CV.kind === 'image' ? CV.imageModels : CV.models)[r.model]) { cvEl('cvModel').value = r.model; cvSyncOptions(); }
       cvEl('cvMode').value = r.mode;
       cvEl('cvAspect').value = r.aspect;
       if (r.duration) cvSetDuration(r.duration);
@@ -1222,11 +1247,16 @@
   async function cvSend() {
     const p = cvParams();
     if (!p.prompt) { notify(CV.kind === 'image' ? '先写图片提示词' : '先写视频提示词'); cvEl('mainInput').focus(); return; }
+    if (p.model !== 'muse' && !PAID_ENABLED) { notify(PAID_DENIED_MSG); return; }
     let price;
     try {
       price = await api(CV.kind === 'image' ? '/api/create-image/preview' : '/api/create-video/preview',
         { method: 'POST', body: JSON.stringify(p) });
     } catch (e) { notify(e.message); return; }
+    if (price.paid_allowed === false && p.model !== 'muse') {
+      setPaidEnabled(false); cvFillModels(); cvSyncOptions();
+      notify(PAID_DENIED_MSG); return;
+    }
     if (!price.ready) { notify(price.hint || '该模型未配置'); return; }
     const ok = await appConfirm({
       title: price.estimated_cost === 0 ? '用 Muse 生成（¥0）' : '确认计费生成',
@@ -1261,8 +1291,12 @@
     const models = CV.kind === 'image' ? CV.imageModels : CV.models;
     const keep = sel.value;
     sel.innerHTML = Object.entries(models || {})
-      .map(([k, s]) => `<option value="${k}">${esc(s.label)}${s.ready ? '' : '（未配置）'}</option>`).join('');
-    sel.value = (models || {})[keep] ? keep : 'muse';
+      .map(([k, s]) => {
+        const banned = k !== 'muse' && !PAID_ENABLED;
+        return `<option value="${k}"${banned ? ' disabled' : ''}>${esc(s.label)}` +
+          `${banned ? '（未开通付费功能）' : (s.ready ? '' : '（未配置）')}</option>`;
+      }).join('');
+    sel.value = (models || {})[keep] && (keep === 'muse' || PAID_ENABLED) ? keep : 'muse';
   }
 
   function cvBind() {
@@ -1325,6 +1359,10 @@
   async function initCreateVideo() {
     if (!cvEl('cvModel')) return;
     cvBind();
+    if (!PAID_STATE_LOADED) {
+      await refreshPaidState();
+      cvFillModels(); cvSyncOptions();
+    }
     if (CV.loading || (CV.modelsLoaded && CV.imageModelsLoaded)) return;
     CV.loading = true;
     const [vid, img] = await Promise.allSettled([
@@ -1728,8 +1766,13 @@
 
   function renderNodeWorkbench() {
     const d = NODE.data, body = document.getElementById('nodesBody');
-    const suiteBtn = (v, label) => '<button class="btn btn-sm ' + (d.suite === v ? 'btn-primary' : 'btn-ghost') +
-      '" data-suite="' + v + '">' + label + '</button>';
+    const suiteBtn = (v, label) => {
+      const banned = v === 'api' && !PAID_ENABLED;
+      return '<button class="btn btn-sm ' + (d.suite === v ? 'btn-primary' : 'btn-ghost') +
+        '" data-suite="' + v + '"' +
+        (banned ? ' disabled title="该账号未开通付费功能，请联系管理员开通（Muse ¥0 可用）"' : '') +
+        '>' + label + (banned ? '（未开通付费功能）' : '') + '</button>';
+    };
     const flow = d.flow || {};
     const studioTag = p => {
       const st = studioOfForm(p.form || '');
@@ -1763,7 +1806,9 @@
       suiteBtn('api', '原配置') + suiteBtn('muse', 'Muse') + '</span></div>' +
       (d.suite === 'muse'
         ? '<p style="color:var(--txt2);font-size:12px">Muse 套：不产生 API 费用，生成只建任务清单，需到旁聊让 Muse 生成回写。</p>'
-        : '<p style="color:var(--txt2);font-size:12px">原配置套：直接调用 API 生成，付费生成前有计费确认闸门。</p>') +
+        : PAID_ENABLED
+          ? '<p style="color:var(--txt2);font-size:12px">原配置套：直接调用 API 生成，付费生成前有计费确认闸门。</p>'
+          : '<p style="color:#ff8a8e;font-size:12px">该账号未开通付费功能：原配置套生成会被服务端拦截，请切到 Muse ¥0 或联系管理员开通。</p>') +
       '<div style="display:grid;grid-template-columns:150px minmax(0,1fr);gap:14px;align-items:start">' +
       '<aside style="display:flex;flex-direction:column;gap:4px">' +
       views.map(([v, label]) => '<button class="btn btn-sm ' + (NODE.view === v ? 'btn-primary' : 'btn-ghost') +
@@ -3012,6 +3057,10 @@
       health = await api('/api/health');
       sess = await api('/api/session');
     } catch (e) {}
+    if (sess.authed) {
+      setPaidEnabled(sess.paid_enabled); PAID_STATE_LOADED = true;
+      if (document.getElementById('cvModel')) { cvFillModels(); cvSyncOptions(); }
+    }
     if (!sess.authed) showLoginGate();
     const bento = document.querySelector('#page-home .bento');
     if (bento && !document.getElementById('adminBar')) {
@@ -3020,7 +3069,8 @@
       bar.style.cssText = 'display:flex;align-items:center;gap:10px;margin:14px 0 8px;padding:8px 12px;' +
         'border:1px solid rgba(79,241,193,.25);border-radius:10px;background:rgba(79,241,193,.06);font-size:13px';
       if (sess.authed) {
-        bar.innerHTML = `<span class="cpill" style="background:rgba(79,241,193,.15);color:#4ff1c1">🛡 已登录 ${sess.username || ''}${sess.role === 'admin' ? '（管理员）' : ''}</span>
+        bar.innerHTML = `<span class="cpill" style="background:rgba(79,241,193,.15);color:#4ff1c1">🛡 已登录 ${esc(sess.username || '')}${sess.role === 'admin' ? '（管理员）' : ''}</span>
+          ${sess.paid_enabled === false ? '<span class="cpill" style="background:rgba(226,105,95,.15);color:#e2695f">付费功能未开通（Muse ¥0 可用）</span>' : ''}
           <button class="btn btn-ghost btn-sm" id="newProjBtn">＋ 新建项目</button>
           <button class="btn btn-ghost btn-sm" id="logoutBtn">登出</button>`;
       } else {
@@ -3091,7 +3141,8 @@
       const btn = el.querySelector('#lgBtn');
       btn.disabled = true; btn.textContent = '登录中…';
       try {
-        await api('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+        const lr = await api('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+        setPaidEnabled(lr.paid_enabled); PAID_STATE_LOADED = true;
         NEED_LOGIN = false;
         const bb = document.getElementById('backendBanner'); if (bb) bb.remove();
         el.remove();
@@ -3118,6 +3169,7 @@
     let sess = { authed: false };
     try { sess = await api('/api/session'); } catch (e) {}
     if (!sess.authed) { loginDialog(); return; }
+    setPaidEnabled(sess.paid_enabled); PAID_STATE_LOADED = true;
     const old = document.getElementById('accountMenu');
     if (old) { old.remove(); return; }
     const m = document.createElement('div');
@@ -3126,7 +3178,8 @@
       'border:1px solid rgba(255,255,255,.12);border-radius:12px;background:#171a21;color:#e8eaf0;' +
       'box-shadow:0 12px 32px rgba(0,0,0,.45);font-size:13px';
     m.innerHTML = `<div style="padding:4px 8px 8px;border-bottom:1px solid rgba(255,255,255,.08)">
-        <b>${sess.username}</b> <span style="color:#9aa3b2">${sess.role === 'admin' ? '管理员' : '普通账号'}</span></div>
+        <b>${esc(sess.username)}</b> <span style="color:#9aa3b2">${sess.role === 'admin' ? '管理员' : '普通账号'}</span>
+        <div style="margin-top:4px;color:${sess.paid_enabled === false ? '#ff8a8e' : '#9aa3b2'}">付费功能：${sess.role === 'admin' ? '允许（管理员永远允许）' : (sess.paid_enabled === false ? '未开通（Muse ¥0 可用）' : '已开通')}</div></div>
       ${sess.role === 'admin' ? '<button class="btn btn-ghost btn-sm" id="acctAdminBtn" style="display:block;width:100%;text-align:left;margin-top:6px">👥 账号管理</button>' : ''}
       <button class="btn btn-ghost btn-sm" id="acctLogoutBtn" style="display:block;width:100%;text-align:left;margin-top:6px">退出登录</button>`;
     document.body.appendChild(m);
@@ -3145,13 +3198,88 @@
     if (av && !av.dataset.bound) { av.dataset.bound = '1'; av.onclick = () => accountMenu(); }
   }
 
-  /** 账号管理面板（仅管理员）：列表 / 新增 / 删除 / 重置密码。 */
+  /** 账号管理面板（仅管理员）：账号列表 + 付费功能权限开关 + 新增/删除/重置密码。
+   *  每行一眼看出付费权限（允许/禁止标签）；普通账号可逐个开关，切换即调
+   *  PUT /api/admin/users/{username}/paid 并刷新列表；管理员行开关禁用并说明。 */
   async function accountAdminDialog() {
     let list = [];
     try { list = await api('/api/admin/users'); } catch (e) { notify(e.message); return; }
-    const rows = list.map(u => `${u.username}（${u.role === 'admin' ? '管理员' : '普通'}）`).join('\n');
+    const old = document.getElementById('accountAdmin');
+    if (old) old.remove();
+    const el = document.createElement('div');
+    el.className = 'modal on';
+    el.id = 'accountAdmin';
+    el.innerHTML = '<div class="box" style="width:min(560px,100%)">' +
+      '<h3>👥 账号管理</h3>' +
+      '<div class="sub">付费功能开关：关闭后该账号所有付费 API 生成（创作页/工作室/节点/画布/商品短剧）' +
+      '都会被服务端拦截，Muse ¥0 通道仍可用。管理员账号永远允许。</div>' +
+      '<div id="acctList"></div>' +
+      '<div class="cf-actions">' +
+      '<button class="btn btn-ghost" data-acct="manage" style="margin-right:auto">新增 / 重置密码 / 删除账号</button>' +
+      '<button class="btn btn-primary" data-acct="close">关闭</button></div></div>';
+    document.body.appendChild(el);
+    const listEl = el.querySelector('#acctList');
+    const paint = () => {
+      if (!list.length) {
+        listEl.innerHTML = '<div class="hint">暂无账号</div>';
+        return;
+      }
+      listEl.innerHTML = list.map(u => {
+        const isAdmin = u.role === 'admin';
+        const allowed = u.paid_enabled !== false;
+        const tag = allowed
+          ? '<span style="background:rgba(79,241,193,.14);color:#4ff1c1;border-radius:999px;padding:2px 9px;font-size:11.5px">付费功能：允许</span>'
+          : '<span style="background:rgba(226,105,95,.16);color:#ff9d94;border-radius:999px;padding:2px 9px;font-size:11.5px">付费功能：禁止</span>';
+        const btn = isAdmin
+          ? '<button class="btn btn-ghost btn-sm" disabled title="管理员账号的付费功能永远允许，不能关闭">管理员不可关</button>'
+          : '<button class="btn ' + (allowed ? 'btn-ghost' : 'btn-primary') + ' btn-sm" data-paid-toggle="' +
+            esc(u.username) + '" data-next="' + (allowed ? '0' : '1') + '">' +
+            (allowed ? '关闭付费功能' : '开通付费功能') + '</button>';
+        return '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;' +
+          'padding:9px 2px;border-bottom:1px solid rgba(255,255,255,.07)">' +
+          '<b>' + esc(u.username) + '</b>' +
+          '<span style="color:#9aa3b2;font-size:12px">' + (isAdmin ? '管理员' : '普通账号') + '</span>' +
+          tag + '<span style="margin-left:auto">' + btn + '</span></div>';
+      }).join('');
+      listEl.querySelectorAll('[data-paid-toggle]').forEach(b => {
+        b.onclick = async () => {
+          const username = b.dataset.paidToggle;
+          const next = b.dataset.next === '1';
+          b.disabled = true;
+          b.textContent = '切换中…';
+          try {
+            await api('/api/admin/users/' + encodeURIComponent(username) + '/paid',
+              { method: 'PUT', body: JSON.stringify({ paid_enabled: next }) });
+            list = await api('/api/admin/users');
+            paint();
+            notify((next ? '已开通 ' : '已关闭 ') + username + ' 的付费功能 ✓');
+          } catch (e) {
+            paint();
+            notify('权限切换失败：' + e.message);
+          }
+        };
+      });
+    };
+    paint();
+    const close = () => { document.removeEventListener('keydown', onKey, true); el.remove(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+    document.addEventListener('keydown', onKey, true);
+    el.onclick = (e) => { if (e.target === el) close(); };
+    el.querySelector('[data-acct="close"]').onclick = close;
+    el.querySelector('[data-acct="manage"]').onclick = async () => {
+      close();
+      await accountManageForm(list);
+      accountAdminDialog();  // 操作完回列表，状态一眼可见（取消也回）
+    };
+  }
+
+  /** 新增 / 重置密码 / 删除账号表单（账号管理面板的子操作）。 */
+  async function accountManageForm(list) {
+    const rows = (list || []).map(u =>
+      `${u.username}（${u.role === 'admin' ? '管理员' : '普通'}，付费功能${u.paid_enabled === false ? '禁止' : '允许'}）`).join('\n');
     const v = await appForm({
-      icon: '👥', title: '账号管理', sub: '现有账号：\n' + rows,
+      icon: '👥', title: '账号操作', sub: '现有账号：\n' + rows +
+        '\n新建账号默认开通付费功能，可回列表关闭。',
       fields: [
         { key: 'action', label: '操作', type: 'select', value: 'add',
           options: [{ value: 'add', label: '新增账号' }, { value: 'reset', label: '重置密码' }, { value: 'delete', label: '删除账号' }] },
@@ -3876,6 +4004,10 @@
     const names = { muse: 'Muse', wan3: 'Wan3', happywan: 'HappyWan',
                     seedance: 'Seedance 2.0', 'seedance-2.5': 'Seedance 2.5', h3: 'MiniMax H3' };
     if (!names[k] || !LIVE || !PID) { render(); return; }
+    if (k !== 'muse') {
+      await refreshPaidState();
+      if (!PAID_ENABLED) { notify(PAID_DENIED_MSG); render(); enhance(); return; }
+    }
     try {
       const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/suite',
         { method: 'PUT', body: JSON.stringify({ model: k }) });

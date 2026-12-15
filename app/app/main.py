@@ -193,6 +193,31 @@ def _auth_user(request) -> dict | None:
     return None
 
 
+PAID_DENIED = "该账号未开通付费功能，请联系管理员开通（Muse ¥0 通道仍可用）"
+
+
+def _paid_allowed(user: dict | None) -> bool:
+    """当前账号是否可用付费功能。每次按用户名回查 users.json 最新记录，
+    管理员关权限后已登录 session 立即生效；管理员永远允许；
+    存量账号无 paid_enabled 字段默认允许。"""
+    if not user or not user.get("username"):
+        return True  # 未登录请求已被中间件拦下，这里只判定已登录账号
+    if user.get("role") == "admin":
+        return True
+    rec = user_store.get_user(user["username"])
+    if rec is None:
+        return True
+    return user_store.paid_enabled(rec)
+
+
+def _require_paid(request: Request) -> None:
+    """付费生成闸门：凡调用外部付费 API 通道（不看登记单价是否为 0），
+    被禁账号在建任务/起线程/调 API 之前一律 403 拒绝，不产生费用。
+    Muse 半自动队列（¥0）不走这里。"""
+    if not _paid_allowed(_auth_user(request)):
+        raise HTTPException(403, PAID_DENIED)
+
+
 def _project_owner(pid: str) -> str | None:
     """项目 owner；项目不存在返回 None，存量无 owner 返回 ""（视为管理员所有）。"""
     cfg_path = settings.projects_root / pid / "short-drama.json"
@@ -507,7 +532,8 @@ def get_session(request: Request):
     """当前登录状态：authed + username + role（前端头像菜单据此显示账号管理）。"""
     user = _current_user(request)
     if user:
-        return {"authed": True, "username": user["username"], "role": user["role"]}
+        return {"authed": True, "username": user["username"], "role": user["role"],
+                "paid_enabled": _paid_allowed(user)}
     return {"authed": False}
 
 
@@ -529,7 +555,8 @@ def login(body: LoginIn, response: Response):
     _save_sessions(sessions)
     response.set_cookie("ai_video_session", token, httponly=True, samesite="lax",
                         max_age=SESSION_TTL)
-    return {"ok": True, "username": user["username"], "role": user["role"]}
+    return {"ok": True, "username": user["username"], "role": user["role"],
+            "paid_enabled": user.get("paid_enabled", True)}
 
 
 @app.post("/api/logout")
@@ -598,6 +625,20 @@ def admin_reset_password(username: str, body: PasswordIn, request: Request):
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"ok": True}
+
+
+class PaidIn(BaseModel):
+    paid_enabled: bool
+
+
+@app.put("/api/admin/users/{username}/paid")
+def admin_set_paid(username: str, body: PaidIn, request: Request):
+    """管理员开关某账号付费功能权限（普通账号调用 403；管理员账号不可关）。"""
+    _require_admin(request)
+    try:
+        return user_store.set_paid_enabled(username, body.paid_enabled)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/projects")
@@ -1116,8 +1157,8 @@ def cost_dashboard(request: Request, pid: str | None = None, days: int = 30):
 
 
 @app.post("/api/projects/{pid}/run/{stage}", status_code=202)
-def run_stage_api(pid: str, stage: str, ep: str = "EP001", auto_next: bool = True,
-                  instruction: str = ""):
+def run_stage_api(pid: str, stage: str, request: Request, ep: str = "EP001",
+                  auto_next: bool = True, instruction: str = ""):
     """提交一个阶段任务。Muse 套：只建文本任务清单进队列（¥0，不调 LLM），
     旁聊生成回写后页面确认，确认后 auto_next 自动建下一阶段任务。
     原配置套：后台线程跑文本 API，返回 jid 供前端轮询 /api/jobs/{jid}。"""
@@ -1136,6 +1177,7 @@ def run_stage_api(pid: str, stage: str, ep: str = "EP001", auto_next: bool = Tru
                 "status": "muse_task", "suite": "muse", "ok": True, "pid": pid,
                 "created": out["created"], "muse_task": task,
                 "message": "已建 Muse 文本任务，等旁聊生成回写（不调文本 API，¥0）"}
+    _require_paid(request)  # 原配置套文本阶段调付费文本 API，被禁账号先拦
     _prune_jobs()
     jid = uuid.uuid4().hex[:12]
     _JOB_CANCEL[jid] = threading.Event()
@@ -1228,7 +1270,7 @@ def check_project(pid: str, ep: str = "EP001"):
 
 
 @app.get("/api/projects/{pid}/produce/preview")
-def produce_preview(pid: str, ep: str = "EP001"):
+def produce_preview(pid: str, ep: str = "EP001", request: Request = None):
     """花钱闸门 · 预览：逐镜清单 + 汇总（镜数/秒数/模型/单价/总额/缺图）。只读，不发起任何计费调用。"""
     p = _project(pid)
     try:
@@ -1292,11 +1334,12 @@ def produce_preview(pid: str, ep: str = "EP001"):
         "stale_stages": [v for v in node_layer.stage_stale_map(p, ep).values() if v["stale"]],
         "ready": bool(items) and all(i["ready"] for i in items),
         "video_configured": True if suite == "muse" else provider_ready(provider),
+        "paid_allowed": _paid_allowed(_auth_user(request)) if request is not None else True,
     }
 
 
 @app.post("/api/projects/{pid}/produce/run", status_code=202)
-def produce_run(pid: str, body: ProduceIn, ep: str = "EP001"):
+def produce_run(pid: str, body: ProduceIn, request: Request, ep: str = "EP001"):
     """花钱闸门 · 确认生产单镜：api 套 confirm=false 直接 400；muse 套只建任务清单不计费。"""
     p = _project(pid)
     if node_layer.effective_suite(p, ep) == "muse":
@@ -1309,6 +1352,7 @@ def produce_run(pid: str, body: ProduceIn, ep: str = "EP001"):
                 "pid": pid, "shot": body.shot, "muse_tasks": out["created"],
                 "skipped": out.get("skipped", []), "total": len(out["created"]),
                 "media_job": {"cost": 0}}
+    _require_paid(request)
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
     provider = node_layer.project_provider(p) or active_provider()
@@ -1331,8 +1375,8 @@ class BatchProduceIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/produce/run-batch", status_code=202)
-def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
-                      only_missing: bool = True,
+def produce_run_batch(pid: str, request: Request, ep: str = "EP001",
+                      confirm: bool = False, only_missing: bool = True,
                       body: BatchProduceIn | None = Body(default=None)):
     """花钱闸门 · 批量生产：一次 confirm 后顺序跑整集未出片的镜头。
     only_missing=true（默认）只生产 status!=succeeded 的镜头；false 强制重抽全部。
@@ -1349,6 +1393,7 @@ def produce_run_batch(pid: str, ep: str = "EP001", confirm: bool = False,
                 "done": len(out["created"]), "total_cost": 0,
                 "skipped": out.get("skipped", []),
                 "muse_tasks": out["created"], "batches": out["batches"]}
+    _require_paid(request)
     if not confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
     provider = node_layer.project_provider(p) or active_provider()
@@ -1463,8 +1508,10 @@ class VoiceIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/produce/voice", status_code=202)
-def produce_voice(pid: str, body: VoiceIn, ep: str = "EP001"):
-    """单镜/单句配音。2.0 第二期：confirm 闸门 + 供应商/模型选择（minimax|siliconflow）。"""
+def produce_voice(pid: str, body: VoiceIn, request: Request, ep: str = "EP001"):
+    """单镜/单句配音。2.0 第二期：confirm 闸门 + 供应商/模型选择（minimax|siliconflow）。
+    配音恒走外部 TTS API，被禁账号直接拦（Muse 配音走节点 voice 任务）。"""
+    _require_paid(request)
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
     if (body.provider or settings.speech_provider) == "minimax" and not settings.minimax_speech_configured:
@@ -1505,11 +1552,12 @@ class ImageIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/produce/image", status_code=202)
-def produce_image(pid: str, body: ImageIn, ep: str = "EP001"):
+def produce_image(pid: str, body: ImageIn, request: Request, ep: str = "EP001"):
     """单张出图（原配置套）。Muse 套走 /produce/anchors 建队列任务，不调计费 API。"""
     p = _project(pid)
     if node_layer.effective_suite(p, ep) == "muse":
         raise HTTPException(400, "当前是 Muse 套：锚点出图请走建 Muse 出图任务（巡检生成回写），不调 MiniMax/SiliconFlow")
+    _require_paid(request)
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
     if (body.provider or settings.image_provider) == "minimax" and not settings.minimax_image_configured:
@@ -1556,13 +1604,14 @@ def produce_anchors(pid: str, ep: str = "EP001"):
 
 
 @app.post("/api/projects/{pid}/produce/anchors", status_code=202)
-def produce_anchors_run(pid: str, body: AnchorsIn, ep: str = "EP001"):
+def produce_anchors_run(pid: str, body: AnchorsIn, request: Request, ep: str = "EP001"):
     """锚点出图按套件分流：Muse 建队列任务同步返回；原配置 confirm 后后台出图登记。"""
     p = _project(pid)
     if node_layer.effective_suite(p, ep) == "muse":
         return _node_call(lambda: node_layer.create_anchor_image_tasks(
             p, ep, body.labels, confirm=body.confirm, provider=body.provider, model=body.model,
             regenerate=body.regenerate, prompt_override=body.prompt or "", note=body.note or ""))
+    _require_paid(request)
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：原配置套锚点出图必须显式 confirm=true")
     jid = uuid.uuid4().hex[:12]
@@ -1755,14 +1804,21 @@ def get_node_asset_file(pid: str, path: str, download: int = 0, dl_name: str = "
 
 
 @app.post("/api/projects/{pid}/nodes/generate")
-def node_generate(pid: str, body: NodeGenerateIn, ep: str = "EP001"):
-    """节点单独生成统一入口：suite=muse 只建任务清单；suite=api 图片需 confirm。"""
-    return _node_call(lambda: node_layer.generate(
-        _project(pid), ep=ep, suite=body.suite, kind=body.kind, mode=body.mode,
+def node_generate(pid: str, body: NodeGenerateIn, request: Request, ep: str = "EP001"):
+    """节点单独生成统一入口：suite=muse 只建任务清单；suite=api 图片需 confirm。
+    非 preview 且生效套为 api（文本/图片/视频/配音都调付费 API）时先过付费权限闸门。"""
+    p = _project(pid)
+    if not body.preview and node_layer.effective_suite(p, ep, body.suite) != "muse":
+        _require_paid(request)
+    out = _node_call(lambda: node_layer.generate(
+        p, ep=ep, suite=body.suite, kind=body.kind, mode=body.mode,
         prompt=body.prompt, node_type=body.node_type, node_id=body.node_id, label=body.label,
         params=dict(body.params), references=body.references, fragments=body.fragments,
         confirm=body.confirm, category=body.category, name=body.name,
         character=body.character, look=body.look, preview=body.preview, slot=body.slot))
+    if isinstance(out, dict):
+        out.setdefault("paid_allowed", _paid_allowed(_auth_user(request)))
+    return out
 
 
 @app.get("/api/projects/{pid}/muse-tasks")
@@ -1982,11 +2038,21 @@ def product_drama_assets(pid: str, ep: str = "EP001"):
 
 
 @app.post("/api/projects/{pid}/product-drama/assets/generate")
-def product_drama_assets_generate(pid: str, body: ProductAssetsIn, ep: str = "EP001"):
+def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Request,
+                                  ep: str = "EP001"):
+    p = _project(pid)
+    if node_layer.effective_suite(p, ep, body.suite) != "muse":
+        # 产品图复制上传原图不计费；有非产品缺图要调付费生图才拦
+        try:
+            missing = product_drama.assets_status(p, ep)["missing"]
+        except Exception:  # noqa: BLE001 状态读不出时按付费拦，错误文案优先
+            missing = [{"kind": "character", "file": ""}]
+        if any(a.get("kind") != "product" and
+               (not body.files or a.get("file") in body.files) for a in missing):
+            _require_paid(request)
     try:
         return product_drama.generate_assets(
-            _project(pid), ep, suite=body.suite, confirm=body.confirm,
-            files=body.files)
+            p, ep, suite=body.suite, confirm=body.confirm, files=body.files)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -2012,7 +2078,7 @@ def product_drama_segments(pid: str, ep: str = "EP001",
 
 @app.post("/api/projects/{pid}/product-drama/segments/{index}/generate", status_code=202)
 def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn,
-                                   ep: str = "EP001"):
+                                   request: Request, ep: str = "EP001"):
     """单段生成：Muse 套建队列任务；API 套 confirm 后后台生成（计费闸门）。"""
     p = _project(pid)
     cfg = p.product_drama() or {}
@@ -2023,6 +2089,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
             out = product_drama.create_segment_muse_task(
                 p, ep, index, instruction=body.instruction)
             return {"suite": "muse", "task": out["task"]}
+        _require_paid(request)
         if not body.confirm:
             raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
         status = product_drama.segments_status(p, ep, model=model,
@@ -2056,7 +2123,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
 
 @app.post("/api/projects/{pid}/product-drama/segments/generate-all", status_code=202)
 def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
-                                        ep: str = "EP001"):
+                                        request: Request, ep: str = "EP001"):
     """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台顺序生成。"""
     p = _project(pid)
     cfg = p.product_drama() or {}
@@ -2079,6 +2146,8 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
             created.append(out["task"]["task_id"])
         return {"suite": "muse", "created": created, "skipped": skipped,
                 "total_cost": 0}
+    if todo:
+        _require_paid(request)
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
     if not todo:
@@ -2122,15 +2191,26 @@ class ProductCustomAssetIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/product-drama/assets/custom")
-def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, ep: str = "EP001"):
-    """节点页④独立传提示词生成设定图（预览/确认计费/Muse 建任务）。"""
+def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Request,
+                               ep: str = "EP001"):
+    """节点页④独立传提示词生成设定图（预览/确认计费/Muse 建任务）。
+    产品图复制上传原图免费；其余 api 套非 preview 先过付费权限闸门。"""
+    p = _project(pid)
+    if not body.preview and body.kind != "product" and \
+            node_layer.effective_suite(p, ep, body.suite) != "muse":
+        _require_paid(request)
     try:
-        return product_drama.custom_asset(
-            _project(pid), ep, kind=body.kind, name=body.name,
+        out = product_drama.custom_asset(
+            p, ep, kind=body.kind, name=body.name,
             file_id=body.file_id, prompt=body.prompt, suite=body.suite,
             confirm=body.confirm, provider=body.provider, model=body.model,
             aspect=body.aspect, reference_path=body.reference_path,
             preview=body.preview)
+        if isinstance(out, dict):
+            out.setdefault("paid_allowed", _paid_allowed(_auth_user(request)))
+        return out
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(400, str(e))
 
@@ -2216,11 +2296,16 @@ class ProductAutoIn(BaseModel):
 
 
 @app.get("/api/projects/{pid}/product-drama/auto/preview")
-def product_drama_auto_preview(pid: str, ep: str = "EP001", target_step: int = 5):
+def product_drama_auto_preview(pid: str, request: Request, ep: str = "EP001",
+                               target_step: int = 5):
     try:
-        return pd_auto.preview(_project(pid), ep, target_step)
+        pv = pd_auto.preview(_project(pid), ep, target_step)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    pv["paid_allowed"] = _paid_allowed(_auth_user(request))
+    if pv.get("suite") != "muse" and pv.get("will_run") and not pv["paid_allowed"]:
+        pv["blockers"] = list(pv.get("blockers") or []) + [PAID_DENIED]
+    return pv
 
 
 @app.get("/api/projects/{pid}/product-drama/auto")
@@ -2234,8 +2319,15 @@ def product_drama_auto_start(pid: str, body: ProductAutoIn, request: Request,
                              ep: str = "EP001"):
     """一键自动化启动：confirm=true 为选择框一次性确认（含费用预估与自动确认授权）。"""
     user = _auth_user(request) or {}
+    p = _project(pid)
     try:
-        return {"state": pd_auto.start(_project(pid), ep, body.target_step,
+        pv = pd_auto.preview(p, ep, body.target_step)
+    except ValueError:
+        pv = None  # 非 drama10 等错误交给 start 统一报
+    if pv and pv.get("suite") != "muse" and pv.get("will_run"):
+        _require_paid(request)  # 付费自动化开始前拦，不跑到一半才失败
+    try:
+        return {"state": pd_auto.start(p, ep, body.target_step,
                                        confirm=body.confirm,
                                        owner=user.get("username", ""))}
     except ValueError as e:
@@ -2273,14 +2365,16 @@ def create_video_models():
 
 
 @app.post("/api/create-video/preview")
-def create_video_preview(body: CreatePreviewIn):
+def create_video_preview(body: CreatePreviewIn, request: Request):
     try:
-        return create_video.preview(prompt=body.prompt, model=body.model, mode=body.mode,
-                                    duration=body.duration, aspect=body.aspect,
-                                    resolution=body.resolution,
-                                    image_count=body.image_count)
+        out = create_video.preview(prompt=body.prompt, model=body.model, mode=body.mode,
+                                   duration=body.duration, aspect=body.aspect,
+                                   resolution=body.resolution,
+                                   image_count=body.image_count)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    out["paid_allowed"] = _paid_allowed(_auth_user(request))
+    return out
 
 
 @app.get("/api/create-video/records")
@@ -2294,6 +2388,8 @@ async def create_video_create(request: Request, prompt: str = Form(""),
                               duration: float = Form(10), aspect: str = Form("16:9"),
                               resolution: str = Form("720P"),
                               files: list[UploadFile] = File(default=[])):
+    if model != "muse":
+        _require_paid(request)  # 付费模型不建记录、不落上传图
     images = []
     for f in files or []:
         if not f.filename:
@@ -2310,8 +2406,21 @@ async def create_video_create(request: Request, prompt: str = Form(""),
         raise HTTPException(400, str(e))
 
 
+def _gate_creation_record(request: Request, rid: str) -> None:
+    """创作记录 confirm/retry 闸门：付费模型且未在生成/已完成时查权限
+    （权限在建记录后被关也要拦；生成中/已完成不重复计费，放行看结果）。"""
+    try:
+        rec = create_video.get_record(_auth_user(request) or {}, rid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if rec.get("model") != "muse" and \
+            rec.get("status") not in ("generating", "succeeded"):
+        _require_paid(request)
+
+
 @app.post("/api/create-video/records/{rid}/confirm")
 def create_video_confirm(rid: str, request: Request):
+    _gate_creation_record(request, rid)
     try:
         return create_video.confirm_record(_auth_user(request) or {}, rid)
     except ValueError as e:
@@ -2320,6 +2429,7 @@ def create_video_confirm(rid: str, request: Request):
 
 @app.post("/api/create-video/records/{rid}/retry")
 def create_video_retry(rid: str, request: Request):
+    _gate_creation_record(request, rid)
     try:
         return create_video.retry_record(_auth_user(request) or {}, rid)
     except ValueError as e:
@@ -2359,13 +2469,15 @@ def create_image_models():
 
 
 @app.post("/api/create-image/preview")
-def create_image_preview(body: CreateImagePreviewIn):
+def create_image_preview(body: CreateImagePreviewIn, request: Request):
     try:
-        return create_video.preview_image(prompt=body.prompt, model=body.model,
-                                          mode=body.mode, aspect=body.aspect,
-                                          image_count=body.image_count)
+        out = create_video.preview_image(prompt=body.prompt, model=body.model,
+                                         mode=body.mode, aspect=body.aspect,
+                                         image_count=body.image_count)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    out["paid_allowed"] = _paid_allowed(_auth_user(request))
+    return out
 
 
 @app.post("/api/create-image/records", status_code=201)
@@ -2374,6 +2486,8 @@ async def create_image_create(request: Request, prompt: str = Form(""),
                               mode: str = Form("text_to_image"),
                               aspect: str = Form("16:9"),
                               files: list[UploadFile] = File(default=[])):
+    if model != "muse":
+        _require_paid(request)
     images = []
     for f in files or []:
         if not f.filename:
@@ -2460,12 +2574,18 @@ class CanvasGenerateIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/canvas/generate")
-def canvas_generate(pid: str, body: CanvasGenerateIn, ep: str = "EP001"):
-    return _node_call(lambda: canvas_layer.generate_on_canvas(
-        _project(pid), ep, target_id=body.target_id, kind=body.kind,
+def canvas_generate(pid: str, body: CanvasGenerateIn, request: Request, ep: str = "EP001"):
+    p = _project(pid)
+    if not body.preview and node_layer.effective_suite(p, ep, body.suite) != "muse":
+        _require_paid(request)
+    out = _node_call(lambda: canvas_layer.generate_on_canvas(
+        p, ep, target_id=body.target_id, kind=body.kind,
         mode=body.mode, prompt=body.prompt, suite=body.suite,
         params=dict(body.params), preview=body.preview, confirm=body.confirm,
         category=body.category, name=body.name))
+    if isinstance(out, dict):
+        out.setdefault("paid_allowed", _paid_allowed(_auth_user(request)))
+    return out
 
 
 class MuseAutoIn(BaseModel):
@@ -2540,10 +2660,13 @@ class AssetRegenIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/nodes/asset/regenerate")
-def regenerate_node_asset(pid: str, body: AssetRegenIn, ep: str = "EP001"):
+def regenerate_node_asset(pid: str, body: AssetRegenIn, request: Request, ep: str = "EP001"):
     """参考图单张重新生成新版本：Muse 建队列任务待确认登记；原配置 confirm 后出图。旧图不删。"""
+    p = _project(pid)
+    if node_layer.effective_suite(p, ep) != "muse":
+        _require_paid(request)
     return _node_call(lambda: node_layer.regenerate_asset(
-        _project(pid), ep, body.ref, prompt=body.prompt or "", note=body.note or "",
+        p, ep, body.ref, prompt=body.prompt or "", note=body.note or "",
         confirm=body.confirm, provider=body.provider, model=body.model))
 
 
@@ -2583,10 +2706,15 @@ def export_episode_muse(pid: str, ep: str = "EP001", regenerate: bool = False):
         _project(pid), ep, regenerate=regenerate))
 
 @app.post("/api/projects/{pid}/video-tree/keyframe")
-def keyframe_segment(pid: str, ep: str = "EP001", seg: str = "", action: str = "generate",
-                     prompt: str = "", suite: str | None = None, confirm: bool = False):
+def keyframe_segment(pid: str, request: Request, ep: str = "EP001", seg: str = "",
+                     action: str = "generate", prompt: str = "",
+                     suite: str | None = None, confirm: bool = False):
+    p = _project(pid)
+    if action in ("generate", "video") and \
+            node_layer.effective_suite(p, ep, suite) != "muse":
+        _require_paid(request)
     return _node_call(lambda: node_layer.keyframe_action(
-        _project(pid), ep, seg, action, prompt=prompt, suite=suite, confirm=confirm))
+        p, ep, seg, action, prompt=prompt, suite=suite, confirm=confirm))
 
 @app.get("/api/projects/{pid}/video-tree/dialogue")
 def get_dialogue_track(pid: str, ep: str = "EP001", seg: str = ""):
@@ -2597,7 +2725,10 @@ def put_dialogue_track(pid: str, body: DialogueIn):
     return _node_call(lambda: node_layer.save_dialogue(_project(pid), body.ep, body.seg, body.lines))
 
 @app.post("/api/projects/{pid}/video-tree/dubbing")
-def export_dubbing_track(pid: str, ep: str = "EP001", seg: str = "", suite: str | None = None):
+def export_dubbing_track(pid: str, request: Request, ep: str = "EP001", seg: str = "",
+                         suite: str | None = None):
+    if (suite or "muse") != "muse":
+        _require_paid(request)
     return _node_call(lambda: node_layer.export_dubbing(_project(pid), ep, seg, suite))
 
 

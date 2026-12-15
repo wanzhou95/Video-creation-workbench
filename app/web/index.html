@@ -788,7 +788,13 @@ function studioModelOptions(k){
   const keys = drama10 ? ['muse','wan3','happywan','seedance','seedance-2.5','h3'] : ['muse','h3','wan3'];
   const label = x => x==='muse' ? 'Muse · ¥0 半自动'
     : MODELS[x].short + ' · 720P ¥' + ({wan3:0.6,happywan:0.6,seedance:0.99,'seedance-2.5':1.51,h3:0.5}[x]) + '/s' + (x.indexOf('seedance')===0||x==='h3' ? '（估算）' : '');
-  return keys.map(x=>'<option value="'+x+'" '+(state.model===x?'selected':'')+'>'+label(x)+'</option>').join('');
+  // 账号未开通付费功能（adapter.js 从 /api/session 同步 window.__PAID_ENABLED）时付费选项置灰标注
+  const paidBanned = window.__PAID_ENABLED === false;
+  return keys.map(x=>{
+    const banned = paidBanned && x !== 'muse';
+    return '<option value="'+x+'" '+(state.model===x?'selected':'')+(banned?' disabled':'')+'>'+
+      label(x)+(banned?'（未开通付费功能）':'')+'</option>';
+  }).join('');
 }
 function pdTextModelNote(){
   const m = (window.__REAL__ && window.__REAL__.meta) || {};
@@ -1155,7 +1161,12 @@ function s1Minsu(p){
     '<div class="field-label">卖点 / 灵感（老板原话）</div><textarea class="input" style="min-height:80px" onchange="P().brief=this.value">'+esc(p.brief)+'</textarea>'+
     '<div class="row2" style="margin-top:10px"><div><div class="field-label">画幅 / 时长</div><input class="input" readonly value="'+esc(p.meta.aspect)+' · '+p.meta.dur+'s（项目配置）"></div>'+
     '<div><div class="field-label">目标视频模型（项目锁定）</div><select class="select" onchange="setModel(this.value)">'+
-      Object.keys(MODELS).map(x=>'<option value="'+x+'" '+(state.model===x?'selected':'')+'>'+MODELS[x].name+' · '+mPrice(x,' 元/s')+(MODELS[x].builtin?'':'（非内置）')+'</option>').join('')+
+      Object.keys(MODELS).map(x=>{
+        const banned = window.__PAID_ENABLED === false && x !== 'muse';
+        return '<option value="'+x+'" '+(state.model===x?'selected':'')+(banned?' disabled':'')+'>'+
+          MODELS[x].name+' · '+mPrice(x,' 元/s')+(MODELS[x].builtin?'':'（非内置）')+
+          (banned?'（未开通付费功能）':'')+'</option>';
+      }).join('') +
     '</select></div></div>'+
     '<div class="hint" style="margin-top:8px">模型一旦出片就不要换：换模型必须整集重跑，否则同一角色跨镜必跳脸。</div>'+
     '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\'minsu\',2)">下一步：登记实景场景 →</button></div></div>';

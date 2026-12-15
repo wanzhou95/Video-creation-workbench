@@ -25,7 +25,8 @@ def test_login_ok_and_fail(client):
     r = _login(client, "boss", "boss-pass-1")
     assert r.status_code == 200 and r.json()["role"] == "admin"
     s = client.get("/api/session").json()
-    assert s == {"authed": True, "username": "boss", "role": "admin"}
+    assert s == {"authed": True, "username": "boss", "role": "admin",
+                 "paid_enabled": True}
 
 
 def test_unauthenticated_api_blocked(client):

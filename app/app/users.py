@@ -34,7 +34,21 @@ def _new_record(username: str, password: str, role: str) -> dict:
     salt = secrets.token_hex(16)
     return {"username": username, "salt": salt,
             "password_hash": _hash(password, salt), "role": role,
+            "paid_enabled": True,
             "created_at": int(time.time())}
+
+
+def paid_enabled(u: dict) -> bool:
+    """付费功能权限：管理员永远允许；存量账号无 paid_enabled 字段默认允许，
+    只有显式 False 才禁止（管理员在账号管理里关）。"""
+    if u.get("role") == "admin":
+        return True
+    return u.get("paid_enabled", True) is not False
+
+
+def get_user(username: str) -> dict | None:
+    """按用户名取最新账号记录（权限判定用，避免 session 里的旧状态）。"""
+    return next((u for u in load_users() if u.get("username") == username), None)
 
 
 def load_users() -> list[dict]:
@@ -66,14 +80,29 @@ def verify(username: str, password: str) -> dict | None:
     for u in load_users():
         if u.get("username") == username:
             if hmac.compare_digest(_hash(password, u["salt"]), u["password_hash"]):
-                return {"username": u["username"], "role": u.get("role", "user")}
+                return {"username": u["username"], "role": u.get("role", "user"),
+                        "paid_enabled": paid_enabled(u)}
             return None
     return None
 
 
 def public(u: dict) -> dict:
     return {"username": u["username"], "role": u.get("role", "user"),
+            "paid_enabled": paid_enabled(u),
             "created_at": u.get("created_at")}
+
+
+def set_paid_enabled(username: str, enabled: bool) -> dict:
+    """管理员开关某账号付费功能权限；管理员账号本身不可关。返回公开记录。"""
+    users = load_users()
+    for u in users:
+        if u["username"] == username:
+            if u.get("role") == "admin" and not enabled:
+                raise ValueError("管理员账号的付费功能永远允许，不能关闭")
+            u["paid_enabled"] = bool(enabled)
+            save_users(users)
+            return public(u)
+    raise ValueError("账号不存在")
 
 
 def create_user(username: str, password: str, role: str = "user") -> dict:
