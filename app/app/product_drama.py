@@ -1305,6 +1305,36 @@ def _asset_prompt_stale(state: dict, a: dict, raw: str, f: Path) -> bool:
     return False
 
 
+def _heal_missing_asset(home: Path, fname: str,
+                        allow_history: bool = False) -> bool:
+    """正图缺失但版本文件还在时恢复正图，④自动显示不重生。
+
+    根因（2026-12-16 实测）：生成产物落 _vN 版本文件、正图
+    复制/回写中断或被移走时，④只认正图判缺图，已生成的图
+    看不见。优先同目录最高版 _vN，其次（有生成记录时）
+    历史/ 最高版备份，复制回正图。"""
+    dst = home / fname
+    if dst.is_file() and dst.stat().st_size > 0:
+        return True
+    stem = Path(fname).stem
+    for d in (home, home / "历史") if allow_history else (home,):
+        cands = []
+        if d.is_dir():
+            for f in d.iterdir():
+                if not f.is_file() or f.suffix.lower() not in _ASSET_IMG_EXTS:
+                    continue
+                m = _VERSION_STEM.fullmatch(f.stem)
+                if m and m.group(1) == stem and f.stat().st_size > 0:
+                    cands.append((int(m.group(2)), f))
+        if cands:
+            try:
+                shutil.copyfile(max(cands)[1], dst)
+            except OSError:
+                return False
+            return dst.is_file()
+    return False
+
+
 def assets_status(p, ep: str = "EP001") -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
     parsed = load_segments(p.root, ep)
@@ -1344,6 +1374,10 @@ def assets_status(p, ep: str = "EP001") -> dict:
     _looks.assign_look_segments(expanded, parsed["segments"], characters)
     for a in expanded:
         f = home / a["file"]
+        if not f.is_file():
+            _heal_missing_asset(
+                home, a["file"],
+                allow_history=a["file"] in prompt_state)
         # 缺图预备：从③引用段总结专属图片提示词（场景空镜/人物外貌），
         # ③变更后未生成图的总结随之更新；提取不足带 prompt_note 提醒补充
         raw, note = (("", "") if a["kind"] == "product"
@@ -1936,6 +1970,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             task = out["task"]
             task["target"] = {"path": (home / a["file"]).relative_to(p.root).as_posix(),
                               "version": 1}
+            task["baseline"] = nodes._target_baseline(
+                p, task["target"]["path"])
             nodes._save_task(p, ep, task)
             _record_asset_prompt(
                 p, ep, a["file"], prompt, pending=True,
@@ -2145,6 +2181,10 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         task = out["task"]
         task["target"] = {"path": dst.relative_to(p.root).as_posix(),
                           "version": _next_asset_version(p, category, name)}
+        # 改指正图后重记基线：旧图还在时同步不误报待确认，
+        # 巡检真正回写新图（内容变化）才转 awaiting_confirm
+        task["baseline"] = nodes._target_baseline(
+            p, task["target"]["path"])
         nodes._save_task(p, ep, task)
         _record_asset_prompt(
             p, ep, fname, prompt, pending=True,

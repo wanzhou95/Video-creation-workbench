@@ -1402,6 +1402,9 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
         "blocked_by": blocked_by,
         "stale": False, "history": [],
         "target": {"path": target_rel, "version": version},
+        # 建任务时目标文件基线：重生设定图目标正图已存在，同步靠基线
+        # 变化判回写，不能一建任务就误报待确认（巡检还没生成）
+        "baseline": _target_baseline(p, target_rel),
         "status": "pending",
         "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "result": None,
@@ -1731,7 +1734,16 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
         # 否则一建任务就误报 awaiting_confirm。媒体任务目标是版本化新文件，存在即回写。
         written = bool(target and (p.root / target).is_file()
                        and (p.root / target).stat().st_size > 0)
-        if written and t.get("kind") == "text" and (t.get("params") or {}).get("stage"):
+        # 重生类任务目标建任务前已存在（设定图正图/文本阶段文档）：
+        # 只有内容相对基线变了才算回写。根因（2026-12-16 实测）：
+        # ④重生人物图目标正图是旧图，同步一建任务就误报
+        # awaiting_confirm，巡检不认领、用户确认的是旧图，Muse
+        # 根本没生成。旧任务无 baseline 时，带 target_file 的
+        # 设定图任务同样只认显式 written_back 标记。
+        if written and ((t.get("kind") == "text"
+                         and (t.get("params") or {}).get("stage"))
+                        or "baseline" in t
+                        or (t.get("params") or {}).get("target_file")):
             # pending/claimed 靠基线变化自动识别回写（防目标预存时一建任务误报待确认）；
             # 已显式标记 written_back/awaiting_confirm 的，状态即回写证据——重生结果与
             # 基线完全相同说明已对齐，不因哈希没变误判未回写。
@@ -1787,6 +1799,30 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
         # 队列预览：目标文件是否已回写（前端据此显示图/视频/文档预览或占位，不落盘）
         t["preview"] = {"exists": bool(target and (p.root / target).is_file()), "path": target}
     return tasks
+
+
+def _restore_missing_media_target(p: Project, t: dict) -> bool:
+    """确认前目标正图缺失时，从同目录最高版 _vN 版本文件恢复。
+
+    生成产物先落版本文件再复制正图，复制/回写中断会只剩版本
+    文件；确认不能把无图任务标 done 让④继续缺图。"""
+    import shutil as _sh
+    target = (t.get("target") or {}).get("path", "")
+    if not target:
+        return False
+    dst = p.root / target
+    if dst.is_file() and dst.stat().st_size > 0:
+        return True
+    cands = []
+    if dst.parent.is_dir():
+        for f in dst.parent.glob(dst.stem + "_v*.*"):
+            m = re.fullmatch(re.escape(dst.stem) + r"_v(\d+)", f.stem)
+            if m and f.is_file() and f.stat().st_size > 0:
+                cands.append((int(m.group(1)), f))
+    if not cands:
+        return False
+    _sh.copyfile(max(cands)[1], dst)
+    return dst.is_file()
 
 
 def muse_task_action(p: Project, ep: str, task_id: str, action: str,
@@ -1849,6 +1885,11 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str,
     if action == "confirm":
         if st not in ("awaiting_confirm", "written_back"):
             raise NodeError(f"任务尚未回写（状态 {st}），不能确认；等生成回写后再确认")
+        if t.get("kind") in ("image", "video") \
+                and not _restore_missing_media_target(p, t):
+            raise NodeError(
+                f"目标产物不存在：{(t.get('target') or {}).get('path', '')}，"
+                "不能确认完成；请重新生成")
         stage_id = (t.get("params") or {}).get("stage", "")
         if t.get("kind") == "text" and stage_id:
             _confirm_stage_task(p, ep, t)   # 文档存在/非空 + checker 软门禁，不过抛错不标 done
