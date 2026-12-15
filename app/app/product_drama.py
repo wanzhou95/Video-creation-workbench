@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import math
 import re
@@ -246,30 +247,35 @@ def parse_segment_prompts(text: str) -> dict:
             "title": title, "scene": scene, "uploads": uploads,
             "prompt": prompt, "shots": shots, "duration": duration,
         })
-    # 人物造型变体编码：同文档有「张佳琳后期」(C02) 时，无后缀的
-    # 「张佳琳」(C01) 即前期造型——标注 character/look_tag，④不再把
-    # C01 按人物表多造型二次展开、⑤不挂错造型图
-    char_names = {u["name"] for s in segments for u in s["uploads"]
-                  if asset_kind(u["file"], u["name"]) == "character"}
+    # 人物名归一化 + 造型变体：清单括号名常带描述后缀（「张佳琳
+    # 前期人物图，三视图+人脸同图」「万鑫人物图」），不剥掉就匹配
+    # 不到人物表、造型一个没用上（2026-12-16 用户截图：三人全生成
+    # 黑色西装）。统一剥序号/人物图/三视图后缀与造型段，标注
+    # character/look_tag；同文档有「张佳琳后期」时无后缀的
+    # 「张佳琳」(C01) 即前期造型，④不二次展开、⑤不挂错造型图。
+    from . import pd_looks as _looks
     variant_bases = {}
-    for nm in char_names:
-        for suf in _LOOK_SUFFIX:
-            if nm.endswith(suf) and len(nm) > len(suf):
-                variant_bases[nm[:-len(suf)]] = suf
     for s in segments:
         for u in s["uploads"]:
             if asset_kind(u["file"], u["name"]) != "character":
                 continue
-            nm = u["name"]
-            hit = next((suf for suf in _LOOK_SUFFIX
-                        if nm.endswith(suf) and len(nm) > len(suf)), "")
-            if hit:
-                u["character"] = nm[:-len(hit)]
-                u["look_tag"] = hit
-            elif nm in variant_bases:
-                u["character"] = nm
-                u["look_tag"] = "前期" if variant_bases[nm] == "后期" \
+            base, tag = _looks.normalize_character_name(u["name"], u["file"])
+            u["character"] = base
+            u["_explicit_look_tag"] = tag
+            if tag:
+                u["look_tag"] = tag
+                variant_bases[base] = tag
+    for s in segments:
+        for u in s["uploads"]:
+            if asset_kind(u["file"], u["name"]) != "character":
+                continue
+            base = u.get("character") or ""
+            if not u.get("look_tag") and base in variant_bases:
+                u["look_tag"] = "前期" if variant_bases[base] == "后期" \
                     else "造型1"
+            if base:
+                # 显示名只带显式造型段；推断的前期（C01）不改名
+                u["name"] = base + (u.pop("_explicit_look_tag", "") or "")
     return {"negative": negative, "segments": segments,
             "total_seconds": round(sum(s["duration"] for s in segments), 1)}
 
@@ -370,6 +376,14 @@ def extract_assets(parsed: dict) -> list[dict]:
             if u.get("character") and not a.get("character"):
                 a["character"] = u["character"]
                 a["look_tag"] = u.get("look_tag") or ""
+            if a["kind"] == "character":
+                from . import pd_looks as _looks
+                base, tag = _looks.normalize_character_name(
+                    a.get("character") or a["name"], a["file"])
+                if base:
+                    a["character"] = base
+                    a["look_tag"] = a.get("look_tag") or tag
+                    a["name"] = base + (tag or "")
             if s["index"] not in a["segments"]:
                 a["segments"].append(s["index"])
     order = {"character": 0, "scene": 1, "prop": 2, "product": 3, "product_use": 4}
@@ -1236,6 +1250,59 @@ def cleanup_unreferenced_assets(p, ep: str = "EP001", *,
             "remaining_unreferenced": len(orphans) - len(targets)}
 
 
+def _asset_prompt_state_path(project_root: Path, ep: str) -> Path:
+    return project_root / "剧集" / ep / ".asset-prompt-state.json"
+
+
+def _prompt_hash(raw: str) -> str:
+    return hashlib.sha256((raw or "").encode("utf-8")).hexdigest()
+
+
+def _record_asset_prompt(p, ep: str, file: str, raw: str, *,
+                         image_mtime: float = 0,
+                         pending: bool = False) -> None:
+    """记录设定图生成时用的提示词指纹：人物表造型提示词变化后，
+    已有图与当前提示词不一致即标过期提醒重新生成（不自动重生）。
+    Muse 任务建时 pending 记录，旧图 mtime 未更新前仍标过期，
+    巡检回写新图后自动消。"""
+    try:
+        path = _asset_prompt_state_path(p.root, ep)
+        state = {}
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 无状态文件从空开始
+            state = {}
+        state[file] = {"hash": _prompt_hash(raw),
+                       "image_mtime": float(image_mtime or 0),
+                       "pending": bool(pending),
+                       "ts": time.time()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+    except Exception:  # noqa: BLE001 指纹记录失败不阻断生成
+        pass
+
+
+def _asset_prompt_stale(state: dict, a: dict, raw: str, f: Path) -> bool:
+    """已有的人物图是否没按当前人物表造型提示词生成。
+
+    无指纹记录的旧图（修复前生成、提示词没带造型）一律标过期；
+    指纹与当前提示词不一致标过期；Muse 待回写时旧图仍标过期。"""
+    if a.get("kind") != "character" or not f.is_file():
+        return False
+    if not (a.get("look_desc") or ""):
+        return False
+    rec = (state or {}).get(a.get("file") or "")
+    if not rec:
+        return True
+    if rec.get("hash") != _prompt_hash(raw):
+        return True
+    if rec.get("pending") and f.stat().st_mtime <= float(
+            rec.get("image_mtime") or 0):
+        return True
+    return False
+
+
 def assets_status(p, ep: str = "EP001") -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
     parsed = load_segments(p.root, ep)
@@ -1249,6 +1316,12 @@ def assets_status(p, ep: str = "EP001") -> dict:
             p.root, ep).read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 无状态文件=没编辑过人物表
         ct_state = {}
+    prompt_state = {}
+    try:
+        prompt_state = json.loads(_asset_prompt_state_path(
+            p.root, ep).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 无指纹记录=旧图待核对
+        prompt_state = {}
     home = asset_home(p.root, ep)
     cfg = p.product_drama() or {}
     from . import styles as _styles
@@ -1258,29 +1331,10 @@ def assets_status(p, ep: str = "EP001") -> dict:
     from . import pd_looks as _looks
     expanded = []
     for a in extract_assets(parsed):
-        # 编码造型变体（C01 张佳琳前期 / C02 张佳琳后期）：清单本身
-        # 已按造型拆图，不再按人物表多造型二次展开；造型描述按
-        # character+look_tag 对人物表取，文件保持编码名
-        if a["kind"] == "character" and a.get("look_tag"):
-            base = a.get("character") or a["name"]
-            looks = _looks.character_looks(characters.get(base))
-            idx = next((i for i, lk in enumerate(looks)
-                        if _looks.look_tag(lk.get("label") or "")
-                        == a["look_tag"]), 0)
-            look = looks[idx] if looks else {}
-            expanded.append({
-                **a, "base_file": a["file"], "character": base,
-                "look_index": idx,
-                "look_label": look.get("label") or a["look_tag"],
-                "look_desc": look.get("desc") or "",
-                "asset_role": "sheet",
-                "role_label": _looks.ROLE_LABEL["sheet"],
-                "group": f"{base}·{a['look_tag']}",
-                "consistency_note": (
-                    "一致性锚点：⑤生成视频时作为参考图传入，"
-                    "图内人脸近景锁脸、三视图锁服装全身")})
-        # 人物按造型展开：每套造型一张图（三视图+人脸同图，旧单图兼容/保留）
-        elif a["kind"] == "character" and not _looks.parse_look_asset_file(a["file"]):
+        # 人物按造型展开：每套造型一张图（三视图+人脸同图）；清单
+        # 已拆造型（01_张佳琳_前期/02_张佳琳_后期、C01/C02）只返回
+        # 本套一张，造型按归一化人名+造型标签对人物表取，不二次展开
+        if a["kind"] == "character":
             expanded.extend(_looks.expand_character_asset(a, characters))
         else:
             expanded.append(a)
@@ -1293,6 +1347,10 @@ def assets_status(p, ep: str = "EP001") -> dict:
         raw, note = (("", "") if a["kind"] == "product"
                      else summarize_asset_prompt(a, parsed, cfg, _style,
                                                  characters=characters))
+        char_base = _looks.normalize_character_name(
+            a.get("character") or a["name"], a["file"])[0] \
+            if a["kind"] == "character" else ""
+        prompt_stale = _asset_prompt_stale(prompt_state, a, raw, f)
         assets.append({**a, "exists": f.is_file(),
                        "path": f.relative_to(p.root).as_posix() if f.is_file() else "",
                        "size": f.stat().st_size if f.is_file() else 0,
@@ -1300,18 +1358,18 @@ def assets_status(p, ep: str = "EP001") -> dict:
                        # 切画风前生成的图：卡面标「旧画风·已过期」，不误认新图
                        "style_stale": bool(f.is_file() and style_changed
                                            and f.stat().st_mtime < style_changed),
-                       "character_table_stale": bool(
+                       "prompt_stale": prompt_stale,
+                       "character_table_stale": bool(prompt_stale or (
                            a["kind"] == "character" and f.is_file()
-                           and a["name"] in (ct_state.get("changed") or [])
+                           and char_base in (ct_state.get("changed") or [])
                            and f.stat().st_mtime
-                           < float(ct_state.get("updated_at") or 0)),
+                           < float(ct_state.get("updated_at") or 0))),
                        "prompt_raw": raw, "prompt_note": note,
                        "reference": _looks.generation_reference(
                            a, home, p.root),
                         "has_character_table": bool(
                             a["kind"] == "character"
-                            and (a.get("character") or a["name"])
-                            in characters),
+                            and char_base in characters),
                         # 单张生成确认框展示的最终提示词（画风硬约束已注入；
                        # 产品图不 AI 重画）
                        "prompt": ("产品图用上传原图，不 AI 重画" if a["kind"] == "product"
@@ -1335,8 +1393,11 @@ def assets_status(p, ep: str = "EP001") -> dict:
     model = (_settings.seedream_image_model if prov == "volcengine"
              else _settings.siliconflow_image_model if prov == "siliconflow"
              else _settings.minimax_image_model)
-    char_names = [(a.get("character") or a["name"]) for a in assets
-                  if a["kind"] == "character"]
+    from . import pd_looks as _looks2
+    char_names = [_looks2.normalize_character_name(
+        a.get("character") or a["name"], a["file"])[0]
+        for a in assets if a["kind"] == "character"
+        and not a.get("unreferenced")]
     return {"assets": assets, "missing": missing,
             "unreferenced": unreferenced,
             "unreferenced_count": len(unreferenced),
@@ -1399,9 +1460,15 @@ def _asset_prompt(a: dict, cfg: dict, style: dict | None = None) -> str:
     name, kind = a["name"], a["kind"]
     prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
     if kind == "character":
-        return (_character_body(name, style, a.get("asset_role") or "sheet",
+        from . import pd_looks as _looks
+        base, _tag = _looks.normalize_character_name(
+            a.get("character") or name, a.get("file") or "")
+        return (_character_body(base or name, style,
+                                a.get("asset_role") or "sheet",
                                 a.get("look_label") or "")
-                + "，干净浅灰背景，无文字无水印。外貌服装以剧本人物表本套造型为准。")
+                + "，干净浅灰背景，无文字无水印。年龄、发型与服装以"
+                "确认框补充描述为准，不要默认套用黑色西装或职业正装"
+                "造型，除非描述明确要求。")
     if kind == "scene":
         return (f"场景首帧空镜图：{name}，严格空镜，画面中没有任何人物、"
                 "无人脸、无人影，光线色调与剧本一致，无文字无水印。")
@@ -1496,14 +1563,17 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
     segs = [s for s in (parsed or {}).get("segments") or []
             if any(u.get("file") in (a.get("file"), a.get("base_file"))
                    for u in s.get("uploads") or [])]
+    from . import pd_looks as _looks
+    char_base, _char_tag = _looks.normalize_character_name(
+        a.get("character") or name, a.get("file") or "")
     if not segs:
         # 无段引用但有人物表：人物图仍按人物表生成，不套空模板
         info = (characters or {}).get(
-            a.get("character") or name) if kind == "character" else None
+            char_base) if kind == "character" else None
         if info:
             part, note = character_table_prompt_part(
                 info, a.get("look_index") or 0)
-            body = _character_body(name, style,
+            body = _character_body(char_base or name, style,
                                    a.get("asset_role") or "sheet",
                                    a.get("look_label") or "")
             if part:
@@ -1513,7 +1583,8 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
         return _asset_prompt(a, cfg, style), (
             "提示词不完整：③段提示词里没有引用这张图的段落，"
             "请在确认框补充画面描述再生成" if parsed else "")
-    char_names = {(u.get("character") or u["name"])
+    char_names = {_looks.normalize_character_name(
+                      u.get("character") or u["name"], u["file"])[0]
                   for s in (parsed or {}).get("segments") or []
                   for u in s.get("uploads") or []
                   if asset_kind(u["file"], u["name"]) == "character"}
@@ -1553,7 +1624,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             "请在确认框补充地点/时间/光线/陈设再生成")
         return body + "。", note
     if kind == "character":
-        base_name = a.get("character") or name
+        base_name = char_base or name
         # 多造型：段线索只取本造型段落，后期服装不串进前期图（反之亦然）；
         # 编码变体资产 segs 已按文件过滤（C01 只含前期段），不重复判定
         info0 = (characters or {}).get(base_name)
@@ -1585,7 +1656,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                         clues.append(c)
             if len(clues) >= 5:
                 break
-        body = _character_body(name, style,
+        body = _character_body(base_name, style,
                                a.get("asset_role") or "sheet",
                                a.get("look_label") or "")
         # 人物表优先（年龄/本套造型/气质），段提示词线索叠加在后
@@ -1596,24 +1667,33 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                 info, a.get("look_index") or 0)
             if part:
                 body += "。人物表（" + info.get("source", "") + "）：" + part
+            if look_note and a.get("look_tag") and \
+                    a.get("base_file") == a.get("file"):
+                # 清单已拆的指定造型图，不提示在确认框切换成其他造型
+                look_note = look_note.split("人物表含多套造型")[0].rstrip("；")
             if look_note:
                 notes.append(look_note)
             if not info.get("look"):
                 notes.append(
-                    f"人物表里{name}缺造型列（发型/服装），提示词只有"
+                    f"人物表里{base_name}缺造型列（发型/服装），提示词只有"
                     "年龄/身份，可在①②补造型或点「补生成人物表」")
         elif characters is not None:
             notes.append(
-                f"缺人物表：{name}不在①原剧本/②植入剧本的人物表里，"
+                f"缺人物表：{base_name}不在①原剧本/②植入剧本的人物表里，"
                 "提示词仅来自段提示词线索，年龄发型可能随机；"
                 "去①/②文档补人物表，或点④「补生成人物表」后重新生成")
         if clues:
             clues.sort(key=lambda c: base_name not in c)  # 本人名的线索优先
             body += "。外貌服装线索（来自段提示词）：" + "；".join(clues[:5])
+        if not (info and info.get("look")) and not clues:
+            # 匹配不到造型时不编造统一服装，也不让模型默认西装套装
+            body += ("。年龄、发型与服装以确认框补充描述为准，"
+                     "不要默认套用黑色西装或职业正装造型，"
+                     "除非描述明确要求")
         body += "。干净浅灰背景，不带具体场景剧情，无文字无水印。"
         if not clues and not info:
             notes.append(
-                f"提示词不完整：段提示词未描述{name}的外貌/年龄/发型/服装，"
+                f"提示词不完整：段提示词未描述{base_name}的外貌/年龄/发型/服装，"
                 "请在确认框补充再生成，避免生成随机长相")
         return body, "；".join(notes)
     if kind == "product_use":
@@ -1848,6 +1928,10 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             task["target"] = {"path": (home / a["file"]).relative_to(p.root).as_posix(),
                               "version": 1}
             nodes._save_task(p, ep, task)
+            _record_asset_prompt(
+                p, ep, a["file"], prompt, pending=True,
+                image_mtime=(home / a["file"]).stat().st_mtime
+                if (home / a["file"]).is_file() else 0)
             results.append({**a, "status": "muse_task", "task_id": task["task_id"]})
         else:
             if not confirm:
@@ -1875,6 +1959,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 name=a["name"], file_path=dst, version=res.get("version", 1),
                 source="api", slot=(a.get("asset_role") or "sheet")
                 if a["kind"] == "character" else "")
+            _record_asset_prompt(p, ep, a["file"], prompt,
+                                 image_mtime=dst.stat().st_mtime)
             results.append({**a, "status": "generated", "job": res, "asset": entry})
     return {"suite": suite, "results": results,
             "remaining_missing": [a["file"] for a in assets_status(p, ep)["missing"]]}
@@ -2028,6 +2114,9 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         task["target"] = {"path": dst.relative_to(p.root).as_posix(),
                           "version": _next_asset_version(p, category, name)}
         nodes._save_task(p, ep, task)
+        _record_asset_prompt(
+            p, ep, fname, prompt, pending=True,
+            image_mtime=dst.stat().st_mtime if dst.is_file() else 0)
         return {"suite": "muse", "status": "muse_task", "file": fname,
                 "task_id": task["task_id"], "task": task}
     if not confirm:
@@ -2055,6 +2144,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                                  source="api",
                                  slot=(hit.get("asset_role") or "sheet")
                                  if kind == "character" else "")
+    _record_asset_prompt(p, ep, fname, prompt,
+                         image_mtime=dst.stat().st_mtime)
     return {"suite": "api", "status": "generated", "file": fname,
             "path": dst.relative_to(p.root).as_posix(), "job": res, "asset": entry}
 
@@ -2080,6 +2171,15 @@ def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
     entry = nodes.register_asset(p, category=category, name=name, file_path=dst,
                                  version=_next_asset_version(p, category, name),
                                  source="upload", locked=(kind == "product"))
+    # 用户上传图视为按当前造型确认，记录当前提示词指纹消过期标记
+    try:
+        cur = next((x for x in assets_status(p, ep)["assets"]
+                    if x["file"] == fname), None)
+        if cur:
+            _record_asset_prompt(p, ep, fname, cur.get("prompt_raw") or "",
+                                 image_mtime=dst.stat().st_mtime)
+    except Exception:  # noqa: BLE001 指纹失败不阻断上传
+        pass
     return {"status": "uploaded", "file": fname,
             "path": dst.relative_to(p.root).as_posix(), "asset": entry}
 

@@ -18,6 +18,59 @@ ROLE_LABEL = {"sheet": "三视图+人脸"}
 _REF_PRIORITY = {"sheet": 0, "character": 0, "scene": 1, "product": 2,
                  "product_use": 3, "prop": 4}
 _LOOK_TAG = r"(?:前期|后期|初期|中期|末期|造型[一二三四五六七八九十\d]+)"
+# 清单括号名常带描述后缀（张佳琳前期人物图，三视图+人脸同图 /
+# 万鑫人物图）：不剥掉就匹配不到人物表人名，造型一个没用上、
+# 提示词只剩通用三视图句，模型默认生成黑色西装套装（2026-12-16
+# 用户截图实测三人同造型）。匹配前统一归一化人名。
+_NAME_DESCRIPTORS = (
+    "三视图+人脸同图", "三视图＋人脸同图", "三视图+人脸",
+    "三视图＋人脸", "人脸近景特写", "人物三视图", "人物设定图",
+    "角色设定图", "人脸近景", "人物图", "角色图", "定妆照",
+    "设定图", "三视图", "人脸图", "人物", "角色")
+
+
+def _strip_name_descriptors(text: str) -> str:
+    s = re.split(r"[，,；;]", text or "")[0].strip()
+    changed = True
+    while changed and s:
+        changed = False
+        s2 = re.sub(r"_v\d+$", "", s)
+        s2 = re.sub(r"[（(][^）)]*[）)]$", "", s2).strip(" _-·:：")
+        for suf in _NAME_DESCRIPTORS:
+            if s2.endswith(suf) and len(s2) > len(suf):
+                s2 = s2[:-len(suf)].strip(" _-·:：")
+                break
+        if s2 != s:
+            s, changed = s2, True
+    return s.strip(" _-·:：")
+
+
+def normalize_character_name(name: str = "",
+                             file: str = "") -> tuple[str, str]:
+    """清单名/文件名 → (人物表人名, 造型标签)。
+
+    01_张佳琳_前期.jpg +「张佳琳前期人物图，三视图+人脸同图」
+    → (张佳琳, 前期)；03_万鑫.jpg +「万鑫人物图」→ (万鑫, "")；
+    编码 C01 +「张佳琳」→ (张佳琳, "")，C02+「张佳琳后期」→
+    (张佳琳, 后期)。名字是编码/为空时从文件名剥序号推导。"""
+    stem = Path(file or "").stem
+    raw = (name or "").strip()
+    if not raw or raw == stem or re.fullmatch(r"[CSP]\d+", raw):
+        raw = stem
+    s = _strip_name_descriptors(raw)
+    s = _strip_name_descriptors(re.sub(r"^\d+[_-]", "", s))
+    m = re.match(r"^(.+?)[_-]?(" + _LOOK_TAG + r")$", s)
+    if m and m.group(1).strip(" _-"):
+        return m.group(1).strip(" _-"), m.group(2)
+    if stem:
+        fs = _strip_name_descriptors(
+            re.sub(r"^\d+[_-]", "", stem))
+        fm = re.match(r"^(.+?)[_-]?(" + _LOOK_TAG + r")$", fs)
+        if fm and (not s or fm.group(1).strip(" _-") == s):
+            return fm.group(1).strip(" _-"), fm.group(2)
+        if not s:
+            s = fs
+    return s, ""
 
 
 def look_tag(label: str) -> str:
@@ -44,31 +97,50 @@ def expand_character_asset(a: dict, characters: dict | None) -> list[dict]:
 
     单造型文件名不变（01_苏晚.jpg，旧图直接兼容）；多造型拆
     01_苏晚_前期.jpg / 01_苏晚_后期.jpg，旧单图转自定义卡保留不丢。
+    清单本身已按造型拆图（01_张佳琳_前期 / 02_张佳琳_后期、C01/C02）
+    时只返回本套一张，造型描述按归一化人名+造型标签对人物表取，
+    不再按多造型二次展开、也不因括号名带「人物图」后缀匹配失败。
     """
-    info = (characters or {}).get(a.get("name") or "")
+    base, file_tag = normalize_character_name(
+        a.get("character") or a.get("name") or "", a.get("file") or "")
+    tag = a.get("look_tag") or file_tag
+    info = (characters or {}).get(base)
     looks = character_looks(info)
+    common = {
+        "character": base,
+        "asset_role": "sheet",
+        "role_label": ROLE_LABEL["sheet"],
+        "consistency_note": (
+            "一致性锚点：⑤生成视频时作为参考图传入，"
+            "图内人脸近景锁脸、三视图锁服装全身"),
+    }
+    if tag:
+        idx = next((i for i, lk in enumerate(looks)
+                    if look_tag(lk.get("label") or "") == tag), 0)
+        look = looks[idx] if looks else {}
+        return [{**a, **common,
+                 "name": (f"{base}{file_tag}" if base and file_tag
+                          else base or a.get("name") or ""),
+                 "base_file": a["file"], "look_index": idx,
+                 "look_label": look.get("label") or tag,
+                 "look_tag": tag, "look_desc": look.get("desc") or "",
+                 "group": f"{base}·{tag}" if base else tag}]
     multi = len(looks) > 1
     out = []
     for i, look in enumerate(looks):
-        tag = look_tag(look.get("label") or "") if multi else ""
-        if multi and not tag:
-            tag = f"造型{i + 1}"
+        ltag = look_tag(look.get("label") or "") if multi else ""
+        if multi and not ltag:
+            ltag = f"造型{i + 1}"
         out.append({
-            **a,
-            "file": look_asset_file(a["file"], tag),
+            **a, **common,
+            "name": base or a.get("name") or "",
+            "file": look_asset_file(a["file"], ltag),
             "base_file": a["file"],
-            "character": a.get("name") or "",
             "look_index": i,
             "look_label": look.get("label") or "",
-            "look_tag": tag,
+            "look_tag": ltag,
             "look_desc": look.get("desc") or "",
-            "asset_role": "sheet",
-            "role_label": ROLE_LABEL["sheet"],
-            "group": (f"{a.get('name') or ''}·{tag}" if tag
-                      else (a.get("name") or "")),
-            "consistency_note": (
-                "一致性锚点：⑤生成视频时作为参考图传入，"
-                "图内人脸近景锁脸、三视图锁服装全身"),
+            "group": (f"{base}·{ltag}" if ltag else base),
         })
     return out
 
@@ -114,6 +186,20 @@ def generation_reference(a: dict, home: Path, project_root: Path) -> dict | None
         alt = look_asset_file(base, "造型1")
         if (home / alt).is_file():
             ref_file = alt
+    if not (home / ref_file).is_file():
+        # 清单已拆造型且序号不同（01_张佳琳_前期 / 02_张佳琳_后期）：
+        # 按归一化人名在设定图目录找首套造型图保脸
+        char, _ = normalize_character_name(
+            a.get("character") or a.get("name") or "", a.get("file") or "")
+        if char and home.is_dir():
+            for pat in (f"*_{char}_前期.*", f"{char}_前期.*",
+                        f"*_{char}_造型1.*", f"{char}_造型1.*"):
+                hit = next((f for f in sorted(home.glob(pat))
+                            if f.is_file() and f.name != a.get("file")
+                            and not re.search(r"_v\d+$", f.stem)), None)
+                if hit:
+                    ref_file = hit.name
+                    break
     ref_path = home / ref_file
     try:
         rel = ref_path.relative_to(project_root).as_posix()
@@ -135,14 +221,17 @@ def detect_segment_look(seg: dict, name: str, looks: list[dict]) -> tuple[int, b
         return 0, True
     tags = [look_tag(x.get("label") or "") or f"造型{i + 1}"
             for i, x in enumerate(looks)]
+    base, _ = normalize_character_name(name)
     for u in seg.get("uploads") or []:
-        if u.get("name") == name:
-            parsed = parse_look_asset_file(u.get("file") or "")
-            if parsed and parsed["tag"] in tags:
-                return tags.index(parsed["tag"]), True
+        ubase, utag = normalize_character_name(
+            u.get("character") or u.get("name") or "", u.get("file") or "")
+        if ubase == base:
+            tag = u.get("look_tag") or utag
+            if tag in tags:
+                return tags.index(tag), True
     text = (seg.get("prompt") or "") + "\n" + (seg.get("title") or "")
     for i, tag in enumerate(tags):
-        if re.search(re.escape(name) + r"[^。\n]{0,12}" + re.escape(tag), text) \
+        if re.search(re.escape(base) + r"[^。\n]{0,12}" + re.escape(tag), text) \
                 or re.search(re.escape(tag) + r"造型", text):
             return i, True
     scene = seg.get("scene") or ""
@@ -168,21 +257,29 @@ def assign_look_segments(assets: list[dict], segments: list[dict],
     groups: dict[tuple, list[dict]] = {}
     for a in assets:
         if a.get("kind") == "character" and a.get("look_tag"):
-            groups.setdefault((a.get("character") or a.get("name") or "",
-                               a.get("base_file") or ""), []).append(a)
+            char, _ = normalize_character_name(
+                a.get("character") or a.get("name") or "",
+                a.get("file") or "")
+            # 已拆造型序号不同（01_前期/02_后期）也按同一人物分组，
+            # 不再以 base_file 区分成两组各标全部段
+            groups.setdefault((char, ""), []).append(a)
     for (name, base), group in groups.items():
         if len(group) <= 1:
             continue
         group.sort(key=lambda x: x.get("look_index") or 0)
         looks = character_looks((characters or {}).get(name))
-        files = {base} | {a["file"] for a in group}
+        files = {a["file"] for a in group} | {
+            a.get("base_file") or "" for a in group}
         for a in group:
             a["segments"] = []
             a["segments_unmarked"] = []
             a["segments_note"] = ""
         for seg in segments or []:
-            if not any(u.get("name") == name or u.get("file") in files
-                       for u in seg.get("uploads") or []):
+            if not any(normalize_character_name(
+                    u.get("character") or u.get("name") or "",
+                    u.get("file") or "")[0] == name
+                    or u.get("file") in files
+                    for u in seg.get("uploads") or []):
                 continue
             idx, explicit = detect_segment_look(seg, name, looks)
             target = group[min(idx, len(group) - 1)]
@@ -211,26 +308,31 @@ def resolve_segment_refs(seg: dict, *, home: Path, project_root: Path,
     for u in seg.get("uploads") or []:
         kind = asset_kind_fn(u["file"], u.get("name") or "")
         parsed = parse_look_asset_file(u["file"]) if kind == "character" else None
-        # 编码造型变体（C01前期/C02后期，解析器已标 look_tag）：清单
-        # 文件本身就是该造型图，原样挂载，不按人物表再换造型文件名
-        if kind == "character" and u.get("look_tag"):
-            refs.append({"file": u["file"], "name": u.get("name") or "",
+        char, name_tag = normalize_character_name(
+            u.get("character") or u.get("name") or "", u["file"])
+        utag = u.get("look_tag") or name_tag
+        # 已按造型拆图（01_张佳琳_前期、C01/C02）：清单文件本身就是
+        # 该造型图，原样挂载，不按人物表再换造型文件名
+        if kind == "character" and utag:
+            refs.append({"file": u["file"],
+                         "name": f"{char}{utag}" if char else u.get("name") or "",
                          "kind": "character", "asset_role": "sheet",
                          "role_label": ROLE_LABEL["sheet"],
-                         "look_tag": u["look_tag"], "src_n": u.get("n")})
+                         "look_tag": utag, "src_n": u.get("n")})
         elif kind == "character" and not parsed:
-            info = (characters or {}).get(u.get("name") or "")
+            info = (characters or {}).get(char)
             looks = character_looks(info)
-            idx, explicit = detect_segment_look(seg, u.get("name") or "", looks)
+            idx, explicit = detect_segment_look(seg, char, looks)
             if len(looks) > 1 and not explicit:
                 warnings.append(
-                    f"{u.get('name')}有多套造型、本段未标注当前造型，"
+                    f"{char}有多套造型、本段未标注当前造型，"
                     f"暂按{look_tag(looks[idx].get('label') or '') or '第一套'}"
                     "挂载，请在③标注造型或核对")
             tag = (look_tag(looks[idx].get("label") or "")
                    or f"造型{idx + 1}") if len(looks) > 1 else ""
             refs.append({"file": look_asset_file(u["file"], tag),
-                         "name": u.get("name") or "", "kind": "character",
+                         "name": char or u.get("name") or "",
+                         "kind": "character",
                          "asset_role": "sheet",
                          "role_label": ROLE_LABEL["sheet"],
                          "look_tag": tag, "src_n": u.get("n")})
