@@ -107,10 +107,82 @@ def test_stage_rules_require_character_table():
     for stage in ("script-source", "product-implant"):
         task = engine._STAGE_TASKS[stage]
         assert "人物表" in task and "造型" in task and "发型" in task
+        # 样例质量标准：生活质感细节 + 禁止空话
+        assert "生活质感" in task and "普通服装" in task
+    assert "起球" in engine._STAGE_TASKS["script-source"]
+    assert "洗得发白" in engine._STAGE_TASKS["script-source"]
     assert "不得删除" in engine._STAGE_TASKS["product-implant"]
     brief = product_drama.product_brief(
         {"target_seconds": 600, "target_model": "wan3"}, "product-implant")
     assert "人物表" in brief and "造型" in brief
+    rule = product_drama.CHARACTER_TABLE_RULE
+    for token in ("隐藏信息", "服装档次", "起球的深色卫衣", "洗得发白的校服",
+                  "脏球鞋", "袖口常卷起", "粗金链", "手机壳发黄", "挂工牌",
+                  "脸蛋冻得通红", "几乎素颜", "唇色转正红", "前期（工厂/家里）",
+                  "后期（公司）", "禁止", "普通服装/日常打扮/穿着得体",
+                  "性格决定表情", "功能关联产品植入"):
+        assert token in rule, token
+    # 样例人物不进应用规则（匿名化示例）
+    for name in ("张佳琳", "万鑫", "周城", "连景琳"):
+        assert name not in rule
+
+
+# 样例式人物表（虚构人物）：身份含隐藏信息、造型带状态词与标志物、
+# 多造型分阶段、性格与剧情功能用「；」分开
+SAMPLE_TABLE = (
+    "## 人物表\n\n"
+    "| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+    "|---|---|---|---|---|\n"
+    "| 沈小禾 | 30 | 沈氏集团董事长继承人，隐瞒身份在自家工厂做普工"
+    "（她自己也不知道） | 前期（工厂/家里）：素色针织衫+深色工装外套"
+    "+直筒长裤+平底鞋，低马尾、几乎素颜，袖口常卷起；后期（公司）："
+    "深灰西装套装+白衬衫，头发盘起，极简耳钉，唇色转正红 | "
+    "委屈痛苦、话少刀快；布置好最坏的结果 |\n"
+    "| 高大勇 | 33 | 沈小禾丈夫，爱赌博游手好闲 | 起球深色卫衣或旧夹克"
+    "+松垮运动裤+脏球鞋，胡子拉碴、头发油腻，粗金链（假金），手机壳发黄 | "
+    "爱赌博、邋里邋遢；色厉内荏，爱给人洗脑 |\n"
+    "| 小石头 | 10 | 沈小禾之子，农村小学生 | 洗得发白的校服或旧棉袄"
+    "+深色裤子+运动鞋，旧书包，脸蛋冻得通红 | 懂事天真；护母，"
+    "也是第一个用上产品的人 |\n"
+    "| 阿芬 | 22 | 工厂职工，沈小禾好友，湿巾配方的改良者 | "
+    "工厂蓝色工装+围裙+袖套，马尾、素颜、挂工牌 | 唯唯诺诺、老实本分；"
+    "产品的制作人 |\n")
+
+
+def test_sample_table_prompt_assembly():
+    t = product_drama.parse_character_table(SAMPLE_TABLE)
+    part, note = product_drama.character_table_prompt_part(t["沈小禾"])
+    # 默认第一套造型完整进提示词（服装/发型/妆容/状态细节）
+    for token in ("30岁", "素色针织衫", "深色工装外套", "低马尾",
+                  "几乎素颜", "袖口常卷起", "眉眼带委屈与隐忍",
+                  "眼神利落"):
+        assert token in part, (token, part)
+    # 后期造型不混图、隐藏身份与剧情功能不进画面
+    for token in ("深灰西装", "唇色转正红", "继承人", "隐瞒",
+                  "她自己也不知道", "布置好最坏的结果"):
+        assert token not in part, (token, part)
+    # 提醒列出其他造型全文，确认框可切换
+    assert "其他造型可切换" in note
+    assert "后期（公司）" in note and "深灰西装套装" in note
+
+    part, _ = product_drama.character_table_prompt_part(t["高大勇"])
+    for token in ("起球深色卫衣", "脏球鞋", "粗金链（假金）",
+                  "手机壳发黄", "胡子拉碴", "吊儿郎当"):
+        assert token in part, (token, part)
+    assert "洗脑" not in part
+
+    part, _ = product_drama.character_table_prompt_part(t["小石头"])
+    for token in ("洗得发白的校服", "旧书包", "脸蛋冻得通红",
+                  "身份气质：农村小学生", "眼神清澈懂事"):
+        assert token in part, (token, part)
+    assert "第一个用上产品" not in part and "护母" not in part
+
+    part, _ = product_drama.character_table_prompt_part(t["阿芬"])
+    for token in ("工厂蓝色工装", "围裙", "袖套", "挂工牌", "马尾",
+                  "素颜", "身份气质：工厂职工", "拘谨畏缩的神态",
+                  "憨厚拘谨"):
+        assert token in part, (token, part)
+    assert "产品的制作人" not in part and "配方" not in part
 
 
 def test_generate_character_table_paid_mock(tmp_path, monkeypatch):
@@ -153,6 +225,10 @@ def test_generate_character_table_muse_task(tmp_path, monkeypatch):
     manifest = json.loads(task_file.read_text(encoding="utf-8"))
     assert manifest["target"]["path"].endswith("人物表.md")
     assert "造型" in manifest["prompt"]
+    # 补生成按新标准：推断标注 + 不编造矛盾设定 + 禁空话
+    assert "推断说明" in manifest["prompt"]
+    assert "不编造与剧本矛盾" in manifest["prompt"]
+    assert "普通服装" in manifest["prompt"]
 
 
 def test_frontend_character_table_wiring():

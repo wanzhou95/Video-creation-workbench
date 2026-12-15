@@ -502,13 +502,31 @@ def load_segments(project_root: Path, ep: str = "EP001") -> dict:
 # ④人物图只能从段提示词捡零星线索，年龄发型靠模型随机。修复：
 # ①②规则明确人物表五列+造型可生图；④优先读人物表再叠段线索；
 # 缺表时卡面标注并可补生成人物表（独立文档，不覆盖剧本）。
+# 质量标准按用户 2026-12-16 提供的人物表样例细化（示例匿名化，
+# 样例人物不进应用数据）：身份写关系+隐藏信息，造型带服装状态与
+# 标志物等生活质感细节，多造型分阶段绑场景，性格与剧情功能分开。
 CHARACTER_TABLE_RULE = (
     "人物表（硬要求，文件头必含，Markdown 表格五列："
-    "人物 | 年龄 | 身份 | 造型 | 性格/功能）：每个出场人物一行，"
-    "造型必须写到可直接生成人物图的程度——发型、服装（款式/颜色/材质）、"
-    "鞋、配饰、妆容、标志特征（疤/眼镜/胡须等）；有造型变化的"
-    "分「前期：…；后期：…」写清两套，不要混写。人物表是④人物图"
-    "生成的依据，缺造型列视为不合格。")
+    "人物 | 年龄 | 身份 | 造型 | 性格/功能），每个出场人物一行，"
+    "按下面质量标准写；人物表是④人物图生成依据，缺造型列视为不合格。\n"
+    "·身份：写清与主角的关系、职业/社会身份与隐藏信息（如「某集团"
+    "董事长继承人，隐瞒身份在自家工厂做普工（她自己也不知道）」"
+    "「丈夫，爱赌博游手好闲」「之子，农村小学生」），身份决定气质与"
+    "服装档次，不能只写「女主/男主/配角」。\n"
+    "·造型：写到可直接生成人物图且带生活质感——服装款式+颜色+材质"
+    "与状态（起球的深色卫衣、洗得发白的校服、脏球鞋、袖口常卷起）、"
+    "发型（低马尾/头发盘起/短发利落）、妆容（几乎素颜/素颜/唇色转"
+    "正红）、鞋、配饰与标志物（粗金链（假金）、手机壳发黄、黑框眼镜"
+    "+黑色公文包、挂工牌+围裙袖套、脸蛋冻得通红、疤/胡须）；禁止"
+    "只写「普通服装/日常打扮/穿着得体」这类空话。\n"
+    "·多造型：身份/场景转变导致换装的分阶段写并标注场景，如「前期"
+    "（工厂/家里）：素色针织衫+深色工装外套+直筒长裤+平底鞋，低马尾、"
+    "几乎素颜；后期（公司）：深灰西装套装+白衬衫，头发盘起，极简耳钉，"
+    "唇色转正红」，每套写完整、不要混写。\n"
+    "·性格/功能：先写性格词，再用「；」隔开剧情功能，如「委屈痛苦、"
+    "话少刀快；布置好最坏的结果」「懂事天真；护母，也是第一个用上"
+    "产品的人」「唯唯诺诺、老实本分；产品的制作人」，性格决定表情"
+    "气质，功能关联产品植入。")
 
 _CHARACTER_DOCS = ("视频提示词.md", "原剧本.md", "剧本.md", "人物表.md")
 
@@ -641,8 +659,65 @@ def load_character_table(project_root: Path, ep: str = "EP001") -> dict:
             "found": bool(merged)}
 
 
+# 性格词 → 表情气质（④人物图只取性格定神态，剧情功能不进画面）
+_TRAIT_EXPRESSIONS = (
+    ("唯唯诺诺", "拘谨畏缩的神态"), ("委屈痛苦", "眉眼带委屈与隐忍"),
+    ("话少刀快", "眼神利落、不拖泥带水"), ("爱赌博", "吊儿郎当、不修边幅"),
+    ("游手好闲", "吊儿郎当"), ("邋里邋遢", "不修边幅"),
+    ("懂事天真", "眼神清澈懂事"), ("老实本分", "憨厚拘谨"),
+    ("秉公办事", "严谨克制"), ("爱比较", "带攀比劲儿、神态外放"),
+    ("色厉内荏", "外强中干的神态"), ("心黑", "阴沉算计的眼神"),
+    ("好色", "油滑轻浮的神态"), ("温柔坚定", "温柔而坚定的眼神"),
+    ("强势", "气场强势、目光锐利"), ("只认合同", "公事公办的克制神态"))
+# 剧情功能词：性格/功能列「；」后与含这些词的子句不进画面
+_FUNCTION_WORDS = ("产品", "用上", "制作人", "布置", "结果", "打脸",
+                   "洗脑", "执行人", "继承", "合同", "房产证", "剧情",
+                   "功能", "第一个", "最终", "后来", "结局", "护母")
+# 身份列只取气质相关职业/人群词，隐藏信息不剧透进画面
+_HIDDEN_IDENTITY_WORDS = ("隐瞒", "隐藏", "秘密", "不知道", "继承人",
+                          "真实身份", "卧底", "假扮")
+_IDENTITY_VISUAL_WORDS = ("农村小学生", "小学生", "中学生", "大学生",
+                          "工厂职工", "工厂普工", "普工", "工人", "职工",
+                          "董事长助理", "助理", "农民", "教师", "老师",
+                          "医生", "护士", "司机", "摊主", "店员", "服务员",
+                          "保安", "快递员", "外卖员", "厨师", "老板娘",
+                          "老板", "经理", "村干部", "退休老人", "老人")
+
+
+def _personality_expression(personality: str) -> str:
+    """性格/功能列 → 气质表情片段：取「；」前性格词并转神态描述，
+    剧情功能（如第一个用上产品的人）不塞进画面。"""
+    trait = re.split(r"[；;]", personality or "")[0]
+    clauses = [c.strip() for c in re.split(r"[，,、]", trait)
+               if c.strip()
+               and not any(w in c for w in _FUNCTION_WORDS)]
+    if not clauses:
+        return ""
+    expr = [v for k, v in _TRAIT_EXPRESSIONS
+            if any(k in c for c in clauses)]
+    base = "、".join(clauses)
+    return (f"气质表情：{base}"
+            + (f"（{'、'.join(dict.fromkeys(expr))}）" if expr else ""))
+
+
+def _identity_visual(identity: str) -> str:
+    """身份列 → 气质片段：只留职业/人群词，隐藏身份不进画面。"""
+    text = re.sub(r"[（(][^）)]*[）)]", "", identity or "")
+    clauses = [c for c in re.split(r"[，,；;。]", text)
+               if c and not any(w in c for w in _HIDDEN_IDENTITY_WORDS)]
+    hits = [w for w in _IDENTITY_VISUAL_WORDS
+            if any(w in c for c in clauses)]
+    hits = [h for h in hits
+            if not any(h != o and h in o for o in hits)]
+    return "身份气质：" + "、".join(hits[:2]) if hits else ""
+
+
 def character_table_prompt_part(info: dict) -> tuple[str, str]:
-    """人物表 → 人物图提示词片段 + 提醒（多造型默认第一套）。"""
+    """人物表 → 人物图提示词片段 + 提醒。
+
+    造型列完整进提示词（服装状态/配饰标志物/发型妆容）；多造型默认
+    第一套，提醒里列出其他造型全文可在确认框切换；性格转表情气质、
+    剧情功能不进画面；身份只取气质词、隐藏信息不剧透。"""
     bits = []
     if info.get("age"):
         age = str(info["age"])
@@ -652,16 +727,31 @@ def character_table_prompt_part(info: dict) -> tuple[str, str]:
     if looks:
         first = looks[0]
         label = f"默认造型{first['label']}" if first.get("label") else "造型"
-        bits.append(f"{label}：{first['desc']}")
+        desc = re.sub(r"[（(]造型为推断[^）)]*[）)]", "", first["desc"])
+        bits.append(f"{label}：{desc.strip(' ，,；;')}")
         if len(looks) > 1:
-            others = "、".join(x["label"] or f"造型{i + 2}"
-                               for i, x in enumerate(looks[1:]))
-            note = (f"人物表含多套造型（{others}），本图默认用"
-                    f"{first['label'] or '第一套'}，可在确认框改")
-    if info.get("personality"):
-        bits.append(f"气质：{info['personality']}")
-    elif info.get("identity"):
-        bits.append(f"身份气质：{info['identity'][:60]}")
+            others = "；".join(
+                f"{x['label'] or f'造型{i + 2}'}："
+                + re.sub(r"[（(]造型为推断[^）)]*[）)]", "", x["desc"])
+                for i, x in enumerate(looks[1:]))
+            note = (f"人物表含多套造型，本图默认用"
+                    f"{first['label'] or '第一套'}；其他造型可切换"
+                    f"（把提示词默认造型段替换为对应段）：{others}")
+    ident = _identity_visual(info.get("identity") or "")
+    if ident:
+        bits.append(ident)
+    expr = _personality_expression(info.get("personality") or "")
+    if not expr and info.get("identity"):
+        # 列表行人物表性格混在身份描述里：剔除关系/年龄/职业词后取性格
+        rest = "，".join(
+            c for c in re.split(r"[，,；;。]", info["identity"])
+            if c and "岁" not in c
+            and not any(w in c for w in _IDENTITY_VISUAL_WORDS)
+            and not any(w in c for w in ("丈夫", "妻子", "之子", "之女",
+                                         "好友", "女主", "男主", "配角")))
+        expr = _personality_expression(rest)
+    if expr:
+        bits.append(expr)
     return "；".join(bits), note
 
 
@@ -835,7 +925,11 @@ _APPEAR_WORDS = ("岁", "身高", "身材", "高挑", "清瘦", "微胖", "头�
                  "发型", "长发", "短发", "马尾", "盘发", "刘海", "眼镜",
                  "口红", "妆", "耳环", "珍珠", "项链", "手表", "穿", "大衣",
                  "外套", "裙", "西装", "衬衫", "夹克", "毛衣", "棉袄",
-                 "制服", "工装", "鞋", "围巾", "帽", "胡须", "领带")
+                 "制服", "工装", "鞋", "围巾", "帽", "胡须", "领带",
+                 "起球", "发白", "卫衣", "运动裤", "球鞋", "校服",
+                 "书包", "工牌", "围裙", "袖套", "金链", "手机壳",
+                 "素颜", "唇色", "耳钉", "公文包", "胡子", "针织衫",
+                 "裤", "卷起", "冻得通红", "油腻")
 
 
 def _clean_desc(text: str) -> str:
@@ -1031,9 +1125,12 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
         + CHARACTER_TABLE_RULE + "\n"
         + ("必须覆盖这些人物（④设定图清单）："
            + "、".join(dict.fromkeys(names)) + "\n" if names else "")
-        + "已有文档写明的年龄/身份/外貌逐字保留；文档没写的造型按"
-          "人物身份、年龄与剧情合理设计（发型/服装/鞋/配饰/妆容/"
-          "标志特征齐全），同一人物全片造型一致；有造型变化分前期/后期。\n"
+        + "已有文档写明的年龄/身份/隐藏信息/外貌逐字保留；文档没写明"
+          "的造型按人物身份、年龄与剧情合理推断（服装状态/发型/妆容/"
+          "配饰标志物齐全，禁止「普通服装」等空话），不编造与剧本矛盾"
+          "的设定；推断的人物在表格下方另起一行标注「推断说明：<人名>"
+          "造型为推断，可改」；同一人物全片造型一致，有造型变化分前期/"
+          "后期并标注场景。\n"
         + "输入文档：" + "、".join(f"剧集/{ep}/{f}" for f, _ in docs))
     if preview:
         return {"preview": True, "suite": suite,
