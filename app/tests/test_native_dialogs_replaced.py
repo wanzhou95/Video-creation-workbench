@@ -46,8 +46,11 @@ def test_key_confirm_flows_use_app_confirm():
     assert "title: '上传文件名不同'" in ADAPTER
     assert "await confirmUploadName(" in ADAPTER
     assert "title: '造型为空'" in ADAPTER
-    # 计费确认闸门仍在（await 后才继续，取消 return）
-    assert ADAPTER.count("title: '确认计费生成'") >= 9
+    # 计费确认闸门仍在（await 后才继续，取消 return）；④设定图确认框
+    # 标题改为生成设定图/生成全部缺图，按钮文案仍是确认计费生成
+    assert ADAPTER.count("title: '确认计费生成'") + \
+        ADAPTER.count("'确认计费生成'") >= 9
+    assert "title: '生成全部缺图'" in ADAPTER
     assert "okText: '确认计费'" in ADAPTER
 
 

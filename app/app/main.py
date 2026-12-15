@@ -1888,9 +1888,12 @@ def _node_call(fn):
 
 
 @app.get("/api/projects/{pid}/nodes")
-def get_nodes(pid: str, ep: str = "EP001"):
+def get_nodes(pid: str, ep: str = "EP001", request: Request = None):
     """节点聚合：文本/分镜/参考图资产/Muse 任务 + 当前生效双套。"""
-    return node_layer.aggregate(_project(pid), ep)
+    out = node_layer.aggregate(_project(pid), ep)
+    out["paid_allowed"] = _paid_allowed(_auth_user(request)) \
+        if request is not None else True
+    return out
 
 
 @app.put("/api/projects/{pid}/nodes/text")
@@ -2172,11 +2175,17 @@ class ProductAssetsIn(BaseModel):
     suite: str | None = None
     confirm: bool = False
     files: list[str] | None = None
+    provider: str | None = None
+    model: str | None = None
 
 
 @app.get("/api/projects/{pid}/product-drama/assets")
-def product_drama_assets(pid: str, ep: str = "EP001"):
-    return product_drama.assets_status(_project(pid), ep)
+def product_drama_assets(pid: str, ep: str = "EP001", request: Request = None):
+    out = product_drama.assets_status(_project(pid), ep)
+    # ④确认框生图模型下拉据此灰化付费通道（付费禁用只能选 Muse）
+    out["paid_allowed"] = _paid_allowed(_auth_user(request)) \
+        if request is not None else True
+    return out
 
 
 class ProductAssetsCleanupIn(BaseModel):
@@ -2269,7 +2278,8 @@ def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Requ
             _require_paid(request)
     try:
         return product_drama.generate_assets(
-            p, ep, suite=body.suite, confirm=body.confirm, files=body.files)
+            p, ep, suite=body.suite, confirm=body.confirm, files=body.files,
+            provider=body.provider, model=body.model)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

@@ -98,11 +98,60 @@ def image_model_for(provider: str | None = None) -> str:
             else settings.minimax_image_model)
 
 
+def image_channels() -> list[dict]:
+    """④设定图生图通道清单（确认框下拉数据源）：Muse ¥0 + 已注册
+    付费通道，带单价/是否已配置 key/是否支持参考图。前端据此灰化
+    未配置通道、切换时联动费用；后端生成前再校验，不信任前端。"""
+    def ch(value, provider, model, label, configured, reference, note):
+        return {"value": value, "provider": provider, "model": model,
+                "label": label, "price": IMAGE_PRICE.get(model, 0),
+                "configured": bool(configured),
+                "reference_image": bool(reference), "note": note}
+    return [
+        ch(f"volcengine|{settings.seedream_image_model}", "volcengine",
+           settings.seedream_image_model, "火山 Seedream-5.0-flash",
+           settings.volcengine_image_configured, True,
+           "同步生成，支持参考图保脸/保包装"),
+        ch("muse", "muse", "", "Muse 队列", True, True,
+           "¥0 建队列任务，巡检生成回写后确认登记"),
+        ch(f"minimax|{settings.minimax_image_model}", "minimax",
+           settings.minimax_image_model, "MiniMax Image",
+           settings.minimax_image_configured, False,
+           "同步生成；未确认参考图能力，带参考图的设定图不可选"),
+        ch("siliconflow|Kwai-Kolors/Kolors", "siliconflow",
+           "Kwai-Kolors/Kolors", "硅基流动 Kolors",
+           bool(settings.siliconflow_api_key), False,
+           "同步生成；仅文生图，带参考图的设定图不可选"),
+        ch("siliconflow|black-forest-labs/FLUX.1-Kontext-dev", "siliconflow",
+           "black-forest-labs/FLUX.1-Kontext-dev",
+           "硅基流动 FLUX.1-Kontext-dev",
+           bool(settings.siliconflow_api_key), True,
+           "同步生成，支持参考图改图"),
+    ]
+
+
+def validate_image_channel(provider: str | None,
+                           model: str | None) -> tuple[str, str]:
+    """校验生图通道选择：provider 必须是已注册通道，model 必须是
+    该通道注册模型（未传 model 用通道默认模型）。返回 (provider, model)。"""
+    prov = default_image_provider(provider)
+    if prov not in IMAGE_PROVIDERS:
+        raise ValueError(
+            f"未知生图供应商: {prov}（可用: volcengine/siliconflow/minimax）")
+    mdl = (model or image_model_for(prov)).strip()
+    if mdl not in IMAGE_PROVIDERS[prov]["models"]:
+        raise ValueError(
+            f"模型 {mdl} 不在 {prov} 注册清单里"
+            f"（可用: {', '.join(IMAGE_PROVIDERS[prov]['models'])}）")
+    return prov, mdl
+
+
 def capabilities() -> dict:
     """供应商/模型能力与默认选择（前端下拉与灰化的数据源）。"""
     return {"video": VIDEO_CAPABILITIES, "video_provider": active_provider(),
             "image": IMAGE_PROVIDERS, "image_provider": default_image_provider(),
             "image_model": image_model_for(),
+            "image_channels": image_channels(),
             "speech": SPEECH_PROVIDERS, "speech_provider": settings.speech_provider,
             "speech_model": (settings.siliconflow_speech_model if settings.speech_provider == "siliconflow"
                              else settings.minimax_speech_model),

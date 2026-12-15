@@ -1416,7 +1416,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
             "ready": bool(assets) and not missing,
             "segment_count": len(parsed["segments"]),
             "image_provider": prov, "image_model": model,
-            "image_price": _media.IMAGE_PRICE.get(model, 0)}
+            "image_price": _media.IMAGE_PRICE.get(model, 0),
+            "image_channels": _media.image_channels()}
 
 
 def _asset_image_provider(provider: str | None = None) -> str:
@@ -1840,7 +1841,8 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
 
 def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                     confirm: bool = False, files: list[str] | None = None,
-                    force: bool = False) -> dict:
+                    force: bool = False, provider: str | None = None,
+                    model: str | None = None) -> dict:
     """缺图生成：产品图直接复制上传原图登记；其余 Muse 建任务 / API 生图（confirm 门禁）。
 
     API 生图产物复制归位到 设定图/<素材文件名> 并登记资产表；
@@ -1866,6 +1868,10 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 "（产品图用原图不 AI 重画），再生成设定图")
     home.mkdir(parents=True, exist_ok=True)
     suite = nodes.effective_suite(p, ep, suite)
+    # 批量整批统一通道：确认框选的 provider/model 在此校验后全批共用；
+    # Muse 套不走付费通道，provider/model 忽略
+    if suite != "muse":
+        provider, model = media.validate_image_channel(provider, model)
     results = []
     for a in todo:
         if a["kind"] == "product":
@@ -1940,7 +1946,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             res = media.run_image(_styles.apply_style_to_prompt(
                                       prompt, _styles.project_style(p, ep)),
                                   pid=p.root.name, ep=ep,
-                                  provider=_asset_image_provider(),
+                                  provider=provider, image_model=model,
                                   aspect_ratio=(_character_aspect(
                                       _styles.project_style(p, ep),
                                       a.get("asset_role") or "sheet")
@@ -1962,8 +1968,10 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             _record_asset_prompt(p, ep, a["file"], prompt,
                                  image_mtime=dst.stat().st_mtime)
             results.append({**a, "status": "generated", "job": res, "asset": entry})
-    return {"suite": suite, "results": results,
-            "remaining_missing": [a["file"] for a in assets_status(p, ep)["missing"]]}
+    out = {"suite": suite, "provider": provider if suite != "muse" else "muse",
+           "model": model if suite != "muse" else "", "results": results,
+           "remaining_missing": [a["file"] for a in assets_status(p, ep)["missing"]]}
+    return out
 
 
 # ------------------------------------------------------------ 节点页独立操作
@@ -2085,7 +2093,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                 f"保脸参考图 {gen_ref['file']} 还没生成，先生成它再生成本图" \
                 "同一张脸更稳（也可直接生成，靠提示词）"
     mode = "image_to_image" if refs else "text_to_image"
-    provider = _asset_image_provider(provider)
+    # 确认框选的通道在此校验（注册清单外模型直接拒绝，不静默换通道）
+    provider, model = media.validate_image_channel(provider, model)
     params = {"provider": provider, "model": model,
               "aspect_ratio": aspect or None, "target_file": fname,
               "asset_kind": kind}

@@ -145,6 +145,72 @@
     (r.unmatched.length ? '；文件名与设定图清单对不上未上传 ' + r.unmatched.length +
       ' 张（' + r.unmatched.join('、') + '），请改成清单里的同名文件再传' : '') +
     (r.failed.length ? '；失败 ' + r.failed.length + ' 张（' + r.failed.join('；') + '）' : '');
+  /* ④设定图生图模型选择（工作室单张/批量、节点单张/批量共用）：
+     通道清单来自后端 image_channels（单价/已配置/参考图能力），
+     默认火山 Seedream，手动选择记 localStorage 下次沿用；
+     付费禁用账号只能选 Muse，未配置 key / 不支持参考图的通道灰化注明。 */
+  const PD_CHANNEL_KEY = 'pdImageChannel';
+  const pdRetrySuffix = m => /余额不足|欠费|overdue balance|insufficient/i.test(String(m || '')) ? '' : '（可重试）';
+  const pdImageChannels = d => {
+    const list = (d && (d.image_channels ||
+      ((d.capabilities || {}).image_channels))) || [];
+    if (list.length) return list;
+    // 旧后端兜底：按资产状态的默认通道拼最小清单，不静默消失选项
+    return [
+      { value: 'volcengine|' + ((d && d.image_model) || 'doubao-seedream-5-0-flash-260915'),
+        provider: 'volcengine', model: (d && d.image_model) || 'doubao-seedream-5-0-flash-260915',
+        label: '火山 Seedream-5.0-flash', price: (d && d.image_price) ?? 0.12,
+        configured: true, reference_image: true, note: '同步生成，支持参考图' },
+      { value: 'muse', provider: 'muse', model: '', label: 'Muse 队列',
+        price: 0, configured: true, reference_image: true,
+        note: '¥0 建队列任务，巡检生成回写' },
+    ];
+  };
+  const pdChannelSaved = () => {
+    try { return localStorage.getItem(PD_CHANNEL_KEY) || ''; } catch (e) { return ''; }
+  };
+  const pdRememberChannel = v => {
+    try { localStorage.setItem(PD_CHANNEL_KEY, v); } catch (e) {}
+  };
+  const pdChannelUsable = (c, paidAllowed, needsRef) => !!c && c.configured &&
+    !(paidAllowed === false && c.provider !== 'muse') &&
+    !(needsRef && !c.reference_image);
+  const pdDefaultChannel = (channels, paidAllowed, needsRef) => {
+    const saved = channels.find(c => c.value === pdChannelSaved());
+    if (pdChannelUsable(saved, paidAllowed, needsRef)) return saved;
+    return channels.find(c => c.provider === 'volcengine' &&
+             pdChannelUsable(c, paidAllowed, needsRef)) ||
+           channels.find(c => pdChannelUsable(c, paidAllowed, needsRef)) ||
+           channels.find(c => c.provider === 'muse') || channels[0];
+  };
+  const pdChannelOptions = (channels, paidAllowed, needsRef) =>
+    channels.map(c => {
+      const why = !c.configured ? '（未配置 key）'
+        : (paidAllowed === false && c.provider !== 'muse') ? '（未开通付费功能）'
+        : (needsRef && !c.reference_image) ? '（不支持参考图）' : '';
+      return { value: c.value, disabled: !!why,
+        label: c.label + ' · ¥' + (c.price ?? 0) + '/张' + why };
+    });
+  const pdChannelOf = (channels, value) =>
+    channels.find(c => c.value === value) || channels[0];
+  const pdChannelBody = c => c.provider === 'muse'
+    ? { suite: 'muse' }
+    : { suite: 'api', provider: c.provider, model: c.model };
+  const pdChannelCostText = (c, count) => c.provider === 'muse'
+    ? 'Muse 队列 · ¥0（建 ' + count + ' 个任务，巡检生成回写后确认登记）'
+    : c.label + ' · 同步生成 · 预计 ¥' + ((c.price || 0) * count).toFixed(2) +
+      '（¥' + (c.price ?? 0) + '/张 × ' + count + ' 张，产品图复制原图不计费）';
+  /* 确认框内通道下拉联动：切换实时更新副标题费用与确认按钮文案 */
+  const pdBindChannelForm = (helpers, channels, count, subOf) => {
+    const sel = helpers.el.querySelector('#cf_channel');
+    if (!sel) return;
+    const sync = () => {
+      const c = pdChannelOf(channels, sel.value);
+      helpers.setSub(subOf(c));
+      helpers.setOkText(c.provider === 'muse' ? '建 Muse 任务' : '确认计费生成');
+    };
+    sel.onchange = sync; sync();
+  };
   /* 未引用旧图折叠区（工作室④/节点④同源）：换剧本/换③后旧设定图
      不进主列表、不计缺图统计，默认收起；_vN 版本不单独成卡，只标
      版本数。清理整组移入 设定图/历史/未引用清理_<时间>/ 可找回，
@@ -699,7 +765,8 @@
             esc(f.placeholder || '') + '">' + esc(f.value || '') + '</textarea>';
         } else if (f.type === 'select') {
           ctrl = '<select id="' + id + '">' + (f.options || []).map(op =>
-            '<option value="' + esc(op.value) + '"' + (op.value === f.value ? ' selected' : '') + '>' + esc(op.label) + '</option>'
+            '<option value="' + esc(op.value) + '"' + (op.value === f.value ? ' selected' : '') +
+            (op.disabled ? ' disabled' : '') + '>' + esc(op.label) + '</option>'
           ).join('') + '</select>';
         } else {
           ctrl = '<input class="input" id="' + id + '" type="' + (f.type || 'text') + '" value="' + esc(f.value || '') +
@@ -765,7 +832,10 @@
         else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
       };
       const helpers = {
+        el,
         collect,
+        setSub: (t) => { const n = el.querySelector('.sub'); if (n) n.textContent = t; },
+        setOkText: (t) => { const n = el.querySelector('[data-cf="1"]'); if (n) n.textContent = t; },
         set: (k, val) => { const n = el.querySelector('#cf_' + k); if (n && 'value' in n) n.value = val; },
         note: (msg, isErr) => { errBox.style.display = msg ? 'block' : 'none'; errBox.textContent = msg || '';
           errBox.style.background = isErr ? 'rgba(226,105,95,.10)' : 'rgba(120,160,255,.10)';
@@ -2563,13 +2633,11 @@
           '<input id="pdFileId" placeholder="素材ID/文件名（可选，如 01_阿强.jpg）" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px;min-width:200px">' +
           '<select id="pdAspect" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
           '<option value="">比例（默认）</option><option>3:2</option><option>9:16</option><option>16:9</option><option>1:1</option><option>4:5</option></select>' +
-          '<select id="pdSuite" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
-          '<option value="">跟随项目套（' + (d.suite === 'muse' ? 'Muse ¥0' : '原配置') + '）</option>' +
-          '<option value="muse">Muse ¥0</option><option value="api">原配置 API</option></select>' +
-          '<select id="pdProvider" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
-          '<option value="volcengine">火山 Seedream-5.0-flash · ¥0.12/张</option><option value="siliconflow">硅基流动 Kolors/Kontext</option>' +
-          '<option value="minimax">MiniMax Image</option></select>' +
-          '<select id="pdModel" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></select></div>' +
+          '<select id="pdChannel" title="生图模型（默认火山 Seedream，选择会记住；付费禁用只能选 Muse）" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+          pdChannelOptions(pdImageChannels(d), d.paid_allowed, false).map(op =>
+            '<option value="' + esc(op.value) + '"' + (op.disabled ? ' disabled' : '') +
+            (op.value === pdDefaultChannel(pdImageChannels(d), d.paid_allowed, false).value ? ' selected' : '') +
+            '>' + esc(op.label) + '</option>').join('') + '</select></div>' +
           '<textarea id="pdPrompt" placeholder="设定图提示词（如：阿强，30岁，黑框眼镜，灰色卫衣，三视图+4表情，干净浅灰背景，无文字）" ' +
           'style="width:100%;min-height:76px;margin-top:8px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:9px"></textarea>' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">' +
@@ -3131,15 +3199,17 @@
         } catch (e) { pdBox.innerHTML = '<p>设定图清单加载失败：' + esc(e.message) + '</p>'; }
       })();
     }
-    const pdFillModels = () => {
-      const prov = document.getElementById('pdProvider'), sel = document.getElementById('pdModel');
-      if (!prov || !sel) return;
-      const models = (((d.capabilities || {}).image || {})[prov.value] || {}).models || [];
-      sel.innerHTML = models.map(m => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('');
-    };
-    const pdProv = document.getElementById('pdProvider');
-    if (pdProv && !pdProv.dataset.wired) { pdProv.dataset.wired = '1'; pdProv.onchange = pdFillModels; pdFillModels(); }
-    const pdCustomBody = async (preview, confirm) => {
+    const pdChannels = pdImageChannels(d);
+    const pdChanSel = document.getElementById('pdChannel');
+    const pdCurrentChannel = () => pdChannelOf(pdChannels,
+      (pdChanSel && pdChanSel.value) ||
+      pdDefaultChannel(pdChannels, d.paid_allowed, false).value);
+    if (pdChanSel && !pdChanSel.dataset.wired) {
+      pdChanSel.dataset.wired = '1';
+      pdChanSel.onchange = () => pdRememberChannel(pdChanSel.value);
+    }
+    const pdCustomBody = async (preview, confirm, chan) => {
+      chan = chan || pdCurrentChannel();
       let refPath = (document.getElementById('pdRefPath') || {}).value || '';
       const refFile = (document.getElementById('pdRefFile') || {}).files;
       if (!preview && refFile && refFile[0]) {
@@ -3157,9 +3227,7 @@
         name: document.getElementById('pdName').value.trim(),
         file_id: document.getElementById('pdFileId').value.trim(),
         prompt: document.getElementById('pdPrompt').value,
-        suite: document.getElementById('pdSuite').value || null,
-        provider: document.getElementById('pdProvider').value,
-        model: document.getElementById('pdModel').value || null,
+        ...pdChannelBody(chan),
         aspect: document.getElementById('pdAspect').value,
         reference_path: refPath, preview, confirm };
     };
@@ -3169,32 +3237,55 @@
     if (pdPreviewBtn) pdPreviewBtn.onclick = async () => {
       try {
         const ep = (NODE.data || {}).episode || 'EP001';
+        const chan = pdCurrentChannel();
         const r = await api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/assets/custom?ep=' + encodeURIComponent(ep),
-          { method: 'POST', body: JSON.stringify(await pdCustomBody(true, false)) });
-        pdMsg('预览价：' + (r.suite === 'muse' ? 'Muse ¥0 建任务' :
-          (r.provider || '') + ' ' + (r.model || '') + ' 预估 ¥' + (r.estimated_cost ?? 0)) +
+          { method: 'POST', body: JSON.stringify(await pdCustomBody(true, false, chan)) });
+        pdMsg('预览价：' + pdChannelCostText(chan, 1) +
           (r.note ? '（' + r.note + '）' : ''));
       } catch (e) { pdMsg('预览失败：' + e.message); }
     };
     const pdGenBtn = document.getElementById('pdCustomGen');
     if (pdGenBtn) pdGenBtn.onclick = async () => {
-      const suite = document.getElementById('pdSuite').value;
-      const useMuse = suite === 'muse' || (!suite && d.suite === 'muse');
       const kind = document.getElementById('pdKind').value;
-      if (!useMuse && kind !== 'product' && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-        message: '原配置 API 生成设定图，将调用付费生图模型。' }))) return;
+      let chan = pdCurrentChannel();
+      if (kind !== 'product') {
+        const needsRef = kind === 'product_use' ||
+          !!((document.getElementById('pdRefPath') || {}).value) ||
+          !!(((document.getElementById('pdRefFile') || {}).files || [])[0]);
+        const def = pdChannelUsable(chan, d.paid_allowed, needsRef) ? chan
+          : pdDefaultChannel(pdChannels, d.paid_allowed, needsRef);
+        const subOf = c => pdChannelCostText(c, 1) + (c.note ? ' · ' + c.note : '') +
+          (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '');
+        const v = await appForm({
+          title: '生成设定图', icon: '🖼', sub: subOf(def),
+          okText: def.provider === 'muse' ? '建 Muse 任务' : '确认计费生成',
+          fields: [{ key: 'channel', label: '生图模型', type: 'select', value: def.value,
+            options: pdChannelOptions(pdChannels, d.paid_allowed, needsRef),
+            hint: '默认火山 Seedream；火山欠费时可换 Muse ¥0 或其他通道，选择会记住' }],
+          onOpen: helpers => pdBindChannelForm(helpers, pdChannels, 1, subOf),
+        });
+        if (!v) return;
+        chan = pdChannelOf(pdChannels, v.channel);
+        pdRememberChannel(chan.value);
+        if (pdChanSel) pdChanSel.value = chan.value;
+      }
       pdGenBtn.disabled = true;
       try {
         const ep = (NODE.data || {}).episode || 'EP001';
         const r = await api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/assets/custom?ep=' + encodeURIComponent(ep),
-          { method: 'POST', body: JSON.stringify(await pdCustomBody(false, !useMuse)) });
+          { method: 'POST', body: JSON.stringify(
+              await pdCustomBody(false, chan.provider !== 'muse', chan)) });
         pdMsg(r.status === 'muse_task' ? '已建 Muse 设定图任务 ' + r.task_id + '，巡检回写后确认登记'
           : r.status === 'copied_original' ? '已用上传原图登记产品图 ' + r.file
           : '设定图已生成并登记：' + r.file);
         setTimeout(openNodeWorkbench, 700);
-      } catch (e) { pdMsg('生成失败：' + e.message); pdGenBtn.disabled = false; }
+      } catch (e) {
+        pdMsg('生成失败：' + e.message + pdRetrySuffix(e.message) +
+          '；可在确认框换 Muse ¥0 或其他生图模型重试');
+        pdGenBtn.disabled = false;
+      }
     };
     const pdUpload = document.getElementById('pdUploadFile');
     if (pdUpload) pdUpload.onchange = async () => {
@@ -3239,18 +3330,47 @@
     });
     const pdMissingBtn = document.getElementById('nodePdGenMissing');
     if (pdMissingBtn) pdMissingBtn.onclick = async () => {
-      const isMuse = d.suite === 'muse';
-      if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-        message: 'API 套生成全部缺图（产品图复制原图不计费），将调用付费生图模型。' }))) return;
+      const ep = (NODE.data || {}).episode || 'EP001';
+      let chan;
+      try {
+        const dd = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/assets?ep=' + encodeURIComponent(ep));
+        const billable = (dd.missing || []).filter(a => a.kind !== 'product');
+        const channels = pdImageChannels(dd);
+        const needsRef = billable.some(a => a.kind === 'product_use' ||
+          String(a.prompt_note || '').includes('生成参考'));
+        const def = pdDefaultChannel(channels, dd.paid_allowed, needsRef);
+        const subOf = c => `生成全部缺图 ${(dd.missing || []).length} 张（其中计费 ${billable.length} 张）· ` +
+          pdChannelCostText(c, billable.length) + (c.note ? ' · ' + c.note : '') +
+          (dd.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '');
+        const v = await appForm({
+          title: '生成全部缺图', icon: '🖼', sub: subOf(def),
+          okText: def.provider === 'muse' ? '建 Muse 任务' : '确认计费生成',
+          fields: [{ key: 'channel', label: '生图模型（整批统一）', type: 'select',
+            value: def.value,
+            options: pdChannelOptions(channels, dd.paid_allowed, needsRef),
+            hint: '默认火山 Seedream；火山欠费时可换 Muse ¥0 或其他通道，选择会记住' }],
+          onOpen: helpers => pdBindChannelForm(helpers, channels, billable.length, subOf),
+        });
+        if (!v) return;
+        chan = pdChannelOf(channels, v.channel);
+        pdRememberChannel(chan.value);
+      } catch (e) { msg('生成缺图失败：' + e.message); return; }
       pdMissingBtn.disabled = true;
       try {
-        const ep = (NODE.data || {}).episode || 'EP001';
         const r = await api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/assets/generate?ep=' + encodeURIComponent(ep),
-          { method: 'POST', body: JSON.stringify({ confirm: !isMuse }) });
-        msg('缺图处理完成：' + r.results.map(x => x.file + '=' + x.status).join('；'));
+          { method: 'POST', body: JSON.stringify({ confirm: chan.provider !== 'muse',
+              ...pdChannelBody(chan) }) });
+        if (r.stopped) msg('⚠ ' + r.stopped.error + '；' + r.stopped.note +
+          '（已生成 ' + r.stopped.generated + ' 张，未生成 ' + r.stopped.not_generated + ' 张）');
+        else msg('缺图处理完成：' + r.results.map(x => x.file + '=' + x.status).join('；'));
         setTimeout(openNodeWorkbench, 700);
-      } catch (e) { msg('生成缺图失败：' + e.message); pdMissingBtn.disabled = false; }
+      } catch (e) {
+        msg('生成缺图失败：' + e.message + pdRetrySuffix(e.message) +
+          '；可在确认框换 Muse ¥0 或其他生图模型重试');
+        pdMissingBtn.disabled = false;
+      }
     };
     body.querySelectorAll('[data-ncat]').forEach(b => b.onclick = () => { NODE.cat = b.dataset.ncat; renderNodeWorkbench(); });
     body.querySelectorAll('[data-qkind]').forEach(b => b.onclick = () => { NODE.qKind = b.dataset.qkind; renderNodeWorkbench(); });
@@ -5788,44 +5908,51 @@
           const [file, kind, name] = btn.dataset.pdStudioGen.split('|');
           const a = d.assets.find(x => x.file === file) || {};
           const label0 = btn.textContent;
-          btn.disabled = true; btn.textContent = '预览中…';
           const restore = () => { btn.disabled = false; btn.textContent = label0; };
+          btn.disabled = true;
           try {
-            const base = { kind, name, file_id: file, prompt: a.prompt || '' };
-            const pv = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/custom?ep=${ep}`,
-              { method: 'POST', body: JSON.stringify({ ...base, preview: true }) });
-            const isMuse = pv.suite === 'muse';
-            if (!isMuse && pv.paid_allowed === false) {
-              restore();
-              return notify('该账号未开通付费功能，付费生图被拦截；切到 Muse 套可 ¥0 生成，或联系管理员开通');
-            }
-            const provLabel = { volcengine: '火山 Seedream', siliconflow: '硅基流动', minimax: 'MiniMax' }[pv.provider] || pv.provider || '';
-            const channel = isMuse ? 'Muse 队列 · ¥0（巡检生成回写）'
-              : `${provLabel} ${pv.model || ''} · 预计 ¥${pv.estimated_cost ?? '?'}`;
+            const channels = pdImageChannels(d);
+            const needsRef = kind === 'product_use' ||
+              String(a.prompt_note || '').includes('生成参考');
+            const def = pdDefaultChannel(channels, d.paid_allowed, needsRef);
+            const subOf = c => `${name}（${file}）· ${pdChannelCostText(c, 1)}` +
+              (c.note ? ' · ' + c.note : '') +
+              (a.exists ? ' · 覆盖旧图，旧图备份到设定图/历史/' : '') +
+              (kind === 'product_use' ? ' · 以商品原图为参考，包装不改' : '') +
+              (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '') +
+              (a.prompt_note ? ' · ⚠ ' + a.prompt_note : ' · 提示词已按人物表+③段提示词总结，可改');
             const v = await appForm({
               title: (a.exists ? '重新生成设定图' : '生成设定图'), icon: '🖼',
-              sub: `${name}（${file}）· ${channel}` +
-                (a.exists ? ' · 覆盖旧图，旧图备份到设定图/历史/' : '') +
-                (kind === 'product_use' ? ' · 以商品原图为参考，包装不改' : '') +
-                (a.prompt_note ? ' · ⚠ ' + a.prompt_note : ' · 提示词已按人物表+③段提示词总结，可改'),
-              okText: isMuse ? '建 Muse 任务' : '确认计费生成',
+              sub: subOf(def),
+              okText: def.provider === 'muse' ? '建 Muse 任务' : '确认计费生成',
               fields: [
+                { key: 'channel', label: '生图模型', type: 'select', value: def.value,
+                  options: pdChannelOptions(channels, d.paid_allowed, needsRef),
+                  hint: '默认火山 Seedream；火山欠费时可换 Muse ¥0 或其他通道，选择会记住' },
                 { key: 'prompt', label: '设定提示词（可改）', type: 'textarea', value: a.prompt || '' },
                 { key: 'instruction', label: '修改意见（可选，最高优先级）', type: 'textarea',
                   placeholder: '如：不要有人物 / 换成夜景 / 服装改红色' },
               ],
+              onOpen: helpers => pdBindChannelForm(helpers, channels, 1, subOf),
             });
             if (!v) { restore(); return; }
+            const chan = pdChannelOf(channels, v.channel);
+            pdRememberChannel(chan.value);
             const prompt = (v.prompt || '').trim() +
               ((v.instruction || '').trim() ? '\n【修改意见·最高优先级，必须遵守】' + v.instruction.trim() : '');
-            btn.textContent = isMuse ? '建任务中…' : '生成中…';
+            btn.textContent = chan.provider === 'muse' ? '建任务中…' : '生成中…';
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/custom?ep=${ep}`,
-              { method: 'POST', body: JSON.stringify({ ...base, prompt, confirm: !isMuse }) });
+              { method: 'POST', body: JSON.stringify({ kind, name, file_id: file, prompt,
+                  confirm: chan.provider !== 'muse', ...pdChannelBody(chan) }) });
             notify(r.status === 'muse_task'
               ? '已建 Muse 设定图任务 ' + r.task_id + '，巡检回写后回④确认登记（队列页可取消）'
               : '设定图已生成并登记：' + r.file + '（旧图已备份历史）');
             await reload();
-          } catch (e) { notify('生成失败：' + e.message + '（可重试）'); restore(); }
+          } catch (e) {
+            notify('生成失败：' + e.message + pdRetrySuffix(e.message) +
+              '；可在确认框换 Muse ¥0 或其他生图模型重试');
+            restore();
+          }
         });
         box.querySelectorAll('[data-pd-studio-upload]').forEach(inp => inp.onchange = async () => {
           const [file, kind, name] = inp.dataset.pdStudioUpload.split('|');
@@ -5858,19 +5985,43 @@
             return showPrereqDialog({ studio: 'product', step: 1, stepLabel: '①剧本来源',
               msg: '还缺商品图：产品图必须用上传原图不 AI 重画。先去①剧本来源上传商品图，再回④生成设定图。' });
           }
-          const isMuse = META.generation_suite === 'muse';
-          const provLabel2 = { volcengine: '火山 Seedream', siliconflow: '硅基流动', minimax: 'MiniMax' }[d.image_provider] || d.image_provider || '';
-          if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-            message: `API 套生成 ${d.missing.length} 张设定图\n通道：${provLabel2} ${d.image_model || ''}\n约 ¥${d.image_price ?? '?'} /张（产品图复制原图不计费）` }))) return;
+          const billable = d.missing.filter(a => a.kind !== 'product');
+          const channels = pdImageChannels(d);
+          const needsRef = billable.some(a => a.kind === 'product_use' ||
+            String(a.prompt_note || '').includes('生成参考'));
+          const def = pdDefaultChannel(channels, d.paid_allowed, needsRef);
+          const subOf = c => `生成全部缺图 ${d.missing.length} 张（其中计费 ${billable.length} 张）· ` +
+            pdChannelCostText(c, billable.length) + (c.note ? ' · ' + c.note : '') +
+            (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '');
+          const v = await appForm({
+            title: '生成全部缺图', icon: '🖼', sub: subOf(def),
+            okText: def.provider === 'muse' ? '建 Muse 任务' : '确认计费生成',
+            fields: [{ key: 'channel', label: '生图模型（整批统一）', type: 'select',
+              value: def.value,
+              options: pdChannelOptions(channels, d.paid_allowed, needsRef),
+              hint: '默认火山 Seedream；火山欠费时可换 Muse ¥0 或其他通道，选择会记住' }],
+            onOpen: helpers => pdBindChannelForm(helpers, channels, billable.length, subOf),
+          });
+          if (!v) return;
+          const chan = pdChannelOf(channels, v.channel);
+          pdRememberChannel(chan.value);
           genBtn.disabled = true;
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/generate?ep=${ep}`,
-              { method: 'POST', body: JSON.stringify({ confirm: !isMuse }) });
-            notify('设定图处理完成：' + r.results.map(x => x.file + '=' + x.status).join('；'));
+              { method: 'POST', body: JSON.stringify({ confirm: chan.provider !== 'muse',
+                  ...pdChannelBody(chan) }) });
+            if (r.stopped) notify('⚠ ' + r.stopped.error + '；' + r.stopped.note +
+              '（已生成 ' + r.stopped.generated + ' 张，未生成 ' + r.stopped.not_generated + ' 张）');
+            else notify('设定图处理完成：' + r.results.map(x => x.file + '=' + x.status).join('；'));
             await reload();
-          } catch (e) { notify('生成失败：' + e.message); genBtn.disabled = false; }
+          } catch (e) {
+            notify('生成失败：' + e.message + pdRetrySuffix(e.message) +
+              '；可在确认框换 Muse ¥0 或其他生图模型重试');
+            genBtn.disabled = false;
+          }
         };
       }
+      
       const pdBox5 = root.querySelector('#pdSegmentsBox');
       if (step === 5 && pdBox5 && !pdBox5.dataset.pdBound) {
         pdBox5.dataset.pdBound = '1';
