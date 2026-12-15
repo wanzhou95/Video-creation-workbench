@@ -140,20 +140,173 @@
     (r.unmatched.length ? '；文件名与设定图清单对不上未上传 ' + r.unmatched.length +
       ' 张（' + r.unmatched.join('、') + '），请改成清单里的同名文件再传' : '') +
     (r.failed.length ? '；失败 ' + r.failed.length + ' 张（' + r.failed.join('；') + '）' : '');
-  /* 人物表缺失提示+补生成（工作室④/节点④共用）：人物图提示词优先
-     读①②人物表年龄/造型/气质；缺表时标注并给出补法，不静默随机长相。 */
+  /* 人物表入口（工作室①②④/节点④同源）：有表显示人数+来源，缺表
+     显示缺表状态+补生成；查看五列表格，编辑结构化行（增删行）或
+     Markdown 原文，保存写回来源文档，④提示词立即按新表组装。 */
   const charTableBanner = d => {
     const ct = (d && d.character_table) || {};
     const miss = ct.missing_characters || [];
-    if (!miss.length) return '';
-    return '<div class="hint" style="color:#e8c476;margin:8px 0;line-height:1.6">' +
-      '⚠ 缺人物表：' + esc(miss.join('、')) +
-      ' 不在①原剧本/②植入剧本的人物表里，人物图提示词仅来自段提示词线索，' +
-      '年龄/发型/服装可能随机。去①/②文档补人物表（人物/年龄/身份/造型/性格）后自动生效，或' +
-      ' <button class="btn btn-primary btn-sm" data-char-table-gen="1">补生成人物表</button>' +
-      '（读现有剧本生成独立人物表.md，不覆盖剧本）</div>';
+    const head = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0">' +
+      '<b>👥 人物表</b>' +
+      (ct.found
+        ? '<span class="hint" style="margin:0">共 ' + (ct.count || 0) + ' 人 · 来源：' +
+          esc(ct.source_label || (ct.sources || []).join('、')) +
+          (ct.parse_ok === false ? ' · ⚠ 原文解析不出人物行，可打开看原文修复' : '') + '</span>'
+        : '<span class="hint" style="margin:0;color:#e8c476">还没有人物表，人物图年龄/发型/服装可能随机</span>') +
+      '<button class="btn btn-ghost btn-sm" data-char-table-open="1">' +
+      (ct.found ? '查看 / 编辑人物表' : '新建人物表') + '</button>' +
+      (miss.length || !ct.found
+        ? '<button class="btn btn-primary btn-sm" data-char-table-gen="1">补生成人物表</button>' : '') +
+      '</div>';
+    const warn = miss.length
+      ? '<div class="hint" style="color:#e8c476;margin:8px 0;line-height:1.6">' +
+        '⚠ 缺人物表：' + esc(miss.join('、')) +
+        ' 不在人物表里，人物图提示词仅来自段提示词线索。' +
+        '点上方「查看 / 编辑人物表」补行，或补生成人物表' +
+        '（读现有剧本生成独立人物表.md，不覆盖剧本）</div>'
+      : '';
+    return head + warn;
+  };
+  const openCharacterTable = async (ep, onDone) => {
+    let view;
+    try {
+      view = await api('/api/projects/' + encodeURIComponent(PID) +
+        '/product-drama/character-table?ep=' + encodeURIComponent(ep));
+    } catch (e) { return notify('人物表加载失败：' + e.message + '（可重试）'); }
+    const cols = [['name', '人物', 90], ['age', '年龄', 56],
+      ['identity', '身份', 190], ['look', '造型', 300],
+      ['personality', '性格/功能', 190]];
+    let mode = view.parse_ok ? 'view' : (view.found ? 'raw' : 'edit');
+    let rows = (view.characters || []).map(r => ({ ...r }));
+    if (!rows.length) rows = [{ name: '', age: '', identity: '', look: '', personality: '' }];
+    const el = document.createElement('div');
+    el.className = 'modal on'; el.id = 'charTableModal';
+    document.body.appendChild(el);
+    const close = () => { document.removeEventListener('keydown', onKey, true); el.remove(); };
+    const onKey = e => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey, true);
+    el.onclick = e => { if (e.target === el) close(); };
+    const collect = () => {
+      el.querySelectorAll('[data-ct-row]').forEach(tr => {
+        const i = Number(tr.dataset.ctRow);
+        cols.forEach(([k]) => {
+          const inp = tr.querySelector('[data-ct-col="' + k + '"]');
+          if (inp) rows[i][k] = inp.value.trim();
+        });
+      });
+      return rows.filter(r => Object.values(r).some(v => v));
+    };
+    const paint = () => {
+      const lookHtml = v => esc(v || '').replace(/；/g, '；<br>');
+      const table = '<div style="overflow:auto;max-height:56vh;border:1px solid var(--line);border-radius:10px">' +
+        '<table style="border-collapse:collapse;width:100%;min-width:860px;font-size:12.5px">' +
+        '<thead><tr>' + cols.map(([, label, w]) =>
+          '<th style="text-align:left;padding:8px;border-bottom:1px solid var(--line);width:' + w + 'px">' + label + '</th>').join('') +
+        (mode === 'edit' ? '<th style="width:64px;border-bottom:1px solid var(--line)"></th>' : '') +
+        '</tr></thead><tbody>' +
+        rows.map((r, i) => '<tr data-ct-row="' + i + '">' + cols.map(([k]) =>
+          '<td style="padding:6px 8px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top;line-height:1.55">' +
+          (mode === 'edit'
+            ? (k === 'name' || k === 'age'
+              ? '<input class="input" data-ct-col="' + k + '" value="' + esc(r[k] || '') + '" style="width:100%;box-sizing:border-box">'
+              : '<textarea class="input" data-ct-col="' + k + '" rows="3" style="width:100%;box-sizing:border-box;resize:vertical">' + esc(r[k] || '') + '</textarea>')
+            : (k === 'look' ? lookHtml(r[k]) : esc(r[k] || ''))) + '</td>').join('') +
+          (mode === 'edit'
+            ? '<td style="padding:6px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top">' +
+              '<button class="btn btn-ghost btn-sm" data-ct-del="' + i + '">删除</button></td>' : '') +
+          '</tr>').join('') + '</tbody></table></div>';
+      const rawView = '<pre style="white-space:pre-wrap;max-height:56vh;overflow:auto;border:1px solid var(--line);' +
+        'border-radius:10px;padding:12px;font-size:12.5px;line-height:1.6">' +
+        esc(view.raw || '（无原文）') + '</pre>';
+      const rawEdit = '<textarea class="input" id="ctRaw" rows="16" style="width:100%;box-sizing:border-box;' +
+        'font-family:ui-monospace,Consolas,monospace">' +
+        esc(view.raw || '## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n|---|---|---|---|---|\n|  |  |  |  |  |') + '</textarea>' +
+        '<div class="hint">原文编辑保存时会校验五列能解析出人物行；造型为空会提醒。</div>';
+      el.innerHTML = '<div class="box" style="width:min(1020px,96vw);max-height:92vh;overflow:auto">' +
+        '<h3>👥 人物表</h3><div class="sub">' +
+        (view.found
+          ? '共 ' + view.count + ' 人 · 来源：' + esc(view.source_label) +
+            ' · 保存写回该文档' + (view.source === '人物表.md' ? '' : '（只替换人物表区块，不动剧本正文）') +
+            '，写前备份历史'
+          : '还没有人物表：填好保存将新建独立 人物表.md（不改剧本），④人物图提示词立即按新表组装') +
+        '</div>' +
+        ((view.warnings || []).length
+          ? '<div class="hint" style="color:#e8c476">⚠ ' + view.warnings.map(esc).join('；') + '</div>' : '') +
+        (mode === 'raw' ? rawView : mode === 'rawedit' ? rawEdit : table) +
+        '<div class="cf-err" id="ctErr" style="display:none;margin-top:10px;padding:8px 11px;border-radius:8px;' +
+        'font-size:12px;background:rgba(226,105,95,.10);border:1px solid rgba(226,105,95,.35);color:#f0b6b0"></div>' +
+        '<div class="cf-actions" style="flex-wrap:wrap">' +
+        (mode === 'edit'
+          ? '<button class="btn btn-ghost" data-ct="add" style="margin-right:auto">＋ 增加人物</button>' : '') +
+        '<button class="btn btn-ghost" data-ct="raw">' +
+          (mode === 'raw' || mode === 'rawedit' ? '返回表格' : '看原文') + '</button>' +
+        (mode !== 'edit' && mode !== 'rawedit'
+          ? '<button class="btn btn-ghost" data-ct="rawedit">原文编辑</button>' : '') +
+        '<button class="btn btn-ghost" data-ct="close">关闭</button>' +
+        (mode === 'view'
+          ? '<button class="btn btn-primary" data-ct="edit">✏️ 编辑人物表</button>'
+          : '<button class="btn btn-primary" data-ct="save">保存人物表</button>') +
+        '</div></div>';
+      const err = msg => {
+        const b = el.querySelector('#ctErr');
+        b.style.display = msg ? 'block' : 'none'; b.textContent = msg || '';
+      };
+      el.querySelectorAll('[data-ct-del]').forEach(b => b.onclick = () => {
+        collect(); rows.splice(Number(b.dataset.ctDel), 1);
+        if (!rows.length) rows = [{ name: '', age: '', identity: '', look: '', personality: '' }];
+        paint();
+      });
+      el.querySelectorAll('[data-ct]').forEach(b => b.onclick = async () => {
+        const act = b.dataset.ct;
+        if (act === 'close') return close();
+        if (act === 'add') {
+          collect();
+          rows.push({ name: '', age: '', identity: '', look: '', personality: '' });
+          return paint();
+        }
+        if (act === 'edit') { mode = 'edit'; return paint(); }
+        if (act === 'raw') { mode = (mode === 'raw' || mode === 'rawedit') ? 'view' : 'raw'; return paint(); }
+        if (act === 'rawedit') { mode = 'rawedit'; return paint(); }
+        if (act === 'save') {
+          const payload = mode === 'rawedit'
+            ? { raw_markdown: el.querySelector('#ctRaw').value }
+            : { rows: collect() };
+          if (payload.rows && payload.rows.some(r => !r.name))
+            return err('有行没填人物名，请补上或删掉该行');
+          if (payload.rows && payload.rows.some(r => !r.look) &&
+              !confirm('有人的造型是空的（发型/服装），人物图可能随机长相。仍要保存吗？'))
+            return;
+          b.disabled = true; b.textContent = '保存中…';
+          try {
+            const r = await api('/api/projects/' + encodeURIComponent(PID) +
+              '/product-drama/character-table?ep=' + encodeURIComponent(ep),
+              { method: 'PUT', body: JSON.stringify({ ...payload,
+                source: view.source || null,
+                expected_mtime: view.found ? view.mtime : null }) });
+            close();
+            notify('人物表已保存到 ' + r.source_label + '（共 ' + r.count + ' 人）' +
+              (r.backup ? '，旧版备份 ' + r.backup : '') +
+              ((r.stale_characters || []).length
+                ? '；⚠ ' + r.stale_characters.join('、') + ' 的人物图已过期，请到④重新生成'
+                : '；④人物图提示词已按新表组装'));
+            if (onDone) await onDone();
+          } catch (e) {
+            b.disabled = false; b.textContent = '保存人物表';
+            err(e.status === 409
+              ? '保存冲突：人物表来源文档已被别处修改。关闭后重新打开人物表再编辑（当前输入未保存）。'
+              : '保存失败：' + e.message);
+          }
+        }
+      });
+    };
+    paint();
   };
   const bindCharTableGen = (root, ep, onDone) => {
+    root.querySelectorAll('[data-char-table-open]').forEach(btn => {
+      if (btn.dataset.ctOpenBound) return;
+      btn.dataset.ctOpenBound = '1';
+      btn.onclick = () => openCharacterTable(ep, onDone);
+    });
     root.querySelectorAll('[data-char-table-gen]').forEach(btn => {
       if (btn.dataset.ctBound) return;
       btn.dataset.ctBound = '1';
@@ -2214,6 +2367,8 @@
                 'title="上传 .md/.txt ' + (doc.stage === 'script-source' ? '原剧本（建议文件名「原剧本.md」）' : '植入版剧本（建议文件名「剧本.md」）') +
                 '，预览统计后确认导入">⬆ 上传' + (doc.stage === 'script-source' ? '原剧本' : '剧本') + '</button>'
               : '') +
+          ((doc.stage === 'script-source' || doc.stage === 'product-implant')
+            ? '<button class="btn btn-ghost btn-sm" data-char-table-open="1">👥 人物表</button>' : '') +
           gotoBtn + '<span style="color:var(--txt2);font-size:12px">在本页直接生成/编辑，不用跳工作室</span></div>'
         : '';
       const emptyHint = doc.exists ? '' :
@@ -2566,6 +2721,9 @@
     body.querySelectorAll('[data-pd-upload-prompts]').forEach(b => b.onclick = () =>
       pdUploadSegmentPrompts((NODE.data || {}).episode || 'EP001',
         async () => { NODE.doc = '视频提示词.md'; openNodeWorkbench(); }));
+    body.querySelectorAll('[data-char-table-open]').forEach(b => b.onclick = () =>
+      openCharacterTable((NODE.data || {}).episode || 'EP001',
+        async () => openNodeWorkbench()));
     body.querySelectorAll('[data-pd-upload-doc]').forEach(b => b.onclick = () =>
       pdUploadDoc(b.dataset.pdUploadDoc, (NODE.data || {}).episode || 'EP001',
         async (r) => { NODE.doc = r.save_as; openNodeWorkbench(); }));
@@ -2821,6 +2979,7 @@
               truncLine(a.file) +
               truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name + (a.custom ? ' · 自定义' : '')) +
               (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
+              (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
               (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
               truncLine('请上传同名文件：' + a.file, ';color:#e8c476') + '</div>' +
               '<div style="display:flex;gap:4px;margin-top:auto">' +
@@ -5253,6 +5412,30 @@
     pdAutoEnsure(root);
     const ep = META.episode || 'EP001';
     bindPdDocEditor(root, ep);
+    if ((step === 1 || step === 2) && !root.querySelector('#pdCharTableBar')) {
+      const main = root.querySelector('.ws-main');
+      if (main) {
+        const bar = document.createElement('div');
+        bar.id = 'pdCharTableBar';
+        bar.innerHTML = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0">' +
+          '<b>👥 人物表</b><span class="hint" style="margin:0">加载中…</span>' +
+          '<button class="btn btn-ghost btn-sm" data-char-table-open="1">查看 / 编辑人物表</button></div>';
+        main.prepend(bar);
+        bindCharTableGen(bar, ep, reload);
+        api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/character-table?ep=' + encodeURIComponent(ep))
+          .then(v => {
+            const hint = bar.querySelector('.hint');
+            if (hint) hint.textContent = v.found
+              ? '共 ' + v.count + ' 人 · 来源：' + v.source_label + '（④人物图按此表生成）'
+              : '还没有人物表，点右侧新建或到④补生成';
+          })
+          .catch(e => {
+            const hint = bar.querySelector('.hint');
+            if (hint) hint.textContent = '人物表状态加载失败：' + e.message;
+          });
+      }
+    }
     try {
       const pdBox1 = root.querySelector('#pdSettings1');
       if (step === 1 && pdBox1 && !pdBox1.dataset.pdBound) {
@@ -5438,6 +5621,7 @@
             return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}` +
               `<div class="hint" style="line-height:1.5">${truncLine(a.file)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name)}` +
               (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
+              (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
               (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
               `${truncLine('请上传同名文件：' + a.file, ';color:#e8c476')}</div>` +
               '<div style="display:flex;gap:4px;margin-top:auto">' +

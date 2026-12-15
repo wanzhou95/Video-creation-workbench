@@ -237,3 +237,105 @@ def test_frontend_character_table_wiring():
     assert "补生成人物表" in adapter
     assert "character-table/generate" in adapter
     assert "缺人物表" in adapter
+
+
+def test_character_table_view_and_save_embedded(tmp_path, monkeypatch):
+    script = TABLE + "\n## 场次正文\n\n张佳琳走进工厂。\n"
+    p = _proj(tmp_path, monkeypatch, script=script)
+    v = product_drama.character_table_view(p, "EP001")
+    assert v["found"] and v["parse_ok"] and v["count"] == 2
+    assert v["source"] == "剧本.md" and "②" in v["source_label"]
+    assert "张佳琳" in v["raw"]
+    rows = v["characters"]
+    rows[0]["look"] = "前期（工厂）：藏青工装+黑框眼镜，短发利落"
+    rows = rows[:1]  # 删万鑫
+    rows.append({"name": "连景琳", "age": "22", "identity": "工厂职工",
+                 "look": "蓝色工装+围裙袖套，马尾、素颜、挂工牌",
+                 "personality": "唯唯诺诺、老实本分；产品的制作人"})
+    out = product_drama.save_character_table(
+        p, "EP001", rows=rows, expected_mtime=v["mtime"])
+    assert out["count"] == 2 and out["backup"]
+    text = (p.root / "剧集" / "EP001" / "剧本.md").read_text(encoding="utf-8")
+    assert "藏青工装" in text and "连景琳" in text and "万鑫" not in text
+    # 只换人物表区块：场景表与正文原样保留
+    assert "## 场景表" in text and "工厂车间" in text
+    assert "张佳琳走进工厂" in text
+    assert (p.root / out["backup"]).is_file()
+    # 保存后④提示词按新表组装
+    d = product_drama.assets_status(p, "EP001")
+    a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
+    assert "藏青工装" in a["prompt_raw"]
+    assert d["character_table"]["count"] == 2
+    assert d["character_table"]["source_label"]
+
+
+def test_character_table_save_conflict_and_raw(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch, script=TABLE)
+    v = product_drama.character_table_view(p, "EP001")
+    import pytest as _pytest
+    with _pytest.raises(ValueError, match="保存冲突"):
+        product_drama.save_character_table(
+            p, "EP001", rows=v["characters"],
+            expected_mtime=v["mtime"] - 100)
+    with _pytest.raises(ValueError, match="解析不出"):
+        product_drama.save_character_table(
+            p, "EP001", raw_markdown="随便写写没有表格")
+    out = product_drama.save_character_table(
+        p, "EP001", raw_markdown=(
+            "## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+            "|---|---|---|---|---|\n"
+            "| 张佳琳 | 31 | 继承人 | 米色风衣，长发低盘 | 温柔坚定 |\n"),
+        expected_mtime=v["mtime"])
+    assert out["characters"][0]["age"] == "31"
+
+
+def test_character_table_missing_create_and_stale(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch)  # 无①②，只有③
+    v = product_drama.character_table_view(p, "EP001")
+    assert v["found"] is False and v["count"] == 0
+    out = product_drama.save_character_table(p, "EP001", rows=[
+        {"name": "张佳琳", "age": "30", "identity": "女主",
+         "look": "素色针织衫，低马尾", "personality": "话少刀快"},
+        {"name": "万鑫", "age": "33", "identity": "丈夫", "look": "",
+         "personality": "爱赌博"}])
+    assert out["source"] == "人物表.md"
+    assert any("万鑫" in w for w in out["warnings"])
+    assert (p.root / "剧集" / "EP001" / "人物表.md").is_file()
+    # 已有人物图 + 改表 → 过期标记
+    home = product_drama.asset_home(p.root, "EP001")
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "01_张佳琳.jpg").write_bytes(b"x")
+    import os, time as _time
+    old = _time.time() - 100
+    os.utime(home / "01_张佳琳.jpg", (old, old))
+    v2 = product_drama.character_table_view(p, "EP001")
+    rows = v2["characters"]
+    rows[0]["look"] = "深灰西装套装，头发盘起"
+    out2 = product_drama.save_character_table(
+        p, "EP001", rows=rows, expected_mtime=v2["mtime"])
+    assert out2["stale_characters"] == ["张佳琳"]
+    d = product_drama.assets_status(p, "EP001")
+    a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
+    assert a["character_table_stale"] is True
+    assert "深灰西装" in a["prompt_raw"]
+
+
+def test_character_table_unparseable_raw_visible(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch,
+              script="# 剧\n\n## 人物表\n\n这里写了一段散文没有表格。\n\n## 正文\n\n开场。\n")
+    v = product_drama.character_table_view(p, "EP001")
+    assert v["found"] and v["parse_ok"] is False
+    assert "散文" in v["raw"]
+
+
+def test_frontend_character_table_view_edit_wiring():
+    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
+        encoding="utf-8")
+    for token in ("👥 人物表", "查看 / 编辑人物表", "openCharacterTable",
+                  "data-char-table-open", "＋ 增加人物", "原文编辑",
+                  "保存冲突", "人物表已更新·人物图过期",
+                  "/product-drama/character-table?ep="):
+        assert token in adapter, token
+    main = (Path(__file__).resolve().parent.parent / "app" / "main.py").read_text(
+        encoding="utf-8")
+    assert '"/api/projects/{pid}/product-drama/character-table"' in main

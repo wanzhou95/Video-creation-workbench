@@ -2185,6 +2185,34 @@ class CharacterTableIn(BaseModel):
     preview: bool = False
 
 
+@app.get("/api/projects/{pid}/product-drama/character-table")
+def product_drama_character_table(pid: str, ep: str = "EP001"):
+    """人物表查看：五列行+来源+原文区块；缺表 found=false。免费。"""
+    return product_drama.character_table_view(_project(pid), ep)
+
+
+class CharacterTableSaveIn(BaseModel):
+    rows: list[dict] | None = None
+    raw_markdown: str | None = None
+    source: str | None = None
+    expected_mtime: int | None = None
+
+
+@app.put("/api/projects/{pid}/product-drama/character-table")
+def product_drama_character_table_save(pid: str,
+                                       body: CharacterTableSaveIn,
+                                       ep: str = "EP001"):
+    """人物表保存：结构化行/原文二选一，写回来源文档（内嵌只换
+    人物表区块），备份历史+mtime 冲突 409。编辑免费不拦付费。"""
+    try:
+        return product_drama.save_character_table(
+            _project(pid), ep, rows=body.rows,
+            raw_markdown=body.raw_markdown, source=body.source,
+            expected_mtime=body.expected_mtime)
+    except ValueError as e:
+        raise HTTPException(409 if "保存冲突" in str(e) else 400, str(e))
+
+
 @app.post("/api/projects/{pid}/product-drama/character-table/generate")
 def product_drama_character_table_generate(pid: str, body: CharacterTableIn,
                                            request: Request,

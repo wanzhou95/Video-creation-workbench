@@ -658,6 +658,204 @@ def load_character_table(project_root: Path, ep: str = "EP001") -> dict:
     return {"characters": merged, "sources": sources,
             "found": bool(merged)}
 
+# 人物表查看/编辑：来源优先级与④读取一致（人物表.md 最高）。
+# 内嵌在①②剧本的只替换人物表区块，不动正文；写前备份历史，
+# expected_mtime 防冲突。编辑免费，不走付费拦截。
+_CHARACTER_SOURCE_ORDER = ("人物表.md", "剧本.md", "原剧本.md", "视频提示词.md")
+_CHARACTER_SOURCE_LABEL = {"人物表.md": "人物表.md（独立）",
+                           "剧本.md": "②剧本内嵌",
+                           "原剧本.md": "①原剧本内嵌",
+                           "视频提示词.md": "③段提示词内嵌"}
+
+
+def _character_section_span(text: str):
+    """定位人物表区块 (start,end,heading) 字符区间；无则 None。
+    认「#…人物表/角色表/人物设定」标题区块（到下一标题为止），
+    或无标题的五列 Markdown 表格（表头+分隔+数据行）。"""
+    lines = (text or "").splitlines(keepends=True)
+    offsets, pos = [], 0
+    for ln in lines:
+        offsets.append(pos)
+        pos += len(ln)
+    for i, ln in enumerate(lines):
+        if ln.lstrip().startswith("#") and \
+                re.search(r"人物表|角色表|人物设定", ln):
+            end = len(text)
+            for j in range(i + 1, len(lines)):
+                if lines[j].lstrip().startswith("#"):
+                    end = offsets[j]
+                    break
+            return offsets[i], end, ln.strip()
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if s.startswith("|") and "人物" in s and \
+                any(k in s for k in ("年龄", "造型", "身份")):
+            end = offsets[i] + len(ln)
+            for j in range(i + 1, len(lines)):
+                t = lines[j].strip()
+                if t.startswith("|"):
+                    end = offsets[j] + len(lines[j])
+                else:
+                    break
+            return offsets[i], end, ""
+    return None
+
+
+def render_character_table(rows: list[dict]) -> str:
+    """结构化行 → 五列 Markdown 表格（造型多阶段以；分行语义保留）。"""
+    def cell(v):
+        return re.sub(r"\s+", " ", str(v or "")).replace("|", "／").strip()
+    out = ["| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |",
+           "|---|---|---|---|---|"]
+    for r in rows:
+        out.append("| " + " | ".join(cell(r.get(k)) for k in
+                   ("name", "age", "identity", "look", "personality")) + " |")
+    return "\n".join(out) + "\n"
+
+
+def _validate_character_rows(rows) -> tuple[list[dict], list[str]]:
+    clean, warnings, seen = [], [], set()
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        row = {k: str(r.get(k) or "").strip() for k in
+               ("name", "age", "identity", "look", "personality")}
+        if not any(row.values()):
+            continue
+        if not row["name"]:
+            raise ValueError("人物表有行没填人物名，请补上或删掉该行")
+        if row["name"] in seen:
+            raise ValueError(f"人物表里「{row['name']}」重复，请合并成一行")
+        seen.add(row["name"])
+        if not row["look"]:
+            warnings.append(f"{row['name']} 缺造型（发型/服装），"
+                            "人物图年龄发型服装可能随机")
+        clean.append(row)
+    if not clean:
+        raise ValueError("人物表至少保留一位人物（全删请直接改剧本文档）")
+    return clean, warnings
+
+
+def character_table_view(p, ep: str = "EP001") -> dict:
+    """人物表查看数据：主来源（与④优先级一致）+ 五列行 + 原文区块。
+    解析不了也返回原文，不丢内容；缺表明确 found=False。"""
+    ep_dir = p.root / "剧集" / ep
+    merged = load_character_table(p.root, ep)
+    for fname in _CHARACTER_SOURCE_ORDER:
+        f = ep_dir / fname
+        if not f.is_file():
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace")
+        span = _character_section_span(text)
+        table = parse_character_table(text)
+        if not span and not table:
+            continue
+        raw = text[span[0]:span[1]].strip() if span else ""
+        rows = [{k: info.get(k, "") for k in
+                 ("name", "age", "identity", "look", "personality")}
+                for info in table.values()]
+        return {"found": True, "parse_ok": bool(rows),
+                "source": fname,
+                "source_label": _CHARACTER_SOURCE_LABEL[fname],
+                "sources": merged["sources"],
+                "mtime": int(f.stat().st_mtime),
+                "characters": rows, "count": len(rows),
+                "raw": raw,
+                "warnings": [f"{r['name']} 缺造型列" for r in rows
+                             if not r["look"]]}
+    return {"found": False, "parse_ok": False, "source": "",
+            "source_label": "", "sources": merged["sources"],
+            "mtime": 0, "characters": [], "count": 0, "raw": "",
+            "warnings": []}
+
+
+def _character_stale_state_path(project_root: Path, ep: str) -> Path:
+    return project_root / "剧集" / ep / ".character-table-state.json"
+
+
+def save_character_table(p, ep: str = "EP001", *, rows=None,
+                         raw_markdown: str | None = None,
+                         source: str | None = None,
+                         expected_mtime: int | None = None) -> dict:
+    """保存人物表：结构化行或 Markdown 原文二选一。
+    写回主来源：独立人物表.md 直接写；内嵌①②③只替换人物表区块、
+    正文不变；无表时新建独立人物表.md（不改剧本）。写前备份
+    历史/<名>_vN.md；expected_mtime 不匹配抛冲突（路由层转 409）。
+    保存后记录变更人物，④已有的人物图标过期提醒重新生成。"""
+    ep_dir = p.root / "剧集" / ep
+    ep_dir.mkdir(parents=True, exist_ok=True)
+    view = character_table_view(p, ep)
+    fname = source or view["source"] or "人物表.md"
+    if fname not in _CHARACTER_SOURCE_ORDER:
+        raise ValueError(f"人物表来源不合法：{fname}")
+    if raw_markdown is not None:
+        parsed = parse_character_table(raw_markdown)
+        if not parsed:
+            raise ValueError("这份 Markdown 解析不出人物行（需五列："
+                             "人物/年龄/身份/造型/性格），未保存")
+        rows = [{k: info.get(k, "") for k in
+                 ("name", "age", "identity", "look", "personality")}
+                for info in parsed.values()]
+    clean, warnings = _validate_character_rows(rows)
+    target = ep_dir / fname
+    old_text = (target.read_text(encoding="utf-8", errors="replace")
+                if target.is_file() else "")
+    if target.is_file() and expected_mtime is not None and \
+            int(target.stat().st_mtime) != int(expected_mtime):
+        raise ValueError("保存冲突：人物表来源文档已被别处修改，"
+                         "请关闭重新打开人物表再编辑")
+    old_rows = {r["name"]: r for r in view["characters"]}
+    changed = [r["name"] for r in clean
+               if old_rows.get(r["name"]) != r]
+    changed += [n for n in old_rows
+                if n not in {r["name"] for r in clean}]
+    table_md = render_character_table(clean)
+    if fname == "人物表.md":
+        notes = [ln.strip() for ln in old_text.splitlines()
+                 if ln.strip().startswith("推断说明")]
+        new_text = "# 人物表\n\n" + table_md
+        if notes:
+            new_text += "\n" + "\n".join(notes) + "\n"
+    else:
+        span = _character_section_span(old_text)
+        if span:
+            heading = span[2] or "## 人物表"
+            block = heading + "\n\n" + table_md + "\n"
+            new_text = old_text[:span[0]] + block + old_text[span[1]:]
+        else:
+            # 来源文档还没有人物表区块：插到文件头标题后，不动正文
+            block = "## 人物表\n\n" + table_md + "\n"
+            m = re.search(r"^# .*\n", old_text, re.M)
+            at = m.end() if m else 0
+            new_text = old_text[:at] + "\n" + block + old_text[at:]
+    backup = ""
+    if target.is_file():
+        hist = ep_dir / "历史"
+        hist.mkdir(parents=True, exist_ok=True)
+        stem = Path(fname).stem
+        n = len(list(hist.glob(f"{stem}_v*.md"))) + 1
+        shutil.copyfile(target, hist / f"{stem}_v{n}.md")
+        backup = f"剧集/{ep}/历史/{stem}_v{n}.md"
+    target.write_text(new_text, encoding="utf-8")
+    # 过期标记：变更人物已有设定图 → ④卡面提醒重新生成（不自动生成）
+    home = asset_home(p.root, ep)
+    stale = []
+    try:
+        for a in extract_assets(load_segments(p.root, ep)):
+            if a["kind"] == "character" and a["name"] in changed and \
+                    (home / a["file"]).is_file():
+                stale.append(a["name"])
+    except Exception:  # noqa: BLE001 无段提示词时不影响保存
+        stale = []
+    _character_stale_state_path(p.root, ep).write_text(json.dumps(
+        {"updated_at": time.time(), "changed": changed,
+         "source": fname}, ensure_ascii=False), encoding="utf-8")
+    out = character_table_view(p, ep)
+    out.update({"saved": True, "backup": backup, "warnings": warnings,
+                "changed_characters": changed,
+                "stale_characters": stale})
+    return out
+
 
 # 性格词 → 表情气质（④人物图只取性格定神态，剧情功能不进画面）
 _TRAIT_EXPRESSIONS = (
@@ -760,6 +958,14 @@ def assets_status(p, ep: str = "EP001") -> dict:
     parsed = load_segments(p.root, ep)
     char_table = load_character_table(p.root, ep)
     characters = char_table["characters"]
+    ct_view = character_table_view(p, ep)
+    # 人物表保存后变更人物已有图 → 过期提醒（图重新生成后 mtime 更新自动消）
+    ct_state = {}
+    try:
+        ct_state = json.loads(_character_stale_state_path(
+            p.root, ep).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 无状态文件=没编辑过人物表
+        ct_state = {}
     home = asset_home(p.root, ep)
     cfg = p.product_drama() or {}
     from . import styles as _styles
@@ -780,6 +986,11 @@ def assets_status(p, ep: str = "EP001") -> dict:
                        # 切画风前生成的图：卡面标「旧画风·已过期」，不误认新图
                        "style_stale": bool(f.is_file() and style_changed
                                            and f.stat().st_mtime < style_changed),
+                       "character_table_stale": bool(
+                           a["kind"] == "character" and f.is_file()
+                           and a["name"] in (ct_state.get("changed") or [])
+                           and f.stat().st_mtime
+                           < float(ct_state.get("updated_at") or 0)),
                        "prompt_raw": raw, "prompt_note": note,
                         "has_character_table": bool(
                             a["kind"] == "character"
@@ -829,6 +1040,10 @@ def assets_status(p, ep: str = "EP001") -> dict:
     return {"assets": assets, "missing": missing,
             "character_table": {
                 "found": char_table["found"],
+                "count": ct_view["count"],
+                "source": ct_view["source"],
+                "source_label": ct_view["source_label"],
+                "parse_ok": ct_view["parse_ok"],
                 "sources": char_table["sources"],
                 "names": sorted(characters),
                 "missing_characters": [n for n in dict.fromkeys(char_names)
