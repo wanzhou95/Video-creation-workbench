@@ -526,6 +526,50 @@ select option:disabled{color:#6b7280}
 @keyframes blink{50%{opacity:.35}}
 .ws.noside{grid-template-columns:minmax(0,1fr)}
 .ws.noside .ws-side{display:none}
+
+/* /short 专用：按钮整体放大一档、更明显（body.short-mode 作用域，主页面不受影响） */
+body.short-mode .btn{padding:13px 22px;font-size:15.5px;font-weight:700;min-height:46px;border-radius:12px;gap:7px}
+body.short-mode .btn-sm{padding:10px 17px;font-size:14.5px;min-height:42px;border-radius:11px}
+body.short-mode .btn-primary{border:1px solid rgba(255,255,255,.35);box-shadow:0 4px 16px rgba(79,124,255,.35)}
+body.short-mode .btn-primary:hover{filter:brightness(1.12)}
+body.short-mode .btn-ghost{background:var(--panel3);border:1.5px solid var(--line2);color:#fff}
+body.short-mode .btn-ghost:hover{border-color:var(--blue);background:#2a303c}
+body.short-mode .btn:active{transform:translateY(1px);filter:brightness(.96)}
+body.short-mode .btn:disabled{opacity:.45;cursor:not-allowed;box-shadow:none;transform:none;filter:saturate(.5)}
+body.short-mode .btn:focus-visible,body.short-mode .steps .st:focus-visible,body.short-mode select:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+body.short-mode .btn-row{gap:11px}
+body.short-mode .steps{gap:4px;padding:4px;border-radius:12px}
+body.short-mode .steps .st{padding:10px 15px;font-size:14.5px;border-radius:9px;min-height:42px}
+body.short-mode .steps .st .n{width:20px;height:20px;font-size:11px}
+body.short-mode .steps .st.on{font-weight:700}
+body.short-mode .step{padding:10px 15px;font-size:14.5px;min-height:42px}
+body.short-mode .step .n{width:20px;height:20px;font-size:11px}
+body.short-mode .studio-head{gap:12px}
+body.short-mode .studio-head .sact{gap:10px}
+body.short-mode .studio-head .sact label{font-size:14px!important;font-weight:600}
+body.short-mode .studio-head select,body.short-mode .studio-head .select{min-height:44px;font-size:14.5px!important;padding:9px 34px 9px 13px!important;border:1.5px solid var(--line2);border-radius:11px;font-weight:600}
+body.short-mode select.select,body.short-mode .select{min-height:44px;font-size:14.5px;padding:11px 34px 11px 13px;border:1.5px solid var(--line2)}
+body.short-mode .cpill{padding:10px 14px;font-size:14px;min-height:42px;border:1.5px solid var(--line2)}
+body.short-mode .chip{padding:9px 16px;font-size:14px;min-height:40px;border:1.5px solid var(--line2)}
+body.short-mode .chip.on{font-weight:700}
+body.short-mode .nav-item{padding:12px 14px;font-size:15px;min-height:46px;border-radius:11px}
+body.short-mode .nav-item.active{font-weight:700}
+body.short-mode .back{width:42px;height:42px;flex:0 0 42px;font-size:17px;border:1.5px solid var(--line2);border-radius:11px;color:#fff}
+body.short-mode .topbar .iconbtn{width:42px;height:42px;font-size:18px;border:1px solid var(--line2)}
+body.short-mode .add-btn{width:42px;height:42px;font-size:19px;border:1.5px solid var(--line2)}
+body.short-mode .mode-switch button,body.short-mode .seg button{padding:10px 20px;font-size:14.5px;min-height:42px}
+body.short-mode input[type=file]::file-selector-button{padding:10px 16px;font-size:14px;font-weight:700;min-height:42px;border-radius:10px;border:1.5px solid var(--line2);background:var(--panel3);color:#fff;cursor:pointer;margin-right:10px}
+body.short-mode .tabbar{height:64px}
+body.short-mode .tabbar .tab{font-size:12px;gap:3px}
+body.short-mode .tabbar .tab .ti{font-size:21px}
+body.short-mode .tabbar .tab.active{font-weight:700}
+@media (max-width:640px){
+  body.short-mode .btn{padding:12px 18px;font-size:15px;min-height:44px}
+  body.short-mode .btn-sm{padding:9px 14px;font-size:14px;min-height:40px}
+  body.short-mode .steps .st{padding:9px 12px;font-size:13.5px;min-height:40px}
+  body.short-mode .studio-head select,body.short-mode .studio-head .select{max-width:100%}
+  body.short-mode .btn-row .btn{flex:1 1 auto}
+}
 </style></head>
 <body>
 <div class="app">

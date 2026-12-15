@@ -93,3 +93,25 @@ def test_trash_meta_carries_flow_for_short_filter(tmp_path):
          "product_drama": {"flow": "drama10"}}, ensure_ascii=False), encoding="utf-8")
     meta = main._trash_item_meta(d)
     assert meta["form"] == "商品短剧" and meta["flow"] == "drama10"
+
+
+def test_short_mode_buttons_enlarged_scoped():
+    # /short 按钮放大样式只挂 body.short-mode 作用域，主页面按钮口径不变
+    assert "body.short-mode .btn{" in INDEX
+    assert "body.short-mode .btn-sm{" in INDEX
+    assert "body.short-mode .btn-primary{" in INDEX
+    assert "body.short-mode .btn-ghost{" in INDEX
+    assert "body.short-mode .steps .st{" in INDEX
+    assert "body.short-mode .studio-head select" in INDEX
+    assert "body.short-mode .nav-item{" in INDEX
+    assert "body.short-mode input[type=file]::file-selector-button" in INDEX
+    # 放大数值：主按钮 15.5px/46px 热区，小按钮 14.5px/42px
+    assert "font-size:15.5px;font-weight:700;min-height:46px" in INDEX
+    assert "font-size:14.5px;min-height:42px" in INDEX
+    # 禁用态仍可辨、窄屏不溢出
+    assert "body.short-mode .btn:disabled{" in INDEX
+    assert "@media (max-width:640px)" in INDEX
+    # 主页面原按钮样式未被改动（无作用域的 .btn 仍是 13.5px）
+    assert ".btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 16px;border-radius:11px;font-size:13.5px" in INDEX
+    # short-mode 类只在 /short 由前端添加，主页面不加
+    assert "document.body.classList.add('short-mode');" in ADAPTER
