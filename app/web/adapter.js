@@ -3782,6 +3782,109 @@
     }, 5000);
   }
 
+  /** 步骤不设门禁、生成时校验前置：任意一步可打开，点生成缺上游内容时
+   *  弹明确提示并可一键跳到对应步骤补齐（后端 run 接口同口径校验兜底）。 */
+  function curStudioKey() {
+    const pg = (typeof state !== 'undefined' && state.page) || '';
+    if (['minsu', 'manju', 'product'].includes(pg)) return pg;
+    if (META && META.product_drama && META.product_drama.flow === 'drama10') return 'product';
+    const form = (META && META.form) || '';
+    if (/商品|product/.test(form)) return 'product';
+    if (/漫|comic|anime/.test(form)) return 'manju';
+    return 'minsu';
+  }
+  async function showPrereqDialog(pre) {
+    const ok = await appConfirm({ icon: '⚠', title: '还缺前置内容',
+      message: pre.msg, okText: '去' + pre.stepLabel + '补齐', cancelText: '留在本步' });
+    if (ok && typeof jump === 'function') jump(pre.studio, pre.step);
+    return false;
+  }
+  async function checkStagePrereq(stage) {
+    const docs = (window.__REAL__ && window.__REAL__.docs) || {};
+    const hasDoc = n => (docs[n] || '').trim().length > 10;
+    const hasInput = n => !!(docs[n] || '').trim();
+    const studio = curStudioKey();
+    const miss = (step, stepLabel, msg, st) =>
+      ({ studio: st || studio, step, stepLabel, msg });
+    try {
+      if (stage === 'script-source') {
+        const inspEl = document.querySelector('#pdInspiration');
+        let insp = inspEl ? inspEl.value.trim() : '';
+        if (!insp) {
+          const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`)
+            .catch(() => null);
+          insp = (((d || {}).settings || {}).inspiration || '').trim();
+        }
+        if (!insp) {
+          const ref = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-video`)
+            .catch(() => null);
+          if (!ref || !ref.exists) return miss(1, '①剧本来源',
+            '生成原剧本需要输入：先在①剧本来源上传参考视频，或填写灵感/想法，再生成。', 'product');
+        }
+        return null;
+      }
+      if (stage === 'product-implant') {
+        if (!hasDoc('原剧本.md')) return miss(1, '①剧本来源',
+          '生成植入版剧本需要①原剧本：先去①剧本来源生成原剧本（上传参考视频或填灵感），再回来生成商品植入。', 'product');
+        const nameEl = document.querySelector('#pdProdName');
+        if (nameEl) {
+          // 本步表单有未保存内容时先落盘再校验，避免填了却被误报缺失
+          await pdSaveSettings({
+            product: { name: nameEl.value,
+                       price: (document.querySelector('#pdProdPrice') || {}).value || '',
+                       selling_points: (document.querySelector('#pdProdPoints') || {}).value || '' },
+            instruction: (document.querySelector('#pdInstruction') || {}).value || '' })
+            .catch(() => {});
+          if (!nameEl.value.trim()) return miss(2, '②商品植入',
+            '还缺产品信息：先在本步填产品名（价格/卖点一并填好），再生成植入版剧本。', 'product');
+        } else {
+          const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`)
+            .catch(() => null);
+          const prod = (((d || {}).settings || {}).product || {});
+          if (!(prod.name || '').trim()) return miss(2, '②商品植入',
+            '还缺产品信息：先去②商品植入填产品名（价格/卖点一并填好），再生成植入版剧本。', 'product');
+        }
+        return null;
+      }
+      if (stage === 'segment-prompts' && !hasDoc('剧本.md'))
+        return miss(2, '②商品植入',
+          '生成段提示词需要②植入版剧本：先去②商品植入生成植入版剧本，再回来生成段提示词。', 'product');
+      if (stage === 'product-analyze' && !hasInput('卖点'))
+        return miss(1, '①商品图+卖点',
+          '生成商品剧情分析需要卖点：先去①上传商品图并填写卖点，再生成。', 'product');
+      if (stage === 'novel-analyze' && !hasInput('原著'))
+        return miss(1, '①原著',
+          '生成原著分析需要原著内容：先去①粘贴或导入原著/一句话点子，再生成。', 'manju');
+      if (stage === 'develop' && !(hasInput('原著') || hasInput('卖点') ||
+          hasDoc('项目开发/source-analysis/triage.md') || hasDoc('项目开发/product-brief.md')))
+        return miss(1, '①输入',
+          '生成分集需要上游输入：先去①填写原著/卖点（或先生成原著分析/商品分析），再生成分集。');
+      if (stage === 'write' && !(hasDoc('剧本.md') ||
+          hasDoc('项目开发/creative-brief.md') ||
+          hasDoc('项目开发/source-analysis/triage.md') || hasDoc('项目开发/product-brief.md') ||
+          hasInput('原著') || hasInput('卖点') || hasInput('场景登记')))
+        return miss(1, '①输入',
+          '生成剧本需要上游输入：先去①填写卖点/原著（漫剧/商品先完成②分集更好），再生成剧本。');
+      if (stage === 'assets' && !hasDoc('剧本.md'))
+        return miss(3, '③剧本', '生成视觉设定需要③剧本：先去③生成剧本，再回来生成视觉设定。');
+      if (stage === 'storyboard') {
+        if (!hasDoc('剧本.md')) return miss(3, '③剧本',
+          '生成分镜需要③剧本：先去③生成剧本，再回来生成分镜。');
+        if (!hasDoc('视觉设定.md')) return miss(4, '④视觉设定',
+          '生成分镜需要④视觉设定：先去④生成视觉设定，再回来生成分镜。');
+      }
+      if (stage === 'image-prompts') {
+        if (!hasDoc('视觉设定.md')) return miss(4, '④视觉设定',
+          '生成图片提示词需要④视觉设定：先去④生成视觉设定，再回来生成。');
+        if (!hasDoc('分镜.md')) return miss(5, '⑤分镜',
+          '生成图片提示词需要⑤分镜：先去⑤生成分镜，再回来生成。');
+      }
+      if (stage === 'video-prompts' && !hasDoc('分镜.md'))
+        return miss(5, '⑤分镜', '生成视频提示词需要⑤分镜：先去⑤生成分镜，再回来生成视频提示词。');
+    } catch (e) { /* 前置检查本身失败不阻塞生成，后端校验兜底 */ }
+    return null;
+  }
+
   /** 阶段生成确认框：模型/输入来源/费用/覆盖警告说清，确认后才真正触发。
    *  所有阶段生成按钮（工作室①②③、节点工作台、过期横幅）共用这一套。 */
   async function askStageConfirm(stage, label, btn, opts) {
@@ -3847,6 +3950,8 @@
   /** 提交阶段任务：先确认，再 SSE 实时推进度，轮询作兜底；生成中可取消。 */
   async function runStage(stage, label, btn, opts) {
     if (!LIVE) return notify('后端未连接，无法生成');
+    const pre = await checkStagePrereq(stage);
+    if (pre) return showPrereqDialog(pre);
     if (!(opts && opts.skipConfirm)) {
       const ok = await askStageConfirm(stage, label, btn, opts);
       if (!ok) { notify('已取消，未触发生成'); return false; }
@@ -4171,13 +4276,10 @@
       box.innerHTML = '<div class="hint">加载中…</div>'; bindProductDrama(root); };
   }
   function pdStepNav(root, step) {
-    // 五步上下步导航：与顶部步骤条一致，未完成点下一步先提示再跳（不无反应）
+    // 五步上下步导航：不设门禁，任意一步可直接打开；生成时才校验前置
     const main = root.querySelector('.ws-main');
     if (!main || main.querySelector('#pdStepNav')) return;
     const names = ['剧本来源', '商品植入', '段提示词', '设定图', '视频生成'];
-    const docs = (window.__REAL__ && window.__REAL__.docs) || {};
-    const doneDoc = { 1: '原剧本.md', 2: '剧本.md', 3: '视频提示词.md' }[step];
-    const incomplete = doneDoc && !(docs[doneDoc] || '').trim();
     const nav = document.createElement('div');
     nav.id = 'pdStepNav'; nav.className = 'btn-row';
     nav.style.cssText = 'margin-top:14px;justify-content:space-between';
@@ -4190,16 +4292,7 @@
     const prev = nav.querySelector('#pdPrevStep');
     if (prev) prev.onclick = () => jump('product', step - 1);
     const next = nav.querySelector('#pdNextStep');
-    if (next) next.onclick = async () => {
-      if (incomplete) {
-        const ok = await appConfirm({ icon: '⚠', title: '当前步还没完成',
-          message: '「' + names[step - 1] + '」还没有产物（' + doneDoc + ' 为空）。' +
-            '可以先去下一步看看，但生成会缺上游输入。仍要去「' + names[step] + '」吗？',
-          okText: '仍去下一步', cancelText: '留在本步' });
-        if (!ok) return;
-      }
-      jump('product', step + 1);
-    };
+    if (next) next.onclick = () => jump('product', step + 1);
     const fin = nav.querySelector('#pdFinishStep');
     if (fin) fin.onclick = () => {
       const sp = root.querySelector('#pdSplice');
@@ -4524,10 +4617,17 @@
         const kindLabel = { character: '人物', scene: '场景首帧', prop: '道具', product: '产品图（原图）', product_use: '产品使用图' };
         const box = root.querySelector('#pdAssetsBox');
         if (!d.assets.length) {
-          box.innerHTML = '<div class="hint">还没有素材清单：先完成③段提示词，这里会按上传素材清单提取设定图。</div>';
+          box.innerHTML = '<div class="hint">还没有素材清单：设定图清单来自③段提示词的上传素材清单。' +
+            '先去③生成段提示词，再回本步生成设定图（也可以先去节点工作台独立生成设定图）。</div>' +
+            '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③生成段提示词</button></div>';
+          const go3 = box.querySelector('#pdGoStep3');
+          if (go3) go3.onclick = () => jump('product', 3);
           return;
         }
         box.innerHTML =
+          (!d.segment_count
+            ? '<div class="hint">还没有③段提示词，下方是节点工作台独立生成的设定图；段提示词生成后这里会按素材清单补齐缺图。</div>'
+            : '') +
           `<div class="hint">共 ${d.assets.length} 张设定图，已就绪 ${d.assets.length - d.missing.length} 张，缺 ${d.missing.length} 张</div>` +
           '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
           d.assets.map(a => {
@@ -4542,6 +4642,15 @@
             : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>');
         const genBtn = box.querySelector('#pdGenAssets');
         if (genBtn) genBtn.onclick = async () => {
+          // 生成时校验前置：缺商品图先去①上传（产品图用原图不 AI 重画），
+          // 不先建一批其他设定图任务再报错
+          const needProduct = d.missing.some(a => a.kind === 'product');
+          const hasUpload = ((window.__REAL__ && window.__REAL__.assets) || [])
+            .some(a => a.category === '商品图');
+          if (needProduct && !hasUpload) {
+            return showPrereqDialog({ studio: 'product', step: 1, stepLabel: '①剧本来源',
+              msg: '还缺商品图：产品图必须用上传原图不 AI 重画。先去①剧本来源上传商品图，再回④生成设定图。' });
+          }
           const isMuse = META.generation_suite === 'muse';
           if (!isMuse && !confirm(`API 套生成 ${d.missing.length} 张设定图（产品图复制原图不计费），确认计费生成？`)) return;
           genBtn.disabled = true;
@@ -4559,7 +4668,14 @@
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments?ep=${ep}`);
         const box = root.querySelector('#pdSegmentsBox');
         if (!d.segments.length) {
-          box.innerHTML = '<div class="hint">还没有段：先完成③段提示词与④设定图。</div>';
+          box.innerHTML = '<div class="hint">还没有段：段卡片来自③段提示词，生成视频还需要④设定图。' +
+            '先去③生成段提示词，再去④补齐设定图，回来逐段生成。</div>' +
+            '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③生成段提示词</button>' +
+            '<button class="btn btn-ghost btn-sm" id="pdGoStep4">去④设定图</button></div>';
+          const go3 = box.querySelector('#pdGoStep3');
+          if (go3) go3.onclick = () => jump('product', 3);
+          const go4 = box.querySelector('#pdGoStep4');
+          if (go4) go4.onclick = () => jump('product', 4);
           return;
         }
         const isMuse = META.generation_suite === 'muse';
@@ -4585,12 +4701,17 @@
               `<div style="display:flex;gap:6px;flex-wrap:wrap">${thumbs}</div>` +
               (s.missing.length ? `<div class="hint" style="color:#ff8a8e">缺设定图：${esc(s.missing.join('、'))}，先到④补齐</div>` : '') +
               `<details style="margin-top:6px"><summary class="hint">提示词</summary><pre style="white-space:pre-wrap;font-size:12px">${esc(s.prompt)}</pre></details>` +
-              `<div class="btn-row"><button class="btn btn-primary btn-sm pdGenSeg" data-seg="${s.index}" ${s.missing.length ? 'disabled' : ''}>${s.versions.length ? '重新生成本段' : '生成本段'}</button>${vers}</div>${video}</div>`;
+              `<div class="btn-row"><button class="btn btn-primary btn-sm pdGenSeg" data-seg="${s.index}">${s.versions.length ? '重新生成本段' : '生成本段'}</button>${vers}</div>${video}</div>`;
           }).join('');
         const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
         box.querySelectorAll('.pdGenSeg').forEach(b => {
           b.onclick = async () => {
             const idx = Number(b.dataset.seg);
+            const seg = d.segments.find(x => x.index === idx);
+            if (seg && seg.missing.length) {
+              return showPrereqDialog({ studio: 'product', step: 4, stepLabel: '④设定图',
+                msg: `段${idx} 还缺设定图：${seg.missing.join('、')}。先去④设定图补齐，再回来生成本段。` });
+            }
             if (!isMuse && !confirm(`API 套生成段${idx}，确认计费？`)) return;
             b.disabled = true;
             try {
@@ -4612,7 +4733,14 @@
           };
         });
         box.querySelector('#pdGenAll').onclick = async (ev) => {
-          if (!isMuse && !confirm(`API 套一键生成全部可生成段，预览总价 ¥${d.preview_total_cost}，确认计费？`)) return;
+          const runnable = d.segments.filter(s => !s.missing.length);
+          if (!runnable.length) {
+            const missNames = [...new Set(d.segments.flatMap(s => s.missing))];
+            return showPrereqDialog({ studio: 'product', step: 4, stepLabel: '④设定图',
+              msg: '所有段都缺设定图（' + missNames.join('、') + '）：先去④设定图补齐，再回来一键生成。' });
+          }
+          const skippedN = d.segments.length - runnable.length;
+          if (!isMuse && !confirm(`API 套一键生成全部可生成段${skippedN ? `（${skippedN} 段缺图将跳过）` : ''}，预览总价 ¥${d.preview_total_cost}，确认计费？`)) return;
           ev.target.disabled = true;
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/generate-all?ep=${ep}`,
@@ -4622,6 +4750,12 @@
           } catch (e) { notify('一键生成失败：' + e.message); ev.target.disabled = false; }
         };
         box.querySelector('#pdSplice').onclick = async (ev) => {
+          const noSel = d.segments.filter(s => !s.versions.some(v => v.version === s.selected));
+          if (noSel.length) {
+            return showPrereqDialog({ studio: 'product', step: 5, stepLabel: '⑤视频生成',
+              msg: '还不能拼接：段' + noSel.map(s => s.index).join('、') +
+                ' 还没有选定版视频。先在本步生成这些段并选定版本，再拼接成片。' });
+          }
           ev.target.disabled = true;
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/splice?ep=${ep}`,

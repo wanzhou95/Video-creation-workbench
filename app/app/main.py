@@ -1164,6 +1164,82 @@ def cost_dashboard(request: Request, pid: str | None = None, days: int = 30):
     }
 
 
+def _stage_prereq_error(p: Project, ep: str, stage: str) -> str | None:
+    """生成时校验前置（步骤本身不设门禁，任意一步可打开）：
+    缺上游内容返回可读错误并指明去哪一步补，不建任务、不计费。
+    一键自动化/auto-next 直调 create_stage_task/_run_job，不走这里，不受影响。"""
+    ep_dir = p.ep_dir(ep)
+
+    def doc(rel: str) -> bool:
+        f = ep_dir / rel
+        return f.is_file() and len(f.read_text(encoding="utf-8", errors="replace").strip()) > 10
+
+    def root_doc(rel: str) -> bool:
+        f = p.resolve(rel)
+        return f.is_file() and len(f.read_text(encoding="utf-8", errors="replace").strip()) > 10
+
+    def input_doc(rel: str) -> bool:
+        f = p.resolve(rel)
+        return f.is_file() and bool(f.read_text(encoding="utf-8", errors="replace").strip())
+
+    if stage == "script-source":
+        cfg = p.product_drama() or {}
+        ref = p.input_dir() / "参考视频" / "解析.json"
+        if not str(cfg.get("inspiration") or "").strip() and not ref.is_file():
+            return ("还缺剧本来源输入：先在①剧本来源上传参考视频，或填写灵感/想法，"
+                    "再生成原剧本")
+    elif stage == "product-implant":
+        if not doc("原剧本.md"):
+            return ("还缺①原剧本：先去①剧本来源生成原剧本"
+                    "（上传参考视频或填灵感），再生成商品植入")
+        prod = (p.product_drama() or {}).get("product") or {}
+        if not str(prod.get("name") or "").strip():
+            return "还缺产品信息：先在②商品植入填产品名（保存后），再生成植入版剧本"
+    elif stage == "segment-prompts":
+        if not doc("剧本.md"):
+            return ("还缺②植入版剧本：先去②商品植入生成植入版剧本，"
+                    "再生成段提示词")
+    elif stage == "product-analyze":
+        if not input_doc("输入/卖点.md"):
+            return "还缺卖点：先去①上传商品图并填写卖点，再生成商品剧情分析"
+    elif stage == "novel-analyze":
+        if not input_doc("输入/原著.md"):
+            return "还缺原著内容：先去①粘贴或导入原著/一句话点子，再生成原著分析"
+    elif stage == "develop":
+        if not (input_doc("输入/原著.md") or input_doc("输入/卖点.md")
+                or root_doc("项目开发/source-analysis/triage.md")
+                or root_doc("项目开发/product-brief.md")):
+            return ("还缺上游输入：先去①填写原著/卖点"
+                    "（或先生成原著分析/商品分析），再生成分集")
+    elif stage == "write":
+        # 已有剧本时重写/一句话修改不拦（输入就是现有剧本）
+        if not (doc("剧本.md")
+                or root_doc("项目开发/creative-brief.md")
+                or root_doc("项目开发/source-analysis/triage.md")
+                or root_doc("项目开发/product-brief.md")
+                or input_doc("输入/原著.md") or input_doc("输入/卖点.md")
+                or input_doc("输入/场景登记.md")):
+            return ("还缺上游输入：先去①填写卖点/原著"
+                    "（漫剧/商品先完成②分集更好），再生成剧本")
+    elif stage == "assets":
+        if not doc("剧本.md"):
+            return "还缺③剧本：先去③生成剧本，再生成视觉设定"
+    elif stage == "storyboard":
+        if not doc("剧本.md"):
+            return "还缺③剧本：先去③生成剧本，再生成分镜"
+        if not doc("视觉设定.md"):
+            return "还缺④视觉设定：先去④生成视觉设定，再生成分镜"
+    elif stage == "image-prompts":
+        if not doc("视觉设定.md"):
+            return "还缺④视觉设定：先去④生成视觉设定，再生成图片提示词"
+        if not doc("分镜.md"):
+            return "还缺⑤分镜：先去⑤生成分镜，再生成图片提示词"
+    elif stage == "video-prompts":
+        if not doc("分镜.md"):
+            return "还缺⑤分镜：先去⑤生成分镜，再生成视频提示词"
+    return None
+
+
 @app.post("/api/projects/{pid}/run/{stage}", status_code=202)
 def run_stage_api(pid: str, stage: str, request: Request, ep: str = "EP001",
                   auto_next: bool = True, instruction: str = ""):
@@ -1173,7 +1249,13 @@ def run_stage_api(pid: str, stage: str, request: Request, ep: str = "EP001",
     if stage not in STAGES:
         raise HTTPException(400, f"未知阶段: {stage}（可用: {', '.join(STAGES.keys())}）")
     p = _project(pid)
-    if node_layer.effective_suite(p, ep) == "muse":
+    suite = node_layer.effective_suite(p, ep)
+    if suite != "muse":
+        _require_paid(request)  # 原配置套文本阶段调付费文本 API，被禁账号先拦
+    prereq = _stage_prereq_error(p, ep, stage)
+    if prereq:
+        raise HTTPException(400, prereq)
+    if suite == "muse":
         brief_file = p.resolve("输入/卖点.md")
         brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
         out = _node_call(lambda: node_layer.create_stage_task(
@@ -1185,7 +1267,6 @@ def run_stage_api(pid: str, stage: str, request: Request, ep: str = "EP001",
                 "status": "muse_task", "suite": "muse", "ok": True, "pid": pid,
                 "created": out["created"], "muse_task": task,
                 "message": "已建 Muse 文本任务，等旁聊生成回写（不调文本 API，¥0）"}
-    _require_paid(request)  # 原配置套文本阶段调付费文本 API，被禁账号先拦
     _prune_jobs()
     jid = uuid.uuid4().hex[:12]
     _JOB_CANCEL[jid] = threading.Event()
@@ -2106,7 +2187,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
         if not seg:
             raise HTTPException(404, f"段{index} 不存在")
         if seg["missing"]:
-            raise HTTPException(400, f"段{index} 缺设定图 {seg['missing']}")
+            raise HTTPException(400, f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     except ValueError as e:
         raise HTTPException(400, str(e))
     jid = "SEG-" + uuid.uuid4().hex[:10]
@@ -2146,6 +2227,15 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
             and (not body.only_missing or not x["versions"])]
     skipped = [{"index": x["index"], "missing": x["missing"]}
                for x in status["segments"] if x["missing"]]
+    # 生成时校验前置：无段/全缺图先拦并指明去哪步补，不建任务不计费
+    if not status["segments"]:
+        raise HTTPException(400, "还缺③段提示词：先去③生成段提示词，再生成段视频")
+    if not todo and skipped:
+        miss = sorted({m for x in skipped for m in x["missing"]})
+        raise HTTPException(
+            400, f"所有段都缺设定图（{'、'.join(miss)}）：先去④设定图补齐，再一键生成")
+    if not todo:
+        raise HTTPException(400, "所有段都已有版本，无需一键生成（单段可点重新生成）")
     if suite == "muse":
         created = []
         for x in todo:
@@ -2158,8 +2248,6 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
         _require_paid(request)
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
-    if not todo:
-        raise HTTPException(400, "没有待生成的段（缺图段先补设定图）")
     jid = "SEGB-" + uuid.uuid4().hex[:10]
     JOBS[jid] = {"id": jid, "kind": "segment_batch", "stage": "produce",
                  "episode": ep, "status": "running", "started": time.time(),

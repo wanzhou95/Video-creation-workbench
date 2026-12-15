@@ -979,27 +979,10 @@ function render(){
   if(state.page==='history') paintHistory(true);
 }
 window.jump = function(k, step){
-  // 步骤门禁（与 studioHead 同口径）：以产物存在判定可达，已生成步永远可进可回看
-  const p = PROJ[k];
-  if(p && step > 1){
-    const has = name => !!(realDoc(name) && realDoc(name).trim().length > 10);
-    const done = k==='minsu'
-      ? [!!(p.brief && p.brief.trim()), has('场景登记'), has('剧本.md'), has('视觉设定.md'),
-         has('分镜.md'), has('视频提示词.md'), false]
-      : [!!(p.brief && p.brief.trim()),
-         has('项目开发/creative-brief.md') || has('项目开发/source-analysis/triage.md') || has('项目开发/product-brief.md'),
-         has('剧本.md'), has('视觉设定.md'), has('分镜.md'), has('视频提示词.md'), false];
-    const frontier = done.findIndex(x=>!x);
-    // 可达性以产物存在为准：最远已生成步之后一步可进；早期某步为空（如卖点未填）
-    // 不能锁死后面已生成/已打勾的步骤，重新打开项目也能回看确认。
-    const furthest = done.reduce((m,x,i)=>x?i+1:m, 0);
-    const maxStep = Math.min(7, Math.max(frontier === -1 ? 7 : frontier + 1, furthest + 1));
-    if(step > maxStep){
-      const steps = k==='minsu' ? M_STEPS : (k==='product' && window.P_STEPS) ? window.P_STEPS : J_STEPS;
-      toast('先完成「'+steps[maxStep-1]+'」：产物生成/确认后再进入「'+steps[step-1]+'」，已跳到待完成步');
-      step = maxStep;
-    }
-  }
+  // 步骤不设门禁：任意一步可直接打开看面板/已有内容/空状态；
+  // 只在点生成时校验前置内容，缺什么提示去对应步骤补（adapter checkStagePrereq）。
+  const maxStep = (k==='product' && typeof isDrama10==='function' && isDrama10()) ? 5 : 7;
+  step = Math.min(maxStep, Math.max(1, step || 1));
   showPage(k); state.step[k]=step; render();
 };
 window.toggleRail = function(){ $('#sidebar').classList.toggle('mini'); };
@@ -1012,7 +995,7 @@ function studioHead(k, steps, step){
   const p = PROJ[k];
   const g = runGate(p);
   const errs = g.filter(x=>x.lv==='ERROR').length;
-  // 步骤门禁：按真实产物判定完成，未到前沿的后续步骤置灰不可点；已完成/当前前沿可进可回看
+  // 步骤不设门禁：每一步都可点开；✓ 只表示该步已有产物，生成时才校验前置
   const has = name => !!(realDoc(name) && realDoc(name).trim().length > 10);
   const done = (k==='product' && isDrama10())
     ? [has('原剧本.md'), has('剧本.md'), has('视频提示词.md'), false, false]
@@ -1022,13 +1005,10 @@ function studioHead(k, steps, step){
     : [!!(p.brief && p.brief.trim()),
        has('项目开发/creative-brief.md') || has('项目开发/source-analysis/triage.md') || has('项目开发/product-brief.md'),
        has('剧本.md'), has('视觉设定.md'), has('分镜.md'), has('视频提示词.md'), false];
-  const frontier = done.findIndex(x=>!x);
-  const furthest = done.reduce((m,x,i)=>x?i+1:m, 0);
-  const maxStep = Math.min(steps.length, Math.max(frontier === -1 ? steps.length : frontier + 1, furthest + 1));
   return '<div class="studio-head"><button class="back" onclick="showPage(\'home\')">←</button>'+
     '<div class="sname">'+p.meta.title+'<span>'+p.meta.name+' · '+p.meta.aspect+' · '+p.meta.dur+'s</span></div>'+
     '<div class="steps">'+steps.map((n,i)=>{
-      const s=i+1; const locked = s > maxStep;
+      const s=i+1;
       const cls = s===step?'on':(done[i]?'done':'');
       // 下游过期黄点：上游文档比本步产物新（后端 stage_stale 按文档时间判定）
       const staleMap = (window.__REAL__ && window.__REAL__.meta && window.__REAL__.meta.stage_stale) || {};
@@ -1040,10 +1020,10 @@ function studioHead(k, steps, step){
       const stg = stepStages[i];
       const stale = stg && staleMap[stg] && staleMap[stg].stale ||
         (n==='提示词' && staleMap['image-prompts'] && staleMap['image-prompts'].stale);
-      const staleTitle = stale ? ' title="已过期需重生：上游已变更，下游仍是旧版本"' : '';
-      return '<div class="st '+cls+'" '+(locked
-        ? 'style="opacity:.38;cursor:pointer" title="先完成「'+steps[maxStep-1]+'」，点击跳到待完成步" onclick="jump(\''+k+'\','+s+')"'
-        : staleTitle+' onclick="jump(\''+k+'\','+s+')"')+'><span class="n">'+(done[i]?'✓':s)+'</span>'+n+
+      const staleTitle = stale ? ' title="已过期需重生：上游已变更，下游仍是旧版本"'
+        : (done[i] ? '' : ' title="可直接打开；生成时缺上游内容会提示去对应步骤补"');
+      return '<div class="st '+cls+'" style="cursor:pointer"'+staleTitle+
+        ' onclick="jump(\''+k+'\','+s+')"><span class="n">'+(done[i]?'✓':s)+'</span>'+n+
         (stale ? '<span style="color:#f5b301;font-weight:700">●过期</span>' : '')+'</div>';
     }).join('')+'</div>'+
     '<div class="sact">'+
@@ -1124,7 +1104,7 @@ function s2Drama(p){
     '<textarea class="input" id="pdInstruction" style="min-height:80px" placeholder="例：男主改名阿强；结尾女主自己开店，不要复合"></textarea>'+
     '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdSave2">保存产品与意见</button>'+
     '<span class="hint" style="margin:0">商品图在①上传（包装用原图不重画）；保存后点右上角生成植入版剧本</span></div></div>';
-  h += pdDocPanel('植入版剧本', '剧本.md', '还没有植入版剧本：先完成①原剧本，再填产品生成。');
+  h += pdDocPanel('植入版剧本', '剧本.md', '还没有植入版剧本：生成需要①原剧本 + 本步产品信息。先去①生成原剧本，在本步填产品名/卖点后点右上角生成；缺哪样点生成时会提示去补。');
   h += '</div><aside class="ws-side">'+skillCard('product-implant','商品植入','替换原产品 · 改介绍台词 · 铺垫清单')+'</aside></div>';
   return h;
 }
@@ -1135,7 +1115,7 @@ function s3Drama(p){
     '<div id="pdModelBox"><div class="hint">加载模型与段规划…</div></div>'+
     '<div class="hint" style="margin-top:8px">每段 = 上传素材清单（图N=文件名）+ 六分镜代码块 + 通用负向词；'+
     '换模型后需重新生成本步（引用词/参考图上限不同）。</div></div>';
-  h += pdDocPanel('视频提示词', '视频提示词.md', '还没有段提示词：选目标模型后点右上角生成。');
+  h += pdDocPanel('视频提示词', '视频提示词.md', '还没有段提示词：生成需要②植入版剧本。先去②生成植入版剧本，再回本步选目标模型点右上角生成。');
   h += '</div><aside class="ws-side">'+skillCard('segment-prompts','段提示词','Wan/HappyWan/Seedance 按模型出词')+'</aside></div>';
   return h;
 }
@@ -1312,7 +1292,7 @@ function s2Manju(p){
 function s3Script(p){
   if(!p.script.scenes.length){
     return '<div class="ws"><div class="ws-main">'+emptyStage('还没有剧本',
-      '剧本.md 尚无场次。先完成上一步，再点右上角生成剧本（write 阶段）。',
+      '剧本.md 尚无场次。生成需要上一步的输入（卖点/原著/分集大纲，缺哪样点生成时会提示去补），补齐后点右上角生成剧本（write 阶段）。',
       '<button class="btn btn-ghost btn-sm" onclick="jump(\''+p.key+'\',2)">回上一步</button>'+
       '<button class="btn btn-primary btn-sm" onclick="__runStage(\'write\',\'剧本\',this)">生成剧本</button>')+
       '</div><aside class="ws-side">'+skillCard('write','未生成','单集剧情目标 · 因果节点 · 片场稿格式')+'</aside></div>';

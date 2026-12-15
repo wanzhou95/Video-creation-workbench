@@ -42,5 +42,7 @@ def test_duration_autosave_and_confirm_flush():
 
 def test_five_step_nav():
     assert "function pdStepNav" in JS and "pdNextStep" in JS and "pdPrevStep" in JS
-    assert "当前步还没完成" in JS and "jump('product', step + 1)" in JS
+    # 步骤不设门禁：下一步直接跳，不再弹「当前步还没完成」确认
+    assert "当前步还没完成" not in JS
+    assert "next.onclick = () => jump('product', step + 1);" in JS
     assert "pdFinishStep" in JS

@@ -207,8 +207,9 @@ def test_studio_node_canvas_paid_blocked_muse_ok(env):
                      "prompt": "橘猫设定图", "name": "橘猫", "category": "character"})
     assert r.status_code == 200, r.text
     assert r.json()["suite"] == "muse" and r.json()["task"]["task_id"]
-    # Muse 套文本阶段仍可建任务
+    # Muse 套文本阶段仍可建任务（先给①灵感输入，生成前置校验口径）
     assert c.put(f"{base}/nodes/suite", json={"model": "muse"}).status_code == 200
+    c.put(f"{base}/product-drama/settings", json={"inspiration": "女主翻身"})
     r = c.post(f"{base}/run/script-source")
     assert r.status_code == 202 and r.json()["suite"] == "muse", r.text
 

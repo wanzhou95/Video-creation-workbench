@@ -543,9 +543,19 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     status = assets_status(p, ep)
     cfg = p.product_drama() or {}
     home = asset_home(p.root, ep)
-    home.mkdir(parents=True, exist_ok=True)
     pool = status["assets"] if force else status["missing"]
     todo = [a for a in pool if not files or a["file"] in files]
+    # 生成时校验前置（步骤可任意打开）：缺③段提示词/缺商品图整批先拦，
+    # 不建孤儿任务、不计费；单张重生（files 指定）不受段提示词缺失影响。
+    if not status["segment_count"] and not files:
+        raise ValueError("还缺③段提示词：先去③生成段提示词，再生成设定图")
+    for a in todo:
+        if (a["kind"] == "product" and not media.product_images(p.root)
+                and not (home / a["file"]).is_file()):
+            raise ValueError(
+                "还缺商品图：先去①剧本来源上传商品图"
+                "（产品图用原图不 AI 重画），再生成设定图")
+    home.mkdir(parents=True, exist_ok=True)
     suite = nodes.effective_suite(p, ep, suite)
     results = []
     for a in todo:
@@ -1075,9 +1085,9 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
     status = segments_status(p, ep, model=model, resolution=resolution)
     seg = next((s for s in status["segments"] if s["index"] == index), None)
     if not seg:
-        raise ValueError(f"段{index} 不存在（先生成段提示词）")
+        raise ValueError(f"段{index} 不存在：还缺③段提示词，先去③生成段提示词")
     if seg["missing"]:
-        raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先到④补齐")
+        raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     spec = model_spec(model)
     if spec["provider"] == "minimax":
         # H3 段生产：首帧驱动（只挂图1），复用 media 适配器与计费登记
@@ -1193,9 +1203,9 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "") -
     status = segments_status(p, ep)
     seg = next((s for s in status["segments"] if s["index"] == index), None)
     if not seg:
-        raise ValueError(f"段{index} 不存在（先生成段提示词）")
+        raise ValueError(f"段{index} 不存在：还缺③段提示词，先去③生成段提示词")
     if seg["missing"]:
-        raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先到④补齐")
+        raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     prompt = seg["prompt"]
     if status["negative"]:
         prompt += f"\n负向清单：{status['negative']}"
@@ -1216,12 +1226,12 @@ def splice_segments(p, ep: str = "EP001", *, runner=None) -> dict:
     run = runner or _run
     status = segments_status(p, ep)
     if not status["segments"]:
-        raise ValueError("还没有段提示词，无法拼接")
+        raise ValueError("还缺③段提示词：先去③生成段提示词，再拼接成片")
     clips = []
     for s in status["segments"]:
         sel = next((v for v in s["versions"] if v["version"] == s["selected"]), None)
         if not sel:
-            raise ValueError(f"段{s['index']} 还没有选定版视频，先生成并选版")
+            raise ValueError(f"段{s['index']} 还没有选定版视频：先在⑤视频生成生成并选版，再拼接")
         f = p.root / sel["path"]
         if not f.is_file():
             raise ValueError(f"段{s['index']} 选定版文件不存在: {sel['path']}")
