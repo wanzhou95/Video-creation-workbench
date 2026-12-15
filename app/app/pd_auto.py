@@ -217,10 +217,10 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
             blockers.append("②还没有产品名：先在②填产品名/卖点/价格")
     if suite == "api":
         if any(s in will_steps for s in (1, 2, 3)):
-            notes.append(f"①②③文本走 {settings.llm_model} API，按 token 计费"
+            notes.append(f"①②③文本走 {settings.text_model_label()} API，按 token 计费"
                          "（无法精确预估，不是视频费用）")
-            if not settings.llm_api_key:
-                blockers.append("文本 API 未配置：LLM_API_KEY 未填（app/.env 填后重启），"
+            if not settings.text_configured():
+                blockers.append("文本 API 未配置：ARK_API_KEY / LLM_API_KEY 均未填（app/.env 填后重启），"
                                 "或切 Muse 套 ¥0")
         if 4 in will_steps:
             from .media import IMAGE_PRICE
@@ -254,7 +254,7 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
     state = load_state(p, ep)
     return {"target_step": target_step, "suite": suite, "model": model,
             "model_label": pd.VIDEO_MODELS[model]["label"],
-            "llm_model": settings.llm_model, "steps": steps,
+            "llm_model": settings.text_model_label(), "steps": steps,
             "will_run": will_steps, "blockers": blockers, "notes": notes,
             "estimate": {"image": est_image, "video": est_video,
                          "total": round(est_image + est_video, 2)},

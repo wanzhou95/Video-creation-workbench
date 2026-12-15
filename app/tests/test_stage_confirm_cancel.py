@@ -135,7 +135,7 @@ def test_frontend_confirm_before_trigger_and_cancel_button():
     assert i_confirm < i_run
     assert "已取消，未触发生成" in adapter
     # 确认框内容：模型/费用/输入来源/覆盖警告
-    for kw in ("硅基流动 API", "按文本 token 计费", "输入来源", "目标时长",
+    for kw in ("原配置文本 API", "按文本 token 计费", "输入来源", "目标时长",
                "目标视频模型", "将重新生成并覆盖", "建 Muse 任务（¥0"):
         assert kw in adapter, kw
     # 生成中取消按钮 + 取消状态处理 + 已回写不可取消说明

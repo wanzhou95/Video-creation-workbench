@@ -30,6 +30,65 @@ class Settings:
     llm_fallback_api_key: str = _env("LLM_FALLBACK_API_KEY")
     llm_fallback_base_url: str = _env("LLM_FALLBACK_BASE_URL")
     llm_fallback_model: str = _env("LLM_FALLBACK_MODEL")
+    # 文本主通道（2026-12-15 用户决定）：默认火山方舟 DeepSeek-V4.1-Flash，
+    # 复用 ARK_API_KEY/ARK_BASE_URL；硅基流动（LLM_*）降兜底，智谱（LLM_FALLBACK_*）再兜底。
+    # TEXT_PROVIDER=siliconflow 回到旧主通道（LLM_* 主 + LLM_FALLBACK_* 兜底）。
+    text_provider: str = _env("TEXT_PROVIDER", "ark").strip().lower()   # ark | siliconflow
+    ark_text_model: str = _env("ARK_TEXT_MODEL", "deepseek-v4-1-flash-261017")
+    ark_text_thinking: str = _env("ARK_TEXT_THINKING", "disabled").strip().lower()  # disabled | enabled
+
+    def _legacy_text_channels(self, model_override: str | None = None) -> list[dict]:
+        """旧链路两级：LLM_*（硅基流动）+ LLM_FALLBACK_*（智谱）。"""
+        def label(model: str, base: str) -> str:
+            if "siliconflow" in base:
+                return f"{model}（硅基流动）"
+            if "bigmodel" in base:
+                return f"{model}（智谱）"
+            return model
+        chans = [{"provider": "siliconflow" if "siliconflow" in self.llm_base_url else "legacy",
+                  "label": label(model_override or self.llm_model, self.llm_base_url),
+                  "model": model_override or self.llm_model,
+                  "base_url": self.llm_base_url, "api_key": self.llm_api_key,
+                  "extra_body": None}]
+        if self.llm_fallback_model:
+            chans.append({"provider": "zhipu" if "bigmodel" in self.llm_fallback_base_url else "fallback",
+                          "label": label(self.llm_fallback_model, self.llm_fallback_base_url),
+                          "model": self.llm_fallback_model,
+                          "base_url": self.llm_fallback_base_url or self.llm_base_url,
+                          "api_key": self.llm_fallback_api_key, "extra_body": None})
+        return chans
+
+    def text_channels(self, model_override: str | None = None) -> list[dict]:
+        """文本通道链（主→兜底），只含已配置 key+model 的通道。
+        节点页显式指定 model 时按旧链路走（该模型名是旧通道的）。"""
+        if model_override:
+            chans = self._legacy_text_channels(model_override)
+        elif self.text_provider == "ark":
+            thinking = "enabled" if self.ark_text_thinking == "enabled" else "disabled"
+            name = ("DeepSeek-V4.1-Flash" if self.ark_text_model.startswith("deepseek-v4-1-flash")
+                    else self.ark_text_model)
+            chans = [{"provider": "ark", "label": f"{name}（火山方舟）",
+                      "model": self.ark_text_model, "base_url": self.ark_base_url,
+                      "api_key": self.ark_api_key,
+                      "extra_body": {"thinking": {"type": thinking}}}]
+            chans += self._legacy_text_channels()
+        else:
+            chans = self._legacy_text_channels()
+        return [c for c in chans if c["api_key"] and c["model"]]
+
+    def text_model_label(self) -> str:
+        """页面标注用：实际主通道的模型+平台（方舟 key 未配时如实显示兜底通道）。"""
+        chans = self.text_channels()
+        if chans:
+            return chans[0]["label"]
+        return self.ark_text_model if self.text_provider == "ark" else self.llm_model
+
+    def text_fallback_label(self) -> str | None:
+        chans = self.text_channels()
+        return chans[1]["label"] if len(chans) > 1 else None
+
+    def text_configured(self) -> bool:
+        return bool(self.text_channels())
 
     # 路径
     projects_root: Path = Path(_env("PROJECTS_ROOT") or (REPO_DIR / "projects"))

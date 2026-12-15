@@ -412,8 +412,8 @@ def _meta(p: Project) -> dict:
         # 顶部模型选择器与剧本生成标注同源：studio_model=当前选中通道，
         # llm_model=原配置套文本阶段实际模型（非密钥，可下发前端展示）
         "studio_model": _studio_model(cfg),
-        "llm_model": settings.llm_model,
-        "llm_fallback_model": settings.llm_fallback_model or None,
+        "llm_model": settings.text_model_label(),
+        "llm_fallback_model": settings.text_fallback_label(),
         "note": cfg.get("note", "") or "",
         "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员
         "form": p.form(),
@@ -445,7 +445,7 @@ def _apply_studio_model(p, model: str) -> dict:
     """顶部模型选择持久化：muse=全流程半自动；付费模型=api 套 +
     drama10 target_model（③段提示词规格与⑤段生产通道同源）+
     wan3/h3 同步旧工作室 video_provider。文本阶段语义：muse 建任务巡检
-    生成（¥0），付费时走原配置文本模型 settings.llm_model。"""
+    生成（¥0），付费时走原配置文本主通道（settings.text_model_label()，默认方舟 DeepSeek）。"""
     model = (model or "").strip().lower()
     if model not in STUDIO_MODELS:
         raise HTTPException(400, f"未知模型: {model}（可用: {', '.join(STUDIO_MODELS)}）")
@@ -470,7 +470,7 @@ def _apply_studio_model(p, model: str) -> dict:
     return {"model": model, "suite": cfg.get("generation_suite") or "",
             "provider": node_layer.project_provider(p),
             "target_model": (p.product_drama() or {}).get("target_model") or "",
-            "llm_model": settings.llm_model}
+            "llm_model": settings.text_model_label()}
 
 
 @app.get("/api/health")
@@ -478,9 +478,9 @@ def health():
     """自检：给前端/CLI 看配置是否齐、阶段清单、视频适配就绪度。不触碰任何密钥明文。"""
     return {
         "ok": True,
-        "llm_configured": bool(settings.llm_api_key),
-        "llm_model": settings.llm_model,
-        "llm_fallback_model": settings.llm_fallback_model or None,
+        "llm_configured": settings.text_configured(),
+        "llm_model": settings.text_model_label(),
+        "llm_fallback_model": settings.text_fallback_label(),
         "skills_root_exists": settings.skills_root.exists(),
         "projects_root": str(settings.projects_root),
         "stages": list(STAGES.keys()),
@@ -1016,7 +1016,7 @@ def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""
     from collections import deque
     job["events"] = deque(maxlen=200)
     job.setdefault("stage_label", node_layer.STAGE_LABELS.get(stage, stage))
-    job.setdefault("model", settings.llm_model)
+    job.setdefault("model", settings.text_model_label())
     job["events"].append({"t": time.time(), "action": "queued",
                           "chunk": f"{job['stage_label']}（{stage}）排队中 · 模型 {job['model']}（原配置文本 API）"})
 
@@ -1183,7 +1183,7 @@ def run_stage_api(pid: str, stage: str, request: Request, ep: str = "EP001",
     _JOB_CANCEL[jid] = threading.Event()
     JOBS[jid] = {"id": jid, "stage": stage, "episode": ep, "status": "running",
                  "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
-                 "model": settings.llm_model, "suite": "api",
+                 "model": settings.text_model_label(), "suite": "api",
                  "started": time.time(), "pid": pid}
     threading.Thread(target=_run_job, args=(jid, pid, ep, stage, instruction), daemon=True).start()
     return JOBS[jid]
@@ -1217,7 +1217,7 @@ def run_lock_status(pid: str):
     job = JOBS.get(holder["jid"]) or {}
     return {"locked": True, "stage": holder["stage"], "jid": holder["jid"],
             "stage_label": node_layer.STAGE_LABELS.get(holder["stage"], holder["stage"]),
-            "model": job.get("model") or settings.llm_model,
+            "model": job.get("model") or settings.text_model_label(),
             "events_tail": list(job.get("events") or [])[-8:],
             "started": holder["started"], "elapsed": round(time.time() - holder["started"], 1)}
 
@@ -1971,7 +1971,7 @@ def product_drama_settings(pid: str):
             "plan": product_drama.plan_segments(target, model),
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
-            "llm_model": settings.llm_model}
+            "llm_model": settings.text_model_label()}
 
 
 @app.put("/api/projects/{pid}/product-drama/settings")
@@ -2275,7 +2275,7 @@ def _auto_stage_runner(p, ep: str, stage: str, cancel_event) -> dict:
     _JOB_CANCEL[jid] = cancel_event
     JOBS[jid] = {"id": jid, "stage": stage, "episode": ep, "status": "running",
                  "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
-                 "model": settings.llm_model, "suite": "api",
+                 "model": settings.text_model_label(), "suite": "api",
                  "started": time.time(), "pid": pid, "autoflow": True}
     _run_job(jid, pid, ep, stage, "")
     job = JOBS.get(jid) or {}

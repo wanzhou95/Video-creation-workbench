@@ -1225,17 +1225,13 @@ def _preview(p: Project, *, ep, suite, kind, mode, prompt, node_id, params, refe
         return {"suite": "api", "preview": True, "model": model,
                 "provider": params.get("provider") or settings.speech_provider,
                 "estimated_cost": round(price * len(prompt) / 1000, 6)}
-    return {"suite": "api", "preview": True, "model": settings.llm_model, "estimated_cost": None,
-            "note": "文本按 token 计费，preview 不估价"}
+    return {"suite": "api", "preview": True, "model": settings.text_model_label(), "estimated_cost": None,
+            "note": "文本按 token 计费（方舟 DeepSeek 空闲时段约输入¥1/输出¥4 每百万 tokens，高峰更高，估算），preview 不估价"}
 
 
 def _run_text(prompt: str, params: dict) -> str:
     from .llm import LLMClient
-    client = LLMClient(settings.llm_api_key, settings.llm_base_url,
-                       params.get("model") or settings.llm_model,
-                       fallback_api_key=settings.llm_fallback_api_key,
-                       fallback_base_url=settings.llm_fallback_base_url,
-                       fallback_model=settings.llm_fallback_model)
+    client = LLMClient.from_settings(settings, params.get("model"))
     return client.chat([{"role": "user", "content": prompt}], []).text
 
 

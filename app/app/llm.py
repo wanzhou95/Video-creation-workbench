@@ -1,16 +1,24 @@
-"""OpenAI 兼容的对话客户端（智谱 / 硅基流动 / OpenAI 均可），只封装「带工具调用的一轮」。
+"""OpenAI 兼容的对话客户端，只封装「带工具调用的一轮」。
 
-分工见《开发计划.md》§9：主力 DeepSeek-V4.1-Flash（硅基流动），兜底 glm-4.7-flash（智谱）。
+文本通道链（2026-12-15 用户决定）：主 = 火山方舟 DeepSeek-V4.1-Flash
+（deepseek-v4-1-flash-261017，复用 ARK_API_KEY，思考默认关），
+兜底 = 硅基流动 deepseek-ai/DeepSeek-V4.1-Flash，再兜底 = 智谱 glm-4.7-flash。
+TEXT_PROVIDER=siliconflow 时回到旧链路（硅基流动主 + 智谱兜底）。
+通道组装在 config.Settings.text_channels()，本模块只按链顺序尝试。
+
 韧性策略：
-- 主模型遇 429 / 5xx / 超时 → 短暂退避后最多重试 1 次；仍失败则切兜底。
-- 兜底再失败 → 短暂延迟后回到主模型再试 1 次（常见情况是主模型限流已解除、兜底只是偶发波动）。
-这样 3 次尝试的窗口内大概率能打通，不阻塞引擎循环。
+- 每路遇 429 / 5xx / 超时 → 短暂退避后重试 1 次；仍失败切下一路。
+- 全部失败 → 延迟 3 秒回到主通道再试 1 次（常见：主通道限流窗口已过）。
+实际用了哪一路记在 used_label/used_model/used_fallback，并打日志（不含密钥）。
 """
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import dataclass, field
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -30,63 +38,88 @@ class Reply:
 
 
 class LLMClient:
-    """主模型 + 可选兜底模型。兜底未配置时主模型异常直接抛出。"""
+    """按通道链顺序尝试的文本客户端。channels 每项：
+    {provider, label, model, base_url, api_key, extra_body}。"""
 
-    def __init__(self, api_key: str, base_url: str, model: str, *,
-                 fallback_api_key: str = "", fallback_base_url: str = "", fallback_model: str = ""):
-        from openai import OpenAI  # 延迟导入，便于 mock 测试不装依赖也能跑
-
-        self.model = model
-        self._client = OpenAI(api_key=api_key, base_url=base_url)
+    def __init__(self, api_key: str = "", base_url: str = "", model: str = "", *,
+                 fallback_api_key: str = "", fallback_base_url: str = "",
+                 fallback_model: str = "", channels: list[dict] | None = None):
+        if channels is None:
+            channels = [{"provider": "legacy", "label": model, "model": model,
+                         "base_url": base_url, "api_key": api_key, "extra_body": None}]
+            if fallback_api_key and fallback_model:
+                channels.append({"provider": "fallback", "label": fallback_model,
+                                 "model": fallback_model,
+                                 "base_url": fallback_base_url or base_url,
+                                 "api_key": fallback_api_key, "extra_body": None})
+        if not channels:
+            raise RuntimeError("文本通道未配置：ARK_API_KEY / LLM_API_KEY 均未填（app/.env）")
+        self.channels = channels
+        self.model = channels[0]["model"]
         self.used_fallback = False            # 本实例是否切过兜底（日志/展示用）
-        self.fallback_model = fallback_model
-        self._fallback = None
-        if fallback_api_key and fallback_model:
-            self._fallback = OpenAI(api_key=fallback_api_key, base_url=fallback_base_url or base_url)
+        self.used_label = channels[0]["label"]
+        self.used_model = channels[0]["model"]
+        self.fallback_model = channels[1]["model"] if len(channels) > 1 else ""
+        self._clients: dict[int, object] = {}
+
+    @classmethod
+    def from_settings(cls, settings, model_override: str | None = None) -> "LLMClient":
+        return cls(channels=settings.text_channels(model_override))
+
+    def _client_for(self, idx: int):
+        if idx not in self._clients:
+            from openai import OpenAI  # 延迟导入，便于 mock 测试不装依赖也能跑
+            ch = self.channels[idx]
+            self._clients[idx] = OpenAI(api_key=ch["api_key"], base_url=ch["base_url"])
+        return self._clients[idx]
 
     def chat(self, messages: list[dict], tools: list[dict]) -> Reply:
-        """主模型 → 兜底 → 延迟再试主模型（每路最多 1 次退避重试）。"""
+        """主通道 → 逐级兜底 → 延迟再试主通道（每路最多 1 次退避重试）。"""
         last_err: Exception | None = None
-
-        # 尝试 1：主力（含 1 次退避重试）
-        for delay in (0, 2):
-            if delay:
-                time.sleep(delay)
-            try:
-                return self._call(self._client, self.model, messages, tools)
-            except Exception as e:
-                last_err = e
-                if not _retryable(e) or delay:
-                    break           # 非可重试错误或已退避过，不再在主力上浪费
-        # 主力挂了，切兜底
-        self.used_fallback = True
-        if self._fallback is not None:
-            for delay in (0, 1):
+        for idx, ch in enumerate(self.channels):
+            for delay in (0, 2 if idx == 0 else 1):
                 if delay:
                     time.sleep(delay)
                 try:
-                    return self._call(self._fallback, self.fallback_model, messages, tools)
+                    reply = self._call(idx, messages, tools)
+                    self.used_fallback = idx > 0
+                    self.used_label = ch["label"]
+                    self.used_model = ch["model"]
+                    log.info("文本通道命中: %s (model=%s%s)", ch["label"], ch["model"],
+                             "，兜底" if idx else "")
+                    return reply
                 except Exception as e:
                     last_err = e
                     if not _retryable(e) or delay:
-                        break
-            # 兜底也挂了，延迟 3 秒回到主力再试一次（最常见：主力限流窗口已过）
-            time.sleep(3)
-            try:
-                return self._call(self._client, self.model, messages, tools)
-            except Exception as e:
-                last_err = e
+                        break       # 非可重试错误或已退避过，切下一路
+            if idx + 1 < len(self.channels):
+                log.warning("文本通道 %s 失败（%s），切兜底 %s",
+                            ch["label"], type(last_err).__name__,
+                            self.channels[idx + 1]["label"])
+        # 全挂了，延迟 3 秒回到主通道再试一次
+        time.sleep(3)
+        try:
+            reply = self._call(0, messages, tools)
+            self.used_fallback = False
+            self.used_label = self.channels[0]["label"]
+            self.used_model = self.channels[0]["model"]
+            return reply
+        except Exception as e:
+            last_err = e
         if last_err is not None:
             raise last_err
         raise RuntimeError("LLMClient.chat: 未知失败")
 
-    def _call(self, client, model: str, messages: list[dict], tools: list[dict]) -> Reply:
+    def _call(self, idx: int, messages: list[dict], tools: list[dict]) -> Reply:
         """单次 chat.completions 调用：带工具表，解析回包为 Reply。"""
-        kwargs = {"model": model, "messages": messages}
+        ch = self.channels[idx]
+        kwargs = {"model": ch["model"], "messages": messages}
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
-        resp = client.chat.completions.create(**kwargs)
+        if ch.get("extra_body"):
+            kwargs["extra_body"] = ch["extra_body"]
+        resp = self._client_for(idx).chat.completions.create(**kwargs)
         msg = resp.choices[0].message
         calls = []
         for tc in msg.tool_calls or []:
@@ -102,7 +135,7 @@ class LLMClient:
 
 
 def _retryable(err: Exception) -> bool:
-    """429 / 5xx / 超时（网络抖动）→ 短暂延迟可重试；余额不足/认证错误/格式错误直接抛。"""
+    """429 / 5xx / 超时（网络抖动）→ 短暂延迟可重试；余额不足/认证错误/格式错误直接切兜底。"""
     name = type(err).__name__
     if name == "RateLimitError":
         return True

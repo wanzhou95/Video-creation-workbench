@@ -342,10 +342,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
     if client is None:
         from .config import settings as s
-        client = LLMClient(s.llm_api_key, s.llm_base_url, s.llm_model,
-                           fallback_api_key=s.llm_fallback_api_key,
-                           fallback_base_url=s.llm_fallback_base_url,
-                           fallback_model=s.llm_fallback_model)
+        client = LLMClient.from_settings(s)
     turns = max_turns or settings.max_turns_per_stage
     budget = float(max_seconds or settings.max_stage_seconds)
     deadline = time.monotonic() + budget
