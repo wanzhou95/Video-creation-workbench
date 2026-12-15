@@ -97,6 +97,49 @@
     'border:1px dashed rgba(255,120,120,.35);border-radius:6px;text-align:center">' +
     '<span style="color:#ff8a8e;font-size:11px;font-weight:600;line-height:1.3">缺图</span>' +
     '<span style="color:var(--txt2);font-size:10px;line-height:1.3">图' + u.n + '</span></div>';
+  /* 设定图上传同名提醒：选文件前按钮 title 写明期望文件名；选完校验，
+     同名（扩展名大小写不敏感）直传，异名弹确认——按期望名登记或取消重选，
+     不静默改名、不直接拒绝。 */
+  const sameUploadName = (picked, expected) =>
+    String(picked || '').split(/[\\/]/).pop().toLowerCase() ===
+    String(expected || '').split(/[\\/]/).pop().toLowerCase();
+  const confirmUploadName = (picked, expected) => sameUploadName(picked, expected) ||
+    confirm('你选的文件名是「' + picked + '」，与期望的「' + expected + '」不同。\n\n' +
+      '点「确定」：按期望文件名「' + expected + '」保存登记，继续上传。\n' +
+      '点「取消」：不上传，重新选同名文件。');
+  /* 上传一张设定图到既有接口（旧图备份历史、登记同源）；失败抛后端原文 */
+  const pdAssetUpload = async (picked, kind, name, fileId, ep) => {
+    const qs = new URLSearchParams({ kind, name, file_id: fileId, ep });
+    const fd = new FormData(); fd.append('file', picked);
+    const res = await fetch('/api/projects/' + encodeURIComponent(PID) +
+      '/product-drama/assets/upload?' + qs, { method: 'POST', body: fd });
+    if (!res.ok) {
+      let detail = '';
+      try { detail = (await res.json()).detail || ''; } catch (e) { /* 非 JSON 错误体 */ }
+      throw new Error(detail || ('上传失败（' + res.status + '）'));
+    }
+    return res.json();
+  };
+  /* 批量上传：逐个按文件名（大小写不敏感）匹配设定图卡，匹配不上列出来提醒，
+     不静默丢弃；同名多卡只传第一张并在结果里说明。 */
+  const pdAssetUploadBatch = async (files, assets, ep) => {
+    const done = [], unmatched = [], failed = [];
+    const byName = new Map();
+    assets.forEach(a => { const k = a.file.toLowerCase(); if (!byName.has(k)) byName.set(k, a); });
+    for (const f of files) {
+      const a = byName.get(f.name.toLowerCase());
+      if (!a) { unmatched.push(f.name); continue; }
+      try { await pdAssetUpload(f, a.kind, a.name, a.file, ep); done.push(a.file); }
+      catch (e) { failed.push(f.name + '：' + e.message); }
+    }
+    return { done, unmatched, failed };
+  };
+  const pdBatchResultText = r =>
+    '批量上传完成：成功 ' + r.done.length + ' 张' +
+    (r.done.length ? '（' + r.done.join('、') + '）' : '') +
+    (r.unmatched.length ? '；文件名与设定图清单对不上未上传 ' + r.unmatched.length +
+      ' 张（' + r.unmatched.join('、') + '），请改成清单里的同名文件再传' : '') +
+    (r.failed.length ? '；失败 ' + r.failed.length + ' 张（' + r.failed.join('；') + '）' : '');
   /* 单行截断（长文件名/类别行）：省略号兜底，全名靠 title */
   const truncLine = (text, extra) =>
     '<div title="' + esc(text) + '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
@@ -2357,8 +2400,8 @@
                 : missingThumbBox(u)) +
                 '<div style="font-size:11px;color:var(--txt2);max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
                 esc(u.file) + '">图' + u.n + ' ' + esc(u.name) + '</div>' +
-                '<label class="btn btn-ghost btn-sm" style="font-size:11px;padding:2px 6px">' + (u.exists ? '换图' : '上传') +
-                '<input type="file" accept="image/*" style="display:none" data-node-seg-upload="' +
+                '<label class="btn btn-ghost btn-sm" title="' + esc('请上传同名文件：' + u.file) + '" style="font-size:11px;padding:2px 6px">' + (u.exists ? '换图' : '上传') +
+                '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-node-seg-upload="' +
                 esc(u.file) + '|' + esc(u.name) + '"></label></div>').join('');
               const sel = sg.versions.find(v => v.version === sg.selected);
               const video = sel ? '<video controls preload="metadata" style="width:220px;max-width:100%;border-radius:8px;background:#000" src="/api/projects/' +
@@ -2422,15 +2465,14 @@
     body.querySelectorAll('[data-node-seg-upload]').forEach(inp => inp.onchange = async () => {
       const [file, name] = inp.dataset.nodeSegUpload.split('|');
       if (!inp.files[0]) return;
+      if (!confirmUploadName(inp.files[0].name, file)) { inp.value = ''; msg('已取消上传，请重新选同名文件：' + file); return; }
       const ep = (NODE.data || {}).episode || 'EP001';
       const kind = file.startsWith('s') && /s\d+_/.test(file) ? 'scene'
         : (/使用/.test(name) ? 'product_use' : (/产品|包装/.test(name) ? 'product' : 'prop'));
-      const qs = new URLSearchParams({ kind, name, file_id: file, ep });
-      const fd = new FormData(); fd.append('file', inp.files[0]);
-      const res = await fetch('/api/projects/' + encodeURIComponent(PID) +
-        '/product-drama/assets/upload?' + qs, { method: 'POST', body: fd });
-      if (!res.ok) { msg('上传失败：' + res.status); return; }
-      msg('已上传/替换 ' + file + '（旧图备份历史）'); openNodeWorkbench();
+      try {
+        await pdAssetUpload(inp.files[0], kind, name, file, ep);
+        msg('已上传/替换 ' + file + '（旧图备份历史）'); openNodeWorkbench();
+      } catch (e) { msg('上传失败：' + e.message); inp.value = ''; }
     });
     body.querySelectorAll('[data-node-seg-gen]').forEach(b => b.onclick = async () => {
       const idx = Number(b.dataset.nodeSegGen);
@@ -2507,7 +2549,9 @@
           pdBox.innerHTML =
             '<p style="color:var(--txt2);font-size:12px">设定图清单共 ' + d.assets.length +
             ' 张，已就绪 ' + (d.assets.length - d.missing.length) + '，缺 ' + d.missing.length +
-            (d.missing.length ? ' <button class="btn btn-primary btn-sm" id="nodePdGenMissing">在本页生成全部缺图</button>' : '') + '</p>' +
+            (d.missing.length ? ' <button class="btn btn-primary btn-sm" id="nodePdGenMissing">在本页生成全部缺图</button>' : '') +
+            ' <label class="btn btn-ghost btn-sm" title="多选图片，按文件名与设定图清单同名匹配上传；对不上的会列出来提醒">批量上传（按同名匹配）' +
+            '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="nodePdBatchUpload"></label></p>' +
             '<div style="display:flex;flex-wrap:wrap;gap:12px">' + d.assets.map(a =>
               '<div style="width:150px;display:flex;flex-direction:column;gap:5px">' + (a.exists
                 ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
@@ -2517,12 +2561,21 @@
                 : missingAssetBox(a)) +
               '<div style="font-size:12px;color:var(--txt2);line-height:1.5">' +
               truncLine(a.file) +
-              truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name + (a.custom ? ' · 自定义' : '')) + '</div>' +
+              truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name + (a.custom ? ' · 自定义' : '')) +
+              truncLine('请上传同名文件：' + a.file, ';color:#e8c476') + '</div>' +
               '<div style="display:flex;gap:4px;margin-top:auto">' +
               '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
               '|' + esc(a.name) + '">' + (a.exists ? '改提示词重生' : '传提示词生成') + '</button>' +
-              '<label class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">上传替换<input type="file" accept="image/*" style="display:none" ' +
+              '<label class="btn btn-ghost btn-sm" title="' + esc('请上传同名文件：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
+              (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
               'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '"></label></div></div>').join('') + '</div>';
+          const batchInp = pdBox.querySelector('#nodePdBatchUpload');
+          if (batchInp) batchInp.onchange = async () => {
+            if (!batchInp.files.length) return;
+            msg('批量上传中（按同名匹配）…');
+            const r = await pdAssetUploadBatch([...batchInp.files], d.assets, ep);
+            msg(pdBatchResultText(r)); openNodeWorkbench();
+          };
           bindNodeView();
         } catch (e) { pdBox.innerHTML = '<p>设定图清单加载失败：' + esc(e.message) + '</p>'; }
       })();
@@ -2616,13 +2669,12 @@
     body.querySelectorAll('[data-pd-asset-upload]').forEach(inp => inp.onchange = async () => {
       const [file, kind, name] = inp.dataset.pdAssetUpload.split('|');
       if (!inp.files[0]) return;
+      if (!confirmUploadName(inp.files[0].name, file)) { inp.value = ''; msg('已取消上传，请重新选同名文件：' + file); return; }
       const ep = (NODE.data || {}).episode || 'EP001';
-      const qs = new URLSearchParams({ kind, name, file_id: file, ep });
-      const fd = new FormData(); fd.append('file', inp.files[0]);
-      const res = await fetch('/api/projects/' + encodeURIComponent(PID) +
-        '/product-drama/assets/upload?' + qs, { method: 'POST', body: fd });
-      if (!res.ok) { msg('上传失败：' + res.status); return; }
-      msg('已上传替换 ' + file); openNodeWorkbench();
+      try {
+        await pdAssetUpload(inp.files[0], kind, name, file, ep);
+        msg('已上传 ' + file + '（旧图备份历史，工作室④同源可见）'); openNodeWorkbench();
+      } catch (e) { msg('上传失败：' + e.message); inp.value = ''; }
     });
     const pdMissingBtn = document.getElementById('nodePdGenMissing');
     if (pdMissingBtn) pdMissingBtn.onclick = async () => {
@@ -2705,8 +2757,12 @@
         slot: document.getElementById('chSlot-' + name).value });
       const res = await fetch('/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/upload?' + qs,
         { method: 'POST', body: fd });
-      if (!res.ok) { msg('上传失败：' + res.status); return; }
-      openNodeWorkbench();
+      if (!res.ok) {
+        let detail = '';
+        try { detail = (await res.json()).detail || ''; } catch (e) { /* 非 JSON 错误体 */ }
+        msg('上传失败：' + (detail || res.status)); return;
+      }
+      msg('已上传 ' + name + ' 设定图'); openNodeWorkbench();
     });
     body.querySelectorAll('[data-char-gen]').forEach(b => b.onclick = async () => {
       const name = b.dataset.charGen;
@@ -2758,8 +2814,12 @@
         look: document.getElementById('naLook').value, slot: document.getElementById('naSlot').value });
       const res = await fetch('/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/upload?' + qs,
         { method: 'POST', body: fd });
-      if (!res.ok) { msg('上传失败：' + res.status); return; }
-      openNodeWorkbench();
+      if (!res.ok) {
+        let detail = '';
+        try { detail = (await res.json()).detail || ''; } catch (e) { /* 非 JSON 错误体 */ }
+        msg('上传失败：' + (detail || res.status)); return;
+      }
+      msg('已上传/替换设定图'); openNodeWorkbench();
     };
     const naBody = async (preview, confirm) => {
       let refPath = document.getElementById('naRef').value;
@@ -4818,18 +4878,45 @@
           (!d.segment_count
             ? '<div class="hint">还没有③段提示词，下方是节点工作台独立生成的设定图；段提示词生成后这里会按素材清单补齐缺图。</div>'
             : '') +
-          `<div class="hint">共 ${d.assets.length} 张设定图，已就绪 ${d.assets.length - d.missing.length} 张，缺 ${d.missing.length} 张</div>` +
+          `<div class="hint">共 ${d.assets.length} 张设定图，已就绪 ${d.assets.length - d.missing.length} 张，缺 ${d.missing.length} 张` +
+          ' <label class="btn btn-ghost btn-sm" title="多选图片，按文件名与设定图清单同名匹配上传；对不上的会列出来提醒">批量上传（按同名匹配）' +
+          '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="pdBatchUpload"></label></div>' +
           '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
           d.assets.map(a => {
             const img = a.exists
               ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}" target="_blank" title="${esc(a.file)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>`
               : missingAssetBox(a);
-            return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}<div class="hint" style="line-height:1.5">${truncLine(a.file)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name)}</div></div>`;
+            return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}` +
+              `<div class="hint" style="line-height:1.5">${truncLine(a.file)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name)}` +
+              `${truncLine('请上传同名文件：' + a.file, ';color:#e8c476')}</div>` +
+              `<label class="btn btn-ghost btn-sm" title="${esc('请上传同名文件：' + a.file)}" style="text-align:center;margin-top:auto">` +
+              `${a.exists ? '上传替换' : '上传图片'}` +
+              `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}"></label></div>`;
           }).join('') + '</div>' +
           (d.missing.length
             ? '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAssets">生成全部缺图</button>' +
               '<span class="hint" style="margin:0">Muse 套建任务巡检回写；API 套计费确认后生图；产品图直接复制上传原图</span></div>'
             : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>');
+        box.querySelectorAll('[data-pd-studio-upload]').forEach(inp => inp.onchange = async () => {
+          const [file, kind, name] = inp.dataset.pdStudioUpload.split('|');
+          if (!inp.files[0]) return;
+          if (!confirmUploadName(inp.files[0].name, file)) {
+            inp.value = ''; notify('已取消上传，请重新选同名文件：' + file); return;
+          }
+          try {
+            await pdAssetUpload(inp.files[0], kind, name, file, ep);
+            notify('已上传 ' + file + '（旧图备份历史，节点工作台④同源可见）');
+            await reload();
+          } catch (e) { notify('上传失败：' + e.message); inp.value = ''; }
+        });
+        const batchInp = box.querySelector('#pdBatchUpload');
+        if (batchInp) batchInp.onchange = async () => {
+          if (!batchInp.files.length) return;
+          notify('批量上传中（按同名匹配）…');
+          const r = await pdAssetUploadBatch([...batchInp.files], d.assets, ep);
+          notify(pdBatchResultText(r));
+          await reload();
+        };
         const genBtn = box.querySelector('#pdGenAssets');
         if (genBtn) genBtn.onclick = async () => {
           // 生成时校验前置：缺商品图先去①上传（产品图用原图不 AI 重画），
