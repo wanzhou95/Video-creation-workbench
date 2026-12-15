@@ -495,16 +495,18 @@ def assets_status(p, ep: str = "EP001") -> dict:
     cfg = p.product_drama() or {}
     from . import styles as _styles
     style_changed = _styles.style_changed_at(p)
+    _style = _styles.project_style(p, ep)
     assets = []
     for a in extract_assets(parsed):
         f = home / a["file"]
         # 缺图预备：从③引用段总结专属图片提示词（场景空镜/人物外貌），
         # ③变更后未生成图的总结随之更新；提取不足带 prompt_note 提醒补充
         raw, note = (("", "") if a["kind"] == "product"
-                     else summarize_asset_prompt(a, parsed, cfg))
+                     else summarize_asset_prompt(a, parsed, cfg, _style))
         assets.append({**a, "exists": f.is_file(),
                        "path": f.relative_to(p.root).as_posix() if f.is_file() else "",
                        "size": f.stat().st_size if f.is_file() else 0,
+                        "mtime": int(f.stat().st_mtime) if f.is_file() else 0,
                        # 切画风前生成的图：卡面标「旧画风·已过期」，不误认新图
                        "style_stale": bool(f.is_file() and style_changed
                                            and f.stat().st_mtime < style_changed),
@@ -529,12 +531,12 @@ def assets_status(p, ep: str = "EP001") -> dict:
                 raw, note = (("", "") if kind == "product" else
                              summarize_asset_prompt(
                                  {"file": f.name, "name": f.stem, "kind": kind},
-                                 parsed, cfg))
+                                 parsed, cfg, _style))
                 assets.append({"file": f.name, "name": f.stem,
                                "kind": kind, "segments": [],
                                "custom": True, "exists": True,
                                "path": f.relative_to(p.root).as_posix(),
-                               "size": f.stat().st_size,
+                               "size": f.stat().st_size, "mtime": int(f.stat().st_mtime),
                                "style_stale": bool(style_changed
                                                    and f.stat().st_mtime < style_changed),
                                "prompt_raw": raw, "prompt_note": note,
@@ -568,18 +570,39 @@ def _final_asset_prompt(p, ep: str, a: dict, cfg: dict,
                         parsed: dict | None = None) -> str:
     """确认框展示 = 实际发出的最终提示词（画风硬约束已注入）。"""
     from . import styles as _styles
-    raw = a.get("prompt_raw") or summarize_asset_prompt(a, parsed, cfg)[0]
-    return _styles.apply_style_to_prompt(raw, _styles.project_style(p, ep))
+    _style = _styles.project_style(p, ep)
+    raw = a.get("prompt_raw") or summarize_asset_prompt(a, parsed, cfg, _style)[0]
+    return _styles.apply_style_to_prompt(raw, _style)
 
 
-def _asset_prompt(a: dict, cfg: dict) -> str:
+def _character_aspect(style: dict | None) -> str:
+    """人物图画幅：真人画风单人定妆照竖幅 3:4；其它画风三视图横版 3:2。"""
+    from . import styles as _styles
+    return "3:4" if _styles.is_photoreal(style) else "3:2"
+
+
+def _character_body(name: str, style: dict | None) -> str:
+    """人物图主体句按画风选版式：真人画风不用三视图拼图（动漫
+    character sheet 强信号，Seedream 实测会出动漫三视图），改单人
+    真人定妆照；其它画风保留三视图+4表情设定图版式。"""
+    from . import styles as _styles
+    if _styles.is_photoreal(style):
+        return (f"真人演员定妆照：{name}，一位真实中国演员的单人正面半身肖像，"
+                "photorealistic portrait of a real Chinese performer, "
+                "single person only, head-and-shoulders, looking at camera, "
+                "照片级皮肤质感、真实发型与服装，画面中只有一个人、一个头像，"
+                "不要多角度并排、不要拼图版式")
+    return (f"人物定妆图：{name}，一张图含正面/侧面/背面全身照+4个表情特写"
+            "（喜/怒/哀/惊），同一人物同一服装同一发型")
+
+
+def _asset_prompt(a: dict, cfg: dict, style: dict | None = None) -> str:
     """无段提示词可总结时的兜底模板（节点页自定义素材等）。"""
     name, kind = a["name"], a["kind"]
     prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
     if kind == "character":
-        return (f"人物定妆图：{name}，一张图含正面/侧面/背面全身照+4个表情特写"
-                "（喜/怒/哀/惊），同一人物同一服装同一发型，干净背景，"
-                "无文字无水印。外貌以剧本人物表为准。")
+        return (_character_body(name, style)
+                + "，干净背景，无文字无水印。外貌以剧本人物表为准。")
     if kind == "scene":
         return (f"场景首帧空镜图：{name}，严格空镜，画面中没有任何人物、"
                 "无人脸、无人影，光线色调与剧本一致，无文字无水印。")
@@ -659,7 +682,7 @@ def _seg_style_line(seg: dict) -> str:
 
 
 def summarize_asset_prompt(a: dict, parsed: dict | None,
-                           cfg: dict) -> tuple[str, str]:
+                           cfg: dict, style: dict | None = None) -> tuple[str, str]:
     """从③段提示词引用该素材的段落总结专属图片提示词。
 
     返回 (提示词, 不完整提醒)；提醒非空表示规则提取不到足够描述，
@@ -669,7 +692,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
     segs = [s for s in (parsed or {}).get("segments") or []
             if any(u.get("file") == a.get("file") for u in s.get("uploads") or [])]
     if not segs:
-        return _asset_prompt(a, cfg), (
+        return _asset_prompt(a, cfg, style), (
             "提示词不完整：③段提示词里没有引用这张图的段落，"
             "请在确认框补充画面描述再生成" if parsed else "")
     char_names = {u["name"] for s in (parsed or {}).get("segments") or []
@@ -723,8 +746,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                         clues.append(c)
             if len(clues) >= 5:
                 break
-        body = (f"人物定妆图：{name}，一张图含正面/侧面/背面全身照"
-                "+4个表情特写（喜/怒/哀/惊），同一人物同一服装同一发型")
+        body = _character_body(name, style)
         if clues:
             clues.sort(key=lambda c: name not in c)  # 本人名的线索优先
             body += "。外貌服装线索（来自段提示词）：" + "；".join(clues[:5])
@@ -736,7 +758,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
     if kind == "product_use":
         prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
         env = next((_seg_env_line(s) for s in segs if _seg_env_line(s)), "")
-        body = _asset_prompt(a, cfg)
+        body = _asset_prompt(a, cfg, style)
         if env:
             body = body.rstrip("。") + f"。使用场景环境：{env}。"
         return body, ""
@@ -812,8 +834,10 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
         if force:
             _backup_asset_file(home, a["file"])
         # 与单张同一口径：用从③引用段总结的专属提示词，不用文件名套模板
+        from . import styles as _styles2
         prompt = a.get("prompt_raw") or summarize_asset_prompt(
-            a, load_segments(p.root, ep), cfg)[0]
+            a, load_segments(p.root, ep), cfg,
+            _styles2.project_style(p, ep))[0]
         refs = []
         if a["kind"] == "product_use":
             imgs = media.product_images(p.root)
@@ -846,8 +870,10 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                                       prompt, _styles.project_style(p, ep)),
                                   pid=p.root.name, ep=ep,
                                   provider=_asset_image_provider(),
-                                  aspect_ratio="3:2" if a["kind"] == "character"
-                                  else nodes.project_aspect(p),
+                                  aspect_ratio=(_character_aspect(
+                                      _styles.project_style(p, ep))
+                                      if a["kind"] == "character"
+                                      else nodes.project_aspect(p)),
                                   anchor_label=Path(a["file"]).stem,
                                   out_dir=home, node_type="asset",
                                   reference_image=refs[0]["path"] if refs else None)
@@ -942,8 +968,10 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         parsed = load_segments(p.root, ep)
         hit = next((x for x in extract_assets(parsed) if x["file"] == fname),
                    {"file": fname, "name": name, "kind": kind})
+        from . import styles as _styles3
         prompt, prompt_note = summarize_asset_prompt(
-            hit, parsed, p.product_drama() or {})
+            hit, parsed, p.product_drama() or {},
+            _styles3.project_style(p, ep))
     refs = []
     if reference_path:
         ref = (p.root / reference_path).resolve()
@@ -991,8 +1019,11 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     res = media.run_image(_styles.apply_style_to_prompt(
                               prompt, _styles.project_style(p, ep)),
                           pid=p.root.name, ep=ep,
-                          aspect_ratio=aspect or ("3:2" if kind == "character"
-                                                  else nodes.project_aspect(p)),
+                          aspect_ratio=(aspect if aspect and aspect != "3:2"
+                                        else _character_aspect(
+                                            _styles.project_style(p, ep))
+                                        if kind == "character"
+                                        else aspect or nodes.project_aspect(p)),
                           image_model=model, provider=provider,
                           anchor_label=Path(fname).stem, out_dir=home,
                           node_type="asset",

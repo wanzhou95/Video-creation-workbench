@@ -2746,8 +2746,8 @@
             '<div style="display:flex;flex-wrap:wrap;gap:12px">' + d.assets.map(a =>
               '<div style="width:150px;display:flex;flex-direction:column;gap:5px">' + (a.exists
                 ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
-                  encodeURIComponent(a.path) + '" target="_blank" title="' + esc(a.file) + '"><img src="/api/projects/' +
-                  encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
+                  encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) + '" target="_blank" title="' + esc(a.file) + '"><img src="/api/projects/' +
+                  encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) +
                   '" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>'
                 : missingAssetBox(a)) +
               '<div style="font-size:12px;color:var(--txt2);line-height:1.5">' +
@@ -5364,7 +5364,7 @@
           '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
           d.assets.map(a => {
             const img = a.exists
-              ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}" target="_blank" title="${esc(a.file)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>`
+              ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" target="_blank" title="${esc(a.file)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>`
               : missingAssetBox(a);
             return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}` +
               `<div class="hint" style="line-height:1.5">${truncLine(a.file)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name)}` +

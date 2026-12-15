@@ -27,7 +27,7 @@ def test_custom_asset_muse_task_on_empty_project(tmp_path, monkeypatch):
     assert out["status"] == "muse_task" and out["file"] == "01_阿强.jpg"
     task = out["task"]
     assert task["target"]["path"] == "剧集/EP001/设定图/01_阿强.jpg"
-    assert "阿强人物设定图" in task["prompt"]
+    assert "阿强人物" in task["prompt"] and "单人正面半身肖像" in task["prompt"]
     # 预览不建任务不计费
     pv = product_drama.custom_asset(p, "EP001", kind="scene", name="客厅",
                                     prompt="客厅空镜", suite="muse", preview=True)

@@ -153,11 +153,13 @@ CHARACTER_SHEET_PROMPT = (
     "干净纯色背景、格与格清晰分隔、无文字无标签无水印；"
     "与上文布局描述冲突时以本模式为准。")
 CHARACTER_SHEET_PROMPT_PHOTOREAL = (
-    "真人演员定妆照拼图：横版宽幅 3:2（不跟视频画幅），一张实拍照片拼图上排"
-    "同一真人演员正面/侧面/背面全身照，下排 4个表情特写照片（喜/怒/哀/惊）；"
-    "同一演员、同一服装、同一发型，识别标记（痣/眼镜/配饰等）每格一致；"
-    "影棚干净纯色背景、格与格清晰分隔、无文字无标签无水印；"
-    "照片级写实，严禁动漫/二次元/卡通/插画/3D渲染风格。")
+    "真人演员定妆照：竖幅 3:4，一位真实中国演员的单人正面半身肖像，"
+    "photorealistic portrait of a real Chinese performer, single person "
+    "only, head-and-shoulders, looking at camera；照片级皮肤质感、真实"
+    "发型与服装，识别标记（痣/眼镜/配饰等）清晰；画面中只有一个人、"
+    "一个头像，不要多角度并排、不要拼图版式；影棚干净纯色背景、"
+    "无文字无标签无水印；照片级写实，严禁动漫/二次元/卡通/插画/"
+    "3D渲染风格。")
 
 
 def _character_sheet_prompt(p, ep: str = "EP001") -> str:
@@ -625,10 +627,15 @@ def parse_image_anchors(p: Project, ep: str = "EP001") -> list[dict]:
     return merged
 
 
-def anchor_aspect(a: dict, video_aspect: str) -> str:
+def anchor_aspect(a: dict, video_aspect: str,
+                  style: dict | None = None) -> str:
     """锚点画幅按类别，不统一跟视频：主设定图横版宽幅、表情/道具方图、
-    特写竖幅、场景锚点跟视频画幅（作首帧/场景参考）。"""
+    特写竖幅、场景锚点跟视频画幅（作首帧/场景参考）。
+    真人画风人物主图是单人定妆照竖幅 3:4，不用三视图横版 3:2。"""
     if a["category"] == "character":
+        if styles.is_photoreal(style) and a.get("slot") in (
+                "turnaround", "identity", "look", ""):
+            return "3:4"
         return {"turnaround": "3:2", "expression": "1:1", "closeup": "4:5",
                 "look": "3:4"}.get(a.get("slot", ""), "1:1")
     if a["category"] == "scene":
@@ -747,7 +754,7 @@ def anchor_status(p: Project, ep: str = "EP001") -> dict:
                     "covered_path": (cov or {}).get("covered_path", ""),
                     "covered_reason": (cov or {}).get("covered_reason", "已有实景图·无需出图"),
                     "merged_labels": a.get("merged_labels", []), "prompt": a["prompt"],
-                    "aspect": anchor_aspect(a, project_aspect(p)),
+                    "aspect": anchor_aspect(a, project_aspect(p), styles.project_style(p, ep)),
                     "registered": bool(entry), "asset_ref": (entry or {}).get("ref", ""),
                     "asset_path": (entry or {}).get("path", ""),
                     "asset_version": (entry or {}).get("version", 0),
@@ -813,9 +820,10 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
         prompt = (prompt_override or "").strip() or a["prompt"]
         if note.strip():
             prompt += "\n修改意见：" + note.strip()
-        a_aspect = anchor_aspect(a, aspect)
+        a_aspect = anchor_aspect(a, aspect, styles.project_style(p, ep))
         if a["category"] == "character" and a["slot"] == "turnaround" \
-                and "三视图+4表情" not in prompt and "4个表情" not in prompt:
+                and "三视图+4表情" not in prompt and "4个表情" not in prompt \
+                and "单人正面半身肖像" not in prompt:
             prompt += "\n" + _character_sheet_prompt(p, ep)
         if suite == "muse":
             prompt += (f"\n画幅 {a_aspect}；锚点 {a['label']}《{a['title']}》；"
@@ -1106,13 +1114,14 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
                         {"path": _style["ref"], "role": "style_reference",
                          "label": "画风参考图（只控画风，勿照搬人物/构图）"}]
     if kind == "image" and category == "character" and slot == "turnaround" \
-            and "4个表情" not in prompt:
+            and "4个表情" not in prompt and "单人正面半身肖像" not in prompt:
         prompt += "\n" + _character_sheet_prompt(p, ep)
     if kind == "image" and category in ("character", "prop", "product") \
             and not params.get("aspect_ratio"):
         # 人物/道具图画幅按槽位/类别，不默认跟视频画幅
         params["aspect_ratio"] = anchor_aspect(
-            {"category": category, "slot": slot}, project_aspect(p))
+            {"category": category, "slot": slot}, project_aspect(p),
+            styles.project_style(p, ep))
     if kind in ("image", "video"):
         # 人物保存区：已锁定设定图自动挂参考（params.characters 指定或 prompt 提及人名）
         have = {r.get("path") for r in (references or [])}
@@ -1648,7 +1657,7 @@ def regenerate_asset(p: Project, ep: str, ref: str, *, prompt: str = "", note: s
     stem = re.sub(r"_v\d+$", "", Path(entry.get("path", "")).stem)
     node_id = stem if stem.startswith("IMG-") else ref
     aspect = anchor_aspect({"category": entry["category"], "slot": entry.get("slot", "")},
-                           project_aspect(p))
+                           project_aspect(p), styles.project_style(p))
     r = generate(p, ep=ep, suite=suite, kind="image", mode="text_to_image", prompt=text,
                  node_type="anchor" if node_id.startswith("IMG-") else entry["category"],
                  node_id=node_id, label=f"{entry['name']} {slot_label}（重新生成）",

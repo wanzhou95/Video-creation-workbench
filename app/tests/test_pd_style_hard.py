@@ -125,3 +125,62 @@ def test_frontend_style_stale_badge():
         encoding="utf-8")
     assert adapter.count("旧画风·已过期") >= 2  # 工作室④ + 节点④
     assert "image_provider" in adapter  # 批量确认明示通道
+
+
+def test_photoreal_character_single_portrait_not_sheet(tmp_path, monkeypatch):
+    """2026-12-16 苏晚实测：新链路+Seedream+硬约束都在，但人物模板
+    「三视图+4表情」拼图把模型带向动漫设定图。真人画风人物图必须
+    单人正面半身定妆照竖幅，最终提示词不含三视图/表情拼图版式词。"""
+    from app import nodes
+    p = _proj(tmp_path, monkeypatch, style_id="photoreal_drama")
+    a = next(x for x in product_drama.assets_status(p, "EP001")["assets"]
+             if x["file"] == "01_苏晚.jpg")
+    for bad in ("三视图", "4个表情", "表情特写", "设定图", "拼图"):
+        assert bad not in a["prompt"], (bad, a["prompt"])
+    assert "单人正面半身肖像" in a["prompt"]
+    assert "photorealistic portrait of a real Chinese" in a["prompt"]
+    assert "只有一个人" in a["prompt"]
+    # 用户在确认框回传带三视图的旧提示词，注入时也要剔除版式词
+    st = styles.project_style(p, "EP001")
+    out = styles.apply_style_to_prompt(
+        "人物定妆图：苏晚，一张图含正面/侧面/背面全身照+4个表情特写"
+        "（喜/怒/哀/惊），同一人物同一服装", st)
+    for bad in ("三视图", "4个表情", "表情特写", "设定图", "拼图"):
+        assert bad not in out, (bad, out)
+    assert "单人正面半身肖像" in out
+    # 画幅：真人人物竖幅 3:4，其它画风保持三视图横版 3:2
+    assert product_drama._character_aspect(st) == "3:4"
+    assert nodes.anchor_aspect(
+        {"category": "character", "slot": "turnaround"}, "9:16", st) == "3:4"
+    anime = styles._public(styles._PRESET_BY_ID["anime"],
+                           source="preset", locked=True)
+    assert product_drama._character_aspect(anime) == "3:2"
+    assert nodes.anchor_aspect(
+        {"category": "character", "slot": "turnaround"}, "9:16", anime) == "3:2"
+    assert "正面/侧面/背面" in product_drama._character_body("苏晚", anime)
+    # 单张生成实际发出的提示词与画幅
+    seen = {}
+
+    def fake_run_image(prompt, **kw):
+        seen["prompt"] = prompt
+        seen["aspect"] = kw.get("aspect_ratio")
+        out = Path(kw["out_dir"]) / f"{kw['anchor_label']}_v1.jpeg"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"img")
+        return {"output_path": str(out), "version": 1}
+
+    monkeypatch.setattr(media, "run_image", fake_run_image)
+    product_drama.custom_asset(
+        p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
+        prompt=a["prompt"], suite="api", confirm=True)
+    assert "三视图" not in seen["prompt"] and "4个表情" not in seen["prompt"]
+    assert "单人正面半身肖像" in seen["prompt"]
+    assert seen["aspect"] == "3:4"
+    # 重新生成覆盖正图且卡面 URL 带 mtime 防浏览器缓存旧图
+    st2 = product_drama.assets_status(p, "EP001")
+    a2 = next(x for x in st2["assets"] if x["file"] == "01_苏晚.jpg")
+    assert a2["exists"] and a2["mtime"] > 0 and a2["size"] > 0
+    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
+        encoding="utf-8")
+    assert adapter.count("&v=${a.mtime") >= 1  # 工作室④
+    assert adapter.count("&v=' + (a.mtime") >= 1  # 节点④

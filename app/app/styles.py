@@ -226,6 +226,39 @@ _PHOTOREAL_TERMS = ("真人实拍", "真人演员", "照片级写实", "超写�
                     "real actors", "shot on ARRI")
 
 
+def is_photoreal(style: dict | None) -> bool:
+    """真人实拍画风判定（超写实真人/真人剧，或负面词明确排动漫）。"""
+    if not style:
+        return False
+    return style.get("style_id") in ("photoreal", "photoreal_drama") \
+        or "anime" in (style.get("negative") or "").lower()
+
+
+# 真人画风下把人物带向动漫设定图的版式词：三视图/表情拼图是动漫
+# character sheet 的强信号，Seedream 实测（2026-12-16 苏晚图）即使
+# 硬约束前置也会按拼图版式出动漫三视图，必须从正文剔除/改写。
+_SHEET_LAYOUT_RES = (
+    (r"一张图含正面/侧面/背面全身照\+4个表情特写（[^）]*）",
+     "单人正面半身肖像，画面中只有一个人、一个头像"),
+    (r"上排正面/侧面/背面三视图（[^）]*），下排\s*4个表情特写（[^）]*）",
+     "单人正面半身肖像，画面中只有一个人、一个头像"),
+    (r"正面/侧面/背面(?:全身照|三视图)", "单人正面半身肖像"),
+)
+_SHEET_TERMS = ("三视图+4表情", "三视图", "4个表情特写", "表情特写",
+                "表情包", "设定图", "拼图", "character sheet",
+                "turnaround sheet")
+
+
+def _strip_sheet_layout(body: str) -> str:
+    """真人画风：人物图不用三视图拼图版式，改单人定妆照口径。"""
+    body = body.replace("人物定妆图", "真人演员定妆照")
+    for pat, repl in _SHEET_LAYOUT_RES:
+        body = re.sub(pat, repl, body)
+    for t in _SHEET_TERMS:
+        body = re.sub(re.escape(t), "", body, flags=re.IGNORECASE)
+    return re.sub(r"[ \t]{2,}", " ", body).strip(" ，,；;、+")
+
+
 def _strip_conflicting_terms(prompt: str, style: dict) -> str:
     neg = (style.get("negative") or "").lower()
     terms: tuple = ()
@@ -253,6 +286,8 @@ def apply_style_to_prompt(prompt: str, style: dict | None) -> str:
     body = re.sub(r"\n?【画风定版：[^】]*】[^\n]*(\n避免：[^\n]*)?",
                   "", body)
     body = _strip_conflicting_terms(body.strip(), style)
+    if is_photoreal(style):
+        body = _strip_sheet_layout(body)
     if style.get("style_id") in ("photoreal", "photoreal_drama"):
         head = (f"【画风硬约束：{style['name']}】必须生成真人演员实拍照片，"
                 "照片级写实：photorealistic live-action photograph of real "
