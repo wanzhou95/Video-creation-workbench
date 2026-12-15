@@ -1818,6 +1818,11 @@
       (d.episodes && d.episodes.length ? d.episodes : [d.episode]).map(e =>
         '<option value="' + esc(e) + '"' + (e === d.episode ? ' selected' : '') + '>' + esc(e) + '</option>').join('') +
       '</select>' +
+      ((d.style && d.style.current)
+        ? '<span title="当前画风：节点页生成设定图/段视频自动带此画风，与工作室右上角同源" ' +
+          'style="background:rgba(110,240,194,.10);border:1px solid rgba(110,240,194,.4);' +
+          'border-radius:999px;padding:4px 12px;font-size:12.5px">🎨 画风：' +
+          esc(d.style.current.name) + '</span>' : '') +
       '<span style="margin-left:auto;display:flex;gap:6px;align-items:center"><span style="color:var(--txt2);font-size:12px">生成套</span>' +
       suiteBtn('api', '原配置') + suiteBtn('muse', 'Muse') + '</span></div>' +
       (d.suite === 'muse'
@@ -3498,9 +3503,54 @@
   function addStyleButton(root) {
     if (!LIVE || !PID || !root) return;
     const head = root.querySelector('.studio-head .sact');
-    if (!head || head.querySelector('#styleBtn')) return;
+    if (!head || head.querySelector('#styleBtn, #pdStyleSelect')) return;
     const st = (META && META.style) || {};
     const cur = st.current || null;
+    // 商品短剧（drama10）：右上角画风下拉，默认超写实真人剧，五步常驻可切换；
+    // 切换不计费（付费禁用账号也能切），已生成的③④⑤会标记过期提示重生。
+    if (META && META.product_drama && META.product_drama.flow === 'drama10') {
+      const wrap = document.createElement('span');
+      wrap.style.cssText = 'display:inline-flex;gap:4px;align-items:center';
+      const lab = document.createElement('label');
+      lab.textContent = '画风';
+      lab.style.cssText = 'font-size:12.5px;color:var(--txt2)';
+      const sel = document.createElement('select');
+      sel.id = 'pdStyleSelect';
+      sel.className = 'select';
+      sel.style.cssText = 'width:auto;padding:5px 28px 5px 8px;font-size:12.5px';
+      sel.title = '画风贯穿③段提示词/④设定图/⑤视频生成；切换后已生成的③④⑤标记过期需重生';
+      const presets = st.presets || [];
+      const curId = (cur && cur.style_id) || st.default_style_id || 'photoreal_drama';
+      sel.innerHTML = presets.map(s =>
+        '<option value="' + esc(s.id) + '"' + (s.id === curId ? ' selected' : '') +
+        ' title="' + esc(s.desc || '') + '">' + esc(s.name) + '</option>').join('') +
+        (cur && cur.style_id === 'custom'
+          ? '<option value="custom" selected>' + esc(cur.name || '自定义画风') + '（自定义）</option>' : '');
+      sel.onchange = async () => {
+        if (sel.value === 'custom') { sel.value = curId; return openStylePicker(); }
+        const name = (presets.find(s => s.id === sel.value) || {}).name || sel.value;
+        sel.disabled = true;
+        try {
+          const r = await api(`/api/projects/${enc(PID)}/style?ep=${META.episode}`,
+            { method: 'PUT', body: JSON.stringify({ style_id: sel.value }) });
+          if (META) META.style = r.style;
+          notify('✅ 画风已切换为「' + name + '」：后续生成自动带此画风，已生成的③段提示词/④设定图/⑤视频已标记过期，可按提示重生');
+          await reload();
+        } catch (e) {
+          sel.value = curId;
+          notify('画风切换失败：' + e.message);
+        } finally { sel.disabled = false; }
+      };
+      const btn = document.createElement('button');
+      btn.id = 'styleBtn';
+      btn.className = 'btn btn-ghost btn-sm';
+      btn.textContent = '🎨';
+      btn.title = '画风定版详情：上传参考图识别画风 / 自定义画风';
+      btn.onclick = () => openStylePicker();
+      wrap.append(lab, sel, btn);
+      head.appendChild(wrap);
+      return;
+    }
     const btn = document.createElement('button');
     btn.id = 'styleBtn';
     btn.className = 'btn btn-ghost btn-sm';

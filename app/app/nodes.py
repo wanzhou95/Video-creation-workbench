@@ -1942,15 +1942,20 @@ def stage_stale_map(p: Project, ep: str = "EP001") -> dict:
         f = p.root / stage_target_rel(ep, st)
         mtimes[st] = f.stat().st_mtime if f.is_file() and f.stat().st_size > 0 else 0
     out = {}
+    style_at = styles.style_changed_at(p)
     for i, st in enumerate(chain):
         stale_by = ""
         if mtimes[st]:
             for up in chain[:i]:
                 if mtimes[up] > mtimes[st] + 1:
                     stale_by = up
+            # 切换画风后③段提示词是旧画风产物：标记过期提示重生（①②不标）
+            if st == "segment-prompts" and style_at > mtimes[st] + 1:
+                stale_by = "style"
         out[st] = {"stale": bool(stale_by), "stage_label": STAGE_LABELS.get(st, st),
                    "upstream": stale_by,
-                   "upstream_label": STAGE_LABELS.get(stale_by, stale_by)}
+                   "upstream_label": "画风切换" if stale_by == "style"
+                   else STAGE_LABELS.get(stale_by, stale_by)}
     return out
 
 

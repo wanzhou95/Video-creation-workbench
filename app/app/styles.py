@@ -8,9 +8,15 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 STYLE_PRESETS: list[dict] = [
+    {"id": "photoreal_drama", "name": "超写实真人剧",
+     "prompt": "photorealistic live-action Chinese vertical short drama, real actors with natural skin texture and visible pores, cinematic lighting, shallow depth of field, 9:16 vertical composition, shot on ARRI Alexa, true-to-life color grading, realistic costumes and sets",
+     "negative": "cartoon, anime, CGI look, plastic skin, airbrushed, illustration, painting, 3D animation",
+     "desc": "商品短剧默认：真人实拍质感、电影布光、浅景深、自然皮肤纹理、竖屏短剧构图。",
+     "keywords": ("超写实真人剧", "真人短剧")},
     {"id": "photoreal", "name": "超写实真人",
      "prompt": "photorealistic live-action, ultra-detailed skin texture with visible pores, natural facial asymmetry, cinematic lighting, shallow depth of field, shot on ARRI Alexa, 35mm film grain, true-to-life color grading",
      "negative": "cartoon, anime, CGI look, plastic skin, airbrushed, illustration, painting",
@@ -63,7 +69,11 @@ STYLE_PRESETS: list[dict] = [
      "keywords": ("黏土", "定格", "claymation")},
 ]
 _PRESET_BY_ID = {s["id"]: s for s in STYLE_PRESETS}
-STYLE_STAGES = ("assets", "storyboard", "image-prompts", "video-prompts")
+STYLE_STAGES = ("assets", "storyboard", "image-prompts", "video-prompts",
+                # 商品短剧五步：①②剧本视觉描写口径 + ③段提示词风格/画质描述
+                "script-source", "product-implant", "segment-prompts")
+# 商品短剧（drama10）默认画风：未定版时生效显示，不改写存量项目文档
+DEFAULT_PRODUCT_DRAMA_STYLE_ID = "photoreal_drama"
 
 
 class StyleError(ValueError):
@@ -112,8 +122,22 @@ def detect_style_from_visual_doc(p, ep: str = "EP001") -> dict | None:
     return None
 
 
+def _is_drama10(cfg: dict) -> bool:
+    pd = cfg.get("product_drama") if isinstance(cfg.get("product_drama"), dict) else {}
+    return pd.get("flow") == "drama10"
+
+
+def style_changed_at(p) -> float:
+    """最近一次切换画风的时间戳（epoch 秒）；从未切换返回 0。"""
+    try:
+        return float(_cfg(p).get("style_changed_at") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def project_style(p, ep: str = "EP001") -> dict | None:
-    """当前生效画风：已定版（short-drama.json）优先；否则兼容识别视觉设定。"""
+    """当前生效画风：已定版（short-drama.json）优先；商品短剧未定版默认
+    超写实真人剧（只读生效，不写文档）；否则兼容识别视觉设定。"""
     cfg = _cfg(p)
     if cfg.get("style_id") or cfg.get("style_prompt"):
         return {"style_id": cfg.get("style_id") or "custom",
@@ -125,6 +149,9 @@ def project_style(p, ep: str = "EP001") -> dict | None:
                 "line_texture": cfg.get("style_line_texture") or "",
                 "ref": cfg.get("style_ref") or "",
                 "source": cfg.get("style_source") or "preset", "locked": True}
+    if _is_drama10(cfg):
+        return _public(_PRESET_BY_ID[DEFAULT_PRODUCT_DRAMA_STYLE_ID],
+                       source="default", locked=False)
     return detect_style_from_visual_doc(p, ep)
 
 
@@ -148,12 +175,18 @@ def set_project_style(p, *, style_id: str = "", name: str = "", prompt: str = ""
             raise StyleError("自定义画风需风格名 + 英文提示词块")
         source = source or "custom"
     cfg = _cfg(p)
+    prev = project_style(p)
+    changed = bool(prev) and (prev.get("style_id") != style_id
+                              or (prev.get("prompt") or "") != prompt.strip())
     cfg.update({"style_id": style_id, "style_name": name.strip(),
                 "style_prompt": prompt.strip(), "style_negative": negative.strip(),
                 "style_ref": ref.strip(), "style_desc": desc.strip(),
                 "style_color_light": color_light.strip(),
                 "style_line_texture": line_texture.strip(),
-                "style_source": source})
+                "style_source": source,
+                # 切换画风留痕：③④⑤已有产物据此标记过期（同画风重选不误标）
+                "style_changed_at": time.time() if changed
+                else cfg.get("style_changed_at") or 0})
     Path(p.config_path).write_text(
         json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return project_style(p)
@@ -175,7 +208,9 @@ def style_brief(style: dict | None) -> str:
         lines.append(f"线条质感：{style['line_texture']}")
     if style.get("ref"):
         lines.append(f"画风参考图：{style['ref']}（生成时作风格参考，勿照搬图中人物/构图）")
-    if not style.get("locked"):
+    if style.get("source") == "default":
+        lines.append("（商品短剧默认画风，用户可在工作室右上角切换；按此执行。）")
+    elif not style.get("locked"):
         lines.append("（此画风由现有视觉设定识别，尚未在页面定版；按此执行并提示用户一键定版。）")
     return "\n".join(lines)
 
@@ -202,4 +237,5 @@ def style_payload(p, ep: str = "EP001") -> dict:
     cur = project_style(p, ep)
     return {"presets": [{k: s[k] for k in ("id", "name", "prompt", "negative", "desc")}
                          for s in STYLE_PRESETS],
-            "current": cur, "locked": bool(cur and cur.get("locked"))}
+            "current": cur, "locked": bool(cur and cur.get("locked")),
+            "default_style_id": DEFAULT_PRODUCT_DRAMA_STYLE_ID}

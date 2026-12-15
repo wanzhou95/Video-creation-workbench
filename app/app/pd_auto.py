@@ -117,14 +117,16 @@ def step_stale(p, ep: str, step: int) -> bool:
     if not prompts.is_file():
         return False
     pm = prompts.stat().st_mtime
+    from . import styles as _styles
+    style_at = _styles.style_changed_at(p)  # 切换画风后④⑤旧产物同样过期
     if step == 4:
         home = pd.asset_home(p.root, ep)
         mtimes = [f.stat().st_mtime for f in home.iterdir()
                   if f.is_file()] if home.is_dir() else []
-        return bool(mtimes) and pm > min(mtimes) + 1
+        return bool(mtimes) and max(pm, style_at) > min(mtimes) + 1
     if step == 5:
         sp = splice_path(p, ep)
-        return sp.is_file() and pm > sp.stat().st_mtime + 1
+        return sp.is_file() and max(pm, style_at) > sp.stat().st_mtime + 1
     return False
 
 

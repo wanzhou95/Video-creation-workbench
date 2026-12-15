@@ -1062,8 +1062,10 @@ function studioHead(k, steps, step){
         ? [null,null,'write','assets','storyboard','video-prompts',null]
         : [null,'develop','write','assets','storyboard','video-prompts',null];
       const stg = stepStages[i];
+      const pdStale = (window.__REAL__ && window.__REAL__.meta && window.__REAL__.meta.pd_step_stale) || {};
       const stale = stg && staleMap[stg] && staleMap[stg].stale ||
-        (n==='提示词' && staleMap['image-prompts'] && staleMap['image-prompts'].stale);
+        (n==='提示词' && staleMap['image-prompts'] && staleMap['image-prompts'].stale) ||
+        (k==='product' && isDrama10() && pdStale[String(s)]);
       const staleTitle = stale ? ' title="已过期需重生：上游已变更，下游仍是旧版本"'
         : (done[i] ? '' : ' title="可直接打开；生成时缺上游内容会提示去对应步骤补"');
       return '<div class="st '+cls+'" style="cursor:pointer"'+staleTitle+

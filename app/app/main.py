@@ -424,6 +424,11 @@ def _meta(p: Project) -> dict:
         "product_drama": p.product_drama(),
         "style": styles.style_payload(p, ep),
         "stage_stale": node_layer.stage_stale_map(p, ep),
+        # 商品短剧④⑤过期（段提示词/画风切换比设定图/成片新）：步骤条黄点同源
+        "pd_step_stale": ({"4": pd_auto.step_stale(p, ep, 4),
+                           "5": pd_auto.step_stale(p, ep, 5)}
+                          if (p.product_drama() or {}).get("flow") == "drama10"
+                          else {}),
         "prompt_language": fmt.get("prompt_language", "en"),
         "episode": ep,
         "docs": docs,
@@ -731,6 +736,9 @@ def create_project(body: ProjectIn, request: Request):
             p.set_product_drama({"flow": "drama10",
                                  "target_seconds": body.target_seconds or 600,
                                  "target_model": "wan3"})
+            # 商品短剧默认画风：超写实真人剧（右上角可切换）
+            styles.set_project_style(
+                p, style_id=styles.DEFAULT_PRODUCT_DRAMA_STYLE_ID)
     except FileExistsError:
         raise HTTPException(409, "项目已存在")
     except Exception as e:  # noqa: BLE001 —— init 失败原因（多为目录权限/名称非法）原样透出

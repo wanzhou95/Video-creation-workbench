@@ -609,7 +609,10 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
         else:
             if not confirm:
                 raise ValueError("A 套设定图生成需 confirm=true（计费闸门）")
-            res = media.run_image(prompt, pid=p.root.name, ep=ep,
+            from . import styles as _styles
+            res = media.run_image(_styles.apply_style_to_prompt(
+                                      prompt, _styles.project_style(p, ep)),
+                                  pid=p.root.name, ep=ep,
                                   aspect_ratio="3:2" if a["kind"] == "character"
                                   else nodes.project_aspect(p),
                                   anchor_label=Path(a["file"]).stem,
@@ -740,7 +743,10 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                 "task_id": task["task_id"], "task": task}
     if not confirm:
         raise ValueError("A 套设定图生成需 confirm=true（计费闸门）；先 preview 看估价")
-    res = media.run_image(prompt, pid=p.root.name, ep=ep,
+    from . import styles as _styles
+    res = media.run_image(_styles.apply_style_to_prompt(
+                              prompt, _styles.project_style(p, ep)),
+                          pid=p.root.name, ep=ep,
                           aspect_ratio=aspect or ("3:2" if kind == "character"
                                                   else nodes.project_aspect(p)),
                           image_model=model, provider=provider,
@@ -1089,9 +1095,11 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
     if seg["missing"]:
         raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     spec = model_spec(model)
+    from . import styles as _styles
+    _style = _styles.project_style(p, ep)
     if spec["provider"] == "minimax":
         # H3 段生产：首帧驱动（只挂图1），复用 media 适配器与计费登记
-        prompt_h3 = seg["prompt"]
+        prompt_h3 = _styles.apply_style_to_prompt(seg["prompt"], _style)
         if instruction.strip():
             from .checker import video_instruction_block
             prompt_h3 = video_instruction_block(instruction.strip()) + "\n" + prompt_h3
@@ -1113,7 +1121,8 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
         ver = entry["versions"][-1]["version"] if entry["versions"] else 1
         return {"index": index, "path": out_h3.relative_to(p.root).as_posix(),
                 "version": ver, "cost": job.get("cost"), "entry": entry}
-    prompt = seg["prompt"]
+    # ⑤视频提示词带当前画风（段提示词已含风格块时 apply 内部不重复堆叠）
+    prompt = _styles.apply_style_to_prompt(seg["prompt"], _style)
     if instruction.strip():
         from .checker import video_instruction_block
         prompt = video_instruction_block(instruction.strip()) + "\n" + prompt
