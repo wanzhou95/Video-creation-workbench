@@ -1,0 +1,250 @@
+"""商品短剧人物一致性：多造型人物图（三视图+人脸近景同图）与段参考图解析。
+
+用户定版（2026-12-16）：每套造型一张人物图，图内含三视图全身
+（正/侧/背，锁服装鞋）+ 人脸近景特写（锁脸），单资产命名
+01_苏晚_前期.jpg（单造型 01_苏晚.jpg）。不同场景不同穿着按造型拆图，
+⑤段生成挂对应造型一张图同时锁脸与服装，第二套以第一套为参考保脸。
+
+本模块只做纯规则：资产展开、提示词主体、段造型判定、参考图优先级与
+图号重写。不读 .env、不计费、不碰真实数据。
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+ROLE_LABEL = {"sheet": "三视图+人脸"}
+# 参考图超限取舍优先级：人物图（锁脸+服装）> 场景 > 产品 > 道具
+_REF_PRIORITY = {"sheet": 0, "character": 0, "scene": 1, "product": 2,
+                 "product_use": 3, "prop": 4}
+_LOOK_TAG = r"(?:前期|后期|初期|中期|末期|造型[一二三四五六七八九十\d]+)"
+
+
+def look_tag(label: str) -> str:
+    """造型标签 → 文件名段：前期（路口/医院）→ 前期；造型二 → 造型二。"""
+    m = re.match(r"\s*(前期|后期|初期|中期|末期|造型\s*[一二三四五六七八九十\d]+)",
+                 label or "")
+    return re.sub(r"\s+", "", m.group(1)) if m else ""
+
+
+def character_looks(info: dict | None) -> list[dict]:
+    """人物表造型列表；无表/无造型时一套默认造型（不编造服装）。"""
+    looks = [x for x in ((info or {}).get("looks") or []) if x.get("desc")]
+    return looks or [{"label": "", "desc": ""}]
+
+
+def look_asset_file(base_file: str, tag: str, role: str = "sheet") -> str:
+    """01_苏晚.jpg + 前期 → 01_苏晚_前期.jpg；单造型就是原文件名。"""
+    p = Path(base_file)
+    return f"{p.stem}_{tag}{p.suffix or '.jpg'}" if tag else p.name
+
+
+def expand_character_asset(a: dict, characters: dict | None) -> list[dict]:
+    """一张人物清单资产 → 每套造型一张人物图（三视图+人脸同图）。
+
+    单造型文件名不变（01_苏晚.jpg，旧图直接兼容）；多造型拆
+    01_苏晚_前期.jpg / 01_苏晚_后期.jpg，旧单图转自定义卡保留不丢。
+    """
+    info = (characters or {}).get(a.get("name") or "")
+    looks = character_looks(info)
+    multi = len(looks) > 1
+    out = []
+    for i, look in enumerate(looks):
+        tag = look_tag(look.get("label") or "") if multi else ""
+        if multi and not tag:
+            tag = f"造型{i + 1}"
+        out.append({
+            **a,
+            "file": look_asset_file(a["file"], tag),
+            "base_file": a["file"],
+            "character": a.get("name") or "",
+            "look_index": i,
+            "look_label": look.get("label") or "",
+            "look_tag": tag,
+            "look_desc": look.get("desc") or "",
+            "asset_role": "sheet",
+            "role_label": ROLE_LABEL["sheet"],
+            "group": (f"{a.get('name') or ''}·{tag}" if tag
+                      else (a.get("name") or "")),
+            "consistency_note": (
+                "一致性锚点：⑤生成视频时作为参考图传入，"
+                "图内人脸近景锁脸、三视图锁服装全身"),
+        })
+    return out
+
+
+def parse_look_asset_file(fname: str) -> dict | None:
+    """01_苏晚_前期.jpg → {base_stem, tag, role:sheet}；无造型段返回 None。"""
+    stem = Path(fname or "").stem
+    m = re.match(r"^(.+?)_(" + _LOOK_TAG + r")$", stem)
+    if not m:
+        return None
+    return {"base_stem": m.group(1), "tag": m.group(2), "role": "sheet"}
+
+
+def character_body(name: str, role: str = "sheet", *, photoreal: bool,
+                   look_label: str = "") -> str:
+    """人物图主体句：一张图含三视图全身 + 人脸近景特写。
+
+    真人画风强约束实拍照片 + 英文锁同一真人，避开动漫版式词
+    （设定图/character sheet/表情拼图）；非真人画风同规格按画风块走。
+    """
+    look = f"（{look_label}造型）" if look_label else ""
+    if photoreal:
+        return (f"真人演员人物图：{name}{look}，同一位真实中国演员的实拍照片，"
+                "同一画面内左侧并排正面、侧面、背面全身三视图站立，"
+                "右侧一张人脸近景特写，photorealistic photo collage of "
+                "the same real person, full-body front, side and back "
+                "views plus a close-up portrait of the same face, "
+                "head to shoes fully visible, 服装与鞋完整可见，同一张脸"
+                "同一发型同一套服装，照片级皮肤质感与毛孔，真实人体比例，"
+                "干净浅灰背景，不要表情拼图")
+    return (f"人物图：{name}{look}，同一画面内正面、侧面、背面全身三视图"
+            "并排 + 一张人脸近景特写，服装与鞋完整可见，同一张脸同一发型"
+            "同一套服装，干净浅灰背景")
+
+
+def generation_reference(a: dict, home: Path, project_root: Path) -> dict | None:
+    """造型图生成保脸参考：非首套造型以首套人物图为参考，只换服装。"""
+    if a.get("kind") != "character" or (a.get("look_index") or 0) == 0:
+        return None
+    base = a.get("base_file") or ""
+    ref_file = look_asset_file(base, "前期")
+    if not (home / ref_file).is_file():
+        alt = look_asset_file(base, "造型1")
+        if (home / alt).is_file():
+            ref_file = alt
+    ref_path = home / ref_file
+    try:
+        rel = ref_path.relative_to(project_root).as_posix()
+    except ValueError:
+        rel = ref_file
+    return {"file": ref_file, "path": rel,
+            "label": f"首套造型人物图（{ref_file}）保同一张脸、只换服装",
+            "exists": ref_path.is_file()}
+
+
+def detect_segment_look(seg: dict, name: str, looks: list[dict]) -> tuple[int, bool]:
+    """判定本段人物当前造型：返回 (look_index, 是否明确标注)。
+
+    依据：上传清单文件名带造型段、段文「苏晚造型：前期」类标注、
+    造型标签括号里的场景词与段场景名匹配。判不出默认第一套并标未标注，
+    ⑤卡面提醒核对，不默默当成确定。
+    """
+    if len(looks) <= 1:
+        return 0, True
+    tags = [look_tag(x.get("label") or "") or f"造型{i + 1}"
+            for i, x in enumerate(looks)]
+    for u in seg.get("uploads") or []:
+        if u.get("name") == name:
+            parsed = parse_look_asset_file(u.get("file") or "")
+            if parsed and parsed["tag"] in tags:
+                return tags.index(parsed["tag"]), True
+    text = (seg.get("prompt") or "") + "\n" + (seg.get("title") or "")
+    for i, tag in enumerate(tags):
+        if re.search(re.escape(name) + r"[^。\n]{0,12}" + re.escape(tag), text) \
+                or re.search(re.escape(tag) + r"造型", text):
+            return i, True
+    scene = seg.get("scene") or ""
+    for i, look in enumerate(looks):
+        m = re.search(r"[（(]([^）)]*)[）)]", look.get("label") or "")
+        if m and scene and any(w and w in scene
+                               for w in re.split(r"[/、，,\s]+", m.group(1))):
+            return i, True
+    return 0, False
+
+
+def resolve_segment_refs(seg: dict, *, home: Path, project_root: Path,
+                         characters: dict | None, asset_kind_fn,
+                         max_refs: int) -> dict:
+    """段上传清单 → 实际传入参考图：人物换成对应造型一张人物图。
+
+    返回 refs（按原清单位置排序、带新图号）、missing、dropped
+    （超上限按人物>场景>产品>道具舍弃）、warnings（造型未标注等）。
+    """
+    refs: list[dict] = []
+    warnings: list[str] = []
+    for u in seg.get("uploads") or []:
+        kind = asset_kind_fn(u["file"], u.get("name") or "")
+        parsed = parse_look_asset_file(u["file"]) if kind == "character" else None
+        if kind == "character" and not parsed:
+            info = (characters or {}).get(u.get("name") or "")
+            looks = character_looks(info)
+            idx, explicit = detect_segment_look(seg, u.get("name") or "", looks)
+            if len(looks) > 1 and not explicit:
+                warnings.append(
+                    f"{u.get('name')}有多套造型、本段未标注当前造型，"
+                    f"暂按{look_tag(looks[idx].get('label') or '') or '第一套'}"
+                    "挂载，请在③标注造型或核对")
+            tag = (look_tag(looks[idx].get("label") or "")
+                   or f"造型{idx + 1}") if len(looks) > 1 else ""
+            refs.append({"file": look_asset_file(u["file"], tag),
+                         "name": u.get("name") or "", "kind": "character",
+                         "asset_role": "sheet",
+                         "role_label": ROLE_LABEL["sheet"],
+                         "look_tag": tag, "src_n": u.get("n")})
+        else:
+            role = parsed["role"] if parsed else kind
+            refs.append({"file": u["file"], "name": u.get("name") or "",
+                         "kind": kind, "asset_role": role,
+                         "role_label": ROLE_LABEL.get(role, ""),
+                         "look_tag": parsed["tag"] if parsed else "",
+                         "src_n": u.get("n")})
+    seen, uniq = set(), []
+    for r in refs:
+        if r["file"] not in seen:
+            seen.add(r["file"])
+            uniq.append(r)
+    refs = uniq
+    dropped: list[dict] = []
+    if max_refs and len(refs) > max_refs:
+        ranked = sorted(range(len(refs)),
+                        key=lambda i: (_REF_PRIORITY.get(refs[i]["asset_role"], 9), i))
+        keep = set(ranked[:max_refs])
+        dropped = [refs[i] for i in range(len(refs)) if i not in keep]
+        refs = [refs[i] for i in range(len(refs)) if i in keep]
+        warnings.append(
+            f"参考图超通道上限 {max_refs} 张，已按人物>场景>产品>道具"
+            "优先级舍弃：" + "、".join(d["file"] for d in dropped))
+    missing = []
+    for i, r in enumerate(refs):
+        f = home / r["file"]
+        r["n"] = i + 1
+        r["exists"] = f.is_file()
+        r["path"] = (f.relative_to(project_root).as_posix()
+                     if f.is_file() else "")
+        if not f.is_file():
+            missing.append(r["file"])
+    return {"refs": refs, "missing": missing, "dropped": dropped,
+            "warnings": warnings}
+
+
+def rewrite_ref_numbers(prompt: str, refs: list[dict], word: str = "图") -> str:
+    """段提示词图号按实际传入顺序重写（超限舍弃后顺移）。
+
+    人物图号标注「三视图+人脸锁脸锁服装」，让模型知道一张图同时
+    锚定脸与服装。用占位符两段替换避免连锁误改。
+    """
+    by_src: dict[int, list[dict]] = {}
+    for r in refs:
+        if r.get("src_n"):
+            by_src.setdefault(int(r["src_n"]), []).append(r)
+    if not by_src:
+        return prompt
+
+    def repl(m: re.Match) -> str:
+        targets = by_src.get(int(m.group(2)))
+        if not targets:
+            return m.group(0)
+        parts = []
+        for r in targets:
+            label = r.get("name") or ""
+            if r.get("asset_role") == "sheet":
+                label += "三视图+人脸锁脸锁服装"
+            parts.append(f"\x00{r['n']}\x00（{label}）" if label
+                         else f"\x00{r['n']}\x00")
+        return m.group(1) + "、".join(parts)
+
+    out = re.sub(r"((?:参考|形象参考|场景参考)?\s*(?:图|图片))\s*(\d+)"
+                 r"(?:\s*[（(][^）)]*[）)])?", repl, prompt or "")
+    return re.sub(r"\x00(\d+)\x00", lambda m: f"{word}{m.group(1)}", out)

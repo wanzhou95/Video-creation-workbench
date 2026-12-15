@@ -269,7 +269,7 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
         "每段只挂这一张，人物/产品靠提示词文字描述一致性）"
         if model == "h3" else
         f"**上传素材**：{word} 1 = `s1_<场景名>.jpg`（场景首帧）、"
-        f"{word} 2 = `01_<人物名>.jpg`（<人物名>）")
+        f"{word} 2 = `01_<人物名>_前期.jpg`（<人物名>前期人物图，三视图+人脸同图）")
     return f"""# 【硬格式·段提示词】目标模型 {spec['label']}，逐段套用以下结构，写完自检
 全片约 {plan['count']} 段 × {plan['segment_seconds']} 秒 ≈ {plan['total_seconds']} 秒；
 广告/产品段落在第 {plan['ad_segment_range'][0]}–{plan['ad_segment_range'][1]} 段（全片 60%–70%），
@@ -289,7 +289,7 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
 
 ```
 <整体描述：写实电影感短剧，场景，时间光线，色调。{plan['segment_seconds']} 秒，六个分镜，节奏…>
-{"人物形象靠文字描述锁定（外貌/服装/发型逐段一致），场景参考" + word + "1。" if model == "h3" else f"人物形象参考{word}2（<人物名>），场景参考{word}1。"}
+{"人物形象靠文字描述锁定（外貌/服装/发型逐段一致），场景参考" + word + "1。" if model == "h3" else f"人物形象参考{word}2（<人物名>三视图+人脸锁脸锁服装），场景参考{word}1。<人物名>造型：前期（本段当前造型，与人物图文件名造型段一致）。"}
 分镜1（0-2s）：<景别，机位，画面动作，人物说："台词">
 分镜2（2-3.9s）：…
 分镜3（3.9-5.9s）：…
@@ -304,9 +304,13 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
 1. 分镜时间戳首尾相接不重叠、覆盖整段；每镜 1.8–2.2 秒、只承载一个动作或一句台词；
    台词写法 人物说："…"，单句尽量 ≤20 字，说话人必须与画面人物一致。
 2. 上传素材清单里每张图必须在代码块中被引用（{word}N），引用顺序与清单一致；
-   同一素材全片文件名不变（人物 01_<名>.jpg、场景 s<场号>_<场景名>.jpg、道具 <名>.jpg）。
+   同一素材全片文件名不变（场景 s<场号>_<场景名>.jpg、道具 <名>.jpg）。
+   人物按造型拆图：每套造型一张人物图，图内三视图全身（锁服装）+人脸近景（锁脸），
+   文件名 01_<名>_<造型>.jpg（单造型 01_<名>.jpg）；
+   每段清单引用本段当前造型的人物图一张，代码块标注「<人物名>造型：前期/后期」，
+   人物换场景换穿着时切到对应造型图，不要拿前期服装图生成后期段落。
 3. 首帧/尾帧接力与参考图互斥：本格式一律用参考图模式，不要写首尾帧要求；
-   连贯性靠场景首帧图 + 人物设定图 + 提示词写清承接状态。
+   连贯性靠场景首帧图 + 人物图（三视图+人脸同图）+ 提示词写清承接状态与当前造型服装。
 4. 产品信息（名称/卖点/价格）逐字来自用户输入，不编造功效与价格；
    画面内不生成字幕/水印/品牌字样（包装文字以原图为准）。
 5. 写完自检：段号连续、每段上传素材图号连续、参考图不超 {spec['ref_image_max']} 张、
@@ -910,7 +914,7 @@ def _identity_visual(identity: str) -> str:
     return "身份气质：" + "、".join(hits[:2]) if hits else ""
 
 
-def character_table_prompt_part(info: dict) -> tuple[str, str]:
+def character_table_prompt_part(info: dict, look_index: int = 0) -> tuple[str, str]:
     """人物表 → 人物图提示词片段 + 提醒。
 
     造型列完整进提示词（服装状态/配饰标志物/发型妆容）；多造型默认
@@ -923,11 +927,11 @@ def character_table_prompt_part(info: dict) -> tuple[str, str]:
     looks = info.get("looks") or []
     note = ""
     if looks:
-        first = looks[0]
-        label = f"默认造型{first['label']}" if first.get("label") else "造型"
+        first = looks[min(max(look_index, 0), len(looks) - 1)]
+        label = f"本套造型{first['label']}" if first.get("label") else "造型"
         desc = re.sub(r"[（(]造型为推断[^）)]*[）)]", "", first["desc"])
         bits.append(f"{label}：{desc.strip(' ，,；;')}")
-        if len(looks) > 1:
+        if len(looks) > 1 and look_index == 0:
             others = "；".join(
                 f"{x['label'] or f'造型{i + 2}'}："
                 + re.sub(r"[（(]造型为推断[^）)]*[）)]", "", x["desc"])
@@ -972,7 +976,15 @@ def assets_status(p, ep: str = "EP001") -> dict:
     style_changed = _styles.style_changed_at(p)
     _style = _styles.project_style(p, ep)
     assets = []
+    from . import pd_looks as _looks
+    expanded = []
     for a in extract_assets(parsed):
+        # 人物按造型展开：每套造型一张图（三视图+人脸同图，旧单图兼容/保留）
+        if a["kind"] == "character" and not _looks.parse_look_asset_file(a["file"]):
+            expanded.extend(_looks.expand_character_asset(a, characters))
+        else:
+            expanded.append(a)
+    for a in expanded:
         f = home / a["file"]
         # 缺图预备：从③引用段总结专属图片提示词（场景空镜/人物外貌），
         # ③变更后未生成图的总结随之更新；提取不足带 prompt_note 提醒补充
@@ -992,6 +1004,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
                            and f.stat().st_mtime
                            < float(ct_state.get("updated_at") or 0)),
                        "prompt_raw": raw, "prompt_note": note,
+                       "reference": _looks.generation_reference(
+                           a, home, p.root),
                         "has_character_table": bool(
                             a["kind"] == "character"
                             and a["name"] in characters),
@@ -1003,6 +1017,9 @@ def assets_status(p, ep: str = "EP001") -> dict:
     # 节点页独立生成的自定义设定图（不在段清单里）也同源显示，工作室④可见
     known = {a["file"] for a in assets}
     known_stems = {Path(x).stem for x in known}
+    # 旧单图版本文件（01_苏晚_v1.jpeg）同样不单独成卡
+    known_stems |= {Path(a["base_file"]).stem for a in assets
+                    if a.get("base_file")}
     if home.is_dir():
         for f in sorted(home.iterdir()):
             # 生图版本文件（<素材>_v1.jpeg 等）是同一素材的版本产物，
@@ -1017,9 +1034,15 @@ def assets_status(p, ep: str = "EP001") -> dict:
                                  {"file": f.name, "name": f.stem, "kind": kind},
                                  parsed, cfg, _style,
                                  characters=characters))
+                char_name = re.sub(r"^\d+[_-]", "", f.stem)
                 assets.append({"file": f.name, "name": f.stem,
                                "kind": kind, "segments": [],
                                "custom": True, "exists": True,
+                               "character_table_stale": bool(
+                                   kind == "character"
+                                   and char_name in (ct_state.get("changed") or [])
+                                   and f.stat().st_mtime
+                                   < float(ct_state.get("updated_at") or 0)),
                                "path": f.relative_to(p.root).as_posix(),
                                "size": f.stat().st_size, "mtime": int(f.stat().st_mtime),
                                "style_stale": bool(style_changed
@@ -1073,25 +1096,21 @@ def _final_asset_prompt(p, ep: str, a: dict, cfg: dict,
     return _styles.apply_style_to_prompt(raw, _style)
 
 
-def _character_aspect(style: dict | None) -> str:
-    """人物图画幅：真人画风单人定妆照竖幅 3:4；其它画风三视图横版 3:2。"""
-    from . import styles as _styles
-    return "3:4" if _styles.is_photoreal(style) else "3:2"
+def _character_aspect(style: dict | None, role: str = "turnaround") -> str:
+    """人物图画幅：横幅 16:9 适配三视图全身+人脸近景同图排布。"""
+    return "16:9"
 
 
-def _character_body(name: str, style: dict | None) -> str:
-    """人物图主体句按画风选版式：真人画风不用三视图拼图（动漫
-    character sheet 强信号，Seedream 实测会出动漫三视图），改单人
-    真人定妆照；其它画风保留三视图+4表情设定图版式。"""
-    from . import styles as _styles
-    if _styles.is_photoreal(style):
-        return (f"真人演员定妆照：{name}，一位真实中国演员的单人正面半身肖像，"
-                "photorealistic portrait of a real Chinese performer, "
-                "single person only, head-and-shoulders, looking at camera, "
-                "照片级皮肤质感、真实发型与服装，画面中只有一个人、一个头像，"
-                "不要多角度并排、不要拼图版式")
-    return (f"人物定妆图：{name}，一张图含正面/侧面/背面全身照+4个表情特写"
-            "（喜/怒/哀/惊），同一人物同一服装同一发型")
+def _character_body(name: str, style: dict | None, role: str = "turnaround",
+                    look_label: str = "") -> str:
+    """人物图主体句：每套造型一张图，三视图全身+人脸近景同图。
+
+    真人画风强约束实拍照片 + 英文锁同一真人，剔动漫版式词防带偏
+    （见 styles._strip_sheet_layout）；非真人画风同规格按画风块走。"""
+    from . import pd_looks as _looks, styles as _styles
+    return _looks.character_body(
+        name, role, photoreal=_styles.is_photoreal(style),
+        look_label=look_label)
 
 
 def _asset_prompt(a: dict, cfg: dict, style: dict | None = None) -> str:
@@ -1099,8 +1118,9 @@ def _asset_prompt(a: dict, cfg: dict, style: dict | None = None) -> str:
     name, kind = a["name"], a["kind"]
     prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
     if kind == "character":
-        return (_character_body(name, style)
-                + "，干净背景，无文字无水印。外貌以剧本人物表为准。")
+        return (_character_body(name, style, a.get("asset_role") or "sheet",
+                                a.get("look_label") or "")
+                + "，干净浅灰背景，无文字无水印。外貌服装以剧本人物表本套造型为准。")
     if kind == "scene":
         return (f"场景首帧空镜图：{name}，严格空镜，画面中没有任何人物、"
                 "无人脸、无人影，光线色调与剧本一致，无文字无水印。")
@@ -1193,13 +1213,17 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
     """
     kind, name = a.get("kind") or "prop", a.get("name") or ""
     segs = [s for s in (parsed or {}).get("segments") or []
-            if any(u.get("file") == a.get("file") for u in s.get("uploads") or [])]
+            if any(u.get("file") in (a.get("file"), a.get("base_file"))
+                   for u in s.get("uploads") or [])]
     if not segs:
         # 无段引用但有人物表：人物图仍按人物表生成，不套空模板
         info = (characters or {}).get(name) if kind == "character" else None
         if info:
-            part, note = character_table_prompt_part(info)
-            body = _character_body(name, style)
+            part, note = character_table_prompt_part(
+                info, a.get("look_index") or 0)
+            body = _character_body(name, style,
+                                   a.get("asset_role") or "sheet",
+                                   a.get("look_label") or "")
             if part:
                 body += "。人物表（" + info.get("source", "") + "）：" + part
             body += "。干净浅灰背景，不带具体场景剧情，无文字无水印。"
@@ -1246,6 +1270,14 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             "请在确认框补充地点/时间/光线/陈设再生成")
         return body + "。", note
     if kind == "character":
+        # 多造型：段线索只取本造型段落，后期服装不串进前期图（反之亦然）
+        info0 = (characters or {}).get(name)
+        if info0 and len(info0.get("looks") or []) > 1:
+            from . import pd_looks as _looks
+            segs = [s for s in segs
+                    if _looks.detect_segment_look(
+                        s, name, info0["looks"])[0]
+                    == (a.get("look_index") or 0)]
         clues: list[str] = []
         for s in segs:
             for sh in s.get("shots") or []:
@@ -1258,12 +1290,15 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                         clues.append(c)
             if len(clues) >= 5:
                 break
-        body = _character_body(name, style)
-        # 人物表优先（年龄/造型/气质），段提示词线索叠加在后
+        body = _character_body(name, style,
+                               a.get("asset_role") or "sheet",
+                               a.get("look_label") or "")
+        # 人物表优先（年龄/本套造型/气质），段提示词线索叠加在后
         info = (characters or {}).get(name)
         notes = []
         if info:
-            part, look_note = character_table_prompt_part(info)
+            part, look_note = character_table_prompt_part(
+                info, a.get("look_index") or 0)
             if part:
                 body += "。人物表（" + info.get("source", "") + "）：" + part
             if look_note:
@@ -1487,6 +1522,14 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             if imgs:
                 refs = [{"path": imgs[0], "role": "reference_image",
                          "label": "商品原图（包装以此为准）"}]
+        elif a["kind"] == "character":
+            # 后套造型以首套人物图为参考保脸只换服装；批量顺序首套在前，
+            # API 套刚落盘即可用，Muse 任务引用同路径
+            from . import pd_looks as _looks
+            gen_ref = _looks.generation_reference(a, home, p.root)
+            if gen_ref and (gen_ref["exists"] or suite == "muse"):
+                refs = [{"path": gen_ref["path"], "role": "reference_image",
+                         "label": gen_ref["label"]}]
         if suite == "muse":
             out = nodes.generate(p, ep=ep, suite="muse", kind="image",
                                  mode="image_to_image" if refs else "text_to_image",
@@ -1498,7 +1541,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                                  category={"character": "character", "scene": "scene",
                                            "prop": "prop", "product_use": "product"}[a["kind"]],
                                  name=a["name"],
-                                 slot="turnaround" if a["kind"] == "character" else "")
+                                 slot=(a.get("asset_role") or "sheet")
+                                 if a["kind"] == "character" else "")
             # 任务目标改指设定图文件名，巡检回写即落位
             task = out["task"]
             task["target"] = {"path": (home / a["file"]).relative_to(p.root).as_posix(),
@@ -1514,7 +1558,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                                   pid=p.root.name, ep=ep,
                                   provider=_asset_image_provider(),
                                   aspect_ratio=(_character_aspect(
-                                      _styles.project_style(p, ep))
+                                      _styles.project_style(p, ep),
+                                      a.get("asset_role") or "sheet")
                                       if a["kind"] == "character"
                                       else nodes.project_aspect(p)),
                                   anchor_label=Path(a["file"]).stem,
@@ -1528,7 +1573,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 p, category={"character": "character", "scene": "scene",
                              "prop": "prop", "product_use": "product"}[a["kind"]],
                 name=a["name"], file_path=dst, version=res.get("version", 1),
-                source="api", slot="turnaround" if a["kind"] == "character" else "")
+                source="api", slot=(a.get("asset_role") or "sheet")
+                if a["kind"] == "character" else "")
             results.append({**a, "status": "generated", "job": res, "asset": entry})
     return {"suite": suite, "results": results,
             "remaining_missing": [a["file"] for a in assets_status(p, ep)["missing"]]}
@@ -1607,15 +1653,28 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     # 未传提示词：若是③清单里的素材，从引用段总结专属提示词
     # （场景空镜/人物外貌），不要只按文件名套模板生成错图
     prompt_note = ""
+    from . import pd_looks as _looks
+    characters = load_character_table(p.root, ep)["characters"]
+    hit = {"file": fname, "name": name, "kind": kind}
+    if kind == "character":
+        # 单张生成造型资产：从清单展开命中（含造型/角色），提示词与
+        # 保脸参考都按本套造型走，不再套默认第一套
+        parsed0 = load_segments(p.root, ep)
+        for x in extract_assets(parsed0):
+            if x["kind"] != "character":
+                continue
+            for ex in _looks.expand_character_asset(x, characters):
+                if ex["file"] == fname:
+                    hit = ex
     if not str(prompt or "").strip():
         parsed = load_segments(p.root, ep)
-        hit = next((x for x in extract_assets(parsed) if x["file"] == fname),
-                   {"file": fname, "name": name, "kind": kind})
+        if hit["file"] != fname or "asset_role" not in hit:
+            hit = next((x for x in extract_assets(parsed)
+                        if x["file"] == fname), hit)
         from . import styles as _styles3
         prompt, prompt_note = summarize_asset_prompt(
             hit, parsed, p.product_drama() or {},
-            _styles3.project_style(p, ep),
-            characters=load_character_table(p.root, ep)["characters"])
+            _styles3.project_style(p, ep), characters=characters)
     refs = []
     if reference_path:
         ref = (p.root / reference_path).resolve()
@@ -1628,6 +1687,17 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         if imgs:
             refs = [{"path": imgs[0], "role": "reference_image",
                      "label": "商品原图（包装以此为准）"}]
+    elif kind == "character":
+        gen_ref = _looks.generation_reference(hit, home, p.root)
+        if gen_ref and gen_ref["exists"]:
+            refs = [{"path": gen_ref["path"], "role": "reference_image",
+                     "label": gen_ref["label"]}]
+            prompt_note = (prompt_note + "；" if prompt_note else "") + \
+                "生成参考：" + gen_ref["label"]
+        elif gen_ref:
+            prompt_note = (prompt_note + "；" if prompt_note else "") + \
+                f"保脸参考图 {gen_ref['file']} 还没生成，先生成它再生成本图" \
+                "同一张脸更稳（也可直接生成，靠提示词）"
     mode = "image_to_image" if refs else "text_to_image"
     provider = _asset_image_provider(provider)
     params = {"provider": provider, "model": model,
@@ -1639,9 +1709,11 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                              node_id=Path(fname).stem, label=name, params=params,
                              references=refs, category=category, name=name,
                              preview=True,
-                             slot="turnaround" if kind == "character" else "")
+                             slot=(hit.get("asset_role") or "sheet")
+                             if kind == "character" else "")
         from . import styles as _styles
         return {**out, "file": fname, "prompt_note": prompt_note,
+                "reference_label": refs[0]["label"] if refs else "",
                 "final_prompt": _styles.apply_style_to_prompt(
                     prompt, _styles.project_style(p, ep))}
     if suite == "muse":
@@ -1650,7 +1722,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                              prompt=prompt, node_type="asset",
                              node_id=Path(fname).stem, label=name, params=params,
                              references=refs, category=category, name=name,
-                             slot="turnaround" if kind == "character" else "")
+                             slot=(hit.get("asset_role") or "sheet")
+                             if kind == "character" else "")
         task = out["task"]
         task["target"] = {"path": dst.relative_to(p.root).as_posix(),
                           "version": _next_asset_version(p, category, name)}
@@ -1665,7 +1738,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                           pid=p.root.name, ep=ep,
                           aspect_ratio=(aspect if aspect and aspect != "3:2"
                                         else _character_aspect(
-                                            _styles.project_style(p, ep))
+                                            _styles.project_style(p, ep),
+                                            hit.get("asset_role") or "sheet")
                                         if kind == "character"
                                         else aspect or nodes.project_aspect(p)),
                           image_model=model, provider=provider,
@@ -1679,7 +1753,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     entry = nodes.register_asset(p, category=category, name=name, file_path=dst,
                                  version=_next_asset_version(p, category, name),
                                  source="api",
-                                 slot="turnaround" if kind == "character" else "")
+                                 slot=(hit.get("asset_role") or "sheet")
+                                 if kind == "character" else "")
     return {"suite": "api", "status": "generated", "file": fname,
             "path": dst.relative_to(p.root).as_posix(), "job": res, "asset": entry}
 
@@ -1987,14 +2062,29 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                                             "status": t.get("status")}
     segments, total = [], 0.0
     dl_selected, dl_missing = [], []
+    from . import pd_looks as _looks
+    characters = load_character_table(p.root, ep)["characters"]
     for s in parsed["segments"]:
-        uploads, missing = [], []
+        uploads = []
         for u in s["uploads"]:
             f = home / u["file"]
             uploads.append({**u, "exists": f.is_file(),
                             "path": f.relative_to(p.root).as_posix() if f.is_file() else ""})
-            if not f.is_file():
-                missing.append(u["file"])
+        # 实际传入参考图：人物换对应造型一张图（三视图+人脸同图锁脸锁服装），
+        # 超通道上限按人物>场景>产品>道具舍弃并明确提示；
+        # H3 只挂首帧场景图，人物一致性靠文字（卡面警告明示）
+        resolved = _looks.resolve_segment_refs(
+            s, home=home, project_root=p.root, characters=characters,
+            asset_kind_fn=asset_kind,
+            max_refs=spec["ref_image_max"] if model != "h3" else 0)
+        missing = resolved["missing"]
+        if model == "h3":
+            scene_refs = [r for r in resolved["refs"] if r["kind"] == "scene"]
+            missing = [r["file"] for r in scene_refs if not r["exists"]]
+            if any(r["kind"] == "character" for r in resolved["refs"]):
+                resolved["warnings"].append(
+                    "H3 只支持首帧驱动：人物图不传入，"
+                    "一致性靠提示词文字，换 Wan3/Seedance/Muse 可挂参考图锁脸")
         price = segment_price(model, s["duration"] or spec["segment_seconds"], resolution)
         if not missing:
             total += price["cost"]
@@ -2012,6 +2102,10 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
         else:
             dl_missing.append(s["index"])
         segments.append({**s, "uploads": uploads, "missing": missing,
+                         "refs": resolved["refs"],
+                         "dropped_refs": [d["file"]
+                                          for d in resolved["dropped"]],
+                         "ref_warnings": resolved["warnings"],
                          "price": price, "versions": versions,
                          "selected": entry["selected"],
                          "muse_task": task_by_seg.get(s["index"])})
@@ -2244,12 +2338,16 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
         ver = entry["versions"][-1]["version"] if entry["versions"] else 1
         return {"index": index, "path": out_h3.relative_to(p.root).as_posix(),
                 "version": ver, "cost": job.get("cost"), "entry": entry}
-    # ⑤视频提示词带当前画风（段提示词已含风格块时 apply 内部不重复堆叠）
-    prompt = _styles.apply_style_to_prompt(seg["prompt"], _style)
+    # ⑤视频提示词带当前画风（段提示词已含风格块时 apply 内部不重复堆叠）；
+    # 图号按实际传入参考图重写（超限舍弃后顺移，清单与传入一致）
+    from . import pd_looks as _looks
+    prompt = _looks.rewrite_ref_numbers(seg["prompt"], seg.get("refs") or [],
+                                        word=spec["ref_word"])
+    prompt = _styles.apply_style_to_prompt(prompt, _style)
     if instruction.strip():
         from .checker import video_instruction_block
         prompt = video_instruction_block(instruction.strip()) + "\n" + prompt
-    image_paths = [p.root / u["path"] for u in seg["uploads"]]
+    image_paths = [p.root / r["path"] for r in seg.get("refs") or []]
     ratio = nodes.project_aspect(p)
     out_dir = p.ep_dir(ep) / "制作成果" / "视频"
     out, version = media.versioned_output_path(out_dir, f"SEG-{index:02d}", ".mp4")
@@ -2338,11 +2436,14 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "") -
         raise ValueError(f"段{index} 不存在：还缺③段提示词，先去③生成段提示词")
     if seg["missing"]:
         raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
-    prompt = seg["prompt"]
+    from . import pd_looks as _looks
+    prompt = _looks.rewrite_ref_numbers(seg["prompt"], seg.get("refs") or [],
+                                        word="图")
     if status["negative"]:
         prompt += f"\n负向清单：{status['negative']}"
-    refs = [{"path": u["path"], "role": "reference_image",
-             "label": f"图{u['n']} {u['name']}"} for u in seg["uploads"]]
+    refs = [{"path": r["path"], "role": "reference_image",
+             "label": f"图{r['n']} {r['name']}{r.get('role_label') or ''}"}
+            for r in seg.get("refs") or []]
     return nodes.generate(p, ep=ep, suite="muse", kind="video",
                           mode="reference_to_video", prompt=prompt,
                           node_type="segment", node_id=f"SEG-{index:02d}",

@@ -73,7 +73,7 @@ def test_character_prompt_from_table_multi_look_not_mixed(tmp_path, monkeypatch)
     p = _proj(tmp_path, monkeypatch, script=TABLE)
     d = product_drama.assets_status(p, "EP001")
     assert d["character_table"]["missing_characters"] == []
-    a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
+    a = {x["file"]: x for x in d["assets"]}["01_张佳琳_前期.jpg"]
     raw = a["prompt_raw"]
     for token in ("30岁", "素色针织衫", "低马尾", "几乎素颜", "话少刀快"):
         assert token in raw, (token, raw)

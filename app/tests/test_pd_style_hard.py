@@ -64,7 +64,8 @@ def test_assets_status_final_prompt_version_file_no_card_and_stale(tmp_path, mon
     assert files.count("01_苏晚.jpg") == 1
     assert "01_苏晚_v1.jpeg" not in files  # 版本文件不单独成卡
     a = next(x for x in d["assets"] if x["file"] == "01_苏晚.jpg")
-    assert a["style_stale"] is True  # 切画风前生成的旧图要标过期
+    assert a["style_stale"] is True  # 旧单图保留为自定义卡并标过期
+    a = next(x for x in d["assets"] if x["file"] == "01_苏晚.jpg")
     # 确认框看到的即最终提示词：硬约束在最前
     assert a["prompt"].startswith("【画风硬约束：超写实真人】")
     assert "not anime" in a["prompt"]
@@ -127,37 +128,33 @@ def test_frontend_style_stale_badge():
     assert "image_provider" in adapter  # 批量确认明示通道
 
 
-def test_photoreal_character_single_portrait_not_sheet(tmp_path, monkeypatch):
-    """2026-12-16 苏晚实测：新链路+Seedream+硬约束都在，但人物模板
-    「三视图+4表情」拼图把模型带向动漫设定图。真人画风人物图必须
-    单人正面半身定妆照竖幅，最终提示词不含三视图/表情拼图版式词。"""
-    from app import nodes
+def test_photoreal_character_turnaround_and_face_not_anime_sheet(tmp_path, monkeypatch):
+    """用户定版（2026-12-16）：每套造型一张人物图，三视图全身+人脸近景同图。真人画风提示词保留三视图、剔动漫版式词（设定图/
+    character sheet/表情拼图），强约束真人实拍防动漫带偏。"""
     p = _proj(tmp_path, monkeypatch, style_id="photoreal_drama")
-    a = next(x for x in product_drama.assets_status(p, "EP001")["assets"]
-             if x["file"] == "01_苏晚.jpg")
-    for bad in ("三视图", "4个表情", "表情特写", "设定图", "拼图"):
-        assert bad not in a["prompt"], (bad, a["prompt"])
-    assert "单人正面半身肖像" in a["prompt"]
-    assert "photorealistic portrait of a real Chinese" in a["prompt"]
-    assert "只有一个人" in a["prompt"]
-    # 用户在确认框回传带三视图的旧提示词，注入时也要剔除版式词
+    assets = {x["file"]: x for x in
+              product_drama.assets_status(p, "EP001")["assets"]}
+    a = assets["01_苏晚.jpg"]
+    for bad in ("4个表情", "表情特写", "设定图", "拼图", "character sheet"):
+        assert bad not in a["prompt"], bad
+    assert "正面、侧面、背面" in a["prompt"] and "全身" in a["prompt"]
+    assert "full-body front, side and back views" in a["prompt"]
+    assert "人脸近景" in a["prompt"]  # 三视图+人脸同一张图
+    assert "close-up portrait of the same face" in a["prompt"]
+    # 用户回传旧「三视图+4表情」提示词：改写成真人全身三视图、剔动漫词
     st = styles.project_style(p, "EP001")
     out = styles.apply_style_to_prompt(
         "人物定妆图：苏晚，一张图含正面/侧面/背面全身照+4个表情特写"
         "（喜/怒/哀/惊），同一人物同一服装", st)
-    for bad in ("三视图", "4个表情", "表情特写", "设定图", "拼图"):
+    for bad in ("4个表情", "表情特写", "设定图", "拼图"):
         assert bad not in out, (bad, out)
-    assert "单人正面半身肖像" in out
-    # 画幅：真人人物竖幅 3:4，其它画风保持三视图横版 3:2
-    assert product_drama._character_aspect(st) == "3:4"
-    assert nodes.anchor_aspect(
-        {"category": "character", "slot": "turnaround"}, "9:16", st) == "3:4"
+    assert "全身三视图" in out
+    # 画幅：三视图横幅 16:9，人脸近景竖幅 3:4
+    assert product_drama._character_aspect(st, "turnaround") == "16:9"
+    assert product_drama._character_aspect(st, "sheet") == "16:9"
     anime = styles._public(styles._PRESET_BY_ID["anime"],
                            source="preset", locked=True)
-    assert product_drama._character_aspect(anime) == "3:2"
-    assert nodes.anchor_aspect(
-        {"category": "character", "slot": "turnaround"}, "9:16", anime) == "3:2"
-    assert "正面/侧面/背面" in product_drama._character_body("苏晚", anime)
+    assert "正面、侧面、背面" in product_drama._character_body("苏晚", anime)
     # 单张生成实际发出的提示词与画幅
     seen = {}
 
@@ -171,12 +168,11 @@ def test_photoreal_character_single_portrait_not_sheet(tmp_path, monkeypatch):
 
     monkeypatch.setattr(media, "run_image", fake_run_image)
     product_drama.custom_asset(
-        p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
-        prompt=a["prompt"], suite="api", confirm=True)
-    assert "三视图" not in seen["prompt"] and "4个表情" not in seen["prompt"]
-    assert "单人正面半身肖像" in seen["prompt"]
-    assert seen["aspect"] == "3:4"
-    # 重新生成覆盖正图且卡面 URL 带 mtime 防浏览器缓存旧图
+        p, "EP001", kind="character", name="苏晚",
+        file_id="01_苏晚.jpg", prompt=a["prompt"], suite="api",
+        confirm=True)
+    assert "三视图" in seen["prompt"] and "4个表情" not in seen["prompt"]
+    assert seen["aspect"] == "16:9"
     st2 = product_drama.assets_status(p, "EP001")
     a2 = next(x for x in st2["assets"] if x["file"] == "01_苏晚.jpg")
     assert a2["exists"] and a2["mtime"] > 0 and a2["size"] > 0

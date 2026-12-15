@@ -377,10 +377,15 @@
   const segStatusText = s => (s.selected ? '已选定 v' + s.selected
     : (s.versions && s.versions.length ? '已生成 ' + s.versions.length + ' 版 · 未选定' : '未生成')) +
     (s.muse_task ? ' · Muse任务 ' + s.muse_task.status : '');
-  const segMissingHtml = (s, btnHtml) => !(s.missing && s.missing.length) ? '' :
-    '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px" title="' +
-    esc('缺设定图：' + s.missing.join('、')) + '"><span style="color:#ff8a8e">缺 ' +
-    s.missing.length + ' 张设定图，先到④补齐</span>' + (btnHtml || '') + '</div>';
+  const segMissingHtml = (s, btnHtml) => {
+    const warn = (s.ref_warnings || []).map(w =>
+      '<div style="font-size:12px;color:#e8c476" title="' + esc(w) + '">⚠ ' +
+      esc(w.length > 60 ? w.slice(0, 60) + '…' : w) + '</div>').join('');
+    if (!(s.missing && s.missing.length)) return warn;
+    return '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px" title="' +
+      esc('缺设定图：' + s.missing.join('、')) + '"><span style="color:#ff8a8e">缺 ' +
+      s.missing.length + ' 张设定图，先到④补齐</span>' + (btnHtml || '') + '</div>' + warn;
+  };
   const segToolbarHtml = (segments, actionsHtml) => {
     ensureSegGridStyle();
     const n = segments.length;
@@ -2977,7 +2982,9 @@
                 : missingAssetBox(a)) +
               '<div style="font-size:12px;color:var(--txt2);line-height:1.5">' +
               truncLine(a.file) +
-              truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name + (a.custom ? ' · 自定义' : '')) +
+              truncLine((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) +
+                (a.role_label ? ' · ' + a.role_label : '') + (a.custom ? ' · 自定义' : '')) +
+              (a.consistency_note ? truncLine(a.consistency_note) : '') +
               (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
               (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
               (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
@@ -5619,7 +5626,8 @@
               ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" target="_blank" title="${esc(a.file)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>`
               : missingAssetBox(a);
             return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}` +
-              `<div class="hint" style="line-height:1.5">${truncLine(a.file)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name)}` +
+              `<div class="hint" style="line-height:1.5">${truncLine(a.file)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : ''))}` +
+              (a.consistency_note ? truncLine(a.consistency_note) : '') +
               (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
               (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
               (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +

@@ -42,7 +42,7 @@ def test_no_raw_segment_string_on_cards():
 def test_card_filename_and_kind_truncated():
     assert "const truncLine = (text, extra) =>" in ADAPTER
     assert "truncLine(a.file)" in ADAPTER
-    assert "kindLabel[a.kind] || a.kind) + ' · ' + a.name" in ADAPTER
+    assert "a.group || a.name" in ADAPTER  # 人物按造型分组展示
     # 生成/上传按钮接线不变
     assert 'data-pd-asset-gen="' in ADAPTER
     assert 'data-pd-asset-upload="' in ADAPTER
