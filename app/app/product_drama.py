@@ -492,22 +492,29 @@ def assets_status(p, ep: str = "EP001") -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
     parsed = load_segments(p.root, ep)
     home = asset_home(p.root, ep)
+    cfg = p.product_drama() or {}
     assets = []
     for a in extract_assets(parsed):
         f = home / a["file"]
         assets.append({**a, "exists": f.is_file(),
                        "path": f.relative_to(p.root).as_posix() if f.is_file() else "",
-                       "size": f.stat().st_size if f.is_file() else 0})
+                       "size": f.stat().st_size if f.is_file() else 0,
+                       # 单张生成确认框展示的设定提示词（产品图不 AI 重画）
+                       "prompt": ("产品图用上传原图，不 AI 重画" if a["kind"] == "product"
+                                  else _asset_prompt(a, cfg))})
     # 节点页独立生成的自定义设定图（不在段清单里）也同源显示，工作室④可见
     known = {a["file"] for a in assets}
     if home.is_dir():
         for f in sorted(home.iterdir()):
             if f.is_file() and f.name not in known and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                kind = asset_kind(f.name, f.stem)
                 assets.append({"file": f.name, "name": f.stem,
-                               "kind": asset_kind(f.name, f.stem), "segments": [],
+                               "kind": kind, "segments": [],
                                "custom": True, "exists": True,
                                "path": f.relative_to(p.root).as_posix(),
-                               "size": f.stat().st_size})
+                               "size": f.stat().st_size,
+                               "prompt": ("产品图用上传原图，不 AI 重画" if kind == "product"
+                                          else _asset_prompt({"name": f.stem, "kind": kind}, cfg))})
     missing = [a for a in assets if not a["exists"]]
     return {"assets": assets, "missing": missing,
             "ready": bool(assets) and not missing,

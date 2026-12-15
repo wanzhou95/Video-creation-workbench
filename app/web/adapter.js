@@ -2721,8 +2721,10 @@
               truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name + (a.custom ? ' · 自定义' : '')) +
               truncLine('请上传同名文件：' + a.file, ';color:#e8c476') + '</div>' +
               '<div style="display:flex;gap:4px;margin-top:auto">' +
-              '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
-              '|' + esc(a.name) + '">' + (a.exists ? '改提示词重生' : '传提示词生成') + '</button>' +
+              (a.kind === 'product'
+                ? '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
+                : '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
+                  '|' + esc(a.name) + '">' + (a.exists ? '改提示词重生' : '传提示词生成') + '</button>') +
               '<label class="btn btn-ghost btn-sm" title="' + esc('请上传同名文件：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
               'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '"></label></div></div>').join('') + '</div>';
@@ -5178,14 +5180,60 @@
             return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}` +
               `<div class="hint" style="line-height:1.5">${truncLine(a.file)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name)}` +
               `${truncLine('请上传同名文件：' + a.file, ';color:#e8c476')}</div>` +
-              `<label class="btn btn-ghost btn-sm" title="${esc('请上传同名文件：' + a.file)}" style="text-align:center;margin-top:auto">` +
+              '<div style="display:flex;gap:4px;margin-top:auto">' +
+              (a.kind === 'product'
+                ? '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
+                : `<button class="btn btn-primary btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-studio-gen="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}">${a.exists ? '重新生成' : '生成图片'}</button>`) +
+              `<label class="btn btn-ghost btn-sm" title="${esc('请上传同名文件：' + a.file)}" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">` +
               `${a.exists ? '上传替换' : '上传图片'}` +
-              `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}"></label></div>`;
+              `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}"></label></div></div>`;
           }).join('') + '</div>' +
           (d.missing.length
             ? '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAssets">生成全部缺图</button>' +
               '<span class="hint" style="margin:0">Muse 套建任务巡检回写；API 套计费确认后生图；产品图直接复制上传原图</span></div>'
             : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>');
+        box.querySelectorAll('[data-pd-studio-gen]').forEach(btn => btn.onclick = async () => {
+          const [file, kind, name] = btn.dataset.pdStudioGen.split('|');
+          const a = d.assets.find(x => x.file === file) || {};
+          const label0 = btn.textContent;
+          btn.disabled = true; btn.textContent = '预览中…';
+          const restore = () => { btn.disabled = false; btn.textContent = label0; };
+          try {
+            const base = { kind, name, file_id: file, prompt: a.prompt || '' };
+            const pv = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/custom?ep=${ep}`,
+              { method: 'POST', body: JSON.stringify({ ...base, preview: true }) });
+            const isMuse = pv.suite === 'muse';
+            if (!isMuse && pv.paid_allowed === false) {
+              restore();
+              return notify('该账号未开通付费功能，付费生图被拦截；切到 Muse 套可 ¥0 生成，或联系管理员开通');
+            }
+            const provLabel = { volcengine: '火山 Seedream', siliconflow: '硅基流动', minimax: 'MiniMax' }[pv.provider] || pv.provider || '';
+            const channel = isMuse ? 'Muse 队列 · ¥0（巡检生成回写）'
+              : `${provLabel} ${pv.model || ''} · 预计 ¥${pv.estimated_cost ?? '?'}`;
+            const v = await appForm({
+              title: (a.exists ? '重新生成设定图' : '生成设定图'), icon: '🖼',
+              sub: `${name}（${file}）· ${channel}` +
+                (a.exists ? ' · 覆盖旧图，旧图备份到设定图/历史/' : '') +
+                (kind === 'product_use' ? ' · 以商品原图为参考，包装不改' : ''),
+              okText: isMuse ? '建 Muse 任务' : '确认计费生成',
+              fields: [
+                { key: 'prompt', label: '设定提示词（可改）', type: 'textarea', value: a.prompt || '' },
+                { key: 'instruction', label: '修改意见（可选，最高优先级）', type: 'textarea',
+                  placeholder: '如：不要有人物 / 换成夜景 / 服装改红色' },
+              ],
+            });
+            if (!v) { restore(); return; }
+            const prompt = (v.prompt || '').trim() +
+              ((v.instruction || '').trim() ? '\n【修改意见·最高优先级，必须遵守】' + v.instruction.trim() : '');
+            btn.textContent = isMuse ? '建任务中…' : '生成中…';
+            const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/custom?ep=${ep}`,
+              { method: 'POST', body: JSON.stringify({ ...base, prompt, confirm: !isMuse }) });
+            notify(r.status === 'muse_task'
+              ? '已建 Muse 设定图任务 ' + r.task_id + '，巡检回写后回④确认登记（队列页可取消）'
+              : '设定图已生成并登记：' + r.file + '（旧图已备份历史）');
+            await reload();
+          } catch (e) { notify('生成失败：' + e.message + '（可重试）'); restore(); }
+        });
         box.querySelectorAll('[data-pd-studio-upload]').forEach(inp => inp.onchange = async () => {
           const [file, kind, name] = inp.dataset.pdStudioUpload.split('|');
           if (!inp.files[0]) return;
