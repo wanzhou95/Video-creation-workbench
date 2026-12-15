@@ -52,15 +52,42 @@ def _db() -> sqlite3.Connection:
 
 
 def init_jobs_db() -> None:
-    """建表 + 把上次进程遗留的 running 收敛成 error（启动once，此时无在跑任务）。"""
+    """建表 + 收敛上次进程遗留任务（启动 once，此时无在跑任务）。
+
+    例外：已提交平台的段生成（payload 有 provider_task_id，提交即扣费）
+    保留 running 并标 phase=recovering，main 启动后只轮询恢复成片/退款，
+    绝不标失败让用户重新生成造成二次扣费。无平台 id 的 running 才标
+    error（状态不明，前端按已扣费待核对拦截重提）。"""
     with _LOCK, _db() as conn:
         conn.executescript(_DDL)
         now = time.time()
-        conn.execute(
-            "UPDATE app_jobs SET status='error', error=?, finished=?, updated_at=? "
-            "WHERE status='running'",
-            ("服务重启导致任务中断（原进程未正常结束）", now, now),
-        )
+        rows = conn.execute(
+            "SELECT id, kind, payload FROM app_jobs WHERE status='running'"
+        ).fetchall()
+        for r in rows:
+            try:
+                payload = json.loads(r["payload"] or "{}")
+            except json.JSONDecodeError:
+                payload = {}
+            if r["kind"] in ("segment_produce", "segment_batch") and (
+                    payload.get("provider_task_id")
+                    or r["kind"] == "segment_batch"):
+                if r["kind"] == "segment_produce":
+                    payload["phase"] = "recovering"
+                    payload["provider_status"] = "恢复轮询中"
+                    conn.execute(
+                        "UPDATE app_jobs SET payload=?, updated_at=? WHERE id=?",
+                        (json.dumps(payload, ensure_ascii=False), now, r["id"]))
+                    mem = JOBS.get(r["id"]) if "JOBS" in globals() else None
+                    if mem is not None:
+                        dict.update(mem, phase="recovering",
+                                    provider_status="恢复轮询中")
+                continue
+            conn.execute(
+                "UPDATE app_jobs SET status='error', error=?, finished=?, "
+                "updated_at=? WHERE id=?",
+                ("服务重启导致任务中断（原进程未正常结束）", now, now, r["id"]),
+            )
 
 
 def _save(data: dict) -> None:
@@ -166,3 +193,43 @@ class _JobStore(dict):
 
 
 JOBS = _JobStore()
+
+
+def list_jobs(pid: str | None = None, kinds: tuple[str, ...] = (),
+              limit: int = 200) -> list[dict]:
+    """按项目/kind 列最近任务（新→旧）：库里历史 + 内存最新状态叠加。
+
+    ⑤段卡靠它恢复生成中/失败状态：页面刷新后不再只看版本登记，
+    running/queued/error 的段 job 也能显示出来（防重复提交）。
+    """
+    rows: dict[str, dict] = {}
+    try:
+        sql = "SELECT id FROM app_jobs WHERE 1=1"
+        args: list = []
+        if pid:
+            sql += " AND pid=?"
+            args.append(pid)
+        if kinds:
+            sql += f" AND kind IN ({','.join('?' for _ in kinds)})"
+            args.extend(kinds)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        args.append(max(1, int(limit)))
+        with _LOCK, _db() as conn:
+            ids = [r[0] for r in conn.execute(sql, args)]
+        for jid in ids:
+            row = _load(jid)
+            if row:
+                rows[jid] = row
+    except Exception:  # noqa: BLE001 读不到库时退回内存，不打断页面
+        log.warning("JOBS 列表读取失败（pid=%s）", pid, exc_info=True)
+    for jid, job in list(JOBS.items()):
+        d = dict(job)
+        d.pop("events", None)
+        if pid and d.get("pid") != pid:
+            continue
+        if kinds and d.get("kind") not in kinds:
+            continue
+        rows[jid] = d
+    out = sorted(rows.values(),
+                 key=lambda d: d.get("started") or 0, reverse=True)
+    return out[:max(1, int(limit))]

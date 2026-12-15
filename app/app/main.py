@@ -14,6 +14,7 @@ import re
 import shutil
 from datetime import date, datetime
 import secrets
+import sys
 import threading
 import time
 import uuid
@@ -29,7 +30,7 @@ from .checker import run_check
 from .config import settings
 from .edit import edit_preview, edit_render
 from .engine import run_stage
-from .jobs import JOBS, init_jobs_db
+from .jobs import JOBS, init_jobs_db, list_jobs as list_app_jobs
 from .skills import STAGES
 from .media import (MediaError, active_model, active_provider, available_resolutions,
                     collect_shot, get_job, init_db, list_jobs, parse_shots,
@@ -2331,6 +2332,163 @@ class SegmentGenerateIn(BaseModel):
     only_missing: bool = True
 
 
+_SEG_ACTIVE = ("queued", "running")
+
+
+def _segment_charge_state(job: dict) -> str:
+    """扣费状态：charged 已扣费生成中 / recovering 恢复轮询 /
+    refunded 失败已退款 / refund_pending 失败待退款确认 /
+    unknown 已提交但状态不明（禁止重提）/ '' 未扣费或不适用。"""
+    if job.get("kind") != "segment_produce":
+        return ""
+    if job.get("refund_state"):
+        return str(job["refund_state"])
+    status = job.get("status")
+    if status in _SEG_ACTIVE:
+        if job.get("phase") == "recovering":
+            return "recovering"
+        return "charged" if job.get("provider_task_id") else ""
+    if status == "error" and not job.get("provider_task_id") and \
+            "服务重启" in str(job.get("error") or ""):
+        return "unknown"   # 旧版未持久化平台 id：可能已扣费/已完成
+    return ""
+
+
+def _segment_job_view(job: dict) -> dict:
+    started = job.get("started") or 0
+    return {"id": job.get("id"), "kind": job.get("kind"),
+            "status": job.get("status"), "segment": job.get("segment"),
+            "model": job.get("model"), "resolution": job.get("resolution"),
+            "cost": job.get("cost"), "started": started,
+            "elapsed_seconds": max(0, int(time.time() - started)) if started else 0,
+            "finished": job.get("finished"), "error": job.get("error"),
+            "phase": job.get("phase") or "",
+            "provider_task_id": job.get("provider_task_id") or "",
+            "provider_status": job.get("provider_status") or "",
+            "cost_points": job.get("cost_points"),
+            "charge_state": _segment_charge_state(job),
+            "batch_id": job.get("batch_id") or ""}
+
+
+def _segment_jobs(pid: str, ep: str) -> tuple[dict, dict | None]:
+    """⑤段 job 状态：每段最新单段 job + 最新批量 job（刷新恢复显示）。"""
+    jobs = [j for j in list_app_jobs(
+        pid, kinds=("segment_produce", "segment_batch"), limit=300)
+        if j.get("episode") == ep]
+    by_seg: dict[int, dict] = {}
+    batch = None
+    for job in jobs:  # 新→旧，每段只取最新一条
+        if job.get("kind") == "segment_batch":
+            if batch is None:
+                batch = {**_segment_job_view(job),
+                         "total": job.get("total") or 0,
+                         "done": job.get("done") or 0,
+                         "current": job.get("current"),
+                         "total_cost": job.get("total_cost"),
+                         "errors": job.get("errors") or [],
+                         "note": job.get("note") or "",
+                         "stopped_reason": job.get("stopped_reason") or ""}
+            continue
+        seg = job.get("segment")
+        if isinstance(seg, int) and seg not in by_seg:
+            by_seg[seg] = _segment_job_view(job)
+    return by_seg, batch
+
+
+def _active_segment_job(pid: str, ep: str, index: int | None = None):
+    """生成中/排队/已扣费状态不明都拦截重提，防二次扣费。"""
+    by_seg, batch = _segment_jobs(pid, ep)
+    if batch and batch["status"] in _SEG_ACTIVE:
+        return batch
+    for seg, job in by_seg.items():
+        if (job["status"] in _SEG_ACTIVE
+                or job.get("charge_state") == "unknown") and \
+                (index is None or seg == index):
+            return job
+    return None
+
+
+def _segment_job_failed(jid: str, exc: Exception) -> None:
+    """段 job 失败落库：Ciyuan 失败区分已退款/待退款确认。"""
+    job = JOBS.get(jid) or {}
+    refund_state = ""
+    if job.get("model") == "seedance-2.5" or job.get("provider_task_id"):
+        refunded = job.get("refunded")
+        if refunded not in (None, "", "0", "false", "False", False):
+            refund_state = "refunded"
+        elif "自动退" in str(exc) or job.get("phase") == "failed":
+            refund_state = "refund_pending"
+    JOBS[jid].update(status="error", ok=False,
+                     error=f"{type(exc).__name__}: {exc}",
+                     refund_state=refund_state, finished=time.time())
+
+
+def _recover_segment_jobs() -> None:
+    """启动恢复：已提交平台的段 job 只轮询拿成片/退款，绝不重新提交；
+    排队未提交的段取消（未计费）；批量 job 按子 job 终态收尾。"""
+    try:
+        jobs = list_app_jobs(kinds=("segment_produce", "segment_batch"),
+                             limit=300)
+    except Exception:  # noqa: BLE001 恢复失败不挡启动
+        return
+    batches = [j for j in jobs if j.get("kind") == "segment_batch"
+               and j.get("status") in _SEG_ACTIVE]
+    for job in jobs:
+        if job.get("kind") != "segment_produce":
+            continue
+        jid = job["id"]
+        if job.get("status") == "queued":
+            JOBS[jid].update(status="cancelled", ok=False,
+                             error="服务重启，排队段未提交未计费，可重新生成",
+                             finished=time.time())
+        elif job.get("status") == "running" and job.get("provider_task_id"):
+            def _resume(job=job):
+                jid = job["id"]
+                try:
+                    JOBS[jid].update(phase="recovering",
+                                     provider_status="恢复轮询中")
+                    res = product_drama.resume_segment_api(
+                        Project(settings.projects_root / job["pid"]),
+                        job.get("episode") or "EP001", job["segment"],
+                        model=job.get("model") or "seedance-2.5",
+                        provider_task_id=job["provider_task_id"],
+                        resolution=job.get("resolution") or "720P",
+                        progress_cb=lambda **kw: JOBS[jid].update(**kw))
+                    JOBS[jid].update(status="done", ok=True, result=res,
+                                     phase="recovered", finished=time.time())
+                except Exception as e:  # noqa: BLE001
+                    _segment_job_failed(jid, e)
+            threading.Thread(target=_resume, daemon=True).start()
+    for batch in batches:
+        def _finalize(batch=batch):
+            bid = batch["id"]
+            for _ in range(240):   # 最多等 20 分钟子 job 恢复轮询
+                children = [j for j in list_app_jobs(
+                    batch.get("pid"), kinds=("segment_produce",), limit=300)
+                    if j.get("batch_id") == bid]
+                if children and all(j.get("status") not in _SEG_ACTIVE
+                                    for j in children):
+                    done = sum(1 for j in children
+                               if j.get("status") == "done")
+                    JOBS[bid].update(
+                        status="done", ok=done == len(children), done=done,
+                        current=None, finished=time.time(),
+                        note="服务重启后恢复：已提交段轮询完成，"
+                             "排队未提交段已取消未计费")
+                    return
+                if not children:
+                    break
+                time.sleep(5)
+            JOBS[bid].update(status="done", ok=False, current=None,
+                             finished=time.time(),
+                             note="服务重启后恢复收尾（详见各段卡状态）")
+        threading.Thread(target=_finalize, daemon=True).start()
+
+
+if "pytest" not in sys.modules:   # 测试导入不触发真实平台轮询
+    threading.Thread(target=_recover_segment_jobs, daemon=True).start()
+
+
 @app.get("/api/projects/{pid}/product-drama/segments")
 def product_drama_segments(pid: str, ep: str = "EP001",
                            model: str | None = None,
@@ -2349,6 +2507,16 @@ def product_drama_segments(pid: str, ep: str = "EP001",
     spec = product_drama.VIDEO_MODELS[eff_model]
     out["resolutions"] = spec["resolutions"]
     out["price_per_second"] = spec["price_per_second"]
+    # 段生成 job 状态随段卡下发：生成中/排队/失败刷新后仍可见，
+    # 前端据此轮询、禁用重复提交（此前只看版本登记，生成中误显未生成）
+    by_seg, batch = _segment_jobs(pid, ep)
+    for seg in out["segments"]:
+        seg["job"] = by_seg.get(seg["index"])
+    out["batch_job"] = batch
+    out["running_segments"] = sorted(
+        i for i, j in by_seg.items() if j["status"] in _SEG_ACTIVE)
+    out["unknown_segments"] = sorted(
+        i for i, j in by_seg.items() if j.get("charge_state") == "unknown")
     return out
 
 
@@ -2395,22 +2563,33 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
             raise HTTPException(400, f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    active = _active_segment_job(pid, ep, index)
+    if active:
+        if active.get("charge_state") == "unknown":
+            raise HTTPException(
+                409, f"段{index} 上次提交状态不明（job {active['id']}，可能已扣费），"
+                     "先去平台核对任务/余额并在段卡解除拦截，不要直接重新生成以免二次扣费")
+        raise HTTPException(
+            409, f"段{index} 已在生成中（job {active['id']}，"
+                 f"{active.get('model') or model} · {active.get('resolution') or seg_res}），"
+                 "不要重复提交以免重复扣费，等段卡状态更新")
     jid = "SEG-" + uuid.uuid4().hex[:10]
     JOBS[jid] = {"id": jid, "kind": "segment_produce", "stage": "produce",
                  "episode": ep, "status": "running", "started": time.time(),
                  "pid": pid, "segment": index, "model": model,
-                 "resolution": seg_res, "cost": seg["price"]["cost"]}
+                 "resolution": seg_res, "cost": seg["price"]["cost"],
+                 "phase": "submitting", "provider_status": ""}
 
     def _run():
         try:
             res = product_drama.run_segment_api(
                 Project(settings.projects_root / pid), ep, index, model=model,
-                resolution=seg_res, instruction=body.instruction)
+                resolution=seg_res, instruction=body.instruction,
+                progress_cb=lambda **kw: JOBS[jid].update(**kw))
             JOBS[jid].update(status="done", ok=True, result=res,
                              finished=time.time())
         except Exception as e:  # noqa: BLE001 后台失败落 job 供前端轮询
-            JOBS[jid].update(status="error", error=f"{type(e).__name__}: {e}",
-                             finished=time.time())
+            _segment_job_failed(jid, e)
     threading.Thread(target=_run, daemon=True).start()
     return JOBS[jid]
 
@@ -2454,38 +2633,96 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
         _require_paid(request)
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+    active = _active_segment_job(pid, ep)
+    if active:
+        raise HTTPException(
+            409, f"已有段在生成中（job {active['id']}），不要重复提交以免重复扣费，"
+                 "等段卡状态更新后再一键生成")
     jid = "SEGB-" + uuid.uuid4().hex[:10]
     JOBS[jid] = {"id": jid, "kind": "segment_batch", "stage": "produce",
                  "episode": ep, "status": "running", "started": time.time(),
-                 "pid": pid, "total": len(todo), "done": 0, "model": model,
-                 "resolution": res,
+                 "pid": pid, "total": len(todo), "done": 0, "current": None,
+                 "model": model, "resolution": res,
                  "total_cost": round(sum(x["price"]["cost"] for x in todo), 2),
-                 "skipped": skipped}
+                 "skipped": skipped, "errors": []}
+    # 每段子 job 先排队落库：段卡立刻显示排队/生成中，刷新可恢复
+    child_ids = {}
+    for x in todo:
+        cid = "SEG-" + uuid.uuid4().hex[:10]
+        child_ids[x["index"]] = cid
+        JOBS[cid] = {"id": cid, "kind": "segment_produce", "stage": "produce",
+                     "episode": ep, "status": "queued", "started": time.time(),
+                     "pid": pid, "segment": x["index"], "model": model,
+                     "resolution": res, "cost": x["price"]["cost"],
+                     "phase": "queued", "provider_status": "",
+                     "batch_id": jid}
 
     def _run_all():
         proj = Project(settings.projects_root / pid)
+        stopped = False
         for i, x in enumerate(todo):
+            cid = child_ids[x["index"]]
+            JOBS[jid].update(current=x["index"], done=i)
+            JOBS[cid].update(status="running", started=time.time(),
+                             phase="submitting")
             try:
-                product_drama.run_segment_api(
+                res_seg = product_drama.run_segment_api(
                     proj, ep, x["index"], model=model,
-                    resolution=res, instruction=body.instruction)
+                    resolution=res, instruction=body.instruction,
+                    progress_cb=lambda _cid=cid, **kw: JOBS[_cid].update(**kw))
+                JOBS[cid].update(status="done", ok=True, result=res_seg,
+                                 finished=time.time())
             except Exception as e:  # noqa: BLE001 单段失败记录后继续其余段
-                JOBS[jid].setdefault("errors", []).append(
-                    {"index": x["index"], "error": str(e)})
+                _segment_job_failed(cid, e)
+                errs = list(JOBS[jid].get("errors") or [])
+                errs.append({"index": x["index"], "error": str(e)})
+                JOBS[jid].update(errors=errs)
                 if getattr(e, "balance", False) or \
                         provider_errors.is_balance_error(str(e)):
                     # 欠费立即停批：后续段不再逐段重复报错/提交
+                    for y in todo[i + 1:]:
+                        JOBS[child_ids[y["index"]]].update(
+                            status="cancelled", ok=False,
+                            error="余额不足停批，未提交未计费",
+                            finished=time.time())
                     JOBS[jid].update(
-                        done=i, stopped_reason="balance", error=str(e),
-                        note=f"余额不足已停止后续生成：已完成 {i} 段，"
-                             f"剩余 {len(todo) - i} 段未生成未计费，"
+                        done=i + 1, current=None, stopped_reason="balance",
+                        error=str(e),
+                        note=f"余额不足已停止后续生成：已处理 {i + 1} 段，"
+                             f"剩余 {len(todo) - i - 1} 段未生成未计费，"
                              "充值后重新一键生成")
+                    stopped = True
                     break
             JOBS[jid]["done"] = i + 1
+        if not stopped:
+            JOBS[jid].update(current=None)
         JOBS[jid].update(status="done", ok=not JOBS[jid].get("errors"),
                          finished=time.time())
     threading.Thread(target=_run_all, daemon=True).start()
     return JOBS[jid]
+
+
+class SegmentResolveUnknownIn(BaseModel):
+    confirm_checked: bool = False
+
+
+@app.post("/api/projects/{pid}/product-drama/segments/{index}/resolve-unknown")
+def product_drama_segment_resolve_unknown(
+        pid: str, index: int, body: SegmentResolveUnknownIn,
+        ep: str = "EP001"):
+    """已扣费状态不明段：用户去平台核对后人工解除重提拦截（不自动生成）。"""
+    _project(pid)
+    if not body.confirm_checked:
+        raise HTTPException(400, "须先去平台核对任务与余额，再确认解除拦截")
+    by_seg, _batch = _segment_jobs(pid, ep)
+    job = by_seg.get(index)
+    if not job or job.get("charge_state") != "unknown":
+        raise HTTPException(400, f"段{index} 没有待核对的状态不明任务")
+    JOBS[job["id"]].update(
+        status="cancelled", ok=False, phase="resolved_unknown",
+        error="已人工核对平台后解除拦截（原任务状态不明，未自动重新生成）",
+        finished=time.time())
+    return {"ok": True, "job": job["id"], "segment": index}
 
 
 class ProductCustomAssetIn(BaseModel):

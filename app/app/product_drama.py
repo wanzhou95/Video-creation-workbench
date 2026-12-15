@@ -2782,7 +2782,7 @@ def ciyuan_payload(prompt: str, image_paths: list[Path], *, duration: float,
     return body
 
 
-def run_ciyuan_video(client, payload: dict, out: Path) -> dict:
+def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None) -> dict:
     """Ciyuan 提交→轮询→下载。返回 {task_id, cost_points, remaining_points}。
 
     提交成功即扣积分，失败/被拒自动退——必须轮询到 failed 才触发退款，
@@ -2798,6 +2798,8 @@ def run_ciyuan_video(client, payload: dict, out: Path) -> dict:
                "Idempotency-Key": uuid.uuid4().hex}
     cost_points = remaining = None
     task_id = ""
+    if progress_cb:  # 提交前先落幂等键：崩在提交响应前也有据可查，不盲目重提
+        progress_cb(phase="submitting", idempotency_key=headers["Idempotency-Key"])
     for attempt in range(4):
         r = client.post(f"{base}/videos", headers=headers, json=payload)
         cost_points = r.headers.get("X-Vozeb-Pro-Points-Cost", cost_points)
@@ -2817,22 +2819,42 @@ def run_ciyuan_video(client, payload: dict, out: Path) -> dict:
     if not task_id:
         raise ValueError("Ciyuan 未返回任务 id")
     print(f"[ciyuan] task={task_id} points_cost={cost_points} remaining={remaining}")
+    if progress_cb:  # 平台任务 id 立即持久化（job 落库）：重启后靠它恢复轮询
+        progress_cb(phase="polling", provider_task_id=task_id,
+                    provider_status="queued", cost_points=cost_points,
+                    remaining_points=remaining, charged=True)
+    res = poll_ciyuan_video(client, task_id, out, progress_cb=progress_cb)
+    res.update({"cost_points": cost_points, "remaining_points": remaining})
+    return res
+
+
+def poll_ciyuan_video(client, task_id: str, out: Path, progress_cb=None) -> dict:
+    """只轮询已有 Ciyuan 任务（不提交、不重复扣费）：completed 下载，
+    failed 抛错并带退款头信息。服务重启恢复与正常提交共用。"""
+    from .config import settings
+    base = settings.ciyuanart_base_url.rstrip("/")
+    headers = {"Authorization": f"Bearer {settings.ciyuanart_api_key}"}
     deadline = time.time() + 1800
     while time.time() < deadline:
-        r = client.get(f"{base}/videos/{task_id}",
-                       headers={"Authorization": headers["Authorization"]})
+        r = client.get(f"{base}/videos/{task_id}", headers=headers)
         r.raise_for_status()
         data = r.json() or {}
         refunded = r.headers.get("X-Vozeb-Pro-Points-Refunded")
         status = str(data.get("status") or "")
+        if progress_cb:
+            progress_cb(provider_task_id=task_id,
+                        provider_status=status or "processing",
+                        refunded=refunded)
         if status == "completed" and data.get("result_url"):
             dl = client.get(data["result_url"])
             dl.raise_for_status()
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(dl.content)
-            return {"task_id": task_id, "cost_points": cost_points,
-                    "remaining_points": remaining}
+            return {"task_id": task_id, "refunded": refunded}
         if status == "failed":
+            if progress_cb:
+                progress_cb(phase="failed", provider_task_id=task_id,
+                            provider_status="failed", refunded=refunded)
             bal = provider_errors.friendly_error(
                 "Ciyuan", str(data.get("error") or data)[:300])
             if bal:
@@ -2841,7 +2863,6 @@ def run_ciyuan_video(client, payload: dict, out: Path) -> dict:
                              f"{str(data.get('error') or data)[:300]}")
         time.sleep(15)
     raise ValueError("Ciyuan 视频任务轮询超时（任务可能仍在生成，勿重复提交）")
-
 
 def dashscope_host() -> str:
     """百炼端点：填了 WorkspaceId 用专属域名，否则回退 WAN3_API_HOST。"""
@@ -2854,13 +2875,17 @@ def dashscope_host() -> str:
 
 def _poll_and_download(client, *, poll_url: str, headers: dict, out: Path,
                        extract_url, timeout: int = 1800, interval: int = 10,
-                       provider: str = "") -> dict:
+                       provider: str = "", progress_cb=None,
+                       provider_task_id: str = "") -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         r = client.get(poll_url, headers=headers)
         r.raise_for_status()
         data = r.json()
         status, url = extract_url(data)
+        if progress_cb:
+            progress_cb(phase="polling", provider_task_id=provider_task_id,
+                        provider_status=str(status or "processing"))
         if status in ("SUCCEEDED", "succeeded") and url:
             dl = client.get(url)
             dl.raise_for_status()
@@ -2878,7 +2903,7 @@ def _poll_and_download(client, *, poll_url: str, headers: dict, out: Path,
 
 
 def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "720P",
-                    instruction: str = "", client=None) -> dict:
+                    instruction: str = "", client=None, progress_cb=None) -> dict:
     """API 套单段生成（调用方已过 confirm 门禁）：提交→轮询→下载→登记版本。"""
     import httpx
     from . import media, nodes
@@ -2890,6 +2915,8 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
     if seg["missing"]:
         raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     spec = model_spec(model)
+    if progress_cb:
+        progress_cb(phase="submitting", provider_status="")
     from . import styles as _styles
     _style = _styles.project_style(p, ep)
     if spec["provider"] == "minimax":
@@ -2956,12 +2983,13 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
             out=out,
             extract_url=lambda d: ((d.get("output") or {}).get("task_status"),
                                    (d.get("output") or {}).get("video_url")),
-            provider="百炼")
+            provider="百炼", progress_cb=progress_cb,
+            provider_task_id=str(task_id))
     elif spec["provider"] == "ciyuan":
         payload = ciyuan_payload(prompt, image_paths, duration=seg["duration"],
                                  ratio=ratio, resolution=resolution,
                                  negative=status["negative"])
-        res = run_ciyuan_video(client, payload, out)
+        res = run_ciyuan_video(client, payload, out, progress_cb=progress_cb)
         if res.get("cost_points") not in (None, ""):
             try:
                 price = {**price, "cost": float(res["cost_points"])}
@@ -2994,7 +3022,8 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
             headers=headers, out=out,
             extract_url=lambda d: (d.get("status"),
                                    (d.get("content") or {}).get("video_url")),
-            provider="火山方舟")
+            provider="火山方舟", progress_cb=progress_cb,
+            provider_task_id=str(task_id))
     actual_model = (settings.ciyuanart_seedance_model
                     if spec["provider"] == "ciyuan" else spec["model_id"])
     entry = register_segment_version(p, ep, index, out, model=actual_model,
@@ -3015,6 +3044,81 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
         pass
     return {"index": index, "path": out.relative_to(p.root).as_posix(),
             "version": version, "cost": price["cost"], "entry": entry}
+
+
+def resume_segment_api(p, ep: str, index: int, *, model: str,
+                       provider_task_id: str, resolution: str = "720P",
+                       client=None, progress_cb=None) -> dict:
+    """服务重启恢复：只轮询已提交的平台任务并登记版本，绝不重新提交计费。"""
+    import httpx
+    from . import media
+    from .config import settings
+    if not provider_task_id:
+        raise ValueError("无平台任务 id，无法恢复轮询（状态不明，勿重新生成）")
+    status = segments_status(p, ep, model=model, resolution=resolution)
+    seg = next((s for s in status["segments"] if s["index"] == index), None)
+    if not seg:
+        raise ValueError(f"段{index} 不存在，无法登记恢复的视频")
+    spec = model_spec(model)
+    out_dir = p.ep_dir(ep) / "制作成果" / "视频"
+    out, version = media.versioned_output_path(out_dir, f"SEG-{index:02d}", ".mp4")
+    price = segment_price(model, seg["duration"], resolution)
+    client = client or httpx.Client(timeout=120)
+    if progress_cb:
+        progress_cb(phase="recovering", provider_task_id=provider_task_id,
+                    provider_status="恢复轮询中")
+    if spec["provider"] == "ciyuan":
+        res = poll_ciyuan_video(client, provider_task_id, out,
+                                progress_cb=progress_cb)
+        if res.get("cost_points") not in (None, ""):
+            try:
+                price = {**price, "cost": float(res["cost_points"])}
+            except (TypeError, ValueError):
+                pass
+    elif spec["provider"] == "dashscope":
+        headers = {"Authorization": f"Bearer {settings.dashscope_api_key}"}
+        _poll_and_download(
+            client, poll_url=f"{dashscope_host()}/api/v1/tasks/{provider_task_id}",
+            headers=headers, out=out,
+            extract_url=lambda d: ((d.get("output") or {}).get("task_status"),
+                                   (d.get("output") or {}).get("video_url")),
+            provider="百炼", progress_cb=progress_cb,
+            provider_task_id=provider_task_id)
+    elif spec["provider"] == "ark":
+        headers = {"Authorization": f"Bearer {settings.ark_api_key}"}
+        _poll_and_download(
+            client,
+            poll_url=f"{settings.ark_base_url.rstrip('/')}/contents/generations/tasks/{provider_task_id}",
+            headers=headers, out=out,
+            extract_url=lambda d: (d.get("status"),
+                                   (d.get("content") or {}).get("video_url")),
+            provider="火山方舟", progress_cb=progress_cb,
+            provider_task_id=provider_task_id)
+    else:
+        raise ValueError(f"{spec['label']} 无平台任务恢复通道（状态不明，勿重新生成）")
+    actual_model = (settings.ciyuanart_seedance_model
+                    if spec["provider"] == "ciyuan" else spec["model_id"])
+    entry = register_segment_version(p, ep, index, out, model=actual_model,
+                                     cost=price["cost"], source="api")
+    try:
+        media._record_job(id=f"SEG-{index:02d}-v{version}-{int(time.time())}",
+                          pid=p.root.name, ep=ep, shot=f"SEG-{index:02d}",
+                          provider=model, model=actual_model,
+                          seconds=seg["duration"],
+                          price=price["unit_price_per_second"],
+                          cost=price["cost"], status="succeeded", suite="api",
+                          version=version, node_type="segment",
+                          node_id=f"SEG-{index:02d}", task_file="",
+                          params_json=json.dumps(
+                              {"resolution": resolution, "recovered": True,
+                               "provider_task_id": provider_task_id},
+                              ensure_ascii=False),
+                          output_path=str(out), created_at=time.time())
+    except Exception:
+        pass
+    return {"index": index, "path": out.relative_to(p.root).as_posix(),
+            "version": version, "cost": price["cost"], "entry": entry,
+            "recovered": True}
 
 
 def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "") -> dict:

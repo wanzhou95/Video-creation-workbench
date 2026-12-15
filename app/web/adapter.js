@@ -531,12 +531,95 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '.seg-filter-on{border-color:#7c8cff!important;color:#aebaff!important}';
     document.head.appendChild(st);
   };
+  const segJobUnknown = s => s.job && s.job.charge_state === 'unknown';
+  const segJobActive = s => s.job && (['queued', 'running'].includes(s.job.status) || segJobUnknown(s));
+  const segElapsed = sec => {
+    sec = Math.max(0, Number(sec) || 0);
+    return sec >= 60 ? Math.floor(sec / 60) + '分' + (sec % 60) + '秒' : sec + '秒';
+  };
   const segTags = s => [s.missing && s.missing.length ? 'missing' : '',
+    segJobActive(s) ? 'running' : '',
+    s.job && s.job.status === 'error' ? 'failed' : '',
     s.versions && s.versions.length ? 'generated' : 'ungenerated',
     s.selected ? 'selected' : ''].filter(Boolean).join(' ');
-  const segStatusText = s => (s.selected ? '已选定 v' + s.selected
-    : (s.versions && s.versions.length ? '已生成 ' + s.versions.length + ' 版 · 未选定' : '未生成')) +
-    (s.muse_task ? ' · Muse任务 ' + s.muse_task.status : '');
+  const segStatusText = s => {
+    const j = s.job;
+    if (j && j.charge_state === 'unknown')
+      return '⚠ 已扣费状态不明：上次提交后服务重启，平台任务 id 未保存，' +
+        '可能已扣费/已生成。不要直接重新生成（二次扣费），先去平台核对任务与余额，' +
+        '确认后再点「已核对，解除拦截」';
+    if (j && ['queued', 'running'].includes(j.status)) {
+      const phase = j.status === 'queued' ? '排队中（未提交未扣费）'
+        : (j.phase === 'recovering' || j.charge_state === 'recovering'
+          ? '恢复轮询中（已扣费，重启后只查平台任务不重提）'
+          : (j.phase === 'polling' ? '已扣费生成中' : '提交中'));
+      return '⏳ ' + phase + ' · ' + (j.model || '') + ' · ' +
+        (j.resolution || '') + ' · 已用时 ' + segElapsed(j.elapsed_seconds) +
+        (j.cost_points ? ' · 已扣 ' + j.cost_points + ' 积分' : '') +
+        (j.provider_task_id ? ' · 平台任务 ' + j.provider_task_id : '') +
+        (j.provider_status ? ' · 平台状态 ' + j.provider_status : '') +
+        ' · 不要重复点生成';
+    }
+    if (j && j.status === 'error') {
+      const refund = j.charge_state === 'refunded' ? ' · 失败已退款'
+        : (j.charge_state === 'refund_pending' ? ' · 失败待退款确认（平台自动退，留意余额）' : '');
+      return '❌ 生成失败：' + String(j.error || '未知错误').slice(0, 160) +
+        refund + ' · 可重新生成';
+    }
+    if (j && j.status === 'cancelled')
+      return '已取消/未提交：' + String(j.error ? j.error : '').slice(0, 120);
+    return (s.selected ? '已选定 v' + s.selected
+      : (s.versions && s.versions.length ? '已生成 ' + s.versions.length + ' 版 · 未选定' : '未生成')) +
+      (s.muse_task ? ' · Muse任务 ' + s.muse_task.status : '');
+  };
+  const segBatchText = d => {
+    const b = d && d.batch_job;
+    if (!b) return '';
+    if (['queued', 'running'].includes(b.status))
+      return ' · ⏳ 批量生成中 ' + (b.done || 0) + '/' + (b.total || 0) +
+        (b.current ? ' · 当前段' + b.current : '') +
+        ' · 已用时 ' + segElapsed(b.elapsed_seconds) +
+        ((b.errors || []).length ? ' · 失败 ' + b.errors.length : '');
+    if (b.note) return ' · ' + b.note;
+    return '';
+  };
+  /* ⑤段生成轮询：每 5 秒只拉状态增量更新段卡文字（已用时/平台状态），
+     不整页重渲染、不闪空白、滚动不跳；只有状态真变化（完成出视频/
+     失败/排队转生成）才整页刷新一次。刷新页面后靠 job 恢复轮询。 */
+  let _segPollTimer = null;
+  const segStateSig = d => (d.segments || []).map(sg => {
+    const j = sg.job || {};
+    return [sg.index, j.id || '', j.status || '', j.phase || '',
+      j.provider_status || '', j.charge_state || '', j.error || '',
+      (sg.versions || []).length, sg.selected || ''].join(':');
+  }).join('|') + '#' + ((d.batch_job || {}).status || '') + ':' +
+    ((d.batch_job || {}).done || 0) + ':' + ((d.batch_job || {}).current || '');
+  const segPollIfRunning = (data, refresh, fetchFresh) => {
+    if (_segPollTimer) { clearTimeout(_segPollTimer); _segPollTimer = null; }
+    const active = (data.segments || []).some(sg => sg.job &&
+        ['queued', 'running'].includes(sg.job.status)) ||
+      (data.batch_job && ['queued', 'running'].includes(data.batch_job.status));
+    if (!active) return;
+    _segPollTimer = setTimeout(async () => {
+      if (!fetchFresh) { refresh(); return; }
+      let fresh;
+      try { fresh = await fetchFresh(); }
+      catch (e) { segPollIfRunning(data, refresh, fetchFresh); return; }
+      if (segStateSig(fresh) === segStateSig(data)) {
+        (fresh.segments || []).forEach(sg => {
+          document.querySelectorAll('[data-seg-status="' + sg.index + '"]')
+            .forEach(el => { el.textContent = segStatusText(sg); });
+        });
+        document.querySelectorAll('[data-seg-batch]')
+          .forEach(el => { el.textContent = segBatchText(fresh); });
+        segPollIfRunning(fresh, refresh, fetchFresh);
+        return;
+      }
+      const y = window.scrollY;
+      await refresh();
+      [300, 900, 1800].forEach(ms => setTimeout(() => window.scrollTo(0, y), ms));
+    }, 5000);
+  };
   const segMissingHtml = (s, btnHtml) => {
     const warn = (s.ref_warnings || []).map(w =>
       '<div style="font-size:12px;color:#e8c476" title="' + esc(w) + '">⚠ ' +
@@ -552,14 +635,19 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const gen = segments.filter(s => s.versions && s.versions.length).length;
     const miss = segments.filter(s => s.missing && s.missing.length).length;
     const sel = segments.filter(s => s.selected).length;
+    const running = segments.filter(segJobActive).length;
+    const failed = segments.filter(s => s.job && s.job.status === 'error').length;
     const ung = n - gen;
     const fbtn = (v, label, c) => '<button class="btn btn-ghost btn-sm" data-seg-filter="' + v + '">' +
       label + ' ' + c + '</button>';
     return '<div class="seg-toolbar" data-seg-toolbar="1">' +
       '<b style="font-size:13px">共 ' + n + ' 段</b>' +
       '<span style="color:var(--txt2);font-size:12px">已生成 ' + gen + '/' + n +
+      (running ? ' · ⏳生成中 ' + running : '') +
+      (failed ? ' · ❌失败 ' + failed : '') +
       ' · 缺图段 ' + miss + ' · 已选定 ' + sel + '</span>' +
       fbtn('all', '全部', n) + fbtn('missing', '缺图', miss) +
+      fbtn('running', '生成中', running) + fbtn('failed', '失败', failed) +
       fbtn('ungenerated', '未生成', ung) + fbtn('generated', '已生成', gen) +
       fbtn('selected', '已选定', sel) +
       '<span style="display:inline-flex;gap:4px;align-items:center">' +
@@ -2974,8 +3062,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             (isMuse ? '<span style="color:var(--txt2);font-size:12px">Muse ¥0 固定档位</span>' : '') +
             '<span style="color:var(--txt2);font-size:12px">模型 ' + esc(sd.model_label) + ' · ' + esc(sd.resolution) +
             ' · 共 ' + sd.segments.length + ' 段 / ' + sd.total_seconds + 's · 可生成段预览总价 ¥' +
-            sd.preview_total_cost + (sd.price_estimated ? '（估算）' : '') + '</span>' +
-            '<button class="btn btn-primary btn-sm" id="nodeSegGenAll">一键生成全部</button>' +
+            sd.preview_total_cost + (sd.price_estimated ? '（估算）' : '') +
+            '<span data-seg-batch>' + esc(segBatchText(sd)) + '</span></span>' +
+            '<button class="btn btn-primary btn-sm" id="nodeSegGenAll"' +
+            (((sd.running_segments || []).length || (sd.unknown_segments || []).length) ? ' disabled title="已有段在生成中，不要重复提交"' : '') +
+            '>' + ((sd.running_segments || []).length ? '⏳ 生成中…' : '一键生成全部') + '</button>' +
             '<button class="btn btn-ghost btn-sm" id="nodeSegSplice">拼接成片</button>' +
             '<button class="btn btn-ghost btn-sm" id="nodeSegDownloadZip" ' +
             'title="打包下载全部已选定版段视频，文件名按段序补零命名，方便剪辑">⬇ 批量下载选定版</button>' +
@@ -3008,7 +3099,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 esc(sg.label || ('段' + sg.index)) + '｜' + esc(sg.title) + '</b><span class="seg-meta">' +
                 sg.duration + 's · ¥' + sg.price.cost + '</span></div>' +
                 '<div style="display:flex;gap:5px;flex-wrap:wrap">' + thumbs + '</div>' +
-                '<div style="color:var(--txt2);font-size:12px">' + esc(segStatusText(sg)) + '</div>' +
+                '<div data-seg-status="' + sg.index + '" style="color:var(--txt2);font-size:12px">' + esc(segStatusText(sg)) + '</div>' +
                 segMissingHtml(sg, '<button class="btn btn-ghost btn-sm" data-node-go-assets="1">去④补齐</button>') +
                 '<details><summary style="color:var(--txt2);font-size:12px;cursor:pointer">提示词（可编辑）</summary>' +
                 '<textarea data-node-seg-prompt="' + sg.index + '" style="width:100%;min-height:110px;margin-top:6px;' +
@@ -3018,9 +3109,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 sg.index + '">保存本段提示词</button></details>' +
                 video +
                 '<div class="seg-actions">' +
+                (segJobUnknown(sg) ? '<button class="btn btn-ghost btn-sm" data-node-seg-resolve="' + sg.index + '">已核对，解除拦截</button>' : '') +
                 '<button class="btn btn-primary btn-sm" data-node-seg-gen="' + sg.index +
-                '" data-node-seg-missing="' + esc(sg.missing.join('、')) + '">' +
-                (sg.versions.length ? '重新生成本段' : '生成本段') + '</button>' +
+                '" data-node-seg-missing="' + esc(sg.missing.join('、')) + '"' +
+                (segJobActive(sg) ? ' disabled title="本段生成中，不要重复提交以免重复扣费"' : '') + '>' +
+                (segJobUnknown(sg) ? '⚠ 状态不明' : (segJobActive(sg) ? '⏳ 生成中…' : (sg.versions.length ? '重新生成本段' : '生成本段'))) + '</button>' +
                 sg.versions.map(v => '<span><button class="btn btn-ghost btn-sm" data-node-seg-sel="' + sg.index + '|' + v.version + '"' +
                   (v.version === sg.selected ? ' style="border-color:#7ee2a0;color:#7ee2a0"' : '') +
                   '>v' + v.version + (v.version === sg.selected ? ' ✓选定' : '') + '</button>' +
@@ -3031,6 +3124,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 '</div></div>';
             }).join('') + '</div>';
           bindSegToolbar(segBox);
+          segPollIfRunning(sd, () => openNodeWorkbench(),
+            () => api('/api/projects/' + encodeURIComponent(PID) +
+              '/product-drama/segments?ep=' + encodeURIComponent(ep)));
           const nodeDlZip = segBox.querySelector('#nodeSegDownloadZip');
           if (nodeDlZip) nodeDlZip.onclick = () => downloadSelectedSegs(sd.segments, ep);
           segBox.querySelectorAll('[data-node-go-assets]').forEach(b => b.onclick = () => {
@@ -3106,6 +3202,20 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         msg('已上传/替换 ' + file + '（旧图备份历史）'); openNodeWorkbench();
       } catch (e) { msg('上传失败：' + e.message); inp.value = ''; }
     });
+    body.querySelectorAll('[data-node-seg-resolve]').forEach(b => b.onclick = async () => {
+      const idx = Number(b.dataset.nodeSegResolve);
+      if (!(await appConfirm({ icon: '⚠', title: '解除重提拦截', okText: '已核对，解除',
+        message: '段' + idx + ' 上次提交状态不明。解除前请确认已去平台核对任务与积分。解除后不会自动生成，再点生成会重新扣费。' }))) return;
+      b.disabled = true;
+      try {
+        const ep = (NODE.data || {}).episode || 'EP001';
+        await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/segments/' + idx + '/resolve-unknown?ep=' + encodeURIComponent(ep),
+          { method: 'POST', body: JSON.stringify({ confirm_checked: true }) });
+        msg('段' + idx + ' 已解除拦截，可重新生成');
+        setTimeout(openNodeWorkbench, 600);
+      } catch (e) { msg('解除失败：' + e.message); b.disabled = false; }
+    });
     body.querySelectorAll('[data-node-seg-gen]').forEach(b => b.onclick = async () => {
       const idx = Number(b.dataset.nodeSegGen);
       if (b.dataset.nodeSegMissing) {
@@ -3125,7 +3235,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           { method: 'POST', body: JSON.stringify({ confirm: !useMuse, suite,
             model: segModelVal(), resolution: segResVal(), instruction: segInstrVal() }) });
         msg(useMuse ? '段' + idx + ' 已建 Muse 任务，巡检生成回写后确认选版'
-                   : '段' + idx + ' 生成中（job ' + r.id + '），稍后刷新看结果');
+                   : '段' + idx + ' 已提交生成（job ' + r.id + '），段卡显示生成中并自动更新，不要重复点');
         setTimeout(openNodeWorkbench, 800);
       } catch (e) { msg('生成失败：' + e.message); b.disabled = false; }
     });
@@ -3143,7 +3253,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           { method: 'POST', body: JSON.stringify({ confirm: !useMuse, suite,
             model: segModelVal(), resolution: segResVal(), instruction: segInstrVal() }) });
         msg(useMuse ? '已建 ' + r.created.length + ' 个 Muse 段任务（巡检≤6段/批）'
-                    : '批量生成中（job ' + r.id + '，共 ' + r.total + ' 段）');
+                    : '批量已提交（job ' + r.id + '，共 ' + r.total + ' 段），段卡显示排队/生成中并自动更新');
         setTimeout(openNodeWorkbench, 800);
       } catch (e) { msg('一键生成失败：' + e.message); genAllBtn.disabled = false; }
     };
@@ -6081,6 +6191,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         box.innerHTML =
           `<div class="hint">${isMuse ? 'Muse 半自动 ¥0（目标模型 ' + esc(d.model_label) + ' 仅作段提示词规格）' : '模型 ' + esc(d.model_label)} · ${d.resolution} · 共 ${d.segments.length} 段 / ${d.total_seconds}s · ` +
           (isMuse ? '建任务巡检生成，不计费' : `可生成段预览总价 ¥${d.preview_total_cost}${d.price_estimated ? '（估算）' : ''}`) +
+          '<span data-seg-batch>' + esc(segBatchText(d)) + '</span>' +
           (d.errors && d.errors.length ? `<br><span style="color:#ff8a8e">格式问题：${esc(d.errors.slice(0, 5).join('；'))}</span>` : '') + '</div>' +
           segToolbarHtml(d.segments,
             '<span style="flex-basis:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
@@ -6088,7 +6199,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             (isMuse ? 'disabled title="Muse ¥0 固定档位，不可选分辨率；切付费模型后可选"' : 'title="切换分辨率，段价与总价实时联动"') +
             '>' + pdResolutionOptions(d) + '</select></label>' +
             (isMuse ? '<span class="hint">Muse ¥0 固定档位</span>' : '') +
-            '<button class="btn btn-primary btn-sm" id="pdGenAll">一键生成全部' +
+            '<button class="btn btn-primary btn-sm" id="pdGenAll"' +
+            (((d.running_segments || []).length || (d.unknown_segments || []).length) ? ' disabled title="已有段在生成中，不要重复提交"' : '') +
+            '>' + ((d.running_segments || []).length ? '⏳ 生成中…' : '一键生成全部') +
             (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_total_cost}）`) + '</button>' +
             '<button class="btn btn-ghost btn-sm" id="pdSplice">拼接成片</button>' +
             '<button class="btn btn-ghost btn-sm" id="pdDownloadZip" ' +
@@ -6110,10 +6223,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               `<div class="seg-title"><b title="${esc(s.label || ('段' + s.index))}｜${esc(s.title)}">${esc(s.label || ('段' + s.index))}｜${esc(s.title)}</b>` +
               `<span class="seg-meta">${s.duration}s · ¥${s.price.cost}</span></div>` +
               `<div style="display:flex;gap:5px;flex-wrap:wrap">${thumbs}</div>` +
-              `<div style="color:var(--txt2);font-size:12px">${esc(segStatusText(s))}</div>` +
+              `<div data-seg-status="${s.index}" style="color:var(--txt2);font-size:12px">${esc(segStatusText(s))}</div>` +
               segMissingHtml(s, '<button class="btn btn-ghost btn-sm pdGoStep4Card">去④补齐</button>') +
               `<details><summary class="hint" style="cursor:pointer">提示词</summary><pre style="white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto">${esc(s.prompt)}</pre></details>` +
-              `${video}<div class="seg-actions"><button class="btn btn-primary btn-sm pdGenSeg" data-seg="${s.index}">${s.versions.length ? '重新生成本段' : '生成本段'}</button>${vers}${dl}</div></div>`;
+              `${video}<div class="seg-actions">${segJobUnknown(s) ? `<button class="btn btn-ghost btn-sm pdResolveUnknown" data-seg="${s.index}">已核对，解除拦截</button>` : ''}<button class="btn btn-primary btn-sm pdGenSeg" data-seg="${s.index}"${segJobActive(s) ? ' disabled title="本段生成中，不要重复提交以免重复扣费"' : ''}>${segJobUnknown(s) ? '⚠ 状态不明' : (segJobActive(s) ? '⏳ 生成中…' : (s.versions.length ? '重新生成本段' : '生成本段'))}</button>${vers}${dl}</div></div>`;
           }).join('') + '</div>';
         const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
         const pdResEl = box.querySelector('#pdResolution');
@@ -6126,6 +6239,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           } catch (e) { notify('切换分辨率失败：' + e.message); pdResEl.disabled = false; }
         };
         bindSegToolbar(box);
+        segPollIfRunning(d, () => reload(),
+          () => api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments?ep=${ep}`));
         const pdDlZip = box.querySelector('#pdDownloadZip');
         if (pdDlZip) pdDlZip.onclick = () => downloadSelectedSegs(d.segments, ep);
         box.querySelectorAll('.pdGoStep4Card').forEach(b => b.onclick = () => jump('product', 4));
@@ -6143,9 +6258,24 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             try {
               const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/${idx}/generate?ep=${ep}`,
                 { method: 'POST', body: JSON.stringify({ confirm: !isMuse, resolution: d.resolution, instruction: instruction() }) });
-              notify(isMuse ? `段${idx} 已建 Muse 任务，巡检生成回写后确认选版` : `段${idx} 生成中（job ${r.id}），稍后刷新看结果`);
+              notify(isMuse ? `段${idx} 已建 Muse 任务，巡检生成回写后确认选版` : `段${idx} 已提交生成（job ${r.id}），段卡会显示生成中并自动更新，不要重复点`);
               await reload();
             } catch (e) { notify('生成失败：' + e.message); b.disabled = false; }
+          };
+        });
+        box.querySelectorAll('.pdResolveUnknown').forEach(b => {
+          b.onclick = async () => {
+            const idx = Number(b.dataset.seg);
+            if (!(await appConfirm({ icon: '⚠', title: '解除重提拦截',
+              okText: '已核对，解除',
+              message: `段${idx} 上次提交状态不明。解除前请确认已去平台核对：任务是否完成、积分是否已扣/已退。解除后不会自动生成，再点生成会重新扣费。` }))) return;
+            b.disabled = true;
+            try {
+              await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/${idx}/resolve-unknown?ep=${ep}`,
+                { method: 'POST', body: JSON.stringify({ confirm_checked: true }) });
+              notify(`段${idx} 已解除拦截，可重新生成`);
+              await reload();
+            } catch (e) { notify('解除失败：' + e.message); b.disabled = false; }
           };
         });
         box.querySelectorAll('.pdSelVer').forEach(b => {
@@ -6172,7 +6302,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/generate-all?ep=${ep}`,
               { method: 'POST', body: JSON.stringify({ confirm: !isMuse, resolution: d.resolution, instruction: instruction() }) });
-            notify(isMuse ? `已建 ${r.created.length} 个 Muse 段任务（巡检≤6段/批）` : `批量生成中（job ${r.id}，共 ${r.total} 段）`);
+            notify(isMuse ? `已建 ${r.created.length} 个 Muse 段任务（巡检≤6段/批）` : `批量已提交（job ${r.id}，共 ${r.total} 段），段卡显示排队/生成中并自动更新`);
             await reload();
           } catch (e) { notify('一键生成失败：' + e.message); ev.target.disabled = false; }
         };
