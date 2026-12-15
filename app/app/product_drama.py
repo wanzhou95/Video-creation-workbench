@@ -814,6 +814,104 @@ def update_segment_prompt(p, ep: str, index: int, prompt: str) -> dict:
     raise ValueError(f"段{index} 不存在")
 
 
+# ------------------------------------------------------------ ③ 上传视频提示词
+SEGMENT_PROMPT_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
+SEGMENT_PROMPT_UPLOAD_EXTS = (".md", ".txt")
+
+
+def decode_segment_prompt_upload(data: bytes, filename: str = "") -> tuple[str, str]:
+    """上传的视频提示词文件解码：只收 .md/.txt，UTF-8（含 BOM）优先，
+    GBK 兜底；都解不开明确报错，不写乱码进文档。返回 (文本, 编码名)。"""
+    name = Path(str(filename or "")).name
+    if Path(name).suffix.lower() not in SEGMENT_PROMPT_UPLOAD_EXTS:
+        raise ValueError("视频提示词只支持上传 .md / .txt 文本文件"
+                         f"（收到：{name or '无文件名'}；建议文件名「视频提示词.md」）")
+    if not data:
+        raise ValueError("上传文件是空的，没有可导入的视频提示词")
+    if len(data) > SEGMENT_PROMPT_UPLOAD_MAX_BYTES:
+        raise ValueError(
+            f"视频提示词文件过大（{len(data) / 1024 / 1024:.1f}MB，"
+            f"上限 {SEGMENT_PROMPT_UPLOAD_MAX_BYTES // 1024 // 1024}MB）")
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            return data.decode(enc), ("UTF-8" if enc == "utf-8-sig" else "GBK")
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("文件编码无法识别：请另存为 UTF-8 或 GBK 编码的 .md/.txt 再上传")
+
+
+def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
+                                   encoding: str, model: str | None) -> dict:
+    cfg = p.product_drama() or {}
+    model = model or str(cfg.get("target_model") or "wan3")
+    if model not in VIDEO_MODELS:
+        model = "wan3"
+    parsed = parse_segment_prompts(text)
+    assets = extract_assets(parsed)
+    f = _prompts_path(p.root, ep)
+    errors = validate_segments(parsed, model)
+    return {
+        "filename": Path(str(filename or "")).name,
+        "save_as": "视频提示词.md",
+        "encoding": encoding,
+        "model": model,
+        "model_label": VIDEO_MODELS[model]["label"],
+        "segment_count": len(parsed["segments"]),
+        "total_seconds": parsed["total_seconds"],
+        "asset_count": len(assets),
+        "asset_files": [a["file"] for a in assets],
+        "errors": errors,
+        "can_import": bool(parsed["segments"]),
+        "existing": f.is_file(),
+        "existing_mtime": int(f.stat().st_mtime) if f.is_file() else 0,
+    }
+
+
+def preview_segment_prompt_upload(p, ep: str, data: bytes, filename: str,
+                                  model: str | None = None) -> dict:
+    """上传前预览校验：只解析不落盘。0 段 can_import=False，前端拒绝导入。"""
+    text, encoding = decode_segment_prompt_upload(data, filename)
+    return _segment_prompt_upload_summary(p, ep, text, filename, encoding, model)
+
+
+def import_segment_prompt_upload(p, ep: str, data: bytes, filename: str,
+                                 model: str | None = None,
+                                 expected_mtime: int | None = None) -> dict:
+    """确认导入：写入 剧集/<ep>/视频提示词.md（与生成写回同源），
+    旧版先备份到 剧集/<ep>/历史/视频提示词_vN.md。0 段拒绝且不覆盖。
+    ④设定图清单/⑤段卡片都实时读本文档，导入后自动按新提示词重建；
+    已有④⑤产物不删，靠 mtime 过期口径（pd_auto.step_stale）标过期。"""
+    text, encoding = decode_segment_prompt_upload(data, filename)
+    summary = _segment_prompt_upload_summary(p, ep, text, filename, encoding, model)
+    if not summary["can_import"]:
+        raise ValueError("未解析到任何段（需「## 段 N｜场 M｜场景 · 标题」标题），"
+                         "已拒绝导入，现有视频提示词.md 未改动")
+    f = _prompts_path(p.root, ep)
+    if f.is_file() and expected_mtime is not None \
+            and int(f.stat().st_mtime) != int(expected_mtime):
+        raise ValueError("视频提示词.md 已被修改（预览后又有新版本），"
+                         "请刷新页面重新上传确认，避免覆盖他人改动")
+    backup = ""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    if f.is_file() and f.read_text(encoding="utf-8", errors="replace").strip():
+        hist = f.parent / "历史"
+        hist.mkdir(parents=True, exist_ok=True)
+        n = len(list(hist.glob("视频提示词_v*.md"))) + 1
+        dst = hist / f"视频提示词_v{n}.md"
+        while dst.exists():
+            n += 1
+            dst = hist / f"视频提示词_v{n}.md"
+        shutil.copyfile(f, dst)
+        backup = dst.relative_to(p.root).as_posix()
+    f.write_text(text, encoding="utf-8")
+    summary.update({"ok": True, "backup": backup,
+                    "path": f.relative_to(p.root).as_posix(),
+                    "mtime": int(f.stat().st_mtime),
+                    "assets": assets_status(p, ep),
+                    "segments_total": len(load_segments(p.root, ep)["segments"])})
+    return summary
+
+
 # ------------------------------------------------------------ ⑤ 段生产
 def _seg_registry_path(project_root: Path, ep: str) -> Path:
     return project_root / "剧集" / ep / "段版本.json"

@@ -1988,6 +1988,10 @@
           'style="flex:1;min-width:220px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
           '<button class="btn btn-primary btn-sm" data-stage-gen="' + esc(doc.stage) + '|' + esc(stageLabel) + '">' +
           (d.suite === 'muse' ? '建 Muse 任务' : '原配置生成') + (doc.exists ? '重新生成' : '生成') + stageLabel + '</button>' +
+          (doc.stage === 'segment-prompts'
+            ? '<button class="btn btn-ghost btn-sm" data-pd-upload-prompts="1" ' +
+              'title="上传 .md/.txt 视频提示词（建议文件名「视频提示词.md」），预览校验后确认导入">⬆ 上传视频提示词</button>'
+            : '') +
           gotoBtn + '<span style="color:var(--txt2);font-size:12px">在本页直接生成/编辑，不用跳工作室</span></div>'
         : '';
       const emptyHint = doc.exists ? '' :
@@ -2337,6 +2341,9 @@
       runStage(stage, label, b, { ep: (NODE.data || {}).episode, instruction: instr, suite: (NODE.data || {}).suite })
         .then(() => openNodeWorkbench());
     });
+    body.querySelectorAll('[data-pd-upload-prompts]').forEach(b => b.onclick = () =>
+      pdUploadSegmentPrompts((NODE.data || {}).episode || 'EP001',
+        async () => { NODE.doc = '视频提示词.md'; openNodeWorkbench(); }));
     body.querySelectorAll('[data-goto-studio]').forEach(b => b.onclick = () => {
       const [studio, step] = b.dataset.gotoStudio.split('|');
       if (!studio) return;
@@ -2370,6 +2377,8 @@
             'style="flex:1;min-width:220px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
             '<button class="btn btn-primary btn-sm" id="nodeSegGenPrompts">' +
             (isMuse ? '建 Muse 任务' : '原配置') + (sd.segments.length ? '重新生成' : '生成') + '段提示词</button>' +
+            '<button class="btn btn-ghost btn-sm" id="nodeSegUploadPrompts" ' +
+            'title="上传 .md/.txt 视频提示词（建议文件名「视频提示词.md」），预览校验后确认导入">⬆ 上传视频提示词</button>' +
             '<span style="color:var(--txt2);font-size:12px">在本页直接生成，不用跳工作室；需先有②植入版剧本</span></div>';
           if (!sd.segments.length) {
             segBox.innerHTML = headBar +
@@ -2438,6 +2447,10 @@
     const segSuiteVal = () => (document.getElementById('nodeSegSuite') || {}).value || null;
     const segInstrVal = () => (document.getElementById('nodeSegInstr') || {}).value || '';
     const segModelVal = () => (document.getElementById('nodeSegModel') || {}).value || null;
+    const uploadPromptsBtn = document.getElementById('nodeSegUploadPrompts');
+    if (uploadPromptsBtn) uploadPromptsBtn.onclick = () =>
+      pdUploadSegmentPrompts((NODE.data || {}).episode || 'EP001',
+        async () => { openNodeWorkbench(); });
     const genPromptsBtn = document.getElementById('nodeSegGenPrompts');
     if (genPromptsBtn) genPromptsBtn.onclick = async () => {
       genPromptsBtn.disabled = true;
@@ -4501,6 +4514,63 @@
     if (META) META.product_drama = r.settings;
     return r.settings;
   }
+  /** ③上传视频提示词（工作室③/节点文本③/节点③⑤段卡片共用）：
+   *  选 .md/.txt → 后端预览解析校验 → 弹窗确认（段数/总时长/引用素材/
+   *  格式问题/将保存为 视频提示词.md 并备份旧版）→ 确认才导入。
+   *  0 段拒绝不覆盖；导入不计费、不自动触发任何生成。 */
+  function pdUploadSegmentPrompts(ep, onDone) {
+    ep = ep || (META && META.episode) || 'EP001';
+    pickFiles('.md,.txt,text/markdown,text/plain', false, async (files) => {
+      if (!files || !files.length) return;
+      const file = files[0];
+      const base = '/api/projects/' + encodeURIComponent(PID) +
+        '/product-drama/segment-prompts/';
+      const send = (path) => {
+        const fd = new FormData();
+        fd.append('file', file, file.name);
+        return api(path, { method: 'POST', body: fd, headers: {} });
+      };
+      let pv;
+      try {
+        notify('解析校验上传的视频提示词…');
+        pv = await send(base + 'preview-upload?ep=' + encodeURIComponent(ep));
+      } catch (e) { return notify('上传校验失败：' + e.message); }
+      if (!pv.can_import) {
+        return notify('未解析到任何段（需「## 段 N｜场 M｜场景 · 标题」标题），' +
+          '已拒绝导入，现有视频提示词.md 未改动');
+      }
+      const lines = [
+        '文件：' + pv.filename + '（' + pv.encoding + '）→ 保存为 视频提示词.md' +
+          (pv.filename !== '视频提示词.md' ? '（建议文件名「视频提示词.md」，异名不拦截，内容为准）' : ''),
+        '解析结果：共 ' + pv.segment_count + ' 段 · 总时长约 ' + pv.total_seconds +
+          's · 引用素材 ' + pv.asset_count + ' 张',
+        '按当前目标模型校验：' + pv.model_label,
+      ];
+      if (pv.asset_files && pv.asset_files.length)
+        lines.push('引用素材：' + listSummaryText(pv.asset_files, '张'));
+      if (pv.errors && pv.errors.length)
+        lines.push('⚠ 格式问题 ' + pv.errors.length + ' 条：' +
+          pv.errors.slice(0, 8).join('；') +
+          (pv.errors.length > 8 ? '；…（其余导入后在⑤段卡片顶部可见）' : ''));
+      else lines.push('格式校验：通过');
+      lines.push(pv.existing
+        ? '确认后覆盖现有视频提示词.md，旧版先备份到 历史/；④设定图清单与⑤段卡片按新提示词重建，已有产物标过期不删除'
+        : '确认后写入视频提示词.md；④设定图清单与⑤段卡片按新提示词生成');
+      lines.push('上传导入不计费，不会自动触发任何生成');
+      const ok = await appConfirm({ icon: '⬆', title: '上传视频提示词',
+        message: lines.join('\n'), okText: '确认导入', cancelText: '取消' });
+      if (!ok) return notify('已取消导入，现有视频提示词.md 未改动');
+      try {
+        const r = await send(base + 'upload?ep=' + encodeURIComponent(ep) +
+          (pv.existing ? '&expected_mtime=' + pv.existing_mtime : ''));
+        notify('视频提示词已导入：' + r.segment_count + ' 段 / ' + r.total_seconds +
+          's，引用素材 ' + r.asset_count + ' 张' +
+          (r.backup ? '；旧版已备份 ' + r.backup : '') +
+          '。去④补设定图、⑤逐段生成');
+        if (onDone) await onDone(r); else await reload();
+      } catch (e) { notify('导入失败：' + e.message); }
+    });
+  }
   function pdModelOptions(models, cur) {
     return Object.keys(models).map(k =>
       `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(models[k].label)} · ` +
@@ -4845,6 +4915,12 @@
       const pdBox3 = root.querySelector('#pdModelBox');
       if (step === 3 && pdBox3 && !pdBox3.dataset.pdBound) {
         pdBox3.dataset.pdBound = '1';
+        // 上传按钮先接线（不等设置接口）：接口失败也能上传导入
+        const upBtn = root.querySelector('#pdUploadPrompts');
+        if (upBtn && !upBtn.dataset.pdBound) {
+          upBtn.dataset.pdBound = '1';
+          upBtn.onclick = () => pdUploadSegmentPrompts(ep);
+        }
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
         const cfg = d.settings || {};
         root.querySelector('#pdModelBox').innerHTML =

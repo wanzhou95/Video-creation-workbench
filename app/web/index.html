@@ -1160,8 +1160,11 @@ function s3Drama(p){
     '<div class="hint" style="margin-bottom:8px">'+pdTextModelNote()+'；段规格（段长/参考图/引用词）按下方目标视频模型</div>'+
     '<div id="pdModelBox"><div class="hint">加载模型与段规划…</div></div>'+
     '<div class="hint" style="margin-top:8px">每段 = 上传素材清单（图N=文件名）+ 六分镜代码块 + 通用负向词；'+
-    '换模型后需重新生成本步（引用词/参考图上限不同）。</div></div>';
-  h += pdDocPanel('视频提示词', '视频提示词.md', '还没有段提示词：生成需要②植入版剧本。先去②生成植入版剧本，再回本步选目标模型点右上角生成。');
+    '换模型后需重新生成本步（引用词/参考图上限不同）。</div>'+
+    '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdUploadPrompts">⬆ 上传视频提示词</button>'+
+    '<span class="hint" style="margin:0">已有现成段提示词可直接上传 .md/.txt（建议文件名「视频提示词.md」），'+
+    '先预览校验段数/素材/格式，确认后导入并备份旧版；不计费、不自动生成</span></div></div>';
+  h += pdDocPanel('视频提示词', '视频提示词.md', '还没有段提示词：点右上角按②植入版剧本生成，或用上方「上传视频提示词」直接导入现成的 .md/.txt。');
   h += '</div><aside class="ws-side">'+skillCard('segment-prompts','段提示词','Wan/HappyWan/Seedance 按模型出词')+'</aside></div>';
   return h;
 }

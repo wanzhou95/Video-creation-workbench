@@ -2379,6 +2379,34 @@ def product_drama_segment_prompt(pid: str, index: int, body: SegmentPromptIn,
         raise HTTPException(400, str(e))
 
 
+@app.post("/api/projects/{pid}/product-drama/segment-prompts/preview-upload")
+async def product_drama_segment_prompts_preview_upload(
+        pid: str, file: UploadFile = File(...), ep: str = "EP001"):
+    """③上传视频提示词·预览校验：只解析不落盘（段数/总时长/引用素材/格式问题）。
+    上传导入不计费，付费禁用账号也可用。"""
+    data = await file.read()
+    try:
+        return product_drama.preview_segment_prompt_upload(
+            _project(pid), ep, data, file.filename or "")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/segment-prompts/upload", status_code=201)
+async def product_drama_segment_prompts_upload(
+        pid: str, file: UploadFile = File(...), ep: str = "EP001",
+        expected_mtime: int | None = None):
+    """③上传视频提示词·确认导入：写回 视频提示词.md，旧版备份到 历史/。
+    0 段拒绝不覆盖；不计费、不自动触发任何生成。"""
+    data = await file.read()
+    try:
+        return product_drama.import_segment_prompt_upload(
+            _project(pid), ep, data, file.filename or "",
+            expected_mtime=expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class SegmentSelectIn(BaseModel):
     version: int
 
