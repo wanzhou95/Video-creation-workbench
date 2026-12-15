@@ -2094,11 +2094,27 @@ def get_style_detect(pid: str, file: str):
     return _node_call(lambda: node_layer.style_detect_status(_project(pid), file))
 
 
+def _pd_resolution(model: str, resolution: str | None = None,
+                   cfg: dict | None = None) -> str:
+    """⑤分辨率档位校验：显式传参 > 项目已存档位 > 720P；
+    不支持档位明确报错，不静默改档（计费预览与实际提交同档）。"""
+    spec = product_drama.VIDEO_MODELS.get(model or "")
+    if not spec:
+        raise ValueError(f"未知目标视频模型: {model}")
+    res = str(resolution or (cfg or {}).get("resolution") or "720P").upper()
+    if res not in spec["resolutions"]:
+        raise ValueError(
+            f"{spec['label']} 不支持分辨率 {res}（可用: "
+            f"{'/'.join(spec['resolutions'])}）")
+    return res
+
+
 class ProductDramaIn(BaseModel):
     """商品短剧设置写回：只传要改的字段。"""
     flow: str | None = None
     target_seconds: float | None = None
     target_model: str | None = None
+    resolution: str | None = None
     inspiration: str | None = None
     instruction: str | None = None
     product: dict | None = None
@@ -2113,7 +2129,12 @@ def product_drama_settings(pid: str):
         model = "wan3"
     target = float(cfg.get("target_seconds") or product_drama.DEFAULT_TARGET_SECONDS)
     full = json.loads(p.config_path.read_text(encoding="utf-8"))
+    try:
+        resolution = _pd_resolution(model, cfg=cfg)
+    except ValueError:
+        resolution = "720P"
     return {"settings": cfg, "models": product_drama.VIDEO_MODELS,
+            "resolution": resolution,
             "plan": product_drama.plan_segments(target, model),
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
@@ -2125,8 +2146,24 @@ def product_drama_settings_put(pid: str, body: ProductDramaIn):
     p = _project(pid)
     if body.target_model and body.target_model not in product_drama.VIDEO_MODELS:
         raise HTTPException(400, f"未知目标模型: {body.target_model}")
-    old_model = str((p.product_drama() or {}).get("target_model") or "")
-    cfg = p.set_product_drama(body.model_dump(exclude_none=True))
+    old_cfg = p.product_drama() or {}
+    old_model = str(old_cfg.get("target_model") or "")
+    eff_model = body.target_model or old_model or "wan3"
+    if eff_model not in product_drama.VIDEO_MODELS:
+        eff_model = "wan3"
+    data = body.model_dump(exclude_none=True)
+    if body.resolution is not None:
+        try:
+            data["resolution"] = _pd_resolution(eff_model, body.resolution)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    elif body.target_model and str(
+            old_cfg.get("resolution") or "720P").upper() not in \
+            product_drama.VIDEO_MODELS[eff_model]["resolutions"]:
+        # 切模型后旧档位不支持（如 1080P→Seedance2.5）：回落 720P 并落盘，
+        # 页面选择器据 settings 显示，不静默按旧档计费
+        data["resolution"] = "720P"
+    cfg = p.set_product_drama(data)
     if body.target_model and body.target_model != old_model:
         # ①③改目标模型 = 选付费通道：同步 api 套与顶部选择器（双向一致）；
         # 未改模型只存其它设置时不动套件（Muse 套保存灵感不被踢出）
@@ -2287,7 +2324,7 @@ def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Requ
 
 class SegmentGenerateIn(BaseModel):
     model: str | None = None
-    resolution: str = "720P"
+    resolution: str | None = None
     suite: str | None = None
     confirm: bool = False
     instruction: str = ""
@@ -2296,12 +2333,23 @@ class SegmentGenerateIn(BaseModel):
 
 @app.get("/api/projects/{pid}/product-drama/segments")
 def product_drama_segments(pid: str, ep: str = "EP001",
-                           model: str | None = None, resolution: str = "720P"):
+                           model: str | None = None,
+                           resolution: str | None = None):
+    """⑤段卡数据源：分辨率缺省取项目已存档位；附档位清单与各档单价，
+    前端选择器/段价/总价据此联动（单价不前端写死）。"""
+    p = _project(pid)
+    cfg = p.product_drama() or {}
+    eff_model = model or str(cfg.get("target_model") or "wan3")
     try:
-        return product_drama.segments_status(_project(pid), ep, model=model,
-                                             resolution=resolution)
+        res = _pd_resolution(eff_model, resolution, cfg)
+        out = product_drama.segments_status(p, ep, model=eff_model,
+                                            resolution=res)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    spec = product_drama.VIDEO_MODELS[eff_model]
+    out["resolutions"] = spec["resolutions"]
+    out["price_per_second"] = spec["price_per_second"]
+    return out
 
 
 @app.get("/api/projects/{pid}/product-drama/segments/download-zip")
@@ -2330,6 +2378,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
     model = body.model or str(cfg.get("target_model") or "wan3")
     suite = node_layer.effective_suite(p, ep, body.suite)
     try:
+        seg_res = _pd_resolution(model, body.resolution, cfg)
         if suite == "muse":
             out = product_drama.create_segment_muse_task(
                 p, ep, index, instruction=body.instruction)
@@ -2338,7 +2387,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
         if not body.confirm:
             raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
         status = product_drama.segments_status(p, ep, model=model,
-                                               resolution=body.resolution)
+                                               resolution=seg_res)
         seg = next((x for x in status["segments"] if x["index"] == index), None)
         if not seg:
             raise HTTPException(404, f"段{index} 不存在")
@@ -2350,13 +2399,13 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
     JOBS[jid] = {"id": jid, "kind": "segment_produce", "stage": "produce",
                  "episode": ep, "status": "running", "started": time.time(),
                  "pid": pid, "segment": index, "model": model,
-                 "cost": seg["price"]["cost"]}
+                 "resolution": seg_res, "cost": seg["price"]["cost"]}
 
     def _run():
         try:
             res = product_drama.run_segment_api(
                 Project(settings.projects_root / pid), ep, index, model=model,
-                resolution=body.resolution, instruction=body.instruction)
+                resolution=seg_res, instruction=body.instruction)
             JOBS[jid].update(status="done", ok=True, result=res,
                              finished=time.time())
         except Exception as e:  # noqa: BLE001 后台失败落 job 供前端轮询
@@ -2375,8 +2424,9 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
     model = body.model or str(cfg.get("target_model") or "wan3")
     suite = node_layer.effective_suite(p, ep, body.suite)
     try:
+        res = _pd_resolution(model, body.resolution, cfg)
         status = product_drama.segments_status(p, ep, model=model,
-                                               resolution=body.resolution)
+                                               resolution=res)
     except ValueError as e:
         raise HTTPException(400, str(e))
     todo = [x for x in status["segments"] if not x["missing"]
@@ -2408,6 +2458,7 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
     JOBS[jid] = {"id": jid, "kind": "segment_batch", "stage": "produce",
                  "episode": ep, "status": "running", "started": time.time(),
                  "pid": pid, "total": len(todo), "done": 0, "model": model,
+                 "resolution": res,
                  "total_cost": round(sum(x["price"]["cost"] for x in todo), 2),
                  "skipped": skipped}
 
@@ -2417,7 +2468,7 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
             try:
                 product_drama.run_segment_api(
                     proj, ep, x["index"], model=model,
-                    resolution=body.resolution, instruction=body.instruction)
+                    resolution=res, instruction=body.instruction)
             except Exception as e:  # noqa: BLE001 单段失败记录后继续其余段
                 JOBS[jid].setdefault("errors", []).append(
                     {"index": x["index"], "error": str(e)})

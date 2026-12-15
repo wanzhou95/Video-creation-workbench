@@ -2967,6 +2967,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             '<select id="nodeSegSuite" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
             '<option value="">跟随项目套（' + (isMuse ? 'Muse ¥0' : '原配置') + '）</option>' +
             '<option value="muse">Muse ¥0</option><option value="api">原配置 API</option></select>' +
+            '<label style="font-size:13px">分辨率 <select id="nodeSegResolution" ' +
+            (isMuse ? 'disabled title="Muse ¥0 固定档位，不可选分辨率；切付费模型后可选" ' : 'title="切换分辨率，段价与总价实时联动" ') +
+            'style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
+            pdResolutionOptions(sd) + '</select></label>' +
+            (isMuse ? '<span style="color:var(--txt2);font-size:12px">Muse ¥0 固定档位</span>' : '') +
             '<span style="color:var(--txt2);font-size:12px">模型 ' + esc(sd.model_label) + ' · ' + esc(sd.resolution) +
             ' · 共 ' + sd.segments.length + ' 段 / ' + sd.total_seconds + 's · 可生成段预览总价 ¥' +
             sd.preview_total_cost + (sd.price_estimated ? '（估算）' : '') + '</span>' +
@@ -3034,7 +3039,31 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         } catch (e) { segBox.innerHTML = '<p>段数据加载失败：' + esc(e.message) + '</p>'; }
       })();
     }
+    const nodeResEl = document.getElementById('nodeSegResolution');
+    if (nodeResEl && !nodeResEl.dataset.wired) {
+      nodeResEl.dataset.wired = '1';
+      nodeResEl.onchange = async () => {
+        nodeResEl.disabled = true;
+        try {
+          await pdSaveSettings({ resolution: nodeResEl.value });
+          msg('分辨率已切换 ' + nodeResEl.value + '，段价与总价已更新');
+          openNodeWorkbench();
+        } catch (e) { msg('切换分辨率失败：' + e.message); nodeResEl.disabled = false; }
+      };
+    }
+    const nodeModelEl = document.getElementById('nodeSegModel');
+    if (nodeModelEl && !nodeModelEl.dataset.wired) {
+      nodeModelEl.dataset.wired = '1';
+      nodeModelEl.onchange = async () => {
+        try {
+          await pdSaveSettings({ target_model: nodeModelEl.value });
+          msg('目标模型已切换，分辨率档位已按新模型刷新');
+          openNodeWorkbench();
+        } catch (e) { msg('切换模型失败：' + e.message); }
+      };
+    }
     const segSuiteVal = () => (document.getElementById('nodeSegSuite') || {}).value || null;
+    const segResVal = () => (document.getElementById('nodeSegResolution') || {}).value || null;
     const segInstrVal = () => (document.getElementById('nodeSegInstr') || {}).value || '';
     const segModelVal = () => (document.getElementById('nodeSegModel') || {}).value || null;
     const uploadPromptsBtn = document.getElementById('nodeSegUploadPrompts');
@@ -3094,7 +3123,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const r = await api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/segments/' + idx + '/generate?ep=' + encodeURIComponent(ep),
           { method: 'POST', body: JSON.stringify({ confirm: !useMuse, suite,
-            model: segModelVal(), instruction: segInstrVal() }) });
+            model: segModelVal(), resolution: segResVal(), instruction: segInstrVal() }) });
         msg(useMuse ? '段' + idx + ' 已建 Muse 任务，巡检生成回写后确认选版'
                    : '段' + idx + ' 生成中（job ' + r.id + '），稍后刷新看结果');
         setTimeout(openNodeWorkbench, 800);
@@ -3112,7 +3141,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const r = await api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/segments/generate-all?ep=' + encodeURIComponent(ep),
           { method: 'POST', body: JSON.stringify({ confirm: !useMuse, suite,
-            model: segModelVal(), instruction: segInstrVal() }) });
+            model: segModelVal(), resolution: segResVal(), instruction: segInstrVal() }) });
         msg(useMuse ? '已建 ' + r.created.length + ' 个 Muse 段任务（巡检≤6段/批）'
                     : '批量生成中（job ' + r.id + '，共 ' + r.total + ' 段）');
         setTimeout(openNodeWorkbench, 800);
@@ -5316,6 +5345,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       } catch (e) { notify('导入失败：' + e.message); }
     });
   }
+  function pdResolutionOptions(d) {
+    const prices = d.price_per_second || {};
+    return (d.resolutions || [d.resolution || '720P']).map(r =>
+      `<option value="${r}" ${r === d.resolution ? 'selected' : ''}>${r}` +
+      (prices[r] != null ? ` ¥${prices[r]}/s` : '') +
+      `${d.price_estimated ? '（估算）' : ''}</option>`).join('');
+  }
   function pdModelOptions(models, cur) {
     return Object.keys(models).map(k =>
       `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(models[k].label)} · ` +
@@ -6048,6 +6084,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           (d.errors && d.errors.length ? `<br><span style="color:#ff8a8e">格式问题：${esc(d.errors.slice(0, 5).join('；'))}</span>` : '') + '</div>' +
           segToolbarHtml(d.segments,
             '<span style="flex-basis:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+            '<label style="font-size:13px">分辨率 <select class="select" id="pdResolution" ' +
+            (isMuse ? 'disabled title="Muse ¥0 固定档位，不可选分辨率；切付费模型后可选"' : 'title="切换分辨率，段价与总价实时联动"') +
+            '>' + pdResolutionOptions(d) + '</select></label>' +
+            (isMuse ? '<span class="hint">Muse ¥0 固定档位</span>' : '') +
             '<button class="btn btn-primary btn-sm" id="pdGenAll">一键生成全部' +
             (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_total_cost}）`) + '</button>' +
             '<button class="btn btn-ghost btn-sm" id="pdSplice">拼接成片</button>' +
@@ -6076,6 +6116,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               `${video}<div class="seg-actions"><button class="btn btn-primary btn-sm pdGenSeg" data-seg="${s.index}">${s.versions.length ? '重新生成本段' : '生成本段'}</button>${vers}${dl}</div></div>`;
           }).join('') + '</div>';
         const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
+        const pdResEl = box.querySelector('#pdResolution');
+        if (pdResEl) pdResEl.onchange = async () => {
+          pdResEl.disabled = true;
+          try {
+            await pdSaveSettings({ resolution: pdResEl.value });
+            notify('分辨率已切换 ' + pdResEl.value + '，段价与总价已更新');
+            await reload();
+          } catch (e) { notify('切换分辨率失败：' + e.message); pdResEl.disabled = false; }
+        };
         bindSegToolbar(box);
         const pdDlZip = box.querySelector('#pdDownloadZip');
         if (pdDlZip) pdDlZip.onclick = () => downloadSelectedSegs(d.segments, ep);
@@ -6089,11 +6138,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 msg: `段${idx} 还缺设定图：${seg.missing.join('、')}。先去④设定图补齐，再回来生成本段。` });
             }
             if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-              message: `API 套生成段${idx}，将调用付费模型生成本段视频。` }))) return;
+              message: `API 套生成段${idx}：${d.model_label} · ${d.resolution} · ${seg.duration}s · ¥${seg.price.cost}` }))) return;
             b.disabled = true;
             try {
               const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/${idx}/generate?ep=${ep}`,
-                { method: 'POST', body: JSON.stringify({ confirm: !isMuse, instruction: instruction() }) });
+                { method: 'POST', body: JSON.stringify({ confirm: !isMuse, resolution: d.resolution, instruction: instruction() }) });
               notify(isMuse ? `段${idx} 已建 Muse 任务，巡检生成回写后确认选版` : `段${idx} 生成中（job ${r.id}），稍后刷新看结果`);
               await reload();
             } catch (e) { notify('生成失败：' + e.message); b.disabled = false; }
@@ -6118,11 +6167,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           }
           const skippedN = d.segments.length - runnable.length;
           if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-            message: `API 套一键生成全部可生成段${skippedN ? `（${skippedN} 段缺图将跳过）` : ''}\n预览总价 ¥${d.preview_total_cost}` }))) return;
+            message: `API 套一键生成全部可生成段${skippedN ? `（${skippedN} 段缺图将跳过）` : ''}\n${d.model_label} · ${d.resolution}\n预览总价 ¥${d.preview_total_cost}` }))) return;
           ev.target.disabled = true;
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/generate-all?ep=${ep}`,
-              { method: 'POST', body: JSON.stringify({ confirm: !isMuse, instruction: instruction() }) });
+              { method: 'POST', body: JSON.stringify({ confirm: !isMuse, resolution: d.resolution, instruction: instruction() }) });
             notify(isMuse ? `已建 ${r.created.length} 个 Muse 段任务（巡检≤6段/批）` : `批量生成中（job ${r.id}，共 ${r.total} 段）`);
             await reload();
           } catch (e) { notify('一键生成失败：' + e.message); ev.target.disabled = false; }

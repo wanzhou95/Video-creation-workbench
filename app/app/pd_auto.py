@@ -43,6 +43,15 @@ class AutoError(ValueError):
     pass
 
 
+
+def _resolution(p, model: str) -> str:
+    """⑤自动化分辨率：取项目已存档位，旧档位与模型不兼容回落 720P。"""
+    cfg = p.product_drama() or {}
+    res = str(cfg.get("resolution") or "720P").upper()
+    spec = pd.VIDEO_MODELS.get(model) or {}
+    return res if res in spec.get("resolutions", []) else "720P"
+
+
 def _key(p, ep: str) -> str:
     return f"{p.root.resolve()}|{ep}"
 
@@ -240,7 +249,8 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
             notes.append(f"④设定图约 {n} 张，图片预估约 ¥{est_image}（按最高单价估）")
         if 5 in will_steps:
             blockers += _model_blockers(model)
-            st = pd.segments_status(p, ep, model=model)
+            res = _resolution(p, model)
+            st = pd.segments_status(p, ep, model=model, resolution=res)
             rerun5 = next(s["rerun"] for s in steps if s["step"] == 5)
             todo = st["segments"] if rerun5 else \
                 [s for s in st["segments"] if not s["selected"]]
@@ -250,8 +260,8 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
                 plan = pd.plan_segments(
                     float(cfg.get("target_seconds") or pd.DEFAULT_TARGET_SECONDS), model)
                 est_video = round(plan["total_seconds"]
-                                  * pd.segment_price(model, 1)["unit_price_per_second"], 2)
-            notes.append(f"⑤视频 {pd.VIDEO_MODELS[model]['label']} 720P 预估 "
+                                  * pd.segment_price(model, 1, res)["unit_price_per_second"], 2)
+            notes.append(f"⑤视频 {pd.VIDEO_MODELS[model]['label']} {res} 预估 "
                          f"¥{est_video}{'（估算）' if pd.VIDEO_MODELS[model]['price_estimated'] else ''}")
     else:
         notes.append("Muse 套 ¥0：各步建任务等巡检生成回写，自动化将自动确认回写并推进"
@@ -479,7 +489,8 @@ def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
             raise AutoError(f"设定图仍缺：{'、'.join(missing)}")
         return
     # ⑤ 视频生成 + 拼接
-    st = pd.segments_status(p, ep, model=model)
+    res = _resolution(p, model)
+    st = pd.segments_status(p, ep, model=model, resolution=res)
     if not st["segments"]:
         raise AutoError("还没有段提示词，无法生成视频")
     if st["errors"]:
@@ -522,10 +533,10 @@ def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
             _set_step(p, ep, state, step, "running",
                       f"段 {s['index']}/{total} 生成中（{model}，已完成 "
                       f"{total - len(todo) + i}/{total}）")
-            pd.run_segment_api(p, ep, s["index"], model=model)
+            pd.run_segment_api(p, ep, s["index"], model=model, resolution=res)
             if _cancelled(p, ep, cancel_event):
                 raise _Cancelled()
-    st = pd.segments_status(p, ep, model=model)
+    st = pd.segments_status(p, ep, model=model, resolution=res)
     unselected = [s["index"] for s in st["segments"] if not s["selected"]]
     if unselected:
         raise AutoError(f"段 {unselected} 还没有选定版视频，停住检查")
