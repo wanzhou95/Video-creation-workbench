@@ -63,7 +63,7 @@ def test_multi_look_one_sheet_per_look(tmp_path, monkeypatch):
     early = by["01_苏晚_前期.jpg"]["prompt"]
     late = by["01_苏晚_后期.jpg"]["prompt"]
     assert "香槟色礼服裙" in early and "挂工牌" not in early
-    assert "挂工牌" in late and "礼服裙" not in late
+    assert "挂工牌" in late and "不要礼服裙" in late  # 前期服饰只在负向排除出现
     # 一张图含三视图全身 + 人脸近景
     assert "正面、侧面、背面" in early and "人脸近景" in early
     assert "full-body front, side and back views" in early

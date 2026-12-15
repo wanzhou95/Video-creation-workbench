@@ -1001,15 +1001,19 @@ def save_character_table(p, ep: str = "EP001", *, rows=None,
 
 
 # 性格词 → 表情气质（④人物图只取性格定神态，剧情功能不进画面）
+# 性格只转轻微气质，不转强表情：人物图默认中性表情（2026-12-16
+# 「委屈痛苦」生成皱眉委屈脸，用户纠正），原始性格词不进提示词。
 _TRAIT_EXPRESSIONS = (
-    ("唯唯诺诺", "拘谨畏缩的神态"), ("委屈痛苦", "眉眼带委屈与隐忍"),
-    ("话少刀快", "眼神利落、不拖泥带水"), ("爱赌博", "吊儿郎当、不修边幅"),
-    ("游手好闲", "吊儿郎当"), ("邋里邋遢", "不修边幅"),
-    ("懂事天真", "眼神清澈懂事"), ("老实本分", "憨厚拘谨"),
-    ("秉公办事", "严谨克制"), ("爱比较", "带攀比劲儿、神态外放"),
-    ("色厉内荏", "外强中干的神态"), ("心黑", "阴沉算计的眼神"),
-    ("好色", "油滑轻浮的神态"), ("温柔坚定", "温柔而坚定的眼神"),
-    ("强势", "气场强势、目光锐利"), ("只认合同", "公事公办的克制神态"))
+    ("唯唯诺诺", "拘谨内敛的气质"), ("委屈痛苦", "沉静克制的气质"),
+    ("话少刀快", "利落干练的气质"), ("爱赌博", "散漫随意的气质"),
+    ("游手好闲", "散漫随意的气质"), ("邋里邋遢", "不修边幅"),
+    ("懂事天真", "清澈懂事的气质"), ("老实本分", "憨厚拘谨的气质"),
+    ("秉公办事", "严谨克制的气质"), ("爱比较", "外放的气质"),
+    ("色厉内荏", "略显紧绷的气质"), ("心黑", "阴沉的气质"),
+    ("好色", "油滑的气质"), ("温柔坚定", "温柔坚定的气质"),
+    ("强势", "沉稳有气场"), ("只认合同", "公事公办的克制气质"))
+_NEUTRAL_EXPRESSION = ("表情中性自然，眉眼放松，不皱眉、不哭、"
+                       "不做夸张表情，三视图与人脸近景表情一致")
 # 剧情功能词：性格/功能列「；」后与含这些词的子句不进画面
 _FUNCTION_WORDS = ("产品", "用上", "制作人", "布置", "结果", "打脸",
                    "洗脑", "执行人", "继承", "合同", "房产证", "剧情",
@@ -1036,9 +1040,8 @@ def _personality_expression(personality: str) -> str:
         return ""
     expr = [v for k, v in _TRAIT_EXPRESSIONS
             if any(k in c for c in clauses)]
-    base = "、".join(clauses)
-    return (f"气质表情：{base}"
-            + (f"（{'、'.join(dict.fromkeys(expr))}）" if expr else ""))
+    # 原始性格词（如委屈痛苦）不进提示词，只留轻微气质
+    return "气质：" + "、".join(dict.fromkeys(expr)) if expr else ""
 
 
 def _identity_visual(identity: str) -> str:
@@ -1550,6 +1553,52 @@ _APPEAR_WORDS = ("岁", "身高", "身材", "高挑", "清瘦", "微胖", "头�
                  "书包", "工牌", "围裙", "袖套", "金链", "手机壳",
                  "素颜", "唇色", "耳钉", "公文包", "胡子", "针织衫",
                  "裤", "卷起", "冻得通红", "油腻")
+# 服装/配饰标志物：段线索隔离与负向排除用。2026-12-16 实测：
+# 「张佳琳伸手把她的围裙带子扶正」把连景琳的围裙捡进张佳琳
+# 后期提示词——线索服装词必须与本套造型一致，他人标志物排除。
+_GARMENT_WORDS = ("围裙", "袖套", "工牌", "西装", "衬衫", "工装", "制服",
+                  "礼服裙", "连衣裙", "针织衫", "毛衣", "卫衣", "夹克",
+                  "棉袄", "大衣", "外套", "校服", "运动裤", "长裤",
+                  "牛仔裤", "球鞋", "平底鞋", "皮鞋", "布鞋", "靴",
+                  "帽", "围巾", "领带", "眼镜", "耳钉", "耳环", "项链",
+                  "金链", "金戒指", "戒指", "手表", "公文包", "书包",
+                  "手机壳", "珍珠", "裙子", "裤缝")
+
+
+def _garments_in(text: str) -> list:
+    return [g for g in _GARMENT_WORDS if g in (text or "")]
+
+
+def _garment_consistent(garment: str, look_desc: str) -> bool:
+    return any(garment in g or g in garment
+               for g in _garments_in(look_desc))
+
+
+def _own_look_desc(info: dict | None, look_index: int) -> str:
+    if not info:
+        return ""
+    looks = info.get("looks") or []
+    if looks:
+        return looks[min(max(look_index, 0), len(looks) - 1)]["desc"]
+    return info.get("look") or ""
+
+
+def _other_garments(characters: dict | None, base_name: str,
+                    info: dict | None, look_index: int) -> list:
+    """其他人物/其他造型的标志服饰（本套造型没有的），负向排除。"""
+    own = _own_look_desc(info, look_index)
+    out = []
+    for name, other in (characters or {}).items():
+        descs = [x["desc"] for x in other.get("looks") or []]
+        if not descs and other.get("look"):
+            descs = [other["look"]]
+        for i, desc in enumerate(descs):
+            if name == base_name and i == look_index:
+                continue
+            for g in _garments_in(desc):
+                if not _garment_consistent(g, own) and g not in out:
+                    out.append(g)
+    return out
 
 
 def _clean_desc(text: str) -> str:
@@ -1615,6 +1664,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                                    a.get("look_label") or "")
             if part:
                 body += "。人物表（" + info.get("source", "") + "）：" + part
+            body += "。" + _NEUTRAL_EXPRESSION
             body += "。干净浅灰背景，不带具体场景剧情，无文字无水印。"
             return body, note
         return _asset_prompt(a, cfg, style), (
@@ -1676,7 +1726,11 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                     if _looks.detect_segment_look(
                         s, base_name, info0["looks"])[0]
                     == (a.get("look_index") or 0)]
+        own_look = _own_look_desc(info0, a.get("look_index") or 0)
+        other_garments = _other_garments(
+            characters, base_name, info0, a.get("look_index") or 0)
         clues: list[str] = []
+        dropped_garments: list[str] = []
         for s in segs:
             for sh in s.get("shots") or []:
                 if base_name not in sh["text"]:
@@ -1684,7 +1738,18 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                 for c in _clauses(sh["text"]):
                     # 只留本人线索：含其他人物名的子句是别人的外貌，不能混入
                     # 场景临时状态线索（雨水打湿裙摆/滴水）不进人物图
+                    # 线索隔离：服装词须与本套造型一致，他人标志物
+                    # （围裙/袖套/工牌等）不串入；动作句里的他人
+                    # 服饰（把她的围裙带子扶正）同样剔除
+                    foreign = [g for g in _garments_in(c)
+                               if g in other_garments
+                               or (own_look
+                                   and not _garment_consistent(g, own_look))]
+                    for g in foreign:
+                        if g not in dropped_garments:
+                            dropped_garments.append(g)
                     if any(w in c for w in _APPEAR_WORDS) and c not in clues \
+                            and not foreign \
                             and not any(w in c for w in
                                         _TRANSIENT_STATE_WORDS
                                         + ("雨水", "积水", "湿冷")) \
@@ -1727,6 +1792,15 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             body += ("。年龄、发型与服装以确认框补充描述为准，"
                      "不要默认套用黑色西装或职业正装造型，"
                      "除非描述明确要求")
+        # 负向名单：被剔除线索里的他人服饰优先（真实项目人物多，
+        # 围裙这类实际串入项不能被名单上限挤掉）
+        negative = dropped_garments + [g for g in other_garments
+                                       if g not in dropped_garments]
+        if negative:
+            body += ("。不要穿戴非本造型服饰：不要"
+                     + "、不要".join(negative[:16])
+                     + "，只穿本套造型服装")
+        body += "。" + _NEUTRAL_EXPRESSION
         body += "。干净浅灰背景，不带具体场景剧情，无文字无水印。"
         if not clues and not info:
             notes.append(

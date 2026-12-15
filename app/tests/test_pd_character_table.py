@@ -75,7 +75,7 @@ def test_character_prompt_from_table_multi_look_not_mixed(tmp_path, monkeypatch)
     assert d["character_table"]["missing_characters"] == []
     a = {x["file"]: x for x in d["assets"]}["01_张佳琳_前期.jpg"]
     raw = a["prompt_raw"]
-    for token in ("30岁", "素色针织衫", "低马尾", "几乎素颜", "话少刀快"):
+    for token in ("30岁", "素色针织衫", "低马尾", "几乎素颜", "利落干练的气质"):
         assert token in raw, (token, raw)
     # 后期造型不混进默认图，只在提醒里说明可改
     assert "深灰西装" not in raw and "唇色转正红" not in raw
@@ -154,8 +154,8 @@ def test_sample_table_prompt_assembly():
     part, note = product_drama.character_table_prompt_part(t["沈小禾"])
     # 默认第一套造型完整进提示词（服装/发型/妆容/状态细节）
     for token in ("30岁", "素色针织衫", "深色工装外套", "低马尾",
-                  "几乎素颜", "袖口常卷起", "眉眼带委屈与隐忍",
-                  "眼神利落"):
+                  "几乎素颜", "袖口常卷起", "沉静克制的气质",
+                  "利落干练的气质"):
         assert token in part, (token, part)
     # 后期造型不混图、隐藏身份与剧情功能不进画面
     for token in ("深灰西装", "唇色转正红", "继承人", "隐瞒",
@@ -167,20 +167,20 @@ def test_sample_table_prompt_assembly():
 
     part, _ = product_drama.character_table_prompt_part(t["高大勇"])
     for token in ("起球深色卫衣", "脏球鞋", "粗金链（假金）",
-                  "手机壳发黄", "胡子拉碴", "吊儿郎当"):
+                  "手机壳发黄", "胡子拉碴", "散漫随意的气质"):
         assert token in part, (token, part)
     assert "洗脑" not in part
 
     part, _ = product_drama.character_table_prompt_part(t["小石头"])
     for token in ("洗得发白的校服", "旧书包", "脸蛋冻得通红",
-                  "身份气质：农村小学生", "眼神清澈懂事"):
+                  "身份气质：农村小学生", "清澈懂事的气质"):
         assert token in part, (token, part)
     assert "第一个用上产品" not in part and "护母" not in part
 
     part, _ = product_drama.character_table_prompt_part(t["阿芬"])
     for token in ("工厂蓝色工装", "围裙", "袖套", "挂工牌", "马尾",
-                  "素颜", "身份气质：工厂职工", "拘谨畏缩的神态",
-                  "憨厚拘谨"):
+                  "素颜", "身份气质：工厂职工", "拘谨内敛的气质",
+                  "憨厚拘谨的气质"):
         assert token in part, (token, part)
     assert "产品的制作人" not in part and "配方" not in part
 

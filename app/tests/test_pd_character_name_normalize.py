@@ -86,9 +86,10 @@ def test_table_look_used_despite_descriptor_suffix(tmp_path, monkeypatch):
         assert "缺人物表" not in a["prompt_note"], a["prompt_note"]
     for token in ("素色针织衫", "深色工装外套", "低马尾", "几乎素颜"):
         assert token in early["prompt_raw"], early["prompt_raw"]
-    assert "西装套装" not in early["prompt_raw"]
+    assert "深灰西装套装" not in early["prompt_raw"]
+    assert "不要西装" in early["prompt_raw"]  # 后期服饰负向排除
     assert "深灰西装套装" in late["prompt_raw"]
-    assert "针织衫" not in late["prompt_raw"]
+    assert "不要针织衫" in late["prompt_raw"]  # 前期服饰只在负向排除出现
     for token in ("起球深色卫衣", "脏球鞋", "粗金链"):
         assert token in wan["prompt_raw"], wan["prompt_raw"]
     for token in ("黑皮夹克", "左眉旧疤"):
