@@ -2179,6 +2179,24 @@ def product_drama_assets(pid: str, ep: str = "EP001"):
     return product_drama.assets_status(_project(pid), ep)
 
 
+class ProductAssetsCleanupIn(BaseModel):
+    files: list[str] | None = None
+    all: bool = False
+
+
+@app.post("/api/projects/{pid}/product-drama/assets/cleanup-unreferenced")
+def product_drama_assets_cleanup(pid: str, body: ProductAssetsCleanupIn,
+                                 ep: str = "EP001"):
+    """清理④未引用旧图（换剧本遗留）：整组移入 设定图/历史/
+    未引用清理_<时间>/ 不直接抹除；被当前③引用的图拒绝清理。
+    删除免费，不走付费拦截；项目归属校验同 _project。"""
+    try:
+        return product_drama.cleanup_unreferenced_assets(
+            _project(pid), ep, files=body.files, cleanup_all=body.all)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class CharacterTableIn(BaseModel):
     suite: str | None = None
     confirm: bool = False

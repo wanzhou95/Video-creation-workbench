@@ -145,6 +145,89 @@
     (r.unmatched.length ? '；文件名与设定图清单对不上未上传 ' + r.unmatched.length +
       ' 张（' + r.unmatched.join('、') + '），请改成清单里的同名文件再传' : '') +
     (r.failed.length ? '；失败 ' + r.failed.length + ' 张（' + r.failed.join('；') + '）' : '');
+  /* 未引用旧图折叠区（工作室④/节点④同源）：换剧本/换③后旧设定图
+     不进主列表、不计缺图统计，默认收起；_vN 版本不单独成卡，只标
+     版本数。清理整组移入 设定图/历史/未引用清理_<时间>/ 可找回，
+     删除免费；被当前③引用的图后端拒绝清理。 */
+  const pdUnreferencedHtml = d => {
+    const list = (d && d.unreferenced) || [];
+    if (!list.length) return '';
+    const kindLabel = { character: '人物', scene: '场景首帧', prop: '道具',
+                        product: '产品图（原图）', product_use: '产品使用图' };
+    const fileCount = d.unreferenced_file_count ||
+      list.reduce((n, a) => n + (a.file_count || 1), 0);
+    return '<details style="margin-top:14px;border:1px dashed var(--line);' +
+      'border-radius:10px;padding:10px 12px">' +
+      '<summary style="cursor:pointer;font-size:13px;color:var(--txt2)">' +
+      '🗂 未引用旧图（' + list.length + ' 张' +
+      (fileCount > list.length ? '，含版本共 ' + fileCount + ' 个文件' : '') +
+      '）· 未被当前③段提示词引用，不计入缺图统计，点开可清理</summary>' +
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0">' +
+      '<span class="hint" style="margin:0">多为换剧本/换段提示词后遗留；清理只是移入' +
+      ' 设定图/历史/未引用清理_时间/ 备份，不直接抹除，可找回。</span>' +
+      '<button class="btn btn-ghost btn-sm" data-pd-orphan-clean-all="1">' +
+      '全部清理未引用旧图（' + list.length + ' 张）</button></div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:10px">' + list.map(a =>
+        '<div style="width:150px;display:flex;flex-direction:column;gap:5px;opacity:.85">' +
+        '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+        encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) +
+        '" target="_blank" title="' + esc(a.file) + '"><img src="/api/projects/' +
+        encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
+        '&v=' + (a.mtime || 0) + '-' + (a.size || 0) +
+        '" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;' +
+        'background:#111;border-radius:8px;display:block"></a>' +
+        '<div class="hint" style="line-height:1.5">' + truncLine(a.file) +
+        truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name +
+          ((a.versions && a.versions.length)
+            ? ' · 含 ' + a.versions.length + ' 个版本文件' : '')) +
+        truncLine('未被当前③引用', ';color:#e8c476') + '</div>' +
+        '<button class="btn btn-ghost btn-sm" style="margin-top:auto" ' +
+        'data-pd-orphan-del="' + esc(a.file) + '">删除这张旧图</button></div>'
+      ).join('') + '</div></details>';
+  };
+  const bindPdUnreferenced = (box, d, ep, reloadFn) => {
+    if (!box) return;
+    const list = (d && d.unreferenced) || [];
+    const cleanup = async (body, label) => {
+      const r = await api('/api/projects/' + encodeURIComponent(PID) +
+        '/product-drama/assets/cleanup-unreferenced?ep=' + encodeURIComponent(ep),
+        { method: 'POST', body: JSON.stringify(body) });
+      notify(label + '：已清理 ' + r.cleaned_groups + ' 张（共 ' +
+        r.cleaned_files + ' 个文件含版本），移入 ' + r.backup_dir + ' 可找回');
+      if (reloadFn) await reloadFn();
+    };
+    box.querySelectorAll('[data-pd-orphan-del]').forEach(btn => {
+      btn.onclick = async () => {
+        const file = btn.dataset.pdOrphanDel;
+        const a = list.find(x => x.file === file) || {};
+        const ok = await appConfirm({ icon: '🗑️', title: '删除未引用旧图',
+          okText: '确认清理', cancelText: '取消', danger: true,
+          message: '清理「' + file + '」' +
+            ((a.file_count || 1) > 1
+              ? '及其 ' + ((a.file_count || 1) - 1) + ' 个版本文件' : '') +
+            '？\n\n它未被当前③段提示词引用。文件移入 设定图/历史/未引用清理_时间/ 备份，不直接抹除，可找回。' });
+        if (!ok) return;
+        btn.disabled = true;
+        try { await cleanup({ files: [file] }, '未引用旧图'); }
+        catch (e) { notify('清理失败：' + e.message); btn.disabled = false; }
+      };
+    });
+    const allBtn = box.querySelector('[data-pd-orphan-clean-all]');
+    if (allBtn) allBtn.onclick = async () => {
+      const fileCount = d.unreferenced_file_count ||
+        list.reduce((n, a) => n + (a.file_count || 1), 0);
+      const ok = await appConfirm({ icon: '🗑️', title: '全部清理未引用旧图',
+        okText: '确认全部清理', cancelText: '取消', danger: true,
+        message: '共 ' + list.length + ' 张未引用旧图（含版本共 ' + fileCount +
+          ' 个文件）：\n' + list.map(a => a.file).join('、') +
+          '\n\n全部移入 设定图/历史/未引用清理_时间/ 备份，不直接抹除，可找回。' +
+          '被当前③引用的图不在清理范围。' });
+      if (!ok) return;
+      allBtn.disabled = true;
+      try { await cleanup({ all: true }, '未引用旧图'); }
+      catch (e) { notify('清理失败：' + e.message); allBtn.disabled = false; }
+    };
+  };
   /* 人物表入口（工作室①②④/节点④同源）：有表显示人数+来源，缺表
      显示缺表状态+补生成；查看五列表格，编辑结构化行（增删行）或
      Markdown 原文，保存写回来源文档，④提示词立即按新表组装。 */
@@ -2999,7 +3082,9 @@
                               product: '产品图（原图）', product_use: '产品使用图' };
           if (!d.assets.length) {
             pdBox.innerHTML = '<p style="color:var(--txt2);font-size:12px">还没有设定图清单：' +
-              '用下面表单直接传提示词生成第一张，或生成③段提示词后这里按素材清单列缺图。</p>';
+              '用下面表单直接传提示词生成第一张，或生成③段提示词后这里按素材清单列缺图。</p>' +
+              pdUnreferencedHtml(d);
+            bindPdUnreferenced(pdBox, d, ep, async () => openNodeWorkbench());
             return;
           }
           pdBox.innerHTML = charTableBanner(d) +
@@ -3031,8 +3116,10 @@
                   '|' + esc(a.name) + '">' + (a.exists ? '改提示词重生' : '传提示词生成') + '</button>') +
               '<label class="btn btn-ghost btn-sm" title="' + esc('请上传同名文件：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
-              'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '"></label></div></div>').join('') + '</div>';
+              'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '"></label></div></div>').join('') + '</div>' +
+            pdUnreferencedHtml(d);
           bindCharTableGen(pdBox, ep, async () => openNodeWorkbench());
+          bindPdUnreferenced(pdBox, d, ep, async () => openNodeWorkbench());
           const batchInp = pdBox.querySelector('#nodePdBatchUpload');
           if (batchInp) batchInp.onchange = async () => {
             if (!batchInp.files.length) return;
@@ -5022,6 +5109,10 @@
           pv.errors.slice(0, 8).join('；') +
           (pv.errors.length > 8 ? '；…（其余导入后在⑤段卡片顶部可见）' : ''));
       else lines.push('格式校验：通过');
+      if (pv.unreferenced_after_count)
+        lines.push('⚠ 导入后有 ' + pv.unreferenced_after_count + ' 张旧设定图（共 ' +
+          pv.unreferenced_after_file_count + ' 个文件含版本）未被新③引用，将转入④' +
+          '「未引用旧图」折叠区，不计入缺图统计、不删除，可在④一键清理');
       lines.push(pv.existing
         ? '确认后覆盖现有视频提示词.md，旧版先备份到 历史/；④设定图清单与⑤段卡片按新提示词重建，已有产物标过期不删除'
         : '确认后写入视频提示词.md；④设定图清单与⑤段卡片按新提示词生成');
@@ -5035,6 +5126,9 @@
         notify('视频提示词已导入：' + r.segment_count + ' 段 / ' + r.total_seconds +
           's，引用素材 ' + r.asset_count + ' 张' +
           (r.backup ? '；旧版已备份 ' + r.backup : '') +
+          (r.unreferenced_after_count
+            ? '；' + r.unreferenced_after_count + ' 张旧设定图已转入④未引用旧图折叠区'
+            : '') +
           '。去④补设定图、⑤逐段生成');
         if (onDone) await onDone(r); else await reload();
       } catch (e) { notify('导入失败：' + e.message); }
@@ -5648,9 +5742,11 @@
         if (!d.assets.length) {
           box.innerHTML = '<div class="hint">还没有素材清单：设定图清单来自③段提示词的上传素材清单。' +
             '先去③生成段提示词，再回本步生成设定图（也可以先去节点工作台独立生成设定图）。</div>' +
-            '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③生成段提示词</button></div>';
+            '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③生成段提示词</button></div>' +
+            pdUnreferencedHtml(d);
           const go3 = box.querySelector('#pdGoStep3');
           if (go3) go3.onclick = () => jump('product', 3);
+          bindPdUnreferenced(box, d, ep, reload);
           return;
         }
         box.innerHTML =
@@ -5684,8 +5780,10 @@
           (d.missing.length
             ? '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAssets">生成全部缺图</button>' +
               '<span class="hint" style="margin:0">Muse 套建任务巡检回写；API 套计费确认后生图；产品图直接复制上传原图</span></div>'
-            : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>');
+            : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>') +
+          pdUnreferencedHtml(d);
         bindCharTableGen(box, ep, reload);
+        bindPdUnreferenced(box, d, ep, reload);
         box.querySelectorAll('[data-pd-studio-gen]').forEach(btn => btn.onclick = async () => {
           const [file, kind, name] = btn.dataset.pdStudioGen.split('|');
           const a = d.assets.find(x => x.file === file) || {};

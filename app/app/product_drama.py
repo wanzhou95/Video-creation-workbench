@@ -1130,6 +1130,112 @@ def character_table_prompt_part(info: dict, look_index: int = 0) -> tuple[str, s
     return "；".join(bits), note
 
 
+
+_ASSET_IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+_VERSION_STEM = re.compile(r"(.+)_v(\d+)$")
+
+
+def _scan_unreferenced_assets(home: Path, known_files: set,
+                              project_root: Path) -> list[dict]:
+    """设定图目录里未被当前③引用的图片，按素材分组（正图+_vN 版本）。
+
+    根因（2026-12-16 用户截图）：换剧本/换③后，旧剧本设定图仍被
+    当「自定义资产」混进④主列表，_vN 版本文件因基名不在当前清单
+    里也单独成卡（659a00d 的版本过滤只认当前清单基名），列表被
+    旧图撑长、缺图统计被污染。口径：主列表只放当前③引用资产；
+    未引用图按组进折叠区，_vN 一律不单独成卡，只随正图组展示
+    版本数、清理时整组移走。被引用素材的 _vN 版本不进未引用区。
+    """
+    if not home.is_dir():
+        return []
+    known_stems = {Path(x).stem for x in known_files}
+    groups: dict[str, list[Path]] = {}
+    for f in sorted(home.iterdir()):
+        if not f.is_file() or f.suffix.lower() not in _ASSET_IMG_EXTS:
+            continue
+        if f.name in known_files:
+            continue
+        m = _VERSION_STEM.fullmatch(f.stem)
+        base_stem = m.group(1) if m else f.stem
+        if m and base_stem in known_stems:
+            continue  # 当前引用素材的历史版本，不是孤儿图
+        groups.setdefault(base_stem, []).append(f)
+    out = []
+    for base_stem in sorted(groups):
+        files = groups[base_stem]
+        base = next((f for f in files
+                     if not _VERSION_STEM.fullmatch(f.stem)), None)
+        versions = sorted(
+            (f for f in files if _VERSION_STEM.fullmatch(f.stem)),
+            key=lambda f: int(_VERSION_STEM.fullmatch(f.stem).group(2)))
+        rep = base or (versions[-1] if versions else files[0])
+        kind = asset_kind(rep.name, base_stem)
+        out.append({
+            "file": base.name if base else rep.name,
+            "name": base_stem, "kind": kind, "segments": [],
+            "custom": True, "unreferenced": True, "exists": True,
+            "path": rep.relative_to(project_root).as_posix(),
+            "size": rep.stat().st_size, "mtime": int(rep.stat().st_mtime),
+            "style_stale": False, "character_table_stale": False,
+            "versions": [f.name for f in versions],
+            "group_files": [f.name for f in files],
+            "file_count": len(files),
+            "prompt_raw": "", "prompt": "",
+            "prompt_note": "未被当前③段提示词引用（旧剧本/旧清单遗留）",
+        })
+    return out
+
+
+def cleanup_unreferenced_assets(p, ep: str = "EP001", *,
+                                files: list[str] | None = None,
+                                cleanup_all: bool = False) -> dict:
+    """清理未引用旧图：整组（正图+_vN 版本）移到 设定图/历史/
+    未引用清理_<时间>/，不直接抹除，可找回。只动当前③未引用组；
+    传入被引用文件名明确报错，绝不误删在用图。删除免费。"""
+    status = assets_status(p, ep)
+    orphans = status.get("unreferenced") or []
+    if cleanup_all:
+        targets = orphans
+    else:
+        wanted = {str(x) for x in (files or []) if str(x).strip()}
+        if not wanted:
+            raise ValueError("没有指定要清理的未引用旧图")
+        targets = [a for a in orphans
+                   if a["file"] in wanted
+                   or wanted.intersection(a.get("group_files") or [])]
+        hit = set()
+        for a in targets:
+            hit.add(a["file"])
+            hit.update(a.get("group_files") or [])
+        unknown = sorted(wanted - hit)
+        if unknown:
+            raise ValueError(
+                "这些图不在未引用旧图里（可能正被当前③引用），已拒绝清理："
+                + "、".join(unknown))
+    home = asset_home(p.root, ep)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest_dir = home / "历史" / f"未引用清理_{stamp}"
+    moved = []
+    for a in targets:
+        for name in a.get("group_files") or [a["file"]]:
+            src = home / Path(name).name
+            if not src.is_file():
+                continue
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dst = dest_dir / src.name
+            n = 2
+            while dst.exists():
+                dst = dest_dir / f"{src.stem}_{n}{src.suffix}"
+                n += 1
+            shutil.move(str(src), str(dst))
+            moved.append(dst.relative_to(p.root).as_posix())
+    return {"ok": True, "cleaned_groups": len(targets),
+            "cleaned_files": len(moved), "moved": moved,
+            "backup_dir": (dest_dir.relative_to(p.root).as_posix()
+                           if moved else ""),
+            "remaining_unreferenced": len(orphans) - len(targets)}
+
+
 def assets_status(p, ep: str = "EP001") -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
     parsed = load_segments(p.root, ep)
@@ -1211,44 +1317,17 @@ def assets_status(p, ep: str = "EP001") -> dict:
                        "prompt": ("产品图用上传原图，不 AI 重画" if a["kind"] == "product"
                                   else _final_asset_prompt(
                                       p, ep, {**a, "prompt_raw": raw}, cfg))})
-    # 节点页独立生成的自定义设定图（不在段清单里）也同源显示，工作室④可见
+    # 未被当前③引用的旧图（换剧本/换③遗留）不进主列表、不计
+    # 缺图统计，归入 unreferenced 折叠区；还没有③时节点页独立
+    # 生成的自定义图仍在主列表（无清单可引用，不算孤儿）
     known = {a["file"] for a in assets}
-    known_stems = {Path(x).stem for x in known}
-    # 旧单图版本文件（01_苏晚_v1.jpeg）同样不单独成卡
-    known_stems |= {Path(a["base_file"]).stem for a in assets
-                    if a.get("base_file")}
-    if home.is_dir():
-        for f in sorted(home.iterdir()):
-            # 生图版本文件（<素材>_v1.jpeg 等）是同一素材的版本产物，
-            # 不单独成卡（曾把清单 16 张撑成 20 张重复卡）
-            if re.fullmatch(r"(.+)_v\d+", f.stem) and \
-                    re.fullmatch(r"(.+)_v\d+", f.stem).group(1) in known_stems:
-                continue
-            if f.is_file() and f.name not in known and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
-                kind = asset_kind(f.name, f.stem)
-                raw, note = (("", "") if kind == "product" else
-                             summarize_asset_prompt(
-                                 {"file": f.name, "name": f.stem, "kind": kind},
-                                 parsed, cfg, _style,
-                                 characters=characters))
-                char_name = re.sub(r"^\d+[_-]", "", f.stem)
-                assets.append({"file": f.name, "name": f.stem,
-                               "kind": kind, "segments": [],
-                               "custom": True, "exists": True,
-                               "character_table_stale": bool(
-                                   kind == "character"
-                                   and char_name in (ct_state.get("changed") or [])
-                                   and f.stat().st_mtime
-                                   < float(ct_state.get("updated_at") or 0)),
-                               "path": f.relative_to(p.root).as_posix(),
-                               "size": f.stat().st_size, "mtime": int(f.stat().st_mtime),
-                               "style_stale": bool(style_changed
-                                                   and f.stat().st_mtime < style_changed),
-                               "prompt_raw": raw, "prompt_note": note,
-                               "prompt": ("产品图用上传原图，不 AI 重画" if kind == "product"
-                                          else _final_asset_prompt(
-                                              p, ep, {"name": f.stem, "kind": kind,
-                                                      "prompt_raw": raw}, cfg))})
+    known |= {a["base_file"] for a in assets if a.get("base_file")}
+    orphans = _scan_unreferenced_assets(home, known, p.root)
+    if parsed["segments"]:
+        unreferenced = orphans
+    else:
+        assets.extend(orphans)
+        unreferenced = []
     missing = [a for a in assets if not a["exists"]]
     from . import media as _media
     from .config import settings as _settings
@@ -1259,6 +1338,10 @@ def assets_status(p, ep: str = "EP001") -> dict:
     char_names = [(a.get("character") or a["name"]) for a in assets
                   if a["kind"] == "character"]
     return {"assets": assets, "missing": missing,
+            "unreferenced": unreferenced,
+            "unreferenced_count": len(unreferenced),
+            "unreferenced_file_count": sum(
+                a.get("file_count", 1) for a in unreferenced),
             "character_table": {
                 "found": char_table["found"],
                 "count": ct_view["count"],
@@ -2091,6 +2174,21 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
     assets = extract_assets(parsed)
     f = _prompts_path(p.root, ep)
     errors = validate_segments(parsed, model)
+    # 导入后旧图去向预览：未被新③引用的设定图转入④未引用折叠区
+    from . import pd_looks as _looks2
+    _chars = load_character_table(p.root, ep)["characters"]
+    _known = set()
+    for _a in assets:
+        _known.add(_a["file"])
+        if _a["kind"] == "character" and not _a.get("look_tag") \
+                and not _looks2.parse_look_asset_file(_a["file"]):
+            for _e in _looks2.expand_character_asset(_a, _chars):
+                _known.add(_e["file"])
+                if _e.get("base_file"):
+                    _known.add(_e["base_file"])
+    _orphans_after = (_scan_unreferenced_assets(
+        asset_home(p.root, ep), _known, p.root)
+        if parsed["segments"] else [])
     return {
         "filename": Path(str(filename or "")).name,
         "save_as": "视频提示词.md",
@@ -2101,6 +2199,10 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
         "total_seconds": parsed["total_seconds"],
         "asset_count": len(assets),
         "asset_files": [a["file"] for a in assets],
+        "unreferenced_after_count": len(_orphans_after),
+        "unreferenced_after_file_count": sum(
+            a.get("file_count", 1) for a in _orphans_after),
+        "unreferenced_after_files": [a["file"] for a in _orphans_after],
         "errors": errors,
         "can_import": bool(parsed["segments"]),
         "existing": f.is_file(),
