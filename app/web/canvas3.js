@@ -1,4 +1,4 @@
-/* 3.0 无限画布 + 生成视频页（对标即梦/LibTV，DOM 节点 + SVG 连线 + CSS transform 视口）
+/* 3.0 无限画布 + 我的创作页（对标即梦/LibTV，DOM 节点 + SVG 连线 + CSS transform 视口）
    数据与节点工作台同源：派生节点来自 /api/projects/{pid}/canvas，
    布局/连线/自由节点/分组存项目 剧集/<EP>/canvas.json；生成走双套+计费闸门。 */
 (function () {
@@ -498,34 +498,177 @@
     };
   }
 
-  /* ---- 生成视频页（原视觉设定库入口，只看创作页无项目视频）---- */
-  async function paintCreationVideos() {
+  /* ---- 我的创作页（原视觉设定库入口，创作页无项目图片+视频，可筛选）---- */
+  let mcFilter = 'all';       // all | video | image，切换即时生效（本地过滤已加载列表）
+  let mcList = null;          // 最近一次全量列表缓存
+  let mcTimer = null;
+  const MC_MODEL_LABEL = { muse: 'Muse · ¥0 半自动', wan3: 'Wan3.0（万相）',
+    happywan: 'HappyWan', seedance: 'Seedance 2.0（火山方舟）',
+    'seedance-2.5': 'Seedance 2.5（火山方舟）', 'minimax-h3': 'MiniMax H3',
+    volcengine: '火山 Seedream-5.0-flash', siliconflow: '硅基流动 Kolors',
+    'siliconflow-kontext': '硅基流动 FLUX.1-Kontext-dev', minimax: 'MiniMax Image' };
+  const MC_MODE_LABEL = { text_to_video: '文生视频', first_frame: '首帧生视频',
+    first_last_frame: '首尾帧生视频', reference_image: '参考图生视频',
+    text_to_image: '文生图' };
+  const MC_STATUS_LABEL = { pending_confirm: '待确认计费', generating: '生成中',
+    succeeded: '已完成', failed: '失败可重试' };
+  const MC_EMPTY = { all: '还没有创作作品。去「创作」页写提示词生成第一条。',
+    video: '还没有视频作品，去创作页生成。',
+    image: '还没有图片作品，去创作页生成。' };
+
+  function mcHead(counts, sub) {
+    const btn = (key, label) =>
+      '<button class="btn btn-sm ' + (mcFilter === key ? 'btn-primary' : 'btn-ghost') +
+      '" data-mc-filter="' + key + '" aria-pressed="' + (mcFilter === key) + '">' +
+      label + (counts ? '（' + counts[key] + '）' : '') + '</button>';
+    return '<div class="page-head"><button class="back" onclick="showPage(\'home\')">←</button>' +
+      '<h2>我的创作</h2><span class="sub">' + sub + '</span></div>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px">' +
+      btn('all', '全部') + btn('video', '视频') + btn('image', '图片') + '</div>';
+  }
+
+  function mcBindFilter(body) {
+    body.querySelectorAll('[data-mc-filter]').forEach(b => b.onclick = () => {
+      mcFilter = b.dataset.mcFilter;
+      if (mcList) renderMyCreations(); else paintMyCreations();
+    });
+  }
+
+  async function paintMyCreations() {
     const body = document.getElementById('assetsBody');
     if (!body) return;
-    body.innerHTML = '<div class="page-head"><button class="back" onclick="showPage(\'home\')">←</button>' +
-      '<h2>生成视频</h2><span class="sub">只看创作页生成的无项目视频</span></div><div class="hint">加载中…</div>';
-    let list = [];
-    try { list = await api3('/api/create-video/records?kind=video') || []; }
-    catch (e) { body.innerHTML += '<div class="hint">加载失败：' + esc3(e.message) + '</div>'; return; }
-    const st = { pending_confirm: '待确认计费', generating: '生成中', succeeded: '已完成', failed: '失败可重试' };
-    body.innerHTML = '<div class="page-head"><button class="back" onclick="showPage(\'home\')">←</button>' +
-      '<h2>生成视频</h2><span class="sub">只看创作页生成的无项目视频 · ' + list.length + ' 条</span></div>' +
+    body.innerHTML = mcHead(null, '创作页生成的无项目图片与视频') +
+      '<div class="hint">加载中…</div>';
+    mcBindFilter(body);
+    try { mcList = await api3('/api/create-video/records') || []; }
+    catch (e) {
+      body.innerHTML = mcHead(null, '创作页生成的无项目图片与视频') +
+        '<div class="hint" style="padding:18px 0">加载失败：' + esc3(e.message) +
+        ' <button class="btn btn-ghost btn-sm" data-mc-reload="1">重试加载</button></div>';
+      mcBindFilter(body);
+      const rb = body.querySelector('[data-mc-reload]');
+      if (rb) rb.onclick = () => paintMyCreations();
+      return;
+    }
+    renderMyCreations();
+  }
+
+  function renderMyCreations() {
+    const body = document.getElementById('assetsBody');
+    if (!body || !mcList) return;
+    const kindOf = r => r.kind === 'image' ? 'image' : 'video';
+    const counts = { all: mcList.length,
+      video: mcList.filter(r => kindOf(r) === 'video').length,
+      image: mcList.filter(r => kindOf(r) === 'image').length };
+    const list = mcFilter === 'all' ? mcList
+      : mcList.filter(r => kindOf(r) === mcFilter);
+    body.innerHTML = mcHead(counts,
+      '创作页生成的无项目图片与视频 · 共 ' + counts.all + ' 条') +
       (list.length
         ? '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px">' +
-          list.map(r => `<div class="panel-box">
-            ${r.status === 'succeeded' && r.output_path
-              ? `<video controls preload="metadata" style="width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:10px;background:#000" src="/api/create-video/records/${r.id}/file?kind=output"></video>`
-              : `<div style="width:100%;aspect-ratio:16/9;border-radius:10px;background:rgba(255,255,255,.05);display:flex;align-items:center;justify-content:center;color:#9fb3c8">${st[r.status] || r.status}</div>`}
-            <div style="margin:8px 0 4px;font-size:13px">${esc3(r.prompt)}</div>
-            <div style="font-size:11.5px;color:#9fb3c8">${esc3(r.model)} · ${esc3(r.aspect)} · ${r.duration}秒 · ${st[r.status] || r.status}
-              ${r.attached ? ' · 已挂 ' + esc3(r.attached.project_id) + ' ' + esc3(r.attached.episode || '') + ' ' + esc3(r.attached.segment || '') : ''}</div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
-              ${r.status === 'succeeded' ? `<a class="btn btn-ghost btn-sm" href="/api/create-video/records/${r.id}/file?kind=output&download=1">⬇ 下载</a>
-              <button class="btn btn-primary btn-sm" data-cv3-attach="${r.id}">挂到项目</button>` : ''}
-            </div></div>`).join('') + '</div>'
-        : '<div class="hint" style="padding:18px 0">还没有创作视频。去「创作」页写提示词生成第一条。</div>');
-    body.querySelectorAll('[data-cv3-attach]').forEach(b =>
-      b.onclick = () => window.__attachCreation(b.dataset.cv3Attach, 'video', paintCreationVideos));
+          list.map(r => {
+            const kind = kindOf(r);
+            const when = r.created_at
+              ? new Date(r.created_at * 1000).toLocaleString() : '';
+            const cost = r.estimated_cost === 0 ? '¥0'
+              : '¥' + Number(r.estimated_cost || 0).toFixed(2) +
+                (r.price_estimated ? '（估算）' : '');
+            const st = MC_STATUS_LABEL[r.status] || r.status;
+            const media = r.status === 'succeeded' && r.output_path
+              ? (kind === 'image'
+                ? '<img style="width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:10px;background:#000" src="/api/create-video/records/' + r.id + '/file?kind=output">'
+                : '<video controls preload="metadata" style="width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:10px;background:#000" src="/api/create-video/records/' + r.id + '/file?kind=output"></video>')
+              : '<div style="width:100%;aspect-ratio:16/9;border-radius:10px;background:rgba(255,255,255,.05);display:flex;align-items:center;justify-content:center;color:#9fb3c8;font-size:13px">' +
+                (r.status === 'generating' ? '⏳ 生成中…' : r.status === 'failed' ? '⚠️ 生成失败' : st) + '</div>';
+            const imgs = (r.images || []).map((_, i) =>
+              '<img src="/api/create-video/records/' + r.id + '/file?kind=image&index=' + i +
+              '" style="width:36px;height:36px;object-fit:contain;border-radius:6px">').join(' ');
+            return '<div class="panel-box">' + media +
+              '<div style="margin:8px 0 4px;font-size:13px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">' + esc3(r.prompt) + '</div>' +
+              '<div style="font-size:11.5px;color:#9fb3c8;line-height:1.7">' +
+              (kind === 'image' ? '图片' : '视频') + ' · ' +
+              esc3(MC_MODEL_LABEL[r.model] || r.model) + ' · ' +
+              esc3(kind === 'image' && r.mode === 'reference_image' ? '参考图生图' : (MC_MODE_LABEL[r.mode] || r.mode)) + '<br>' +
+              esc3(r.aspect) + (kind === 'image' ? '' : ' · ' + r.duration + '秒' +
+                (r.resolution ? ' · ' + esc3(r.resolution) : '')) +
+              ' · ' + cost + ' · ' + st +
+              (r.task_status ? ' · 队列 ' + esc3(r.task_status) : '') +
+              (r.attached ? ' · 已挂 ' + esc3(r.attached.project_id) + ' ' +
+                esc3(r.attached.episode || '') + ' ' + esc3(r.attached.segment || '') : '') +
+              (when ? '<br>' + when : '') + '</div>' +
+              (imgs ? '<div style="display:flex;gap:6px;margin-top:6px">' + imgs + '</div>' : '') +
+              (r.error ? '<div style="color:#ffb4ab;font-size:12px;margin-top:6px">' + esc3(r.error) + '</div>' : '') +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">' +
+              (r.status === 'succeeded'
+                ? '<a class="btn btn-ghost btn-sm" href="/api/create-video/records/' + r.id + '/file?kind=output&download=1">⬇ 下载</a>' +
+                  '<button class="btn btn-primary btn-sm" data-mc-attach="' + r.id + '" data-mc-kind="' + kind + '">挂到项目</button>'
+                : '') +
+              (r.status === 'failed'
+                ? '<button class="btn btn-primary btn-sm" data-mc-retry="' + r.id + '">重试</button>' : '') +
+              '<button class="btn btn-ghost btn-sm" data-mc-reuse="' + r.id + '">复用提示词</button>' +
+              (r.status !== 'generating'
+                ? '<button class="btn btn-ghost btn-sm" data-mc-del="' + r.id + '" style="color:#ff9d94">删除</button>' : '') +
+              '</div></div>';
+          }).join('') + '</div>'
+        : '<div class="hint" style="padding:18px 0">' + MC_EMPTY[mcFilter] + '</div>');
+    mcBindFilter(body);
+    body.querySelectorAll('[data-mc-attach]').forEach(b =>
+      b.onclick = () => window.__attachCreation(b.dataset.mcAttach, b.dataset.mcKind, paintMyCreations));
+    body.querySelectorAll('[data-mc-retry]').forEach(b => b.onclick = async () => {
+      try {
+        await api3('/api/create-video/records/' + b.dataset.mcRetry + '/retry', { method: 'POST' });
+        toast3('已重新提交生成'); paintMyCreations();
+      } catch (e) { toast3('重试失败：' + e.message); }
+    });
+    body.querySelectorAll('[data-mc-reuse]').forEach(b => b.onclick = () => {
+      const r = mcList.find(x => x.id === b.dataset.mcReuse);
+      if (!r) return;
+      if (typeof showPage === 'function') showPage('home');
+      setTimeout(() => {
+        const kindSel = document.getElementById('cvKind');
+        const kind = r.kind === 'image' ? 'image' : 'video';
+        if (kindSel && kindSel.value !== kind) {
+          kindSel.value = kind;
+          kindSel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        const setIf = (id, val) => {
+          const el = document.getElementById(id);
+          if (el && val && [...el.options].some(o => o.value === String(val))) {
+            el.value = String(val);
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        };
+        setIf('cvModel', r.model); setIf('cvMode', r.mode);
+        setIf('cvAspect', r.aspect); setIf('cvResolution', r.resolution);
+        const dur = document.getElementById('cvDurationVal');
+        if (dur && r.duration) { dur.value = r.duration; dur.dispatchEvent(new Event('change', { bubbles: true })); }
+        const input = document.getElementById('mainInput');
+        if (input) {
+          input.value = r.prompt || '';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.focus();
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        toast3('已填回创作页输入框，改完点 ↑ 重新生成（参考图需重新上传）');
+      }, 60);
+    });
+    body.querySelectorAll('[data-mc-del]').forEach(b => b.onclick = async () => {
+      const ok = window.appConfirm
+        ? await window.appConfirm({ title: '删除这条创作', icon: '🗑️',
+            message: '记录和文件会一并删除，不能恢复。', okText: '删除', cancelText: '取消' })
+        : confirm('删除这条创作？记录和文件会一并删除，不能恢复。');
+      if (!ok) return;
+      try {
+        await api3('/api/create-video/records/' + b.dataset.mcDel, { method: 'DELETE' });
+        toast3('已删除'); paintMyCreations();
+      } catch (e) { toast3('删除失败：' + e.message); }
+    });
+    clearTimeout(mcTimer);
+    if (mcList.some(r => r.status === 'generating')) {
+      mcTimer = setTimeout(() => {
+        if (document.querySelector('[data-mc-filter]')) paintMyCreations();
+      }, 6000);
+    }
   }
 
   /* ---- 作品挂项目对话框（图片选类别 / 视频选项目→剧集）---- */
@@ -563,11 +706,11 @@
     } catch (e) { toast3('挂载失败：' + e.message); }
   };
 
-  /* ---- 入口覆盖：画布页 / 生成视频页 + 左导航改名 ---- */
+  /* ---- 入口覆盖：画布页 / 我的创作页 + 左导航改名 ---- */
   ensureStyle();
-  document.querySelectorAll('[data-nav="assets"] .lbl').forEach(el => { el.textContent = '生成视频'; });
+  document.querySelectorAll('[data-nav="assets"] .lbl').forEach(el => { el.textContent = '我的创作'; });
   document.querySelectorAll('.tabbar [data-nav="assets"]').forEach(el => {
-    el.childNodes.forEach(n => { if (n.nodeType === 3) n.textContent = '视频'; });
+    el.childNodes.forEach(n => { if (n.nodeType === 3) n.textContent = '创作'; });
   });
   window.paintCanvas = async function () {
     ensureStyle();
@@ -590,5 +733,5 @@
     }
     loadCanvas();
   };
-  window.paintAssets = paintCreationVideos;
+  window.paintAssets = paintMyCreations;
 })();

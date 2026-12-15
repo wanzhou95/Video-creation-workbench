@@ -5962,7 +5962,7 @@
         }
         // home/canvas/assets/history/projects — 正常走
         const titles = { home: '', projects: '项目列表', minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室',
-                         canvas: '画布', assets: '生成视频', history: '历史' };
+                         canvas: '画布', assets: '我的创作', history: '历史' };
         const meta = {
           home: ['创作', '—'],
           projects: ['项目列表', '选择一个项目进入工作室'],
@@ -5970,7 +5970,7 @@
           manju: ['漫剧工作室', (META && META.aspect ? META.aspect + ' · ' + (META.seconds || 22) + 's' : '—')],
           product: ['商品短剧工作室', (META && META.aspect ? META.aspect + ' · ' + (META.seconds || 22) + 's' : '—')],
           canvas: ['项目画布', '文档是数据库'],
-          assets: ['生成视频', '创作页无项目视频'],
+          assets: ['我的创作', '创作页生成的图片与视频'],
           history: ['历史', '—'],
         };
         state.page = id;
