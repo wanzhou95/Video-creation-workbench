@@ -18,6 +18,8 @@ import logging
 import time
 from dataclasses import dataclass, field
 
+from . import provider_errors
+
 log = logging.getLogger(__name__)
 
 
@@ -76,6 +78,7 @@ class LLMClient:
     def chat(self, messages: list[dict], tools: list[dict]) -> Reply:
         """主通道 → 逐级兜底 → 延迟再试主通道（每路最多 1 次退避重试）。"""
         last_err: Exception | None = None
+        balance_msg = ""
         for idx, ch in enumerate(self.channels):
             for delay in (0, 2 if idx == 0 else 1):
                 if delay:
@@ -90,6 +93,7 @@ class LLMClient:
                     return reply
                 except Exception as e:
                     last_err = e
+                    balance_msg = balance_msg or _balance_msg_for(ch, e)
                     if not _retryable(e) or delay:
                         break       # 非可重试错误或已退避过，切下一路
             if idx + 1 < len(self.channels):
@@ -106,6 +110,9 @@ class LLMClient:
             return reply
         except Exception as e:
             last_err = e
+            balance_msg = balance_msg or _balance_msg_for(self.channels[0], e)
+        if balance_msg:
+            raise RuntimeError(balance_msg) from last_err
         if last_err is not None:
             raise last_err
         raise RuntimeError("LLMClient.chat: 未知失败")
@@ -132,6 +139,18 @@ class LLMClient:
         if getattr(resp, "usage", None):
             usage = {"prompt": resp.usage.prompt_tokens, "completion": resp.usage.completion_tokens}
         return Reply(text=msg.content or "", tool_calls=calls, usage=usage)
+
+
+def _balance_msg_for(channel: dict, err: Exception) -> str:
+    """通道错误是余额/欠费时返回中文充值提示，否则空串。"""
+    status = getattr(err, "status_code", None) or getattr(
+        getattr(err, "response", None), "status_code", None)
+    label = str(channel.get("label") or channel.get("provider") or "")
+    provider = ("火山方舟" if ("火山" in label or "方舟" in label
+                              or channel.get("provider") == "ark")
+                else "硅基流动" if "硅基" in label
+                else "智谱" if "智谱" in label else label or "文本供应商")
+    return provider_errors.friendly_error(provider, str(err), status) or ""
 
 
 def _retryable(err: Exception) -> bool:

@@ -24,6 +24,8 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import provider_errors
+
 # ---------------------------------------------------------------- 模型注册表
 # 参数/计价来源：2026-12-14 官方文档核实（百炼 Wan3/HappyWan、火山方舟 Seedance）。
 # Seedance 按 token 计费，price_per_second 为官方公式换算估算值（16:9、输入不含视频），
@@ -1873,6 +1875,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     if suite != "muse":
         provider, model = media.validate_image_channel(provider, model)
     results = []
+    stopped = None
     for a in todo:
         if a["kind"] == "product":
             imgs = media.product_images(p.root)
@@ -1943,18 +1946,36 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             if not confirm:
                 raise ValueError("A 套设定图生成需 confirm=true（计费闸门）")
             from . import styles as _styles
-            res = media.run_image(_styles.apply_style_to_prompt(
-                                      prompt, _styles.project_style(p, ep)),
-                                  pid=p.root.name, ep=ep,
-                                  provider=provider, image_model=model,
-                                  aspect_ratio=(_character_aspect(
-                                      _styles.project_style(p, ep),
-                                      a.get("asset_role") or "sheet")
-                                      if a["kind"] == "character"
-                                      else nodes.project_aspect(p)),
-                                  anchor_label=Path(a["file"]).stem,
-                                  out_dir=home, node_type="asset",
-                                  reference_image=refs[0]["path"] if refs else None)
+            try:
+                res = media.run_image(_styles.apply_style_to_prompt(
+                                          prompt, _styles.project_style(p, ep)),
+                                      pid=p.root.name, ep=ep,
+                                      provider=provider, image_model=model,
+                                      aspect_ratio=(_character_aspect(
+                                          _styles.project_style(p, ep),
+                                          a.get("asset_role") or "sheet")
+                                          if a["kind"] == "character"
+                                          else nodes.project_aspect(p)),
+                                      anchor_label=Path(a["file"]).stem,
+                                      out_dir=home, node_type="asset",
+                                      reference_image=refs[0]["path"] if refs else None)
+            except Exception as e:  # noqa: BLE001 欠费立即停批，不逐张重复报错
+                if getattr(e, "balance", False) or \
+                        provider_errors.is_balance_error(str(e)):
+                    results.append({**a, "status": "failed_balance",
+                                    "error": str(e)})
+                    done_n = sum(1 for x in results
+                                 if x["status"] in ("generated",
+                                                    "copied_original",
+                                                    "kept_existing"))
+                    stopped = {
+                        "reason": "balance", "error": str(e),
+                        "generated": done_n,
+                        "not_generated": len(todo) - done_n,
+                        "note": "余额不足已停止后续生成；已生成的保留，"
+                                "失败与未生成的未计费；充值后重试，或在确认框换 Muse ¥0 / 其他生图模型继续"}
+                    break
+                raise
             src = Path(res["output_path"])
             dst = home / a["file"]
             if src.resolve() != dst.resolve():
@@ -1971,6 +1992,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     out = {"suite": suite, "provider": provider if suite != "muse" else "muse",
            "model": model if suite != "muse" else "", "results": results,
            "remaining_missing": [a["file"] for a in assets_status(p, ep)["missing"]]}
+    if stopped:
+        out["stopped"] = stopped
     return out
 
 
@@ -2670,6 +2693,10 @@ def run_ciyuan_video(client, payload: dict, out: Path) -> dict:
             time.sleep(min(float(wait) if str(wait).replace(".", "").isdigit() else 10, 60))
             continue
         if r.status_code >= 400:
+            bal = provider_errors.friendly_error("Ciyuan", r.text[:300],
+                                                 r.status_code)
+            if bal:
+                raise ValueError(bal)
             raise ValueError(f"Ciyuan 提交失败 HTTP {r.status_code}: {r.text[:300]}")
         task_id = str((r.json() or {}).get("id") or "")
         break
@@ -2692,6 +2719,10 @@ def run_ciyuan_video(client, payload: dict, out: Path) -> dict:
             return {"task_id": task_id, "cost_points": cost_points,
                     "remaining_points": remaining}
         if status == "failed":
+            bal = provider_errors.friendly_error(
+                "Ciyuan", str(data.get("error") or data)[:300])
+            if bal:
+                raise ValueError(bal + "（已扣积分自动退回）")
             raise ValueError(f"Ciyuan 视频任务失败（积分自动退 refunded={refunded}）: "
                              f"{str(data.get('error') or data)[:300]}")
         time.sleep(15)
@@ -2708,7 +2739,8 @@ def dashscope_host() -> str:
 
 
 def _poll_and_download(client, *, poll_url: str, headers: dict, out: Path,
-                       extract_url, timeout: int = 1800, interval: int = 10) -> dict:
+                       extract_url, timeout: int = 1800, interval: int = 10,
+                       provider: str = "") -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         r = client.get(poll_url, headers=headers)
@@ -2722,7 +2754,11 @@ def _poll_and_download(client, *, poll_url: str, headers: dict, out: Path,
             out.write_bytes(dl.content)
             return data
         if status in ("FAILED", "failed", "CANCELED", "cancelled"):
-            raise ValueError(f"视频任务失败: {json.dumps(data, ensure_ascii=False)[:400]}")
+            raw = json.dumps(data, ensure_ascii=False)[:400]
+            bal = provider_errors.friendly_error(provider, raw) if provider else None
+            if bal:
+                raise ValueError(bal)
+            raise ValueError(f"视频任务失败: {raw}")
         time.sleep(interval)
     raise ValueError("视频任务轮询超时")
 
@@ -2792,7 +2828,12 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
         host = dashscope_host()
         r = client.post(f"{host}/api/v1/services/aigc/video-generation/video-synthesis",
                         headers=headers, json=payload)
-        r.raise_for_status()
+        if getattr(r, "status_code", 200) >= 400:
+            bal = provider_errors.friendly_error("百炼", r.text[:300],
+                                                 r.status_code)
+            if bal:
+                raise ValueError(bal)
+            raise ValueError(f"百炼提交失败 HTTP {r.status_code}: {r.text[:300]}")
         task_id = (r.json().get("output") or {}).get("task_id")
         if not task_id:
             raise ValueError(f"百炼未返回 task_id: {r.text[:300]}")
@@ -2800,7 +2841,8 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
             client, poll_url=f"{host}/api/v1/tasks/{task_id}", headers=headers,
             out=out,
             extract_url=lambda d: ((d.get("output") or {}).get("task_status"),
-                                   (d.get("output") or {}).get("video_url")))
+                                   (d.get("output") or {}).get("video_url")),
+            provider="百炼")
     elif spec["provider"] == "ciyuan":
         payload = ciyuan_payload(prompt, image_paths, duration=seg["duration"],
                                  ratio=ratio, resolution=resolution,
@@ -2824,7 +2866,12 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
         base = settings.ark_base_url.rstrip("/")
         r = client.post(f"{base}/contents/generations/tasks",
                         headers=headers, json=payload)
-        r.raise_for_status()
+        if getattr(r, "status_code", 200) >= 400:
+            bal = provider_errors.friendly_error("火山方舟", r.text[:300],
+                                                 r.status_code)
+            if bal:
+                raise ValueError(bal)
+            raise ValueError(f"方舟提交失败 HTTP {r.status_code}: {r.text[:300]}")
         task_id = r.json().get("id")
         if not task_id:
             raise ValueError(f"方舟未返回任务 id: {r.text[:300]}")
@@ -2832,7 +2879,8 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
             client, poll_url=f"{base}/contents/generations/tasks/{task_id}",
             headers=headers, out=out,
             extract_url=lambda d: (d.get("status"),
-                                   (d.get("content") or {}).get("video_url")))
+                                   (d.get("content") or {}).get("video_url")),
+            provider="火山方舟")
     actual_model = (settings.ciyuanart_seedance_model
                     if spec["provider"] == "ciyuan" else spec["model_id"])
     entry = register_segment_version(p, ep, index, out, model=actual_model,

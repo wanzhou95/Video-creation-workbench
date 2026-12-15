@@ -58,6 +58,9 @@
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   /** 原型里若定义了 toast 就复用，否则退化为 console.log。 */
   const notify = m => (typeof toast === 'function' ? toast(m) : console.log(m));
+/* 余额/欠费错误充值前重试无效，不标「可重试」 */
+const isBalanceErr = m => /余额不足|已欠费|欠费|积分不足|overdue balance|insufficient/i.test(String(m || ''));
+const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   /* 长列表收纳显示：卡面上只给摘要（前几个 + 总数），完整列表进 title 悬停。
      缺图卡曾把「段17,18,19,…」整串铺在占位区横向溢出跨卡重叠，统一走这里。 */
   const listSummaryText = (items, unit) => {
@@ -492,7 +495,7 @@
             : '人物表已生成：' + r.target + '，刷新④后人物图提示词带年龄/造型');
           if (onDone) await onDone();
         } catch (e) {
-          notify('补生成人物表失败：' + e.message + '（可重试）');
+          notify('补生成人物表失败：' + e.message + retrySuffix(e.message));
           btn.disabled = false; btn.textContent = label0;
         }
       };

@@ -40,6 +40,7 @@ from . import styles
 from . import users as user_store
 from . import muse_auto
 from . import product_drama
+from . import provider_errors
 from . import pd_auto
 from . import canvas as canvas_layer
 from . import create_video
@@ -2419,7 +2420,16 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                     resolution=body.resolution, instruction=body.instruction)
             except Exception as e:  # noqa: BLE001 单段失败记录后继续其余段
                 JOBS[jid].setdefault("errors", []).append(
-                    {"index": x["index"], "error": f"{type(e).__name__}: {e}"})
+                    {"index": x["index"], "error": str(e)})
+                if getattr(e, "balance", False) or \
+                        provider_errors.is_balance_error(str(e)):
+                    # 欠费立即停批：后续段不再逐段重复报错/提交
+                    JOBS[jid].update(
+                        done=i, stopped_reason="balance", error=str(e),
+                        note=f"余额不足已停止后续生成：已完成 {i} 段，"
+                             f"剩余 {len(todo) - i} 段未生成未计费，"
+                             "充值后重新一键生成")
+                    break
             JOBS[jid]["done"] = i + 1
         JOBS[jid].update(status="done", ok=not JOBS[jid].get("errors"),
                          finished=time.time())

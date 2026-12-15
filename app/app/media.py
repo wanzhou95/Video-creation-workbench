@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import styles
+from . import provider_errors, styles
 from .config import settings
 from .project import Project
 
@@ -253,11 +253,20 @@ def _field(body: str, key: str) -> str:
 
 
 class MediaError(RuntimeError):
-    """媒体任务失败；submitted 标记远端请求是否已发出（已发出 = 已计费，走 collect 找回）。"""
+    """媒体任务失败；submitted 标记远端请求是否已发出（已发出 = 已计费，走 collect 找回）；
+    balance 标记余额/欠费错误（充值前重试无效，批量生成应立即停批）。"""
 
-    def __init__(self, message: str, *, submitted: bool = False):
+    def __init__(self, message: str, *, submitted: bool = False,
+                 balance: bool = False):
         super().__init__(message)
         self.submitted = submitted
+        self.balance = balance
+
+
+def _balance_media_error(provider: str, raw: object,
+                         status: int | None = None) -> MediaError | None:
+    msg = provider_errors.friendly_error(provider, raw, status)
+    return MediaError(msg, balance=True) if msg else None
 
 
 @dataclass
@@ -1227,6 +1236,9 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
     br = data.get("base_resp", {})
     if br.get("status_code") != 0:
         _update_job(run_id, status="failed", error=json.dumps(br, ensure_ascii=False)[:300])
+        bal = _balance_media_error("MiniMax", br.get("status_msg"))
+        if bal:
+            raise bal
         raise MediaError(f"Image 失败: {br.get('status_msg')}")
     # 响应结构: { data: { image_urls: [...] }, base_resp: { status_code: 0 } }
     img_url = None
@@ -1309,6 +1321,10 @@ def _run_image_siliconflow(prompt, *, pid, ep, aspect_ratio, image_model, shot,
         url = imgs[0].get("url")
     if not url:
         _update_job(run_id, status="failed", error=json.dumps(data, ensure_ascii=False)[:300])
+        bal = _balance_media_error(
+            "硅基流动", json.dumps(data, ensure_ascii=False), r.status_code)
+        if bal:
+            raise bal
         raise MediaError("硅基流动图片响应里没找到 url")
     try:
         rd = requests.get(url, timeout=60)
@@ -1378,6 +1394,11 @@ def _run_image_volcengine(prompt, *, pid, ep, aspect_ratio, image_model, shot,
     if err:
         _update_job(run_id, status="failed",
                     error=f"{err.get('code', '')} {err.get('message', '')}"[:300])
+        bal = _balance_media_error(
+            "火山方舟", f"{err.get('message') or ''} {err.get('code') or ''}",
+            r.status_code)
+        if bal:
+            raise bal
         raise MediaError(f"火山 Seedream 生图失败: {err.get('message') or err.get('code')}")
     imgs = data.get("data") or []
     url = imgs[0].get("url") if imgs and isinstance(imgs[0], dict) else None
@@ -1416,6 +1437,9 @@ def _run_voice_siliconflow(text, *, pid, ep, voice_id, shot, model) -> dict:
                                 "response_format": "mp3"},
                           headers=_sf_headers(), timeout=120)
         if r.status_code != 200 or not r.content:
+            bal = _balance_media_error("硅基流动", r.text[:300], r.status_code)
+            if bal:
+                raise bal
             raise MediaError(f"硅基流动配音失败 HTTP {r.status_code}: {r.text[:200]}")
         out_path.write_bytes(r.content)
     except MediaError:
