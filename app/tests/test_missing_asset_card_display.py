@@ -1,0 +1,72 @@
+"""设定图缺图卡显示收纳：段号长串不再铺卡面横向溢出跨卡重叠。
+
+覆盖：共享摘要 helper（前 3 个 + 总数、完整列表进 title）、节点工作台④与
+工作室④设定图卡、节点③⑤/工作室⑤段卡片小缩略与缺图行、素材库长名/路径
+截断、拼接按钮长串收纳；生成/上传按钮接线不变。
+"""
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ADAPTER = (ROOT / "app/web/adapter.js").read_text(encoding="utf-8")
+
+
+def test_summary_helpers_exist():
+    assert "const listSummaryText = (items, unit) => {" in ADAPTER
+    assert "list.slice(0, 3).join('、') + ' 等 ' + list.length" in ADAPTER
+    assert "const segRefText = segments => {" in ADAPTER
+    assert "' 等 ' + list.length + ' 段引用'" in ADAPTER
+    # 完整段号只进 title 悬停，不铺卡面
+    assert "const segRefTitle = segments => {" in ADAPTER
+    assert "'被段 ' + list.join(',') + ' 引用（共 '" in ADAPTER
+
+
+def test_missing_asset_box_contained():
+    assert "const missingAssetBox = a =>" in ADAPTER
+    assert "title=\"' + esc(segRefTitle(a.segments) || '缺图') + '\"" in ADAPTER
+    # 占位区收在卡内：overflow hidden + 摘要单行省略号，红色只标「缺图」
+    assert "overflow:hidden;" in ADAPTER
+    assert "text-overflow:ellipsis;white-space:nowrap" in ADAPTER
+    assert ">缺图</div>" in ADAPTER
+    assert "esc(segRefText(a.segments))" in ADAPTER
+    # 节点④ + 工作室④ 两处都走同一占位（定义 1 + 调用 2）
+    assert ADAPTER.count("missingAssetBox(a)") == 2
+
+
+def test_no_raw_segment_string_on_cards():
+    # 旧写法：整串段号直接拼进占位区（截图溢出根源），不许回来
+    assert "' · 段' + a.segments.join(',')" not in ADAPTER
+    assert "'缺图 · 段' + a.segments.join(',')" not in ADAPTER
+    assert "a.segments.join" not in ADAPTER
+
+
+def test_card_filename_and_kind_truncated():
+    assert "const truncLine = (text, extra) =>" in ADAPTER
+    assert "truncLine(a.file)" in ADAPTER
+    assert "kindLabel[a.kind] || a.kind) + ' · ' + a.name" in ADAPTER
+    # 生成/上传按钮接线不变
+    assert 'data-pd-asset-gen="' in ADAPTER
+    assert 'data-pd-asset-upload="' in ADAPTER
+    assert "传提示词生成" in ADAPTER and "上传替换" in ADAPTER
+
+
+def test_segment_thumb_and_missing_line_summarized():
+    assert "const missingThumbBox = u =>" in ADAPTER
+    # 节点段卡片 + 工作室⑤ 两处小缩略（定义 1 + 调用 2）
+    assert ADAPTER.count("missingThumbBox(u)") == 2
+    assert "esc(listSummaryText(sg.missing, '张'))" in ADAPTER
+    assert "esc(listSummaryText(s.missing, '张'))" in ADAPTER
+    # 缺图全量进 title
+    assert "esc('缺设定图：' + sg.missing.join('、'))" in ADAPTER
+    assert "esc('缺设定图：' + s.missing.join('、'))" in ADAPTER
+
+
+def test_materials_and_dialog_lists_contained():
+    # 素材库卡：长名/长路径单行省略号 + title 全量，卡片 min-width:0 防撑破网格
+    assert "min-width:0;overflow:hidden" in ADAPTER
+    assert "title=\"' + esc(m.path) + '\"" in ADAPTER
+    # 视频树镜头串、引用登记出现处、⑤弹窗长串、拼接按钮都走摘要
+    assert "esc(listSummaryText(sg.shots || [], '镜'))" in ADAPTER
+    assert "esc(listSummaryText(pv.appears_in || [], '处'))" in ADAPTER
+    assert "listSummaryText(missNames, '张')" in ADAPTER
+    assert "segRefText(noSel.map(s => s.index))" in ADAPTER
+    assert "listSummaryText(concatPreview.missing, '镜')" in ADAPTER

@@ -58,6 +58,49 @@
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   /** 原型里若定义了 toast 就复用，否则退化为 console.log。 */
   const notify = m => (typeof toast === 'function' ? toast(m) : console.log(m));
+  /* 长列表收纳显示：卡面上只给摘要（前几个 + 总数），完整列表进 title 悬停。
+     缺图卡曾把「段17,18,19,…」整串铺在占位区横向溢出跨卡重叠，统一走这里。 */
+  const listSummaryText = (items, unit) => {
+    const list = (items || []).map(String);
+    if (!list.length) return '';
+    if (list.length <= 3) return list.join('、');
+    return list.slice(0, 3).join('、') + ' 等 ' + list.length + (unit || '项');
+  };
+  const segRefText = segments => {
+    const list = (segments || []).map(String);
+    if (!list.length) return '';
+    if (list.length <= 3) return '段 ' + list.join('、');
+    return '段 ' + list.slice(0, 3).join('、') + ' 等 ' + list.length + ' 段引用';
+  };
+  const segRefTitle = segments => {
+    const list = (segments || []).map(String);
+    return list.length ? '被段 ' + list.join(',') + ' 引用（共 ' + list.length + ' 段）' : '';
+  };
+  /* 缺图占位（设定图卡 150px）：居中标识 + 引用摘要，文字收在卡内不溢出；
+     红色只用在「缺图」标识，摘要用次级灰。完整段号悬停 title 看。 */
+  const missingAssetBox = a =>
+    '<div title="' + esc(segRefTitle(a.segments) || '缺图') + '" ' +
+    'style="width:150px;max-width:100%;aspect-ratio:4/3;box-sizing:border-box;overflow:hidden;' +
+    'display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:8px;' +
+    'background:rgba(255,80,80,.07);border:1px dashed rgba(255,120,120,.35);border-radius:8px;text-align:center">' +
+    '<div style="font-size:20px;line-height:1;opacity:.55">🖼</div>' +
+    '<div style="color:#ff8a8e;font-size:13px;font-weight:600;line-height:1.3">缺图</div>' +
+    (a.segments && a.segments.length
+      ? '<div style="color:var(--txt2);font-size:11px;line-height:1.4;max-width:100%;overflow:hidden;' +
+        'text-overflow:ellipsis;white-space:nowrap">' + esc(segRefText(a.segments)) + '</div>' : '') +
+    '</div>';
+  /* 段卡片小缩略缺图（72px）：只标图号，文件名进 title */
+  const missingThumbBox = u =>
+    '<div title="' + esc('图' + u.n + ' 缺图：' + (u.file || u.name || '')) + '" ' +
+    'style="width:72px;aspect-ratio:4/3;box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column;' +
+    'align-items:center;justify-content:center;gap:2px;background:rgba(255,80,80,.07);' +
+    'border:1px dashed rgba(255,120,120,.35);border-radius:6px;text-align:center">' +
+    '<span style="color:#ff8a8e;font-size:11px;font-weight:600;line-height:1.3">缺图</span>' +
+    '<span style="color:var(--txt2);font-size:10px;line-height:1.3">图' + u.n + '</span></div>';
+  /* 单行截断（长文件名/类别行）：省略号兜底，全名靠 title */
+  const truncLine = (text, extra) =>
+    '<div title="' + esc(text) + '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
+    'white-space:nowrap' + (extra || '') + '">' + esc(text) + '</div>';
 
   /* =========================================================
      统一确认框：替掉浏览器原生 confirm()（那玩意儿是浏览器 chrome，
@@ -2054,7 +2097,9 @@
             (sg.thumbnail ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
               encodeURIComponent(sg.thumbnail) + '" target="_blank" title="点击打开原图大图"><img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
               encodeURIComponent(sg.thumbnail) + '" style="width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in"></a>' : '') +
-            '<div style="margin-top:6px"><b>' + esc(sg.seg) + '</b> ' + esc((sg.shots || []).join(',')) +
+            '<div style="margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
+            esc(sg.seg + ' ' + (sg.shots || []).join(',')) + '"><b>' + esc(sg.seg) + '</b> ' +
+            esc(listSummaryText(sg.shots || [], '镜')) +
             ' <span style="color:' + (stColor[sg.status] || '#fff') + '">● ' + esc(sg.status) + '</span></div>' +
             '<div style="font-size:12px;color:var(--txt2)">版本 ' + sg.version_count +
             (sel ? ' · ★v' + sel.version + '（' + esc(sel.suite || sel.source || '') + '）' : '') +
@@ -2145,16 +2190,20 @@
       const mats = d.materials || [];
       return '<h3 style="margin:4px 0 10px">素材库（本项目聚合，图片可引用到节点）</h3>' +
         '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">' +
-        mats.map(m => '<div style="border:1px solid var(--line);border-radius:12px;padding:8px">' +
+        mats.map(m => '<div style="border:1px solid var(--line);border-radius:12px;padding:8px;min-width:0;overflow:hidden">' +
           (m.kind === 'image' ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
             encodeURIComponent(m.path) + '" target="_blank" title="点击打开原图大图"><img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
             encodeURIComponent(m.path) + '" style="width:100%;aspect-ratio:4/3;object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in" onerror="this.style.display=\'none\'"></a>'
             : m.kind === 'video' ? '<video preload="metadata" src="/api/projects/' + encodeURIComponent(PID) +
               '/nodes/asset/file?path=' + encodeURIComponent(m.path) + '" style="width:100%;aspect-ratio:16/9;border-radius:8px;background:#111"></video>'
             : '<div style="font-size:28px;padding:18px;text-align:center">🎧</div>') +
-          '<div style="font-size:12px;margin-top:6px"><b>' + esc(m.name) + '</b> · ' + esc(m.kind) + '<br>' +
-          '<span style="color:var(--txt2)">' + esc(m.path) + '</span>' +
-          (m.suspect ? '<br><span style="color:#f5c542">⚠ 疑似错图待处理：' + esc(m.suspect_reason || '') + '</span>' : '') +
+          '<div style="font-size:12px;margin-top:6px;line-height:1.5">' +
+          '<div title="' + esc(m.name) + '" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>' +
+          esc(m.name) + '</b> · ' + esc(m.kind) + '</div>' +
+          '<div title="' + esc(m.path) + '" style="color:var(--txt2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+          esc(m.path) + '</div>' +
+          (m.suspect ? '<div title="' + esc(m.suspect_reason || '') + '" style="color:#f5c542;overflow:hidden;' +
+            'text-overflow:ellipsis;white-space:nowrap">⚠ 疑似错图待处理：' + esc(m.suspect_reason || '') + '</div>' : '') +
           '<br>' + dl(m.path, PID + '_' + m.name) +
           (m.kind === 'image' ? '<button class="btn btn-ghost btn-sm" data-mat-ref="' + esc(m.path) + '">引用登记…</button>' : '') +
           '</div></div>').join('') + '</div>' +
@@ -2305,8 +2354,7 @@
                   encodeURIComponent(u.path) + '" target="_blank" title="图' + u.n + ' ' + esc(u.name) + '">' +
                   '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
                   encodeURIComponent(u.path) + '" style="width:72px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px"></a>'
-                : '<div style="width:72px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;' +
-                  'background:rgba(255,80,80,.08);color:#ff8a8e;border-radius:6px;font-size:11px">缺图' + u.n + '</div>') +
+                : missingThumbBox(u)) +
                 '<div style="font-size:11px;color:var(--txt2);max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
                 esc(u.file) + '">图' + u.n + ' ' + esc(u.name) + '</div>' +
                 '<label class="btn btn-ghost btn-sm" style="font-size:11px;padding:2px 6px">' + (u.exists ? '换图' : '上传') +
@@ -2321,8 +2369,9 @@
                 (sg.muse_task ? ' · Muse任务 ' + esc(sg.muse_task.status) : '') +
                 (sg.selected ? ' · 已选定 v' + sg.selected : ' · 未选版') + '</span>' +
                 '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">' + thumbs + '</div>' +
-                (sg.missing.length ? '<div style="color:#ff8a8e;font-size:12px;margin-top:4px">缺设定图：' +
-                  esc(sg.missing.join('、')) + '，在上面上传，或到左侧「④ 设定图」传提示词生成</div>' : '') +
+                (sg.missing.length ? '<div style="color:#ff8a8e;font-size:12px;margin-top:4px" title="' +
+                  esc('缺设定图：' + sg.missing.join('、')) + '">缺设定图：' +
+                  esc(listSummaryText(sg.missing, '张')) + '，在上面上传，或到左侧「④ 设定图」传提示词生成</div>' : '') +
                 '<textarea data-node-seg-prompt="' + sg.index + '" style="width:100%;min-height:110px;margin-top:8px;' +
                 'background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:9px;font-size:12px">' +
                 esc(sg.prompt) + '</textarea>' +
@@ -2459,21 +2508,20 @@
             '<p style="color:var(--txt2);font-size:12px">设定图清单共 ' + d.assets.length +
             ' 张，已就绪 ' + (d.assets.length - d.missing.length) + '，缺 ' + d.missing.length +
             (d.missing.length ? ' <button class="btn btn-primary btn-sm" id="nodePdGenMissing">在本页生成全部缺图</button>' : '') + '</p>' +
-            '<div style="display:flex;flex-wrap:wrap;gap:10px">' + d.assets.map(a =>
-              '<div style="width:150px">' + (a.exists
+            '<div style="display:flex;flex-wrap:wrap;gap:12px">' + d.assets.map(a =>
+              '<div style="width:150px;display:flex;flex-direction:column;gap:5px">' + (a.exists
                 ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
-                  encodeURIComponent(a.path) + '" target="_blank"><img src="/api/projects/' +
+                  encodeURIComponent(a.path) + '" target="_blank" title="' + esc(a.file) + '"><img src="/api/projects/' +
                   encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
-                  '" style="width:150px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px"></a>'
-                : '<div style="width:150px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;' +
-                  'background:rgba(255,80,80,.08);color:#ff8a8e;border-radius:8px;font-size:12px">缺图' +
-                  (a.segments.length ? ' · 段' + a.segments.join(',') : '') + '</div>') +
-              '<div style="font-size:12px;color:var(--txt2)">' + esc(a.file) + '<br>' +
-              esc(kindLabel[a.kind] || a.kind) + ' · ' + esc(a.name) + (a.custom ? ' · 自定义' : '') + '</div>' +
-              '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">' +
-              '<button class="btn btn-ghost btn-sm" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
+                  '" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>'
+                : missingAssetBox(a)) +
+              '<div style="font-size:12px;color:var(--txt2);line-height:1.5">' +
+              truncLine(a.file) +
+              truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name + (a.custom ? ' · 自定义' : '')) + '</div>' +
+              '<div style="display:flex;gap:4px;margin-top:auto">' +
+              '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
               '|' + esc(a.name) + '">' + (a.exists ? '改提示词重生' : '传提示词生成') + '</button>' +
-              '<label class="btn btn-ghost btn-sm">上传替换<input type="file" accept="image/*" style="display:none" ' +
+              '<label class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">上传替换<input type="file" accept="image/*" style="display:none" ' +
               'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '"></label></div></div>').join('') + '</div>';
           bindNodeView();
         } catch (e) { pdBox.innerHTML = '<p>设定图清单加载失败：' + esc(e.message) + '</p>'; }
@@ -2976,7 +3024,8 @@
           $('mrInfo').innerHTML = '将登记为 <b>' + esc({ character: '人物', scene: '场景', prop: '道具', product: '商品' }[pv.category] || pv.category) +
             '「' + esc(pv.name) + '」</b>，REF 编号预览 <b>' + esc(pv.ref_preview) + '</b>' +
             (pv.existing ? '（已有同槽位登记，将更新为新版本）' : '（新登记）') +
-            '<br>引用后出现于：' + esc((pv.appears_in || []).join('、')) +
+            '<br>引用后出现于：<span title="' + esc((pv.appears_in || []).join('、')) + '">' +
+            esc(listSummaryText(pv.appears_in || [], '处')) + '</span>' +
             '<br>锁定状态：' + ($('mrLocked').checked ? '锁定' : '不锁定（之后可在人物保存区/图片创作锁定）');
         };
         paint();
@@ -4773,9 +4822,9 @@
           '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
           d.assets.map(a => {
             const img = a.exists
-              ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}" target="_blank"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}" style="width:150px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px"></a>`
-              : '<div style="width:150px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;background:rgba(255,80,80,.08);color:#ff8a8e;border-radius:8px;font-size:12px">缺图 · 段' + a.segments.join(',') + '</div>';
-            return `<div>${img}<div class="hint" style="max-width:150px">${esc(a.file)}<br>${kindLabel[a.kind] || a.kind} · ${esc(a.name)}</div></div>`;
+              ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}" target="_blank" title="${esc(a.file)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>`
+              : missingAssetBox(a);
+            return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}<div class="hint" style="line-height:1.5">${truncLine(a.file)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name)}</div></div>`;
           }).join('') + '</div>' +
           (d.missing.length
             ? '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAssets">生成全部缺图</button>' +
@@ -4831,7 +4880,7 @@
           d.segments.map(s => {
             const thumbs = s.uploads.map(u => u.exists
               ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" target="_blank" title="图${u.n} ${esc(u.name)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" style="width:72px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px"></a>`
-              : `<div style="width:72px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;background:rgba(255,80,80,.08);color:#ff8a8e;border-radius:6px;font-size:11px">缺图${u.n}</div>`).join('');
+              : missingThumbBox(u)).join('');
             const vers = s.versions.map(v =>
               `<button class="btn btn-ghost btn-sm pdSelVer" data-seg="${s.index}" data-ver="${v.version}" ${v.version === s.selected ? 'style="border-color:#7ee2a0;color:#7ee2a0"' : ''}>v${v.version}${v.version === s.selected ? ' ✓选定' : ''}</button>`).join(' ');
             const sel = s.versions.find(v => v.version === s.selected);
@@ -4840,7 +4889,7 @@
             return `<div class="panel-box" style="margin-top:10px"><h3>段${s.index}｜${esc(s.title)} ` +
               `<span class="r">${s.duration}s · ¥${s.price.cost}${s.muse_task ? ' · Muse任务 ' + esc(s.muse_task.status) : ''}</span></h3>` +
               `<div style="display:flex;gap:6px;flex-wrap:wrap">${thumbs}</div>` +
-              (s.missing.length ? `<div class="hint" style="color:#ff8a8e">缺设定图：${esc(s.missing.join('、'))}，先到④补齐</div>` : '') +
+              (s.missing.length ? `<div class="hint" style="color:#ff8a8e" title="${esc('缺设定图：' + s.missing.join('、'))}">缺设定图：${esc(listSummaryText(s.missing, '张'))}，先到④补齐</div>` : '') +
               `<details style="margin-top:6px"><summary class="hint">提示词</summary><pre style="white-space:pre-wrap;font-size:12px">${esc(s.prompt)}</pre></details>` +
               `<div class="btn-row"><button class="btn btn-primary btn-sm pdGenSeg" data-seg="${s.index}">${s.versions.length ? '重新生成本段' : '生成本段'}</button>${vers}</div>${video}</div>`;
           }).join('');
@@ -4878,7 +4927,7 @@
           if (!runnable.length) {
             const missNames = [...new Set(d.segments.flatMap(s => s.missing))];
             return showPrereqDialog({ studio: 'product', step: 4, stepLabel: '④设定图',
-              msg: '所有段都缺设定图（' + missNames.join('、') + '）：先去④设定图补齐，再回来一键生成。' });
+              msg: '所有段都缺设定图（' + listSummaryText(missNames, '张') + '）：先去④设定图补齐，再回来一键生成。' });
           }
           const skippedN = d.segments.length - runnable.length;
           if (!isMuse && !confirm(`API 套一键生成全部可生成段${skippedN ? `（${skippedN} 段缺图将跳过）` : ''}，预览总价 ¥${d.preview_total_cost}，确认计费？`)) return;
@@ -4894,8 +4943,8 @@
           const noSel = d.segments.filter(s => !s.versions.some(v => v.version === s.selected));
           if (noSel.length) {
             return showPrereqDialog({ studio: 'product', step: 5, stepLabel: '⑤视频生成',
-              msg: '还不能拼接：段' + noSel.map(s => s.index).join('、') +
-                ' 还没有选定版视频。先在本步生成这些段并选定版本，再拼接成片。' });
+              msg: '还不能拼接：' + segRefText(noSel.map(s => s.index)).replace('引用', '') +
+                '还没有选定版视频。先在本步生成这些段并选定版本，再拼接成片。' });
           }
           ev.target.disabled = true;
           try {
@@ -5958,8 +6007,10 @@
       const gate = !concatPreview ? '' : !concatPreview.ffmpeg_available ? 'ffmpeg 未找到'
         : concatPreview.missing.length ? `还差 ${concatPreview.missing.length} 镜：${concatPreview.missing.join('、')}`
         : '';
+      const gateShort = !concatPreview || !concatPreview.missing || !concatPreview.missing.length ? gate
+        : `还差 ${concatPreview.missing.length} 镜：${listSummaryText(concatPreview.missing, '镜')}`;
       const concatBtn = gate
-        ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5;cursor:not-allowed" title="${esc(gate)}">${esc(gate)}</button>`
+        ? `<button class="btn btn-ghost btn-sm" disabled style="opacity:.5;cursor:not-allowed;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(gate)}">${esc(gateShort)}</button>`
         : `<button class="btn btn-primary btn-sm" id="realConcat">拼接成片</button>`;
 
       let batchHtml = '', costLine = '';
