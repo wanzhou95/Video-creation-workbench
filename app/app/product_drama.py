@@ -18,7 +18,9 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 # ---------------------------------------------------------------- 模型注册表
@@ -342,6 +344,11 @@ def product_brief(cfg: dict, stage: str) -> str:
                      f"卖点「{prod.get('selling_points') or ''}」；"
                      f"价格「{prod.get('price') or ''}」；"
                      "包装以 输入/商品图/ 上传原图为准，不 AI 重画")
+    if stage in ("script-source", "product-implant"):
+        # 人物表硬要求两套同注入：④人物图靠它取年龄/造型/气质
+        lines.append("- " + CHARACTER_TABLE_RULE
+                     + ("②植入不得删除/删减人物表，涉及人物同步更新。"
+                        if stage == "product-implant" else ""))
     if stage == "product-implant" and str(cfg.get("instruction") or "").strip():
         lines.append("- 剧本修改意见（最高优先级硬约束，改名全局一致）："
                      f"{str(cfg['instruction']).strip()}")
@@ -488,9 +495,181 @@ def load_segments(project_root: Path, ep: str = "EP001") -> dict:
     return parse_segment_prompts(f.read_text(encoding="utf-8", errors="replace"))
 
 
+# ------------------------------------------------------------ 人物表
+# 根因（2026-12-16 用户核查）：①生成规则只写「文件头含人物表」，
+# 没要求造型列，实测人物表只有年龄/身份/性格、无发型服装；②植入
+# 规则没要求保留人物表；21212 更是只有③段提示词、无①②文档。
+# ④人物图只能从段提示词捡零星线索，年龄发型靠模型随机。修复：
+# ①②规则明确人物表五列+造型可生图；④优先读人物表再叠段线索；
+# 缺表时卡面标注并可补生成人物表（独立文档，不覆盖剧本）。
+CHARACTER_TABLE_RULE = (
+    "人物表（硬要求，文件头必含，Markdown 表格五列："
+    "人物 | 年龄 | 身份 | 造型 | 性格/功能）：每个出场人物一行，"
+    "造型必须写到可直接生成人物图的程度——发型、服装（款式/颜色/材质）、"
+    "鞋、配饰、妆容、标志特征（疤/眼镜/胡须等）；有造型变化的"
+    "分「前期：…；后期：…」写清两套，不要混写。人物表是④人物图"
+    "生成的依据，缺造型列视为不合格。")
+
+_CHARACTER_DOCS = ("视频提示词.md", "原剧本.md", "剧本.md", "人物表.md")
+
+
+def _split_looks(look: str) -> list[dict]:
+    """造型列拆多套：前期/后期/造型1/造型2 分开，默认用第一套，
+    不把两套造型混进同一张人物图。"""
+    text = (look or "").strip()
+    if not text:
+        return []
+    parts = re.split(r"(?=(?:前期|后期|造型\s*[一二三四五六七八九十\d]+|"
+                     r"初期|中期|末期)\s*[（(：:])", text)
+    looks = []
+    for part in parts:
+        part = part.strip(" ；;，,")
+        if not part:
+            continue
+        m = re.match(r"(前期|后期|初期|中期|末期|造型\s*[一二三四五六七八九十\d]+)"
+                     r"\s*(?:[（(]([^）)]*)[）)])?\s*[：:]?\s*(.*)$", part, re.S)
+        if m and (m.group(3) or m.group(2)):
+            label = m.group(1) + (f"（{m.group(2)}）" if m.group(2) else "")
+            looks.append({"label": label,
+                          "desc": (m.group(3) or "").strip(" ；;，,")})
+        else:
+            looks.append({"label": "", "desc": part})
+    return [x for x in looks if x["desc"]] or [{"label": "", "desc": text}]
+
+
+def _clean_cell(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").replace("<br>", "；")
+                  .replace("<br/>", "；")).strip(" |")
+
+
+def parse_character_table(text: str) -> dict:
+    """解析人物表：兼容 Markdown 表格（人物/年龄/身份/造型/性格）、
+    列表行「- 名：28 岁，身份。性格」、纯文本列（制表符/多空格分隔）。
+    返回 {人物名: {name, age, identity, look, looks, personality, raw}}。
+    只认真实文档内容，不编造。"""
+    out: dict[str, dict] = {}
+    lines = (text or "").splitlines()
+    in_table = False
+    header: list[str] = []
+    for raw_line in lines:
+        line = raw_line.strip()
+        if re.search(r"人物表|角色表|人物设定", line) and line.startswith("#"):
+            in_table = True
+            continue
+        if in_table and line.startswith("#"):
+            in_table = False
+        # Markdown 表格行
+        if line.startswith("|") and line.endswith("|"):
+            cells = [_clean_cell(c) for c in line.strip("|").split("|")]
+            if all(re.fullmatch(r":?-{2,}:?", c or "-") for c in cells):
+                continue
+            if any(k in "".join(cells) for k in ("人物", "角色")) and \
+                    any(k in "".join(cells) for k in ("年龄", "造型", "身份")):
+                header = cells
+                in_table = True
+                continue
+            if header and len(cells) >= 2 and cells[0]:
+                row = dict(zip(header, cells))
+                name = _clean_cell(row.get("人物") or row.get("角色")
+                                   or cells[0]).strip("* ")
+                if name and name not in ("人物", "角色"):
+                    look = ""
+                    for k, v in row.items():
+                        if "造型" in k or "外貌" in k or "服装" in k:
+                            look = v
+                    out[name] = {
+                        "name": name,
+                        "age": _clean_cell(row.get("年龄", "")),
+                        "identity": _clean_cell(row.get("身份", "")),
+                        "look": look, "looks": _split_looks(look),
+                        "personality": _clean_cell(
+                            row.get("性格/功能") or row.get("性格")
+                            or row.get("功能") or ""),
+                        "raw": "；".join(c for c in cells[1:] if c)}
+                continue
+        # 纯文本列：制表符或 2+ 空格分隔，首列人名、次列年龄
+        if in_table and ("\t" in raw_line or re.search(r"\S\s{2,}\S", line)):
+            cells = [_clean_cell(c) for c in
+                     re.split(r"\t+|\s{2,}", line) if c.strip()]
+            if len(cells) >= 3 and re.search(r"\d", cells[1]):
+                name = cells[0].strip("-* ")
+                look = cells[3] if len(cells) > 3 else ""
+                out[name] = {
+                    "name": name, "age": cells[1],
+                    "identity": cells[2] if len(cells) > 2 else "",
+                    "look": look, "looks": _split_looks(look),
+                    "personality": cells[4] if len(cells) > 4 else "",
+                    "raw": "；".join(cells[1:])}
+                continue
+        # 列表行：- 名：28 岁，身份描述。性格…（造型可能混在描述里）
+        if in_table:
+            m = re.match(r"^[-*]\s*\*{0,2}([^：:，,]{1,12})\*{0,2}\s*[：:]\s*(.+)$",
+                         line)
+            if m:
+                name, desc = m.group(1).strip(), m.group(2).strip()
+                age_m = re.search(r"(\d{1,3})\s*岁", desc)
+                look_clues = [c for c in _clauses(desc)
+                              if any(w in c for w in _APPEAR_WORDS)
+                              and "岁" not in c]
+                look = "，".join(look_clues)
+                out[name] = {
+                    "name": name,
+                    "age": (age_m.group(1) + "岁") if age_m else "",
+                    "identity": desc, "look": look,
+                    "looks": _split_looks(look), "personality": "",
+                    "raw": desc}
+    return out
+
+
+def load_character_table(project_root: Path, ep: str = "EP001") -> dict:
+    """合并各文档人物表：③<①原剧本<②植入剧本<人物表.md（补生成），
+    后者覆盖同名人物；上传/粘贴剧本自带人物表同样生效。"""
+    merged: dict[str, dict] = {}
+    sources: list[str] = []
+    ep_dir = project_root / "剧集" / ep
+    for fname in _CHARACTER_DOCS:
+        f = ep_dir / fname
+        if not f.is_file():
+            continue
+        table = parse_character_table(
+            f.read_text(encoding="utf-8", errors="replace"))
+        if table:
+            sources.append(fname)
+            for name, info in table.items():
+                merged[name] = {**info, "source": fname}
+    return {"characters": merged, "sources": sources,
+            "found": bool(merged)}
+
+
+def character_table_prompt_part(info: dict) -> tuple[str, str]:
+    """人物表 → 人物图提示词片段 + 提醒（多造型默认第一套）。"""
+    bits = []
+    if info.get("age"):
+        age = str(info["age"])
+        bits.append(age if "岁" in age else f"{age}岁")
+    looks = info.get("looks") or []
+    note = ""
+    if looks:
+        first = looks[0]
+        label = f"默认造型{first['label']}" if first.get("label") else "造型"
+        bits.append(f"{label}：{first['desc']}")
+        if len(looks) > 1:
+            others = "、".join(x["label"] or f"造型{i + 2}"
+                               for i, x in enumerate(looks[1:]))
+            note = (f"人物表含多套造型（{others}），本图默认用"
+                    f"{first['label'] or '第一套'}，可在确认框改")
+    if info.get("personality"):
+        bits.append(f"气质：{info['personality']}")
+    elif info.get("identity"):
+        bits.append(f"身份气质：{info['identity'][:60]}")
+    return "；".join(bits), note
+
+
 def assets_status(p, ep: str = "EP001") -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
     parsed = load_segments(p.root, ep)
+    char_table = load_character_table(p.root, ep)
+    characters = char_table["characters"]
     home = asset_home(p.root, ep)
     cfg = p.product_drama() or {}
     from . import styles as _styles
@@ -502,7 +681,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
         # 缺图预备：从③引用段总结专属图片提示词（场景空镜/人物外貌），
         # ③变更后未生成图的总结随之更新；提取不足带 prompt_note 提醒补充
         raw, note = (("", "") if a["kind"] == "product"
-                     else summarize_asset_prompt(a, parsed, cfg, _style))
+                     else summarize_asset_prompt(a, parsed, cfg, _style,
+                                                 characters=characters))
         assets.append({**a, "exists": f.is_file(),
                        "path": f.relative_to(p.root).as_posix() if f.is_file() else "",
                        "size": f.stat().st_size if f.is_file() else 0,
@@ -511,7 +691,10 @@ def assets_status(p, ep: str = "EP001") -> dict:
                        "style_stale": bool(f.is_file() and style_changed
                                            and f.stat().st_mtime < style_changed),
                        "prompt_raw": raw, "prompt_note": note,
-                       # 单张生成确认框展示的最终提示词（画风硬约束已注入；
+                        "has_character_table": bool(
+                            a["kind"] == "character"
+                            and a["name"] in characters),
+                        # 单张生成确认框展示的最终提示词（画风硬约束已注入；
                        # 产品图不 AI 重画）
                        "prompt": ("产品图用上传原图，不 AI 重画" if a["kind"] == "product"
                                   else _final_asset_prompt(
@@ -531,7 +714,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
                 raw, note = (("", "") if kind == "product" else
                              summarize_asset_prompt(
                                  {"file": f.name, "name": f.stem, "kind": kind},
-                                 parsed, cfg, _style))
+                                 parsed, cfg, _style,
+                                 characters=characters))
                 assets.append({"file": f.name, "name": f.stem,
                                "kind": kind, "segments": [],
                                "custom": True, "exists": True,
@@ -551,7 +735,14 @@ def assets_status(p, ep: str = "EP001") -> dict:
     model = (_settings.seedream_image_model if prov == "volcengine"
              else _settings.siliconflow_image_model if prov == "siliconflow"
              else _settings.minimax_image_model)
+    char_names = [a["name"] for a in assets if a["kind"] == "character"]
     return {"assets": assets, "missing": missing,
+            "character_table": {
+                "found": char_table["found"],
+                "sources": char_table["sources"],
+                "names": sorted(characters),
+                "missing_characters": [n for n in dict.fromkeys(char_names)
+                                       if n not in characters]},
             "ready": bool(assets) and not missing,
             "segment_count": len(parsed["segments"]),
             "image_provider": prov, "image_model": model,
@@ -571,7 +762,9 @@ def _final_asset_prompt(p, ep: str, a: dict, cfg: dict,
     """确认框展示 = 实际发出的最终提示词（画风硬约束已注入）。"""
     from . import styles as _styles
     _style = _styles.project_style(p, ep)
-    raw = a.get("prompt_raw") or summarize_asset_prompt(a, parsed, cfg, _style)[0]
+    raw = a.get("prompt_raw") or summarize_asset_prompt(
+        a, parsed, cfg, _style,
+        characters=load_character_table(p.root, ep)["characters"])[0]
     return _styles.apply_style_to_prompt(raw, _style)
 
 
@@ -682,7 +875,8 @@ def _seg_style_line(seg: dict) -> str:
 
 
 def summarize_asset_prompt(a: dict, parsed: dict | None,
-                           cfg: dict, style: dict | None = None) -> tuple[str, str]:
+                           cfg: dict, style: dict | None = None,
+                           characters: dict | None = None) -> tuple[str, str]:
     """从③段提示词引用该素材的段落总结专属图片提示词。
 
     返回 (提示词, 不完整提醒)；提醒非空表示规则提取不到足够描述，
@@ -692,6 +886,15 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
     segs = [s for s in (parsed or {}).get("segments") or []
             if any(u.get("file") == a.get("file") for u in s.get("uploads") or [])]
     if not segs:
+        # 无段引用但有人物表：人物图仍按人物表生成，不套空模板
+        info = (characters or {}).get(name) if kind == "character" else None
+        if info:
+            part, note = character_table_prompt_part(info)
+            body = _character_body(name, style)
+            if part:
+                body += "。人物表（" + info.get("source", "") + "）：" + part
+            body += "。干净浅灰背景，不带具体场景剧情，无文字无水印。"
+            return body, note
         return _asset_prompt(a, cfg, style), (
             "提示词不完整：③段提示词里没有引用这张图的段落，"
             "请在确认框补充画面描述再生成" if parsed else "")
@@ -747,14 +950,33 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             if len(clues) >= 5:
                 break
         body = _character_body(name, style)
+        # 人物表优先（年龄/造型/气质），段提示词线索叠加在后
+        info = (characters or {}).get(name)
+        notes = []
+        if info:
+            part, look_note = character_table_prompt_part(info)
+            if part:
+                body += "。人物表（" + info.get("source", "") + "）：" + part
+            if look_note:
+                notes.append(look_note)
+            if not info.get("look"):
+                notes.append(
+                    f"人物表里{name}缺造型列（发型/服装），提示词只有"
+                    "年龄/身份，可在①②补造型或点「补生成人物表」")
+        elif characters is not None:
+            notes.append(
+                f"缺人物表：{name}不在①原剧本/②植入剧本的人物表里，"
+                "提示词仅来自段提示词线索，年龄发型可能随机；"
+                "去①/②文档补人物表，或点④「补生成人物表」后重新生成")
         if clues:
             clues.sort(key=lambda c: name not in c)  # 本人名的线索优先
             body += "。外貌服装线索（来自段提示词）：" + "；".join(clues[:5])
         body += "。干净浅灰背景，不带具体场景剧情，无文字无水印。"
-        note = "" if clues else (
-            f"提示词不完整：段提示词未描述{name}的外貌/年龄/发型/服装，"
-            "请在确认框补充再生成，避免生成随机长相")
-        return body, note
+        if not clues and not info:
+            notes.append(
+                f"提示词不完整：段提示词未描述{name}的外貌/年龄/发型/服装，"
+                "请在确认框补充再生成，避免生成随机长相")
+        return body, "；".join(notes)
     if kind == "product_use":
         prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
         env = next((_seg_env_line(s) for s in segs if _seg_env_line(s)), "")
@@ -779,6 +1001,114 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
         "提示词不完整：引用段里没提取到该道具的描述，"
         "请在确认框补充材质/形状/颜色再生成")
     return body, note
+
+
+def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
+                             confirm: bool = False, preview: bool = False,
+                             client=None) -> dict:
+    """已有项目缺人物表时补生成：读现有①②③文档，产出独立
+    剧集/<ep>/人物表.md（不覆盖剧本），④人物图提示词自动优先读它。
+    Muse 套建 ¥0 队列任务巡检回写；付费套走文本模型
+    DeepSeek-V4.1-Flash（火山方舟，按 token 计费），preview 只报价、
+    confirm 才调用，不擅自自动跑付费。"""
+    from . import nodes
+    suite = nodes.effective_suite(p, ep, suite)
+    ep_dir = p.root / "剧集" / ep
+    docs = [(fname, ep_dir / fname) for fname in
+            ("原剧本.md", "剧本.md", "视频提示词.md")
+            if (ep_dir / fname).is_file()
+            and (ep_dir / fname).stat().st_size > 0]
+    if not docs:
+        raise ValueError("还没有①原剧本/②剧本/③段提示词，"
+                         "先生成或上传剧本，再补生成人物表")
+    parsed = load_segments(p.root, ep)
+    names = [a["name"] for a in extract_assets(parsed)
+             if a["kind"] == "character"]
+    existing = load_character_table(p.root, ep)
+    instruction = (
+        "根据现有剧本文档补生成人物表，只输出 Markdown 人物表，"
+        "不要解释、不要代码围栏。\n"
+        + CHARACTER_TABLE_RULE + "\n"
+        + ("必须覆盖这些人物（④设定图清单）："
+           + "、".join(dict.fromkeys(names)) + "\n" if names else "")
+        + "已有文档写明的年龄/身份/外貌逐字保留；文档没写的造型按"
+          "人物身份、年龄与剧情合理设计（发型/服装/鞋/配饰/妆容/"
+          "标志特征齐全），同一人物全片造型一致；有造型变化分前期/后期。\n"
+        + "输入文档：" + "、".join(f"剧集/{ep}/{f}" for f, _ in docs))
+    if preview:
+        return {"preview": True, "suite": suite,
+                "model": "Muse 队列" if suite == "muse"
+                         else "DeepSeek-V4.1-Flash（火山方舟）",
+                "estimated_cost": 0 if suite == "muse" else None,
+                "cost_note": "Muse 套 ¥0，巡检生成回写人物表.md"
+                             if suite == "muse" else
+                             "付费文本模型按 token 计费（输入约¥1/百万、"
+                             "输出约¥4/百万，闲时），一份人物表预计"
+                             "几分钱；确认后才调用",
+                "characters": list(dict.fromkeys(names)),
+                "existing_sources": existing["sources"],
+                "target": f"剧集/{ep}/人物表.md"}
+    target = ep_dir / "人物表.md"
+    if suite == "muse":
+        task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
+        manifest = {
+            "task_id": task_id, "suite": "muse", "kind": "text",
+            "mode": "character_table", "project": p.root.name,
+            "episode": ep,
+            "node": {"type": "character_table", "id": "人物表",
+                     "label": "补生成人物表"},
+            "asset": None, "prompt": instruction, "negative_prompt": "",
+            "params": {"character_table": True},
+            "inputs": [{"path": f"剧集/{ep}/{f}", "role": "script",
+                        "label": f} for f, _ in docs],
+            "references": [],
+            "dialogue_voice": True, "chain_prev": "", "blocked_by": "",
+            "stale": False, "history": [],
+            "target": {"path": f"剧集/{ep}/人物表.md", "version": 1},
+            "status": "pending",
+            "created_at": datetime.now(timezone.utc).astimezone()
+                            .isoformat(timespec="seconds"),
+            "result": None}
+        task_dir = ep_dir / ".muse-tasks"
+        task_dir.mkdir(parents=True, exist_ok=True)
+        (task_dir / f"{task_id}.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        return {"suite": "muse", "status": "muse_task",
+                "task_id": task_id, "target": f"剧集/{ep}/人物表.md"}
+    if not confirm:
+        raise ValueError("付费文本生成人物表需 confirm=true（计费闸门）；"
+                         "先 preview 看模型与费用口径")
+    if client is None:
+        from .config import settings
+        from .llm import LLMClient
+        client = LLMClient.from_settings(settings)
+    material = []
+    for fname, f in docs:
+        material.append(f"# {fname}\n"
+                        + f.read_text(encoding="utf-8",
+                                      errors="replace")[:30000])
+    reply = client.chat(
+        [{"role": "system", "content": "你是短剧编剧，只输出人物表。"},
+         {"role": "user", "content": instruction + "\n\n"
+          + "\n\n".join(material)}], tools=[])
+    text = (reply.text or "").strip()
+    text = re.sub(r"^```(?:markdown|md)?\s*|\s*```$", "", text).strip()
+    if not parse_character_table(text):
+        raise ValueError("文本模型返回的人物表无法解析，未写入；请重试")
+    if target.is_file():
+        hist = ep_dir / "历史"
+        hist.mkdir(parents=True, exist_ok=True)
+        n = len(list(hist.glob("人物表_v*.md"))) + 1
+        shutil.copyfile(target, hist / f"人物表_v{n}.md")
+    if not text.startswith("#"):
+        text = "# 人物表\n\n" + text
+    target.write_text(text + "\n", encoding="utf-8")
+    return {"suite": "api", "status": "generated",
+            "model": getattr(client, "used_label", ""),
+            "usage": getattr(reply, "usage", {}),
+            "target": f"剧集/{ep}/人物表.md",
+            "characters": sorted(parse_character_table(text))}
 
 
 def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
@@ -837,7 +1167,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
         from . import styles as _styles2
         prompt = a.get("prompt_raw") or summarize_asset_prompt(
             a, load_segments(p.root, ep), cfg,
-            _styles2.project_style(p, ep))[0]
+            _styles2.project_style(p, ep),
+            characters=load_character_table(p.root, ep)["characters"])[0]
         refs = []
         if a["kind"] == "product_use":
             imgs = media.product_images(p.root)
@@ -971,7 +1302,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         from . import styles as _styles3
         prompt, prompt_note = summarize_asset_prompt(
             hit, parsed, p.product_drama() or {},
-            _styles3.project_style(p, ep))
+            _styles3.project_style(p, ep),
+            characters=load_character_table(p.root, ep)["characters"])
     refs = []
     if reference_path:
         ref = (p.root / reference_path).resolve()

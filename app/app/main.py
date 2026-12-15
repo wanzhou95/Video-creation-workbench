@@ -2179,6 +2179,35 @@ def product_drama_assets(pid: str, ep: str = "EP001"):
     return product_drama.assets_status(_project(pid), ep)
 
 
+class CharacterTableIn(BaseModel):
+    suite: str | None = None
+    confirm: bool = False
+    preview: bool = False
+
+
+@app.post("/api/projects/{pid}/product-drama/character-table/generate")
+def product_drama_character_table_generate(pid: str, body: CharacterTableIn,
+                                           request: Request,
+                                           ep: str = "EP001"):
+    """补生成人物表：Muse 套 ¥0 建队列任务；付费套文本模型
+    preview 报价、confirm 才调用，付费禁用账号拦截。"""
+    p = _project(pid)
+    if not body.preview and \
+            node_layer.effective_suite(p, ep, body.suite) != "muse":
+        _require_paid(request)
+    try:
+        out = product_drama.generate_character_table(
+            p, ep, suite=body.suite, confirm=body.confirm,
+            preview=body.preview)
+        if isinstance(out, dict):
+            out.setdefault("paid_allowed", _paid_allowed(_auth_user(request)))
+        return out
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/projects/{pid}/product-drama/assets/generate")
 def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Request,
                                   ep: str = "EP001"):

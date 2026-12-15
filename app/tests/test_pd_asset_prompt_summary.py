@@ -71,7 +71,8 @@ def test_character_prompt_appearance_no_scene_plot(tmp_path, monkeypatch):
         assert token in raw, (token, raw)
     for bad in ("路口", "积水", "前面怎么躺着个人"):
         assert bad not in raw, (bad, raw)
-    assert by_file["01_苏晚.jpg"]["prompt_note"] == ""
+    # 无①②人物表时标注缺人物表（2026-12-16 人物表修复）
+    assert "缺人物表" in by_file["01_苏晚.jpg"]["prompt_note"]
     assert "不 AI 重画" in by_file["_ref_product.png"]["prompt"]
 
 
@@ -112,5 +113,5 @@ def test_frontend_prompt_note_wiring():
     adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
         encoding="utf-8")
     assert "prompt_note" in adapter
-    assert "提示词已按③段提示词总结" in adapter
+    assert "提示词已按人物表+③段提示词总结" in adapter
     assert "已填入 ' + file + ' 的总结提示词" in adapter

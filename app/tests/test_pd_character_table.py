@@ -1,0 +1,163 @@
+"""人物表缺失影响④人物图回归（2026-12-16 用户核查）。
+
+根因：①规则只写文件头含人物表、无造型列要求，实测人物表只有
+年龄/身份/性格；②植入规则没要求保留人物表；21212 只有③段提示词
+无①②。④人物图只能从段提示词捡线索。修复：①②规则五列+造型可
+生图、④优先读人物表、多造型默认第一套、缺表标注+补生成入口。
+tmp 项目 mock，不计费，不碰真实数据。
+"""
+import json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app import engine, media, product_drama, styles
+from app.config import settings
+from app.project import Project
+
+PROMPTS = (
+    "## 段 1｜场 1｜工厂 · 开场\n\n"
+    "**上传素材**：图 1 = `s1_工厂.jpg`（场景首帧）、"
+    "图 2 = `01_张佳琳.jpg`（张佳琳）、图 3 = `02_万鑫.jpg`（万鑫）\n\n"
+    "```text\n"
+    "写实电影感短剧，工厂车间，清晨。11.8 秒，六个分镜。\n"
+    "人物形象参考图 2（张佳琳）、图 3（万鑫），场景参考图 1。\n"
+    "分镜1（0-2s）：中景，张佳琳站在流水线旁，张佳琳说：\"开始吧。\"\n"
+    "风格：35mm 胶片，冷灰色调。\n"
+    "```\n")
+
+TABLE = (
+    "# 《测试剧》\n\n## 人物表\n\n"
+    "| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+    "|---|---|---|---|---|\n"
+    "| 张佳琳 | 30 | 董事长继承人 | 前期（工厂/家里）：素色针织衫+深色工装外套"
+    "+直筒长裤+平底鞋，低马尾、几乎素颜；后期（公司）：深灰西装套装+白衬衫，"
+    "头发盘起，唇色转正红 | 委屈痛苦、话少刀快 |\n"
+    "| 万鑫 | 33 | 张佳琳丈夫 | 起球深色卫衣+松垮运动裤，胡子拉碴、头发油腻 | 爱赌博 |\n\n"
+    "## 场景表\n\n- 工厂车间\n")
+
+
+def _proj(tmp_path, monkeypatch, script=None, suite="api"):
+    root = tmp_path / "demo"
+    (root / "剧集" / "EP001").mkdir(parents=True)
+    preset = styles._PRESET_BY_ID["photoreal_drama"]
+    cfg = {"title": "demo", "generation_suite": suite,
+           "creator_authority": {"production_profile": {"choices": {"form": "商品短剧"}}},
+           "product_drama": {"flow": "drama10", "target_model": "seedance-2.5",
+                             "product": {"name": "湿巾"}},
+           "style_id": "photoreal_drama", "style_name": preset["name"],
+           "style_prompt": preset["prompt"], "style_negative": preset["negative"]}
+    (root / "short-drama.json").write_text(
+        json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(media, "_DB_PATH", tmp_path / "media.db")
+    monkeypatch.setattr(settings, "volcengine_image_configured", True)
+    (root / "剧集" / "EP001" / "视频提示词.md").write_text(PROMPTS, encoding="utf-8")
+    if script is not None:
+        (root / "剧集" / "EP001" / "剧本.md").write_text(script, encoding="utf-8")
+    return Project(root)
+
+
+def test_parse_table_formats():
+    t = product_drama.parse_character_table(TABLE)
+    assert t["张佳琳"]["age"] == "30"
+    assert len(t["张佳琳"]["looks"]) == 2
+    assert "低马尾" in t["张佳琳"]["looks"][0]["desc"]
+    assert "西装" in t["张佳琳"]["looks"][1]["desc"]
+    lst = product_drama.parse_character_table(
+        "## 人物表\n- 周小禾：28 岁，女主。\n## 场景表\n")
+    assert lst["周小禾"]["age"] == "28岁"
+    plain = product_drama.parse_character_table(
+        "## 人物表\n苏晚\t26\t女主\t米白羊毛大衣，长发低盘\t温柔坚定\n")
+    assert "羊毛大衣" in plain["苏晚"]["look"]
+
+
+def test_character_prompt_from_table_multi_look_not_mixed(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch, script=TABLE)
+    d = product_drama.assets_status(p, "EP001")
+    assert d["character_table"]["missing_characters"] == []
+    a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
+    raw = a["prompt_raw"]
+    for token in ("30岁", "素色针织衫", "低马尾", "几乎素颜", "话少刀快"):
+        assert token in raw, (token, raw)
+    # 后期造型不混进默认图，只在提醒里说明可改
+    assert "深灰西装" not in raw and "唇色转正红" not in raw
+    assert "多套造型" in a["prompt_note"] and "后期" in a["prompt_note"]
+    assert a["has_character_table"] is True
+
+
+def test_missing_table_marked(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch)  # 只有③，无①②（21212 同款）
+    d = product_drama.assets_status(p, "EP001")
+    assert set(d["character_table"]["missing_characters"]) == {"张佳琳", "万鑫"}
+    a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
+    assert "缺人物表" in a["prompt_note"]
+    assert "补生成人物表" in a["prompt_note"]
+    assert a["has_character_table"] is False
+
+
+def test_table_without_look_column_marked(tmp_path, monkeypatch):
+    script = ("# 剧\n\n## 人物表\n\n- 张佳琳：30 岁，女主，话少刀快。\n"
+              "- 万鑫：33 岁，丈夫。\n\n## 场景表\n")
+    p = _proj(tmp_path, monkeypatch, script=script)
+    a = {x["file"]: x for x in
+         product_drama.assets_status(p, "EP001")["assets"]}["01_张佳琳.jpg"]
+    assert "30岁" in a["prompt_raw"]
+    assert "缺造型列" in a["prompt_note"]
+
+
+def test_stage_rules_require_character_table():
+    for stage in ("script-source", "product-implant"):
+        task = engine._STAGE_TASKS[stage]
+        assert "人物表" in task and "造型" in task and "发型" in task
+    assert "不得删除" in engine._STAGE_TASKS["product-implant"]
+    brief = product_drama.product_brief(
+        {"target_seconds": 600, "target_model": "wan3"}, "product-implant")
+    assert "人物表" in brief and "造型" in brief
+
+
+def test_generate_character_table_paid_mock(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch)
+    pv = product_drama.generate_character_table(p, "EP001", preview=True)
+    assert pv["suite"] == "api" and "DeepSeek" in pv["model"]
+    assert "按 token 计费" in pv["cost_note"]
+    try:
+        product_drama.generate_character_table(p, "EP001")  # 无 confirm 不调用
+        raise AssertionError("should require confirm")
+    except ValueError as e:
+        assert "confirm" in str(e)
+
+    class FakeReply:
+        text = TABLE.split("## 人物表", 1)[1].join(["## 人物表", ""])
+        usage = {"prompt": 10, "completion": 10}
+
+    class FakeClient:
+        used_label = "DeepSeek-V4.1-Flash（火山方舟）"
+        def chat(self, messages, tools):
+            assert "张佳琳" in messages[1]["content"]
+            return FakeReply()
+
+    out = product_drama.generate_character_table(
+        p, "EP001", confirm=True, client=FakeClient())
+    assert out["status"] == "generated"
+    assert (p.root / "剧集" / "EP001" / "人物表.md").is_file()
+    d = product_drama.assets_status(p, "EP001")
+    assert d["character_table"]["missing_characters"] == []
+
+
+def test_generate_character_table_muse_task(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch, suite="muse")
+    pv = product_drama.generate_character_table(p, "EP001", preview=True)
+    assert pv["estimated_cost"] == 0
+    out = product_drama.generate_character_table(p, "EP001")
+    assert out["status"] == "muse_task"
+    task_file = (p.root / "剧集" / "EP001" / ".muse-tasks"
+                 / f"{out['task_id']}.json")
+    manifest = json.loads(task_file.read_text(encoding="utf-8"))
+    assert manifest["target"]["path"].endswith("人物表.md")
+    assert "造型" in manifest["prompt"]
+
+
+def test_frontend_character_table_wiring():
+    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
+        encoding="utf-8")
+    assert "补生成人物表" in adapter
+    assert "character-table/generate" in adapter
+    assert "缺人物表" in adapter

@@ -140,6 +140,54 @@
     (r.unmatched.length ? '；文件名与设定图清单对不上未上传 ' + r.unmatched.length +
       ' 张（' + r.unmatched.join('、') + '），请改成清单里的同名文件再传' : '') +
     (r.failed.length ? '；失败 ' + r.failed.length + ' 张（' + r.failed.join('；') + '）' : '');
+  /* 人物表缺失提示+补生成（工作室④/节点④共用）：人物图提示词优先
+     读①②人物表年龄/造型/气质；缺表时标注并给出补法，不静默随机长相。 */
+  const charTableBanner = d => {
+    const ct = (d && d.character_table) || {};
+    const miss = ct.missing_characters || [];
+    if (!miss.length) return '';
+    return '<div class="hint" style="color:#e8c476;margin:8px 0;line-height:1.6">' +
+      '⚠ 缺人物表：' + esc(miss.join('、')) +
+      ' 不在①原剧本/②植入剧本的人物表里，人物图提示词仅来自段提示词线索，' +
+      '年龄/发型/服装可能随机。去①/②文档补人物表（人物/年龄/身份/造型/性格）后自动生效，或' +
+      ' <button class="btn btn-primary btn-sm" data-char-table-gen="1">补生成人物表</button>' +
+      '（读现有剧本生成独立人物表.md，不覆盖剧本）</div>';
+  };
+  const bindCharTableGen = (root, ep, onDone) => {
+    root.querySelectorAll('[data-char-table-gen]').forEach(btn => {
+      if (btn.dataset.ctBound) return;
+      btn.dataset.ctBound = '1';
+      btn.onclick = async () => {
+        const label0 = btn.textContent;
+        btn.disabled = true; btn.textContent = '预览中…';
+        try {
+          const base = '/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/character-table/generate?ep=' + encodeURIComponent(ep);
+          const pv = await api(base, { method: 'POST',
+            body: JSON.stringify({ preview: true }) });
+          if (pv.suite !== 'muse' && pv.paid_allowed === false) {
+            btn.disabled = false; btn.textContent = label0;
+            return notify('该账号未开通付费功能，付费文本生成被拦截；切到 Muse 套可 ￥0 补生成人物表，或联系管理员开通');
+          }
+          const ok = confirm('补生成人物表\n\n模型：' + (pv.model || '') +
+            '\n费用：' + (pv.cost_note || '') +
+            '\n覆盖人物：' + ((pv.characters || []).join('、') || '剧本全部人物') +
+            '\n写回：' + (pv.target || '人物表.md') + '（不覆盖剧本）\n\n确认生成？');
+          if (!ok) { btn.disabled = false; btn.textContent = label0; return; }
+          btn.textContent = pv.suite === 'muse' ? '建任务中…' : '生成中…';
+          const r = await api(base, { method: 'POST',
+            body: JSON.stringify({ confirm: pv.suite !== 'muse' }) });
+          notify(r.status === 'muse_task'
+            ? '已建 Muse 人物表任务 ' + r.task_id + '，巡检回写后刷新④，人物图提示词自动带人物表'
+            : '人物表已生成：' + r.target + '，刷新④后人物图提示词带年龄/造型');
+          if (onDone) await onDone();
+        } catch (e) {
+          notify('补生成人物表失败：' + e.message + '（可重试）');
+          btn.disabled = false; btn.textContent = label0;
+        }
+      };
+    });
+  };
   /* 单行截断（长文件名/类别行）：省略号兜底，全名靠 title */
   const truncLine = (text, extra) =>
     '<div title="' + esc(text) + '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
@@ -2756,7 +2804,7 @@
               '用下面表单直接传提示词生成第一张，或生成③段提示词后这里按素材清单列缺图。</p>';
             return;
           }
-          pdBox.innerHTML =
+          pdBox.innerHTML = charTableBanner(d) +
             '<p style="color:var(--txt2);font-size:12px">设定图清单共 ' + d.assets.length +
             ' 张，已就绪 ' + (d.assets.length - d.missing.length) + '，缺 ' + d.missing.length +
             (d.missing.length ? ' <button class="btn btn-primary btn-sm" id="nodePdGenMissing">在本页生成全部缺图</button>' : '') +
@@ -2783,6 +2831,7 @@
               '<label class="btn btn-ghost btn-sm" title="' + esc('请上传同名文件：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
               'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '"></label></div></div>').join('') + '</div>';
+          bindCharTableGen(pdBox, ep, async () => openNodeWorkbench());
           const batchInp = pdBox.querySelector('#nodePdBatchUpload');
           if (batchInp) batchInp.onchange = async () => {
             if (!batchInp.files.length) return;
@@ -5377,6 +5426,7 @@
           (!d.segment_count
             ? '<div class="hint">还没有③段提示词，下方是节点工作台独立生成的设定图；段提示词生成后这里会按素材清单补齐缺图。</div>'
             : '') +
+          charTableBanner(d) +
           `<div class="hint">共 ${d.assets.length} 张设定图，已就绪 ${d.assets.length - d.missing.length} 张，缺 ${d.missing.length} 张` +
           ' <label class="btn btn-ghost btn-sm" title="多选图片，按文件名与设定图清单同名匹配上传；对不上的会列出来提醒">批量上传（按同名匹配）' +
           '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="pdBatchUpload"></label></div>' +
@@ -5402,6 +5452,7 @@
             ? '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAssets">生成全部缺图</button>' +
               '<span class="hint" style="margin:0">Muse 套建任务巡检回写；API 套计费确认后生图；产品图直接复制上传原图</span></div>'
             : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>');
+        bindCharTableGen(box, ep, reload);
         box.querySelectorAll('[data-pd-studio-gen]').forEach(btn => btn.onclick = async () => {
           const [file, kind, name] = btn.dataset.pdStudioGen.split('|');
           const a = d.assets.find(x => x.file === file) || {};
@@ -5425,7 +5476,7 @@
               sub: `${name}（${file}）· ${channel}` +
                 (a.exists ? ' · 覆盖旧图，旧图备份到设定图/历史/' : '') +
                 (kind === 'product_use' ? ' · 以商品原图为参考，包装不改' : '') +
-                (a.prompt_note ? ' · ⚠ ' + a.prompt_note : ' · 提示词已按③段提示词总结，可改'),
+                (a.prompt_note ? ' · ⚠ ' + a.prompt_note : ' · 提示词已按人物表+③段提示词总结，可改'),
               okText: isMuse ? '建 Muse 任务' : '确认计费生成',
               fields: [
                 { key: 'prompt', label: '设定提示词（可改）', type: 'textarea', value: a.prompt || '' },
