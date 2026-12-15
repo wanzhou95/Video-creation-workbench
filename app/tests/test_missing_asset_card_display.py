@@ -53,10 +53,11 @@ def test_segment_thumb_and_missing_line_summarized():
     assert "const missingThumbBox = u =>" in ADAPTER
     # 节点段卡片 + 工作室⑤ 两处小缩略（定义 1 + 调用 2）
     assert ADAPTER.count("missingThumbBox(u)") == 2
-    assert "esc(listSummaryText(sg.missing, '张'))" in ADAPTER
-    assert "esc(listSummaryText(s.missing, '张'))" in ADAPTER
+    # 段卡片紧凑网格后：缺图行改「缺 N 张」摘要 + 去④按钮（segMissingHtml 共用）
+    assert "segMissingHtml(sg," in ADAPTER
+    assert "segMissingHtml(s," in ADAPTER
+    assert "' 张设定图，先到④补齐</span>'" in ADAPTER
     # 缺图全量进 title
-    assert "esc('缺设定图：' + sg.missing.join('、'))" in ADAPTER
     assert "esc('缺设定图：' + s.missing.join('、'))" in ADAPTER
 
 

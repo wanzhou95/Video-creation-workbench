@@ -89,10 +89,10 @@
       ? '<div style="color:var(--txt2);font-size:11px;line-height:1.4;max-width:100%;overflow:hidden;' +
         'text-overflow:ellipsis;white-space:nowrap">' + esc(segRefText(a.segments)) + '</div>' : '') +
     '</div>';
-  /* 段卡片小缩略缺图（72px）：只标图号，文件名进 title */
+  /* 段卡片小缩略缺图（54px 紧凑网格）：只标图号，文件名进 title */
   const missingThumbBox = u =>
     '<div title="' + esc('图' + u.n + ' 缺图：' + (u.file || u.name || '')) + '" ' +
-    'style="width:72px;aspect-ratio:4/3;box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column;' +
+    'style="width:54px;aspect-ratio:4/3;box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column;' +
     'align-items:center;justify-content:center;gap:2px;background:rgba(255,80,80,.07);' +
     'border:1px dashed rgba(255,120,120,.35);border-radius:6px;text-align:center">' +
     '<span style="color:#ff8a8e;font-size:11px;font-weight:600;line-height:1.3">缺图</span>' +
@@ -144,6 +144,100 @@
   const truncLine = (text, extra) =>
     '<div title="' + esc(text) + '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
     'white-space:nowrap' + (extra || '') + '">' + esc(text) + '</div>';
+
+  /* ⑤段卡片紧凑网格（工作室⑤/节点③⑤共用）：68 段不再一字竖排整行高卡，
+     宽屏多列、窄屏减列；顶部 sticky 工具条做状态统计/筛选/段号跳转。
+     筛选与跳转纯前端显隐，不改数据；生成/选版/下载等接线不变。 */
+  let _segGridStyleDone = false;
+  const ensureSegGridStyle = () => {
+    if (_segGridStyleDone) return;
+    _segGridStyleDone = true;
+    const st = document.createElement('style');
+    st.textContent =
+      '.seg-toolbar{position:sticky;top:8px;z-index:6;background:var(--panel,#141619);' +
+      'border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin:10px 0;' +
+      'display:flex;flex-wrap:wrap;gap:8px;align-items:center;box-shadow:0 6px 18px rgba(0,0,0,.35)}' +
+      '.seg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px;align-items:start}' +
+      '@media (max-width:640px){.seg-grid{grid-template-columns:1fr}}' +
+      '.seg-card{border:1px solid var(--line);border-radius:12px;padding:10px;min-width:0;' +
+      'display:flex;flex-direction:column;gap:6px;background:rgba(255,255,255,.015)}' +
+      '.seg-card.seg-flash{outline:2px solid #7c8cff;outline-offset:2px}' +
+      '.seg-card .seg-title{display:flex;gap:8px;align-items:baseline;min-width:0}' +
+      '.seg-card .seg-title b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}' +
+      '.seg-card .seg-meta{margin-left:auto;flex:none;color:var(--txt2);font-size:11.5px}' +
+      '.seg-card .seg-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:auto}' +
+      '.seg-card video{width:100%;height:120px;object-fit:contain;border-radius:8px;background:#000}' +
+      '.seg-filter-on{border-color:#7c8cff!important;color:#aebaff!important}';
+    document.head.appendChild(st);
+  };
+  const segTags = s => [s.missing && s.missing.length ? 'missing' : '',
+    s.versions && s.versions.length ? 'generated' : 'ungenerated',
+    s.selected ? 'selected' : ''].filter(Boolean).join(' ');
+  const segStatusText = s => (s.selected ? '已选定 v' + s.selected
+    : (s.versions && s.versions.length ? '已生成 ' + s.versions.length + ' 版 · 未选定' : '未生成')) +
+    (s.muse_task ? ' · Muse任务 ' + s.muse_task.status : '');
+  const segMissingHtml = (s, btnHtml) => !(s.missing && s.missing.length) ? '' :
+    '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px" title="' +
+    esc('缺设定图：' + s.missing.join('、')) + '"><span style="color:#ff8a8e">缺 ' +
+    s.missing.length + ' 张设定图，先到④补齐</span>' + (btnHtml || '') + '</div>';
+  const segToolbarHtml = (segments, actionsHtml) => {
+    ensureSegGridStyle();
+    const n = segments.length;
+    const gen = segments.filter(s => s.versions && s.versions.length).length;
+    const miss = segments.filter(s => s.missing && s.missing.length).length;
+    const sel = segments.filter(s => s.selected).length;
+    const ung = n - gen;
+    const fbtn = (v, label, c) => '<button class="btn btn-ghost btn-sm" data-seg-filter="' + v + '">' +
+      label + ' ' + c + '</button>';
+    return '<div class="seg-toolbar" data-seg-toolbar="1">' +
+      '<b style="font-size:13px">共 ' + n + ' 段</b>' +
+      '<span style="color:var(--txt2);font-size:12px">已生成 ' + gen + '/' + n +
+      ' · 缺图段 ' + miss + ' · 已选定 ' + sel + '</span>' +
+      fbtn('all', '全部', n) + fbtn('missing', '缺图', miss) +
+      fbtn('ungenerated', '未生成', ung) + fbtn('generated', '已生成', gen) +
+      fbtn('selected', '已选定', sel) +
+      '<span style="display:inline-flex;gap:4px;align-items:center">' +
+      '<input type="number" min="1" max="' + n + '" placeholder="段号" data-seg-jump-input ' +
+      'style="width:72px;background:var(--panel);color:var(--txt);border:1px solid var(--line);' +
+      'border-radius:8px;padding:6px">' +
+      '<button class="btn btn-ghost btn-sm" data-seg-jump>跳到段</button></span>' +
+      '<span style="color:var(--txt2);font-size:12px" data-seg-visible>显示 ' + n + ' 段</span>' +
+      (actionsHtml || '') + '</div>';
+  };
+  const bindSegToolbar = scope => {
+    if (!scope) return;
+    const cards = () => [...scope.querySelectorAll('[data-seg-card]')];
+    const apply = v => {
+      let shown = 0;
+      cards().forEach(c => {
+        const on = v === 'all' || (c.dataset.segTags || '').split(' ').includes(v);
+        c.style.display = on ? '' : 'none';
+        if (on) shown++;
+      });
+      scope.querySelectorAll('[data-seg-filter]').forEach(b =>
+        b.classList.toggle('seg-filter-on', b.dataset.segFilter === v));
+      const vis = scope.querySelector('[data-seg-visible]');
+      if (vis) vis.textContent = '显示 ' + shown + ' 段';
+    };
+    scope.querySelectorAll('[data-seg-filter]').forEach(b =>
+      b.onclick = () => apply(b.dataset.segFilter));
+    const jump = () => {
+      const inp = scope.querySelector('[data-seg-jump-input]');
+      const idx = inp && inp.value.trim();
+      if (!idx) return;
+      const card = cards().find(c => c.dataset.segIndex === String(Number(idx)));
+      if (!card) { notify('没有段' + idx); return; }
+      if (card.style.display === 'none') apply('all');
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      card.classList.add('seg-flash');
+      setTimeout(() => card.classList.remove('seg-flash'), 1600);
+    };
+    const jb = scope.querySelector('[data-seg-jump]');
+    if (jb) jb.onclick = jump;
+    const inp = scope.querySelector('[data-seg-jump-input]');
+    if (inp) inp.onkeydown = e => { if (e.key === 'Enter') jump(); };
+    apply('all');
+  };
 
   /* =========================================================
      统一确认框：替掉浏览器原生 confirm()（那玩意儿是浏览器 chrome，
@@ -2400,37 +2494,40 @@
             '<button class="btn btn-ghost btn-sm" style="font-size:11px;opacity:.65" data-goto-studio="product|5">↗ 工作室第5步</button></div>' +
             (sd.errors && sd.errors.length
               ? '<p style="color:#ff8a8e;font-size:12px">格式问题：' + esc(sd.errors.slice(0, 5).join('；')) + '</p>' : '') +
-            sd.segments.map(sg => {
+            segToolbarHtml(sd.segments) +
+            '<div class="seg-grid">' + sd.segments.map(sg => {
               const thumbs = sg.uploads.map(u => '<div style="text-align:center">' + (u.exists
                 ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
                   encodeURIComponent(u.path) + '" target="_blank" title="图' + u.n + ' ' + esc(u.name) + '">' +
                   '<img src="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
-                  encodeURIComponent(u.path) + '" style="width:72px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px"></a>'
+                  encodeURIComponent(u.path) + '" style="width:54px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px;display:block"></a>'
                 : missingThumbBox(u)) +
-                '<div style="font-size:11px;color:var(--txt2);max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
+                '<div style="font-size:11px;color:var(--txt2);max-width:62px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
                 esc(u.file) + '">图' + u.n + ' ' + esc(u.name) + '</div>' +
                 '<label class="btn btn-ghost btn-sm" title="' + esc('请上传同名文件：' + u.file) + '" style="font-size:11px;padding:2px 6px">' + (u.exists ? '换图' : '上传') +
                 '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-node-seg-upload="' +
                 esc(u.file) + '|' + esc(u.name) + '"></label></div>').join('');
               const sel = sg.versions.find(v => v.version === sg.selected);
-              const video = sel ? '<video controls preload="metadata" style="width:220px;max-width:100%;border-radius:8px;background:#000" src="/api/projects/' +
+              const video = sel ? '<video controls preload="metadata" src="/api/projects/' +
                 encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(sel.path) + '"></video>' : '';
-              return '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px">' +
-                '<b>段' + sg.index + '｜' + esc(sg.title) + '</b> <span style="color:var(--txt2);font-size:12px">' +
-                sg.duration + 's · ¥' + sg.price.cost +
-                (sg.muse_task ? ' · Muse任务 ' + esc(sg.muse_task.status) : '') +
-                (sg.selected ? ' · 已选定 v' + sg.selected : ' · 未选版') + '</span>' +
-                '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">' + thumbs + '</div>' +
-                (sg.missing.length ? '<div style="color:#ff8a8e;font-size:12px;margin-top:4px" title="' +
-                  esc('缺设定图：' + sg.missing.join('、')) + '">缺设定图：' +
-                  esc(listSummaryText(sg.missing, '张')) + '，在上面上传，或到左侧「④ 设定图」传提示词生成</div>' : '') +
-                '<textarea data-node-seg-prompt="' + sg.index + '" style="width:100%;min-height:110px;margin-top:8px;' +
+              return '<div class="seg-card" data-seg-card data-seg-index="' + sg.index +
+                '" data-seg-tags="' + segTags(sg) + '">' +
+                '<div class="seg-title"><b title="段' + sg.index + '｜' + esc(sg.title) + '">段' +
+                sg.index + '｜' + esc(sg.title) + '</b><span class="seg-meta">' +
+                sg.duration + 's · ¥' + sg.price.cost + '</span></div>' +
+                '<div style="display:flex;gap:5px;flex-wrap:wrap">' + thumbs + '</div>' +
+                '<div style="color:var(--txt2);font-size:12px">' + esc(segStatusText(sg)) + '</div>' +
+                segMissingHtml(sg, '<button class="btn btn-ghost btn-sm" data-node-go-assets="1">去④补齐</button>') +
+                '<details><summary style="color:var(--txt2);font-size:12px;cursor:pointer">提示词（可编辑）</summary>' +
+                '<textarea data-node-seg-prompt="' + sg.index + '" style="width:100%;min-height:110px;margin-top:6px;' +
                 'background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:9px;font-size:12px">' +
                 esc(sg.prompt) + '</textarea>' +
-                '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
-                '<button class="btn btn-ghost btn-sm" data-node-seg-prompt-save="' + sg.index + '">保存本段提示词</button>' +
-                '<button class="btn btn-primary btn-sm" data-node-seg-gen="' + sg.index + '"' +
-                (sg.missing.length ? ' disabled' : '') + '>' +
+                '<button class="btn btn-ghost btn-sm" style="margin-top:6px" data-node-seg-prompt-save="' +
+                sg.index + '">保存本段提示词</button></details>' +
+                video +
+                '<div class="seg-actions">' +
+                '<button class="btn btn-primary btn-sm" data-node-seg-gen="' + sg.index +
+                '" data-node-seg-missing="' + esc(sg.missing.join('、')) + '">' +
                 (sg.versions.length ? '重新生成本段' : '生成本段') + '</button>' +
                 sg.versions.map(v => '<span><button class="btn btn-ghost btn-sm" data-node-seg-sel="' + sg.index + '|' + v.version + '"' +
                   (v.version === sg.selected ? ' style="border-color:#7ee2a0;color:#7ee2a0"' : '') +
@@ -2438,8 +2535,11 @@
                   ' <a class="btn btn-ghost btn-sm" href="/api/projects/' + encodeURIComponent(PID) +
                   '/nodes/asset/file?path=' + encodeURIComponent(v.path) + '&download=1&dl_name=' +
                   encodeURIComponent(PID + '_' + ep + '_段' + sg.index + '_v' + v.version) + '" download>下载</a></span>').join('') +
-                '</div>' + video + '</div>';
-            }).join('');
+                '</div></div>';
+            }).join('') + '</div>';
+          bindSegToolbar(segBox);
+          segBox.querySelectorAll('[data-node-go-assets]').forEach(b => b.onclick = () => {
+            NODE.view = 'assets'; renderNodeWorkbench(); });
           bindNodeView();
         } catch (e) { segBox.innerHTML = '<p>段数据加载失败：' + esc(e.message) + '</p>'; }
       })();
@@ -2489,6 +2589,11 @@
     });
     body.querySelectorAll('[data-node-seg-gen]').forEach(b => b.onclick = async () => {
       const idx = Number(b.dataset.nodeSegGen);
+      if (b.dataset.nodeSegMissing) {
+        msg('段' + idx + ' 还缺设定图：' + b.dataset.nodeSegMissing +
+          '。先在卡片上上传，或到左侧「④ 设定图」补齐，再回来生成本段。');
+        return;
+      }
       const suite = segSuiteVal();
       const useMuse = suite === 'muse' || (!suite && (NODE.data || {}).suite === 'muse');
       if (!useMuse && !confirm('API 套生成段' + idx + '，确认计费？')) return;
@@ -5036,27 +5141,35 @@
           `<div class="hint">${isMuse ? 'Muse 半自动 ¥0（目标模型 ' + esc(d.model_label) + ' 仅作段提示词规格）' : '模型 ' + esc(d.model_label)} · ${d.resolution} · 共 ${d.segments.length} 段 / ${d.total_seconds}s · ` +
           (isMuse ? '建任务巡检生成，不计费' : `可生成段预览总价 ¥${d.preview_total_cost}${d.price_estimated ? '（估算）' : ''}`) +
           (d.errors && d.errors.length ? `<br><span style="color:#ff8a8e">格式问题：${esc(d.errors.slice(0, 5).join('；'))}</span>` : '') + '</div>' +
-          '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAll">一键生成全部' +
-          (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_total_cost}）`) + '</button>' +
-          '<button class="btn btn-ghost btn-sm" id="pdSplice">拼接成片</button>' +
-          '<input class="input" id="pdSegInstruction" placeholder="统一修改意见（可选，应用于生成）" style="flex:1;min-width:180px"></div>' +
-          d.segments.map(s => {
+          segToolbarHtml(d.segments,
+            '<span style="flex-basis:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+            '<button class="btn btn-primary btn-sm" id="pdGenAll">一键生成全部' +
+            (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_total_cost}）`) + '</button>' +
+            '<button class="btn btn-ghost btn-sm" id="pdSplice">拼接成片</button>' +
+            '<input class="input" id="pdSegInstruction" placeholder="统一修改意见（可选，应用于生成）" style="flex:1;min-width:180px"></span>') +
+          '<div class="seg-grid">' + d.segments.map(s => {
             const thumbs = s.uploads.map(u => u.exists
-              ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" target="_blank" title="图${u.n} ${esc(u.name)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" style="width:72px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px"></a>`
+              ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" target="_blank" title="图${u.n} ${esc(u.name)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" style="width:54px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px;display:block"></a>`
               : missingThumbBox(u)).join('');
             const vers = s.versions.map(v =>
               `<button class="btn btn-ghost btn-sm pdSelVer" data-seg="${s.index}" data-ver="${v.version}" ${v.version === s.selected ? 'style="border-color:#7ee2a0;color:#7ee2a0"' : ''}>v${v.version}${v.version === s.selected ? ' ✓选定' : ''}</button>`).join(' ');
             const sel = s.versions.find(v => v.version === s.selected);
             const video = sel
-              ? `<video controls preload="metadata" style="width:220px;max-width:100%;border-radius:8px;background:#000" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
-            return `<div class="panel-box" style="margin-top:10px"><h3>段${s.index}｜${esc(s.title)} ` +
-              `<span class="r">${s.duration}s · ¥${s.price.cost}${s.muse_task ? ' · Muse任务 ' + esc(s.muse_task.status) : ''}</span></h3>` +
-              `<div style="display:flex;gap:6px;flex-wrap:wrap">${thumbs}</div>` +
-              (s.missing.length ? `<div class="hint" style="color:#ff8a8e" title="${esc('缺设定图：' + s.missing.join('、'))}">缺设定图：${esc(listSummaryText(s.missing, '张'))}，先到④补齐</div>` : '') +
-              `<details style="margin-top:6px"><summary class="hint">提示词</summary><pre style="white-space:pre-wrap;font-size:12px">${esc(s.prompt)}</pre></details>` +
-              `<div class="btn-row"><button class="btn btn-primary btn-sm pdGenSeg" data-seg="${s.index}">${s.versions.length ? '重新生成本段' : '生成本段'}</button>${vers}</div>${video}</div>`;
-          }).join('');
+              ? `<video controls preload="metadata" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
+            const dl = sel
+              ? `<a class="btn btn-ghost btn-sm" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}&download=1&dl_name=${encodeURIComponent(PID + '_' + ep + '_段' + s.index + '_v' + sel.version)}" download>下载</a>` : '';
+            return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" data-seg-tags="${segTags(s)}">` +
+              `<div class="seg-title"><b title="段${s.index}｜${esc(s.title)}">段${s.index}｜${esc(s.title)}</b>` +
+              `<span class="seg-meta">${s.duration}s · ¥${s.price.cost}</span></div>` +
+              `<div style="display:flex;gap:5px;flex-wrap:wrap">${thumbs}</div>` +
+              `<div style="color:var(--txt2);font-size:12px">${esc(segStatusText(s))}</div>` +
+              segMissingHtml(s, '<button class="btn btn-ghost btn-sm pdGoStep4Card">去④补齐</button>') +
+              `<details><summary class="hint" style="cursor:pointer">提示词</summary><pre style="white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto">${esc(s.prompt)}</pre></details>` +
+              `${video}<div class="seg-actions"><button class="btn btn-primary btn-sm pdGenSeg" data-seg="${s.index}">${s.versions.length ? '重新生成本段' : '生成本段'}</button>${vers}${dl}</div></div>`;
+          }).join('') + '</div>';
         const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
+        bindSegToolbar(box);
+        box.querySelectorAll('.pdGoStep4Card').forEach(b => b.onclick = () => jump('product', 4));
         box.querySelectorAll('.pdGenSeg').forEach(b => {
           b.onclick = async () => {
             const idx = Number(b.dataset.seg);
