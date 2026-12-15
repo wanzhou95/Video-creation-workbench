@@ -238,6 +238,29 @@
     if (inp) inp.onkeydown = e => { if (e.key === 'Enter') jump(); };
     apply('all');
   };
+  /* 批量下载选定版段视频 zip：文件名按段序补零，解压后按名称排序即播放顺序。
+     无选定版明确提示先选版；部分缺段先弹窗说明只打包已选定的。下载不计费。 */
+  const downloadSelectedSegs = async (segments, ep) => {
+    const sel = segments.filter(s => s.versions.some(v => v.version === s.selected));
+    const missing = segments.filter(s => !s.versions.some(v => v.version === s.selected))
+      .map(s => s.index);
+    if (!sel.length) {
+      await appConfirm({ icon: '⬇', title: '还没有选定版视频', okText: '知道了',
+        cancelText: '关闭',
+        message: '先在本步生成段视频并选定版本，再批量下载。' });
+      return;
+    }
+    if (missing.length) {
+      const ok = await appConfirm({ icon: '⬇', title: '批量下载选定版',
+        okText: '继续下载', cancelText: '先不下',
+        message: '只打包已选定的 ' + sel.length + ' 段，缺选定版的段：' +
+          missing.join('、') + '。\nzip 内含顺序清单.txt，文件名按段序命名，' +
+          '解压后按名称排序就是播放顺序。' });
+      if (!ok) return;
+    }
+    window.location.href = '/api/projects/' + encodeURIComponent(PID) +
+      '/product-drama/segments/download-zip?ep=' + encodeURIComponent(ep);
+  };
 
   /* =========================================================
      统一确认框：替掉浏览器原生 confirm()（那玩意儿是浏览器 chrome，
@@ -2498,6 +2521,12 @@
             sd.preview_total_cost + (sd.price_estimated ? '（估算）' : '') + '</span>' +
             '<button class="btn btn-primary btn-sm" id="nodeSegGenAll">一键生成全部</button>' +
             '<button class="btn btn-ghost btn-sm" id="nodeSegSplice">拼接成片</button>' +
+            '<button class="btn btn-ghost btn-sm" id="nodeSegDownloadZip" ' +
+            'title="打包下载全部已选定版段视频，文件名按段序补零命名，方便剪辑">⬇ 批量下载选定版</button>' +
+            (sd.splice ? '<a class="btn btn-ghost btn-sm" href="/api/projects/' +
+              encodeURIComponent(PID) + '/nodes/asset/file?path=' +
+              encodeURIComponent(sd.splice.path) + '&download=1&dl_name=' +
+              encodeURIComponent(sd.splice.download_name) + '" download>⬇ 下载成片</a>' : '') +
             '<button class="btn btn-ghost btn-sm" style="font-size:11px;opacity:.65" data-goto-studio="product|5">↗ 工作室第5步</button></div>' +
             (sd.errors && sd.errors.length
               ? '<p style="color:#ff8a8e;font-size:12px">格式问题：' + esc(sd.errors.slice(0, 5).join('；')) + '</p>' : '') +
@@ -2541,10 +2570,13 @@
                   '>v' + v.version + (v.version === sg.selected ? ' ✓选定' : '') + '</button>' +
                   ' <a class="btn btn-ghost btn-sm" href="/api/projects/' + encodeURIComponent(PID) +
                   '/nodes/asset/file?path=' + encodeURIComponent(v.path) + '&download=1&dl_name=' +
-                  encodeURIComponent(PID + '_' + ep + '_段' + sg.index + '_v' + v.version) + '" download>下载</a></span>').join('') +
+                  encodeURIComponent(v.download_name || (ep + '_段' +
+                    String(sg.index).padStart(3, '0') + '_v' + v.version)) + '" download>下载</a></span>').join('') +
                 '</div></div>';
             }).join('') + '</div>';
           bindSegToolbar(segBox);
+          const nodeDlZip = segBox.querySelector('#nodeSegDownloadZip');
+          if (nodeDlZip) nodeDlZip.onclick = () => downloadSelectedSegs(sd.segments, ep);
           segBox.querySelectorAll('[data-node-go-assets]').forEach(b => b.onclick = () => {
             NODE.view = 'assets'; renderNodeWorkbench(); });
           bindNodeView();
@@ -5222,6 +5254,9 @@
             '<button class="btn btn-primary btn-sm" id="pdGenAll">一键生成全部' +
             (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_total_cost}）`) + '</button>' +
             '<button class="btn btn-ghost btn-sm" id="pdSplice">拼接成片</button>' +
+            '<button class="btn btn-ghost btn-sm" id="pdDownloadZip" ' +
+            'title="打包下载全部已选定版段视频，文件名按段序补零命名，方便剪辑">⬇ 批量下载选定版</button>' +
+            (d.splice ? `<a class="btn btn-ghost btn-sm" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(d.splice.path)}&download=1&dl_name=${encodeURIComponent(d.splice.download_name)}" download>⬇ 下载成片</a>` : '') +
             '<input class="input" id="pdSegInstruction" placeholder="统一修改意见（可选，应用于生成）" style="flex:1;min-width:180px"></span>') +
           '<div class="seg-grid">' + d.segments.map(s => {
             const thumbs = s.uploads.map(u => u.exists
@@ -5233,7 +5268,7 @@
             const video = sel
               ? `<video controls preload="metadata" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
             const dl = sel
-              ? `<a class="btn btn-ghost btn-sm" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}&download=1&dl_name=${encodeURIComponent(PID + '_' + ep + '_段' + s.index + '_v' + sel.version)}" download>下载</a>` : '';
+              ? `<a class="btn btn-ghost btn-sm" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}&download=1&dl_name=${encodeURIComponent(sel.download_name || (ep + '_段' + String(s.index).padStart(3, '0') + '_v' + sel.version))}" download>下载</a>` : '';
             return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" data-seg-tags="${segTags(s)}">` +
               `<div class="seg-title"><b title="段${s.index}｜${esc(s.title)}">段${s.index}｜${esc(s.title)}</b>` +
               `<span class="seg-meta">${s.duration}s · ¥${s.price.cost}</span></div>` +
@@ -5245,6 +5280,8 @@
           }).join('') + '</div>';
         const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
         bindSegToolbar(box);
+        const pdDlZip = box.querySelector('#pdDownloadZip');
+        if (pdDlZip) pdDlZip.onclick = () => downloadSelectedSegs(d.segments, ep);
         box.querySelectorAll('.pdGoStep4Card').forEach(b => b.onclick = () => jump('product', 4));
         box.querySelectorAll('.pdGenSeg').forEach(b => {
           b.onclick = async () => {

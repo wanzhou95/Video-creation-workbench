@@ -16,7 +16,9 @@ import math
 import re
 import shutil
 import subprocess
+import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 # ---------------------------------------------------------------- 模型注册表
@@ -1067,6 +1069,7 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
             task_by_seg[int(m.group(1))] = {"task_id": t.get("task_id"),
                                             "status": t.get("status")}
     segments, total = [], 0.0
+    dl_selected, dl_missing = [], []
     for s in parsed["segments"]:
         uploads, missing = [], []
         for u in s["uploads"]:
@@ -1079,16 +1082,34 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
         if not missing:
             total += price["cost"]
         entry = reg.get(str(s["index"]), {"versions": [], "selected": 0})
+        # 下载名按段序补零（EP001_段001_标题_v1.mp4），下载到同一文件夹
+        # 按名称排序即播放顺序；内部落盘名 SEG-01_v1.mp4 不动（登记/尾帧引用它）
+        versions = [{**v, "download_name": segment_download_name(
+            ep, s, v.get("version") or 1,
+            Path(str(v.get("path") or "")).suffix or ".mp4",
+            total=len(parsed["segments"]))} for v in entry["versions"]]
+        sel = next((v for v in versions
+                    if v["version"] == entry["selected"]), None)
+        if sel and (p.root / sel["path"]).is_file():
+            dl_selected.append(s["index"])
+        else:
+            dl_missing.append(s["index"])
         segments.append({**s, "uploads": uploads, "missing": missing,
-                         "price": price, "versions": entry["versions"],
+                         "price": price, "versions": versions,
                          "selected": entry["selected"],
                          "muse_task": task_by_seg.get(s["index"])})
+    splice_file = (p.ep_dir(ep) / "制作成果" / "成片"
+                   / f"{p.root.name}_{ep}_成片.mp4")
     return {"model": model, "model_label": spec["label"], "resolution": resolution,
             "negative": parsed["negative"], "segments": segments,
             "total_seconds": parsed["total_seconds"],
             "errors": validate_segments(parsed, model) if segments else [],
             "preview_total_cost": round(total, 2),
-            "price_estimated": spec["price_estimated"]}
+            "price_estimated": spec["price_estimated"],
+            "splice": ({"path": splice_file.relative_to(p.root).as_posix(),
+                        "download_name": splice_download_name(p, ep)}
+                       if splice_file.is_file() else None),
+            "download": {"selected": dl_selected, "missing": dl_missing}}
 
 
 def _data_uri(path: Path) -> str:
@@ -1412,6 +1433,104 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "") -
                           params={"duration": int(round(seg["duration"])),
                                   "user_instruction": instruction},
                           references=refs)
+
+
+# ------------------------------------------------------------ 段视频下载命名/批量下载
+def _safe_name_part(text: str, fallback: str = "", limit: int = 40) -> str:
+    """文件名片段清洗：去非法字符，空白/分隔符折成下划线，限长。"""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", str(text or ""))
+    name = re.sub(r"[\s·・｜|]+", "_", name).strip("._- ")
+    name = re.sub(r"_+", "_", name)[:limit].strip("._- ")
+    return name or fallback
+
+
+def segment_download_name(ep: str, seg: dict, version: int,
+                          ext: str = ".mp4", total: int = 0) -> str:
+    """段视频下载名：EP001_段001_城市路口_路口救人_v1.mp4。
+
+    段号补零到至少 3 位（总段数更宽时同宽），同文件夹按名称排序即播放顺序，
+    方便下载后直接拖进剪辑软件按序排列。只改下载名，不改内部落盘名。
+    """
+    width = max(3, len(str(total or seg.get("index") or 0)))
+    title = _safe_name_part(seg.get("title") or seg.get("scene") or "")
+    ext = ext if ext.startswith(".") else f".{ext}"
+    parts = [_safe_name_part(ep, "EP001"),
+             f"段{int(seg.get('index') or 0):0{width}d}"]
+    if title:
+        parts.append(title)
+    parts.append(f"v{int(version or 1)}")
+    return "_".join(parts) + ext.lower()
+
+
+def _project_title(p) -> str:
+    try:
+        cfg = json.loads(p.config_path.read_text(encoding="utf-8"))
+        return str(cfg.get("title") or "")
+    except Exception:
+        return ""
+
+
+def splice_download_name(p, ep: str = "EP001") -> str:
+    """成片下载名：<项目名>_EP001_成片.mp4，与段文件区分。"""
+    title = _safe_name_part(_project_title(p), _safe_name_part(p.root.name, "项目"))
+    return f"{title}_{_safe_name_part(ep, 'EP001')}_成片.mp4"
+
+
+def selected_download_plan(p, ep: str = "EP001") -> dict:
+    """批量下载清单：已选定版且文件在的段（按段序）+ 缺选定版的段号。"""
+    status = segments_status(p, ep)
+    items, missing = [], []
+    for s in status["segments"]:
+        sel = next((v for v in s["versions"]
+                    if v["version"] == s["selected"]), None)
+        f = p.root / sel["path"] if sel else None
+        if sel and f.is_file():
+            items.append({"index": s["index"], "title": s["title"],
+                          "duration": s["duration"], "version": sel["version"],
+                          "path": sel["path"], "file": f,
+                          "download_name": sel["download_name"]})
+        else:
+            missing.append(s["index"])
+    return {"items": items, "missing": missing,
+            "total": len(status["segments"])}
+
+
+def build_selected_zip(p, ep: str = "EP001") -> tuple[Path, str, dict]:
+    """打包全部已选定版段视频为 zip（顺序命名 + 顺序清单.txt）。
+
+    视频已压缩，zip 用 STORED 不再压；逐文件写入不全读进内存，
+    临时文件由调用方在响应结束后清理。无选定版明确报错。
+    """
+    plan = selected_download_plan(p, ep)
+    if not plan["total"]:
+        raise ValueError("还缺③段提示词：先去③生成段提示词，再下载段视频")
+    if not plan["items"]:
+        raise ValueError("还没有选定版视频：先在⑤视频生成生成并选定版本，"
+                         "再批量下载")
+    title = _safe_name_part(_project_title(p), _safe_name_part(p.root.name, "项目"))
+    zip_name = f"{title}_{_safe_name_part(ep, 'EP001')}_段视频_选定版.zip"
+    lines = [f"{title} {ep} 段视频顺序清单（选定版）",
+             f"共 {plan['total']} 段，本包 {len(plan['items'])} 段"
+             + (f"，缺选定版段：{plan['missing']}" if plan["missing"] else ""),
+             "按文件名排序即播放顺序。", "",
+             "段号\t场景/标题\t时长(秒)\t版本\t文件名"]
+    for it in plan["items"]:
+        lines.append(f"{it['index']}\t{it['title']}\t{it['duration']}"
+                     f"\tv{it['version']}\t{it['download_name']}")
+    with tempfile.NamedTemporaryFile(
+            prefix="aivideo-segs-", suffix=".zip", delete=False) as fh:
+        tmp_path = Path(fh.name)
+    try:
+        with zipfile.ZipFile(tmp_path, "w",
+                             compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("顺序清单.txt",
+                        ("\n".join(lines) + "\n").encode("utf-8-sig"))
+            for it in plan["items"]:
+                zf.write(it["file"], arcname=it["download_name"])
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return tmp_path, zip_name, plan
 
 
 def splice_segments(p, ep: str = "EP001", *, runner=None) -> dict:

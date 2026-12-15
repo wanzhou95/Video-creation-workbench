@@ -22,6 +22,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 from .checker import run_check
@@ -2202,6 +2203,23 @@ def product_drama_segments(pid: str, ep: str = "EP001",
                                              resolution=resolution)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/api/projects/{pid}/product-drama/segments/download-zip")
+def product_drama_segments_download_zip(pid: str, ep: str = "EP001"):
+    """批量下载全部已选定版段视频 zip（顺序命名+顺序清单，方便剪辑）。
+
+    下载不计费，付费禁用账号也可用；无选定版 400 明确提示先选版。
+    临时 zip 在响应结束后清理。
+    """
+    try:
+        tmp_path, zip_name, _plan = product_drama.build_selected_zip(
+            _project(pid), ep)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return FileResponse(
+        tmp_path, media_type="application/zip", filename=zip_name,
+        background=BackgroundTask(lambda: tmp_path.unlink(missing_ok=True)))
 
 
 @app.post("/api/projects/{pid}/product-drama/segments/{index}/generate", status_code=202)
