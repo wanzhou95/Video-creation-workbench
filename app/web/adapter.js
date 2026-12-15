@@ -6,6 +6,11 @@
    4) 没接线的按钮统一灰掉并标「未接入」 */
 (function () {
   const q = new URLSearchParams(location.search);
+  /* /short 独立路由：与主页面同一壳/同一代码，只保留商品短剧工作室。
+     前端按 pathname 判模式（后端 /short 返回同一 index.html），不复制页面。 */
+  const SHORT_MODE = /^\/short\/?$/.test(location.pathname);
+  window.__SHORT_MODE__ = SHORT_MODE;
+  const isDrama10Project = p => !!(p && p.product_drama && p.product_drama.flow === 'drama10');
   let PID = null, META = null, LIVE = false, ASSETS = [];
   let LAST_PREVIEW = null;   // 最近一次 /produce/preview（单价与预估的唯一来源）
   let LAST_ANCHORS = null;   // 最近一次 /produce/anchors（套件/画幅/锚点状态）
@@ -579,7 +584,8 @@
     try {
       const all = (await api('/api/projects')) || [];
       // 一个项目对应一个工作室：只列属于当前工作室的项目
-      const list = all.filter(p => studioOfForm(p.form) === studioPage);
+      const list = all.filter(p => studioOfForm(p.form) === studioPage &&
+        (!SHORT_MODE || isDrama10Project(p)));
       const cards = list.length
         ? list.map(p => _projectCardHTML(p, p.id === rememberedPid)).join('')
         : `<div class="panel-box" style="text-align:center;color:#888">这个工作室还没有项目 — 点下面「＋ 新建项目」<br>
@@ -698,15 +704,15 @@
     const root = document.getElementById('projectsBody');
     if (!root) return;
     root.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
-        <h2 style="font-size:18px;font-weight:700">项目列表</h2>
-        <div class="muted" style="font-size:12px">一个项目对应一个工作室</div>
+        <h2 style="font-size:18px;font-weight:700">${SHORT_MODE ? '商品短剧项目' : '项目列表'}</h2>
+        <div class="muted" style="font-size:12px">${SHORT_MODE ? '只显示商品短剧（五步）项目' : '一个项目对应一个工作室'}</div>
         <div style="flex:1"></div>
         <button class="btn btn-ghost btn-sm" id="trashBtn">🗑️ 回收站</button>
         <button class="btn btn-primary btn-sm" id="newProjBtn">＋ 新建项目</button>
       </div>
       <div id="projectsList"><div class="muted" style="font-size:13px">加载中…</div></div>
       <div id="projectTrash"></div>`;
-    root.querySelector('#newProjBtn').onclick = () => _openProjectForm(null);
+    root.querySelector('#newProjBtn').onclick = () => _openProjectForm(null, SHORT_MODE ? 'product' : undefined);
     root.querySelector('#trashBtn').onclick = () => {
       const t = document.getElementById('projectTrash');
       if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -716,9 +722,10 @@
     let list = [];
     try { list = (await api('/api/projects')) || []; }
     catch (e) { wrap.innerHTML = `<div class="muted" style="font-size:13px">加载失败：${esc(e.message)}</div>`; return; }
+    if (SHORT_MODE) list = list.filter(isDrama10Project);
 
     if (!list.length) {
-      wrap.innerHTML = `<div class="panel-box muted" style="text-align:center;padding:30px">还没有任何项目 — 点右上角「＋ 新建项目」</div>`;
+      wrap.innerHTML = `<div class="panel-box muted" style="text-align:center;padding:30px">${SHORT_MODE ? '还没有商品短剧项目 — 点右上角「＋ 新建项目」，新建后直接进入①剧本来源' : '还没有任何项目 — 点右上角「＋ 新建项目」'}</div>`;
       _paintProjectTrash();
       return;
     }
@@ -743,7 +750,8 @@
         </div></div>`;
     };
     // 按工作室分区：民宿 / 漫剧 / 商品短剧，分组标题 + 数量，组内卡片
-    wrap.innerHTML = [['minsu', '🏠 民宿工作室'], ['manju', '🎭 漫剧工作室'], ['product', '🛒 商品短剧工作室']]
+    wrap.innerHTML = (SHORT_MODE ? [['product', '🛒 商品短剧工作室']]
+      : [['minsu', '🏠 民宿工作室'], ['manju', '🎭 漫剧工作室'], ['product', '🛒 商品短剧工作室']])
       .map(([key, label]) => {
         const group = list.filter(p => studioOfForm(p.form) === key);
         return `<div data-studio-group="${key}" style="margin-bottom:18px">
@@ -784,7 +792,8 @@
         if (PID === p.id || (typeof state !== 'undefined' && state.projects &&
             Object.values(state.projects).includes(p.id))) {
           // 当前项目被删：切到剩余第一个项目，没有则清空选择
-          const rest = (await api('/api/projects')) || [];
+          const rest = ((await api('/api/projects')) || [])
+            .filter(x => !SHORT_MODE || isDrama10Project(x));
           const next = rest[0] || null;
           const qs = new URLSearchParams(location.search);
           if (next) { qs.set('pid', next.id); qs.set('studio', studioOfForm(next.form)); }
@@ -811,6 +820,7 @@
     let items = [];
     try { items = ((await api('/api/project-trash')) || {}).items || []; }
     catch (e) { box.innerHTML = `<div class="muted" style="font-size:12px">回收站加载失败：${esc(e.message)}</div>`; return; }
+    if (SHORT_MODE) items = items.filter(t => t.flow === 'drama10');
     box.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin:22px 0 10px">
         <h3 style="font-size:15px;font-weight:700">🗑️ 项目回收站</h3>
         <span class="muted" style="font-size:12px">已删除项目 ${items.length} 个 · 软删除可恢复，彻底删除不可恢复</span>
@@ -863,9 +873,10 @@
     if (!modal) return;
     modal.classList.add('on');
     const isEdit = !!proj;
-    const presetForm = presetStudio === 'product' ? '商品短剧' : presetStudio === 'manju' ? '二维动态漫' : '实拍';
+    const presetForm = SHORT_MODE ? '商品短剧'
+      : presetStudio === 'product' ? '商品短剧' : presetStudio === 'manju' ? '二维动态漫' : '实拍';
     const curForm = proj && proj.form ? proj.form : presetForm;
-    const formSel = FORM_OPTIONS.map(o =>
+    const formSel = (SHORT_MODE ? FORM_OPTIONS.filter(o => o.form === '商品短剧') : FORM_OPTIONS).map(o =>
       `<option value="${esc(o.form)}"${o.form === curForm ? ' selected' : ''}>${esc(o.label)}</option>`).join('');
     const aspectOpts = ['9:16', '16:9', '1:1', '4:3', '3:4'].map(a =>
       `<option value="${a}"${a === (proj && proj.aspect || '9:16') ? ' selected' : ''}>${a}</option>`).join('');
@@ -1634,6 +1645,7 @@
   }
 
   function ensureNodePage() {
+    if (SHORT_MODE) return;   // /short 只有商品短剧工作室，不建节点工作台入口
     if (!document.getElementById('page-nodes')) {
       const sec = document.createElement('section');
       sec.className = 'page'; sec.id = 'page-nodes';
@@ -1654,6 +1666,7 @@
 
   /* Muse 自动运行：左主导航同级入口 + 开关页（巡检约每1分钟读开关） */
   function ensureMuseAutoPage() {
+    if (SHORT_MODE) return;   // /short 不建 Muse 自动运行入口（巡检开关回主页面改）
     ensureNodePage();
     if (!document.getElementById('page-muse-auto')) {
       const sec = document.createElement('section');
@@ -1677,6 +1690,7 @@
   }
 
   async function openMuseAuto() {
+    if (SHORT_MODE) { notify('/short 只有商品短剧工作室'); showPage('projects'); return; }
     if (NODE.queueTimer) { clearInterval(NODE.queueTimer); NODE.queueTimer = null; }
     ensureMuseAutoPage();
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-muse-auto'));
@@ -1733,6 +1747,7 @@
 
   window.__openCharacters = () => { NODE.view = 'characters'; openNodeWorkbench(); };
   async function openNodeWorkbench() {
+    if (SHORT_MODE) { notify('/short 只有商品短剧工作室，节点工作台请回主页面'); showPage(PID ? 'product' : 'projects', PID ? { _skipPick: true } : undefined); return; }
     ensureNodePage();
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-nodes'));
     document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.nav === 'nodes'));
@@ -3150,7 +3165,7 @@
         document.body.classList.remove('login-locked');
         notify('登录成功 ✓');
         const bar = document.getElementById('adminBar'); if (bar) bar.remove();
-        reload();
+        if (SHORT_MODE) shortLanding(); else reload();
         cvPaintRecords();   // 切账号后按当前账号重拉创作记录，不能残留上一账号卡片
       } catch (e) {
         err.style.display = 'block';
@@ -6065,6 +6080,8 @@
       state.projects = state.projects || { minsu: null, manju: null, product: null };
 
       window.showPage = function (id, _opts) {
+        // /short 路由守卫：只允许商品短剧项目列表与五步工作室，其余入口一律回项目列表
+        if (SHORT_MODE && id !== 'projects' && id !== 'product') id = 'projects';
         const _skipPick = !!(_opts && _opts._skipPick);
         // 拦截工作室 tab — 只接受「确实属于该工作室」的项目；跨工作室不串
         if (STUDIO_PAGES[id]) {
@@ -6231,10 +6248,59 @@
     }
   })();
 
+  /* /short 壳：同主页面顶栏/账号/样式，左导航与移动 tab 只留项目列表+商品短剧。 */
+  function applyShortChrome() {
+    if (!SHORT_MODE) return;
+    document.title = '商品短剧工作室';
+    document.body.classList.add('short-mode');
+    const logoTxt = document.querySelector('.logo .txt');
+    if (logoTxt) logoTxt.textContent = '商品短剧工作室';
+    document.querySelectorAll('.nav-item').forEach(n => {
+      if (!['projects', 'product'].includes(n.dataset.nav)) n.style.display = 'none';
+    });
+    document.querySelectorAll('.sidebar .nav-sep').forEach(n => { n.style.display = 'none'; });
+    const tabs = document.querySelector('.tabbar .tabs');
+    if (tabs && !tabs.querySelector('[data-short-tab]')) {
+      tabs.querySelectorAll('.tab').forEach(t => { t.style.display = 'none'; });
+      [['projects', '项目'], ['product', '商品短剧']].forEach(([nav, label]) => {
+        const t = document.createElement('div');
+        t.className = 'tab'; t.dataset.nav = nav; t.dataset.shortTab = '1';
+        t.innerHTML = '<span class="ti">🛒</span>' + label;
+        t.addEventListener('click', () => showPage(nav));
+        tabs.appendChild(t);
+      });
+    }
+    // 首帧别闪创作页：先切到项目列表，落地逻辑再决定是否直进工作室
+    document.querySelectorAll('.page').forEach(pg =>
+      pg.classList.toggle('active', pg.id === 'page-projects'));
+  }
+  /* /short 落地：URL 带 drama10 项目直进五步；否则（含新账号空列表）进项目列表。
+     未登录时 api 401 弹登录卡，登录成功后会再调一次本函数。 */
+  async function shortLanding() {
+    if (!SHORT_MODE) return;
+    applyShortChrome();
+    try {
+      const list = (await api('/api/projects')) || [];
+      _PROJECTS_CACHE = list; window.__PROJECTS__ = list;
+      const pid = new URLSearchParams(location.search).get('pid');
+      const proj = pid && list.find(x => x.id === pid);
+      if (proj && isDrama10Project(proj)) {
+        PID = pid;
+        if (typeof state !== 'undefined' && state.projects) state.projects.product = pid;
+        await reload();
+        showPage('product', { _skipPick: true });
+        return;
+      }
+    } catch (e) { /* 401 已弹登录卡；其余错误在项目列表页如实显示加载失败 */ }
+    showPage('projects');
+  }
+  window.__shortLanding = shortLanding;
+
   // 暴露给原型的 onclick（拼接/批量按钮动态注入，onclick 字符串引用 window.*）
   bindAccountAvatar();   // 页面加载即绑头像，不依赖选项目/登录态
   initCreateVideo();     // 创作页控件页面加载即绑，不依赖选项目/模型接口成功
   window.concatEpisode = concatEpisode;
   window.batchProduce = batchProduce;
   window.renderProducePanel = renderProducePanel;
+  if (SHORT_MODE) shortLanding();
 })();

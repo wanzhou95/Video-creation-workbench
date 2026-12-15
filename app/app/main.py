@@ -268,7 +268,7 @@ async def basic_auth(request, call_next):
     path = request.url.path
     if path in ("/api/session", "/api/login", "/api/health") or path.startswith("/static/") \
             or path.endswith((".html", ".js", ".css", ".svg", ".ico", ".png", ".jpg")) \
-            or path == "/":
+            or path in ("/", "/short", "/short/"):
         return await call_next(request)
     user = _auth_user(request)
     if user:
@@ -750,7 +750,9 @@ def _trash_item_meta(d: Path) -> dict | None:
         cfg = {}
     m = _TRASH_NAME_RE.match(d.name)
     pid = str(meta.get("id") or (m.group(1) if m else d.name))
+    pd_cfg = cfg.get("product_drama") if isinstance(cfg.get("product_drama"), dict) else {}
     return {"trash_id": d.name, "id": pid,
+            "form": str(cfg.get("form") or ""), "flow": str(pd_cfg.get("flow") or ""),
             "title": str(meta.get("title") or cfg.get("title") or pid),
             "owner": str(meta.get("owner") if meta.get("owner") is not None else cfg.get("owner") or ""),
             "deleted_by": str(meta.get("deleted_by") or ""),
@@ -2890,6 +2892,15 @@ def _edit_job(jid: str, pid: str, ep: str):
         job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
     finally:
         _release_lock(lock_key, jid)
+
+
+@app.get("/short")
+@app.get("/short/")
+def short_page():
+    """商品短剧独立路由：返回与主页面同一 index.html，前端按 pathname 进
+    short 模式（只保留商品短剧工作室）。登录态/账号隔离与主页面共用，
+    未登录时页面壳照常下发、API 401 弹应用内登录卡（与 / 一致）。"""
+    return FileResponse(WEB / "index.html", media_type="text/html")
 
 
 # 前端静态资源挂在根路径（index.html 用相对路径引 adapter.js）；
