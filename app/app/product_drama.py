@@ -819,18 +819,20 @@ SEGMENT_PROMPT_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
 SEGMENT_PROMPT_UPLOAD_EXTS = (".md", ".txt")
 
 
-def decode_segment_prompt_upload(data: bytes, filename: str = "") -> tuple[str, str]:
-    """上传的视频提示词文件解码：只收 .md/.txt，UTF-8（含 BOM）优先，
-    GBK 兜底；都解不开明确报错，不写乱码进文档。返回 (文本, 编码名)。"""
+def decode_doc_upload(data: bytes, filename: str = "", label: str = "文档",
+                      save_as: str = "") -> tuple[str, str]:
+    """上传文档解码（①原剧本/②剧本/③视频提示词共用）：只收 .md/.txt，
+    UTF-8（含 BOM）优先，GBK 兜底；都解不开明确报错，不写乱码进文档。
+    返回 (文本, 编码名)。"""
     name = Path(str(filename or "")).name
     if Path(name).suffix.lower() not in SEGMENT_PROMPT_UPLOAD_EXTS:
-        raise ValueError("视频提示词只支持上传 .md / .txt 文本文件"
-                         f"（收到：{name or '无文件名'}；建议文件名「视频提示词.md」）")
+        raise ValueError(f"{label}只支持上传 .md / .txt 文本文件"
+                         f"（收到：{name or '无文件名'}；建议文件名「{save_as}」）")
     if not data:
-        raise ValueError("上传文件是空的，没有可导入的视频提示词")
+        raise ValueError(f"上传文件是空的，没有可导入的{label}")
     if len(data) > SEGMENT_PROMPT_UPLOAD_MAX_BYTES:
         raise ValueError(
-            f"视频提示词文件过大（{len(data) / 1024 / 1024:.1f}MB，"
+            f"{label}文件过大（{len(data) / 1024 / 1024:.1f}MB，"
             f"上限 {SEGMENT_PROMPT_UPLOAD_MAX_BYTES // 1024 // 1024}MB）")
     for enc in ("utf-8-sig", "gb18030"):
         try:
@@ -838,6 +840,34 @@ def decode_segment_prompt_upload(data: bytes, filename: str = "") -> tuple[str, 
         except UnicodeDecodeError:
             continue
     raise ValueError("文件编码无法识别：请另存为 UTF-8 或 GBK 编码的 .md/.txt 再上传")
+
+
+def decode_segment_prompt_upload(data: bytes, filename: str = "") -> tuple[str, str]:
+    return decode_doc_upload(data, filename, "视频提示词", "视频提示词.md")
+
+
+def _backup_doc_version(p, f: Path) -> str:
+    """覆盖文档前把旧版备份到同目录 历史/<名>_vN.md，返回项目相对路径。"""
+    if not (f.is_file()
+            and f.read_text(encoding="utf-8", errors="replace").strip()):
+        return ""
+    hist = f.parent / "历史"
+    hist.mkdir(parents=True, exist_ok=True)
+    stem = f.stem
+    n = len(list(hist.glob(f"{stem}_v*.md"))) + 1
+    dst = hist / f"{stem}_v{n}.md"
+    while dst.exists():
+        n += 1
+        dst = hist / f"{stem}_v{n}.md"
+    shutil.copyfile(f, dst)
+    return dst.relative_to(p.root).as_posix()
+
+
+def _check_doc_mtime(f: Path, expected_mtime: int | None, save_as: str) -> None:
+    if f.is_file() and expected_mtime is not None \
+            and int(f.stat().st_mtime) != int(expected_mtime):
+        raise ValueError(f"{save_as} 已被修改（预览后又有新版本），"
+                         "请刷新页面重新上传确认，避免覆盖他人改动")
 
 
 def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
@@ -887,28 +917,85 @@ def import_segment_prompt_upload(p, ep: str, data: bytes, filename: str,
         raise ValueError("未解析到任何段（需「## 段 N｜场 M｜场景 · 标题」标题），"
                          "已拒绝导入，现有视频提示词.md 未改动")
     f = _prompts_path(p.root, ep)
-    if f.is_file() and expected_mtime is not None \
-            and int(f.stat().st_mtime) != int(expected_mtime):
-        raise ValueError("视频提示词.md 已被修改（预览后又有新版本），"
-                         "请刷新页面重新上传确认，避免覆盖他人改动")
-    backup = ""
+    _check_doc_mtime(f, expected_mtime, "视频提示词.md")
     f.parent.mkdir(parents=True, exist_ok=True)
-    if f.is_file() and f.read_text(encoding="utf-8", errors="replace").strip():
-        hist = f.parent / "历史"
-        hist.mkdir(parents=True, exist_ok=True)
-        n = len(list(hist.glob("视频提示词_v*.md"))) + 1
-        dst = hist / f"视频提示词_v{n}.md"
-        while dst.exists():
-            n += 1
-            dst = hist / f"视频提示词_v{n}.md"
-        shutil.copyfile(f, dst)
-        backup = dst.relative_to(p.root).as_posix()
+    backup = _backup_doc_version(p, f)
     f.write_text(text, encoding="utf-8")
     summary.update({"ok": True, "backup": backup,
                     "path": f.relative_to(p.root).as_posix(),
                     "mtime": int(f.stat().st_mtime),
                     "assets": assets_status(p, ep),
                     "segments_total": len(load_segments(p.root, ep)["segments"])})
+    return summary
+
+
+# ------------------------------------------------------------ ①② 上传剧本文档
+DOC_UPLOAD_STAGES = {
+    "script-source": ("原剧本.md", "原剧本"),
+    "product-implant": ("剧本.md", "植入版剧本"),
+}
+_SCENE_HEAD = re.compile(
+    r"(?m)^(?:#{1,4}\s*.*(?:第\s*[0-9一二三四五六七八九十百]+\s*[场幕]|场\s*[0-9]+)"
+    r"|\s*第\s*[0-9一二三四五六七八九十百]+\s*[场幕][\s：:·｜|])")
+
+
+def _doc_upload_spec(stage: str) -> tuple[str, str]:
+    spec = DOC_UPLOAD_STAGES.get(str(stage or ""))
+    if not spec:
+        raise ValueError("不支持上传的文档阶段：" + str(stage or ""))
+    return spec
+
+
+def _doc_upload_summary(p, ep: str, stage: str, text: str, filename: str,
+                        encoding: str) -> dict:
+    save_as, label = _doc_upload_spec(stage)
+    f = p.root / "剧集" / ep / save_as
+    body = text.strip()
+    return {
+        "stage": stage,
+        "label": label,
+        "filename": Path(str(filename or "")).name,
+        "save_as": save_as,
+        "encoding": encoding,
+        "char_count": len(re.sub(r"\s+", "", body)),
+        "scene_count": len(_SCENE_HEAD.findall(text)),
+        "paragraph_count": len([x for x in re.split(r"\n\s*\n", body) if x.strip()]),
+        "line_count": len(text.splitlines()),
+        "can_import": bool(body),
+        "existing": f.is_file(),
+        "existing_mtime": int(f.stat().st_mtime) if f.is_file() else 0,
+    }
+
+
+def preview_doc_upload(p, ep: str, stage: str, data: bytes,
+                       filename: str) -> dict:
+    """①②上传剧本文档·预览：只统计不落盘（字数/场次/段落）。
+    空文件/纯空白明确报错，不覆盖现有文档。"""
+    save_as, label = _doc_upload_spec(stage)
+    text, encoding = decode_doc_upload(data, filename, label, save_as)
+    if not text.strip():
+        raise ValueError(f"上传文件没有正文内容（空文件），已拒绝导入，现有{save_as} 未改动")
+    return _doc_upload_summary(p, ep, stage, text, filename, encoding)
+
+
+def import_doc_upload(p, ep: str, stage: str, data: bytes, filename: str,
+                      expected_mtime: int | None = None) -> dict:
+    """①②确认导入：写入 剧集/<ep>/原剧本.md 或 剧本.md（与生成写回同源），
+    旧版备份到 历史/。下游已有产物不删，靠 mtime 过期口径
+    （nodes.stage_stale_map / pd_auto.step_stale）标过期。"""
+    save_as, label = _doc_upload_spec(stage)
+    text, encoding = decode_doc_upload(data, filename, label, save_as)
+    if not text.strip():
+        raise ValueError(f"上传文件没有正文内容（空文件），已拒绝导入，现有{save_as} 未改动")
+    summary = _doc_upload_summary(p, ep, stage, text, filename, encoding)
+    f = p.root / "剧集" / ep / save_as
+    _check_doc_mtime(f, expected_mtime, save_as)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    backup = _backup_doc_version(p, f)
+    f.write_text(text, encoding="utf-8")
+    summary.update({"ok": True, "backup": backup,
+                    "path": f.relative_to(p.root).as_posix(),
+                    "mtime": int(f.stat().st_mtime)})
     return summary
 
 

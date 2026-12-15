@@ -2407,6 +2407,36 @@ async def product_drama_segment_prompts_upload(
         raise HTTPException(400, str(e))
 
 
+@app.post("/api/projects/{pid}/product-drama/docs/{stage}/preview-upload")
+async def product_drama_doc_preview_upload(
+        pid: str, stage: str, file: UploadFile = File(...), ep: str = "EP001"):
+    """①②上传剧本文档·预览：只统计不落盘（字数/场次/段落）。
+    stage=script-source 写原剧本.md，product-implant 写剧本.md。
+    上传导入不计费，付费禁用账号也可用。"""
+    data = await file.read()
+    try:
+        return product_drama.preview_doc_upload(
+            _project(pid), ep, stage, data, file.filename or "")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/docs/{stage}/upload",
+          status_code=201)
+async def product_drama_doc_upload(
+        pid: str, stage: str, file: UploadFile = File(...), ep: str = "EP001",
+        expected_mtime: int | None = None):
+    """①②上传剧本文档·确认导入：写回原剧本.md/剧本.md，旧版备份到 历史/，
+    下游已有产物按 mtime 标过期不删除；不计费、不自动触发任何生成。"""
+    data = await file.read()
+    try:
+        return product_drama.import_doc_upload(
+            _project(pid), ep, stage, data, file.filename or "",
+            expected_mtime=expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class SegmentSelectIn(BaseModel):
     version: int
 

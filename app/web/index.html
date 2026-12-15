@@ -1136,8 +1136,11 @@ function s1Drama(p){
     '<input class="input" id="pdTargetMin" type="number" min="0.5" max="30" step="0.5" value="'+(((window.__REAL__&&window.__REAL__.meta&&window.__REAL__.meta.product_drama&&window.__REAL__.meta.product_drama.target_seconds)||600)/60)+'" style="width:90px"> 分钟'+
     '<span class="hint" id="pdPlanHint" style="margin:0">改时长后失焦即保存，生成确认框按新时长</span></div>'+
     '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdSave1">保存设置</button>'+
-    '<span class="hint" style="margin:0">保存后点右上角生成原剧本；商品图可在下方上传（可选，作剧情铺垫参考）</span></div></div>';
-  h += pdDocPanel('原剧本', '原剧本.md', '还没有原剧本：上传参考视频或填灵感，保存设置后点右上角生成。');
+    '<span class="hint" style="margin:0">保存后点右上角生成原剧本；商品图可在下方上传（可选，作剧情铺垫参考）</span></div>'+
+    '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdUploadSourceDoc">⬆ 上传原剧本</button>'+
+    '<span class="hint" style="margin:0">已有现成原剧本可直接上传 .md/.txt（建议文件名「原剧本.md」），'+
+    '先预览统计字数/场次，确认后导入并备份旧版；不计费、不自动生成</span></div></div>';
+  h += pdDocPanel('原剧本', '原剧本.md', '还没有原剧本：上传参考视频或填灵感生成，或用上方「上传原剧本」直接导入现成的 .md/.txt。');
   h += '</div><aside class="ws-side">'+skillCard('script-source','剧本来源','参考还原 / 灵感原创 · 完整场次台词')+'</aside></div>';
   return h;
 }
@@ -1149,8 +1152,11 @@ function s2Drama(p){
     '<div class="field-label">剧本修改意见（改人名/改结局/剧情要求，最高优先级）</div>'+
     '<textarea class="input" id="pdInstruction" style="min-height:80px" placeholder="例：男主改名阿强；结尾女主自己开店，不要复合"></textarea>'+
     '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdSave2">保存产品与意见</button>'+
-    '<span class="hint" style="margin:0">商品图在①上传（包装用原图不重画）；保存后点右上角生成植入版剧本</span></div></div>';
-  h += pdDocPanel('植入版剧本', '剧本.md', '还没有植入版剧本：生成需要①原剧本 + 本步产品信息。先去①生成原剧本，在本步填产品名/卖点后点右上角生成；缺哪样点生成时会提示去补。');
+    '<span class="hint" style="margin:0">商品图在①上传（包装用原图不重画）；保存后点右上角生成植入版剧本</span></div>'+
+    '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdUploadImplantDoc">⬆ 上传剧本</button>'+
+    '<span class="hint" style="margin:0">已有现成植入版剧本可直接上传 .md/.txt（建议文件名「剧本.md」），'+
+    '先预览统计字数/场次，确认后导入并备份旧版；不计费、不自动生成</span></div></div>';
+  h += pdDocPanel('植入版剧本', '剧本.md', '还没有植入版剧本：生成需要①原剧本 + 本步产品信息，填好后点右上角生成；或用上方「上传剧本」直接导入现成的 .md/.txt。');
   h += '</div><aside class="ws-side">'+skillCard('product-implant','商品植入','替换原产品 · 改介绍台词 · 铺垫清单')+'</aside></div>';
   return h;
 }

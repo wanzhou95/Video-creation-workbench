@@ -2085,7 +2085,11 @@
           (doc.stage === 'segment-prompts'
             ? '<button class="btn btn-ghost btn-sm" data-pd-upload-prompts="1" ' +
               'title="上传 .md/.txt 视频提示词（建议文件名「视频提示词.md」），预览校验后确认导入">⬆ 上传视频提示词</button>'
-            : '') +
+            : (doc.stage === 'script-source' || doc.stage === 'product-implant')
+              ? '<button class="btn btn-ghost btn-sm" data-pd-upload-doc="' + esc(doc.stage) + '" ' +
+                'title="上传 .md/.txt ' + (doc.stage === 'script-source' ? '原剧本（建议文件名「原剧本.md」）' : '植入版剧本（建议文件名「剧本.md」）') +
+                '，预览统计后确认导入">⬆ 上传' + (doc.stage === 'script-source' ? '原剧本' : '剧本') + '</button>'
+              : '') +
           gotoBtn + '<span style="color:var(--txt2);font-size:12px">在本页直接生成/编辑，不用跳工作室</span></div>'
         : '';
       const emptyHint = doc.exists ? '' :
@@ -2438,6 +2442,9 @@
     body.querySelectorAll('[data-pd-upload-prompts]').forEach(b => b.onclick = () =>
       pdUploadSegmentPrompts((NODE.data || {}).episode || 'EP001',
         async () => { NODE.doc = '视频提示词.md'; openNodeWorkbench(); }));
+    body.querySelectorAll('[data-pd-upload-doc]').forEach(b => b.onclick = () =>
+      pdUploadDoc(b.dataset.pdUploadDoc, (NODE.data || {}).episode || 'EP001',
+        async (r) => { NODE.doc = r.save_as; openNodeWorkbench(); }));
     body.querySelectorAll('[data-goto-studio]').forEach(b => b.onclick = () => {
       const [studio, step] = b.dataset.gotoStudio.split('|');
       if (!studio) return;
@@ -4676,6 +4683,65 @@
       } catch (e) { notify('导入失败：' + e.message); }
     });
   }
+  /** ①②上传剧本文档（工作室①②/节点文本①②共用，与③上传同口径）：
+   *  选 .md/.txt → 后端预览统计（字数/场次/段落）→ 弹窗确认
+   *  （将保存为 原剧本.md/剧本.md 并备份旧版）→ 确认才导入。
+   *  空文件拒绝不覆盖；导入不计费、不自动触发任何生成。 */
+  const PD_DOC_UPLOAD = {
+    'script-source': { label: '原剧本', saveAs: '原剧本.md',
+      downstream: '②③④⑤已有产物标过期不删除',
+      next: '去②填产品信息做商品植入' },
+    'product-implant': { label: '植入版剧本', saveAs: '剧本.md',
+      downstream: '③④⑤已有产物标过期不删除',
+      next: '去③生成段提示词' },
+  };
+  function pdUploadDoc(stage, ep, onDone) {
+    const spec = PD_DOC_UPLOAD[stage];
+    if (!spec) return notify('不支持上传的文档阶段：' + stage);
+    ep = ep || (META && META.episode) || 'EP001';
+    pickFiles('.md,.txt,text/markdown,text/plain', false, async (files) => {
+      if (!files || !files.length) return;
+      const file = files[0];
+      const base = '/api/projects/' + encodeURIComponent(PID) +
+        '/product-drama/docs/' + encodeURIComponent(stage) + '/';
+      const send = (path) => {
+        const fd = new FormData();
+        fd.append('file', file, file.name);
+        return api(path, { method: 'POST', body: fd, headers: {} });
+      };
+      let pv;
+      try {
+        notify('统计校验上传的' + spec.label + '…');
+        pv = await send(base + 'preview-upload?ep=' + encodeURIComponent(ep));
+      } catch (e) { return notify('上传校验失败：' + e.message); }
+      if (!pv.can_import) {
+        return notify('上传文件没有正文内容（空文件），已拒绝导入，现有' +
+          spec.saveAs + ' 未改动');
+      }
+      const lines = [
+        '文件：' + pv.filename + '（' + pv.encoding + '）→ 保存为 ' + spec.saveAs +
+          (pv.filename !== spec.saveAs
+            ? '（建议文件名「' + spec.saveAs + '」，异名不拦截，内容为准）' : ''),
+        '统计：约 ' + pv.char_count + ' 字 · ' + pv.scene_count + ' 场 · ' +
+          pv.paragraph_count + ' 段落 · ' + pv.line_count + ' 行',
+        pv.existing
+          ? '确认后覆盖现有' + spec.saveAs + '，旧版先备份到 历史/；' + spec.downstream
+          : '确认后写入' + spec.saveAs + '；' + spec.downstream,
+        '上传导入不计费，不会自动触发任何生成',
+      ];
+      const ok = await appConfirm({ icon: '⬆', title: '上传' + spec.label,
+        message: lines.join('\n'), okText: '确认导入', cancelText: '取消' });
+      if (!ok) return notify('已取消导入，现有' + spec.saveAs + ' 未改动');
+      try {
+        const r = await send(base + 'upload?ep=' + encodeURIComponent(ep) +
+          (pv.existing ? '&expected_mtime=' + pv.existing_mtime : ''));
+        notify(spec.label + '已导入：约 ' + r.char_count + ' 字 / ' +
+          r.scene_count + ' 场' +
+          (r.backup ? '；旧版已备份 ' + r.backup : '') + '。' + spec.next);
+        if (onDone) await onDone(r); else await reload();
+      } catch (e) { notify('导入失败：' + e.message); }
+    });
+  }
   function pdModelOptions(models, cur) {
     return Object.keys(models).map(k =>
       `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(models[k].label)} · ` +
@@ -4900,6 +4966,11 @@
       const pdBox1 = root.querySelector('#pdSettings1');
       if (step === 1 && pdBox1 && !pdBox1.dataset.pdBound) {
         pdBox1.dataset.pdBound = '1';
+        const upDoc1 = root.querySelector('#pdUploadSourceDoc');
+        if (upDoc1 && !upDoc1.dataset.pdBound) {
+          upDoc1.dataset.pdBound = '1';
+          upDoc1.onclick = () => pdUploadDoc('script-source', ep);
+        }
         // 灵感区旁时长先接线（不等设置接口）：接口失败也能选时长/保存
         const durEl = root.querySelector('#pdTargetMin');
         const planEl = root.querySelector('#pdPlanHint');
@@ -4994,6 +5065,11 @@
       const pdBox2 = root.querySelector('#pdProductForm');
       if (step === 2 && pdBox2 && !pdBox2.dataset.pdBound) {
         pdBox2.dataset.pdBound = '1';
+        const upDoc2 = root.querySelector('#pdUploadImplantDoc');
+        if (upDoc2 && !upDoc2.dataset.pdBound) {
+          upDoc2.dataset.pdBound = '1';
+          upDoc2.onclick = () => pdUploadDoc('product-implant', ep);
+        }
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
         const prod = (d.settings || {}).product || {};
         root.querySelector('#pdProductForm').innerHTML =
