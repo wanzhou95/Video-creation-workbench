@@ -464,10 +464,11 @@
       const list = await api('/api/projects');
       _PROJECTS_CACHE = list || [];   // 更新归属缓存
       window.__PROJECTS__ = _PROJECTS_CACHE;   // 首页/历史页直接读这份真实列表
-      if (!list.length) return null;
       // ?pid= 参数优先；否则等用户选（PID = null）
       const _q = new URLSearchParams(location.search);
       PID = _q.get('p') || _q.get('pid') || null;
+      // 空项目列表（新账号）是后端正常响应不是断连：走无项目状态，不挂「后端未连接」红条
+      if (PID && !list.some(p => p.id === PID)) PID = null;   // URL 里的项目不属于当前账号（切账号残留）
       if (!PID) {
         // 没有选项目 → 返回 projects 列表，让 showPage 拦截触发选择器
         return { meta: null, docs: {}, assets: list, no_project_selected: true };
@@ -3150,6 +3151,7 @@
         notify('登录成功 ✓');
         const bar = document.getElementById('adminBar'); if (bar) bar.remove();
         reload();
+        cvPaintRecords();   // 切账号后按当前账号重拉创作记录，不能残留上一账号卡片
       } catch (e) {
         err.style.display = 'block';
         err.textContent = '登录失败：' + e.message;
@@ -3162,7 +3164,10 @@
   }
   const loginDialog = showLoginGate;
 
-  async function logout() { try { await api('/api/logout', { method: 'POST' }); } catch (e) {} }
+  async function logout() {
+    try { await api('/api/logout', { method: 'POST' }); } catch (e) {}
+    const box = cvEl('cvResults'); if (box) box.innerHTML = '';   // 登出即清创作卡片，防下一账号看到上一账号作品
+  }
 
   /** 右上角「万」头像菜单：当前账号 / 账号管理（仅管理员）/ 退出登录。 */
   async function accountMenu() {
