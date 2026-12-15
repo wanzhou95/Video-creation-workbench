@@ -1245,7 +1245,15 @@
      创作页独立视频生成：Muse ¥0 / 付费模型，预览价格→确认计费→生成
      ========================================================= */
   let CV = { models: null, imageModels: null, kind: 'video', files: [], timer: null, bound: false,
-    duration: 10, modelsLoaded: false, imageModelsLoaded: false, loadError: '' };
+    duration: 10, modelsLoaded: false, imageModelsLoaded: false, loadError: '',
+    // 手动选过的通道按图片/视频分别记（localStorage 持久化）：切类型/刷新/模型列表重填都不许覆盖
+    chosen: (() => { try { return JSON.parse(localStorage.getItem('cvModelChoice') || '{}') || {}; } catch (e) { return {}; } })() };
+  function cvRememberModel() {
+    const sel = cvEl('cvModel');
+    if (!sel || !sel.value) return;
+    CV.chosen[CV.kind] = sel.value;
+    try { localStorage.setItem('cvModelChoice', JSON.stringify(CV.chosen)); } catch (e) {}
+  }
   // 接口未返回/失败时的完整兜底注册表：付费模型不能消失；ready/hint 以后端返回为准覆盖。
   const CV_FALLBACK_MODELS = {
     muse: { label: 'Muse · ¥0 半自动', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 15, resolutions: ['720P'], ready: true, hint: '建队列任务，巡检自动生成回写（约 10 秒/条）' },
@@ -1450,7 +1458,7 @@
       if (r.model !== 'muse' && !PAID_ENABLED) {
         cvEl('cvModel').value = 'muse'; cvSyncOptions();
         notify('原记录是付费模型，该账号未开通付费功能，已切回 Muse ¥0');
-      } else if ((CV.kind === 'image' ? CV.imageModels : CV.models)[r.model]) { cvEl('cvModel').value = r.model; cvSyncOptions(); }
+      } else if ((CV.kind === 'image' ? CV.imageModels : CV.models)[r.model]) { cvEl('cvModel').value = r.model; cvRememberModel(); cvSyncOptions(); }
       cvEl('cvMode').value = r.mode;
       cvEl('cvAspect').value = r.aspect;
       if (r.duration) cvSetDuration(r.duration);
@@ -1504,20 +1512,27 @@
       notify(PAID_DENIED_MSG); return;
     }
     if (!price.ready) { notify(price.hint || '该模型未配置'); return; }
+    if (price.model && price.model !== p.model) {
+      notify('通道不一致：选的是 ' + p.model + '，预览返回 ' + price.model + '，已取消提交，请重新选择'); return;
+    }
+    // 是否走 Muse 只看选的通道，不看价格：MiniMax/Kolors 注册价 ¥0 也不是 Muse
+    const isMuse = p.model === 'muse';
     const ok = await appConfirm({
-      title: price.estimated_cost === 0 ? '用 Muse 生成（¥0）' : '确认计费生成',
+      title: isMuse ? '用 Muse 生成（¥0）'
+        : (price.estimated_cost === 0 ? '确认生成（注册价 ¥0）' : '确认计费生成'),
       icon: '🎬',
       message: CV.kind === 'image'
-        ? `${price.label} · ${p.aspect}\n` + (price.estimated_cost === 0
+        ? `${price.label} · ${p.aspect}\n` + (isMuse
           ? '建 Muse 队列任务，巡检自动生成回写，不花钱。'
-          : `预计 ¥${price.estimated_cost.toFixed(2)}/张，确认后立即调用生成。`)
+          : `预计 ¥${price.estimated_cost.toFixed(2)}/张，确认后立即调用 ${price.label} 生成，不走 Muse 队列。`)
         : `${price.label} · ${CV_MODE_LABEL[p.mode]} · ${p.aspect} · ${p.duration}秒 · ${p.resolution}\n` +
-        (price.estimated_cost === 0
+        (isMuse
           ? '建 Muse 队列任务，巡检自动生成回写，不花钱。'
-          : `预计 ¥${price.estimated_cost.toFixed(2)}${price.price_estimated ? '（token 换算估算）' : ''}（¥${price.unit_price_per_second}/秒），确认后立即调用生成。`),
-      okText: price.estimated_cost === 0 ? '建任务生成' : '确认计费',
+          : `预计 ¥${price.estimated_cost.toFixed(2)}${price.price_estimated ? '（token 换算估算）' : ''}（¥${price.unit_price_per_second}/秒），确认后立即调用 ${price.label} 生成，不走 Muse 队列。`),
+      okText: isMuse ? '建任务生成' : (price.estimated_cost === 0 ? '确认生成' : '确认计费'),
       cancelText: '取消' });
     if (!ok) return;
+    if (cvEl('cvModel').value !== p.model) { notify('通道已变更，请重新确认生成'); return; }
     const fd = new FormData();
     Object.entries(p).forEach(([k, v]) => { if (k !== 'image_count') fd.append(k, v); });
     CV.files.forEach(f => fd.append('files', f));
@@ -1535,9 +1550,12 @@
   function cvFillModels() {
     const sel = cvEl('cvModel');
     const models = CV.kind === 'image' ? CV.imageModels : CV.models;
-    // 图片生成默认火山 Seedream（付费开通时）；用户手动选过则尊重其选择
-    const keep = (CV.kind === 'image' && !CV.imageModelChosen && PAID_ENABLED
-      && (models || {}).volcengine) ? 'volcengine' : sel.value;
+    // 手动选过的通道优先（切图片/视频、刷新、重填列表都不覆盖；付费未开通时先显示 Muse，
+    // 选择本身保留，开通后重填自动恢复）；没手动选过时图片默认火山 Seedream（付费开通时）
+    const chosen = CV.chosen[CV.kind];
+    const keep = (models || {})[chosen] ? chosen
+      : (CV.kind === 'image' && PAID_ENABLED && (models || {}).volcengine) ? 'volcengine'
+      : sel.value;
     sel.innerHTML = Object.entries(models || {})
       .map(([k, s]) => {
         const banned = k !== 'muse' && !PAID_ENABLED;
@@ -1554,12 +1572,13 @@
     if (!CV.imageModels) CV.imageModels = CV_FALLBACK_IMAGE_MODELS;
     cvFillModels();
     cvEl('cvKind').addEventListener('change', e => {
+      cvRememberModel();  // 先记下当前类型选的通道，切回来不丢
       CV.kind = e.target.value; cvFillModels(); cvSyncOptions();
       initCreateVideo();
     });
     ['cvModel', 'cvMode', 'cvAspect', 'cvResolution'].forEach(id =>
       cvEl(id).addEventListener('change', () => {
-        if (id === 'cvModel') { if (CV.kind === 'image') CV.imageModelChosen = true; cvSyncOptions(); }
+        if (id === 'cvModel') { cvRememberModel(); cvSyncOptions(); }
         else cvPreview();
       }));
     cvEl('cvDuration').addEventListener('click', e => {

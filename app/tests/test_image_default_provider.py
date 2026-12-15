@@ -94,7 +94,7 @@ def test_frontend_dropdowns_default_seedream():
             "<option value=\"siliconflow\">硅基流动 Kolors/Kontext</option>"
             "<option value=\"minimax\">MiniMax Image</option></select>'") in adapter
     # 创作页图片默认选 volcengine（付费开通时），手动选过尊重选择
-    assert "CV.imageModelChosen" in adapter
-    assert "? 'volcengine' : sel.value" in adapter
+    assert "CV.chosen[CV.kind]" in adapter  # 手动选过优先恢复
+    assert "? 'volcengine'" in adapter  # 没选过默认火山
     canvas = (ROOT / "web" / "canvas3.js").read_text(encoding="utf-8")
     assert "火山 Seedream-5.0-flash" in canvas
