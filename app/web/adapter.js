@@ -2750,6 +2750,7 @@
               '<div style="font-size:12px;color:var(--txt2);line-height:1.5">' +
               truncLine(a.file) +
               truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name + (a.custom ? ' · 自定义' : '')) +
+              (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
               truncLine('请上传同名文件：' + a.file, ';color:#e8c476') + '</div>' +
               '<div style="display:flex;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
@@ -5353,6 +5354,7 @@
               : missingAssetBox(a);
             return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}` +
               `<div class="hint" style="line-height:1.5">${truncLine(a.file)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + a.name)}` +
+              (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
               `${truncLine('请上传同名文件：' + a.file, ';color:#e8c476')}</div>` +
               '<div style="display:flex;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
@@ -5440,7 +5442,8 @@
               msg: '还缺商品图：产品图必须用上传原图不 AI 重画。先去①剧本来源上传商品图，再回④生成设定图。' });
           }
           const isMuse = META.generation_suite === 'muse';
-          if (!isMuse && !confirm(`API 套生成 ${d.missing.length} 张设定图（产品图复制原图不计费），确认计费生成？`)) return;
+          const provLabel2 = { volcengine: '火山 Seedream', siliconflow: '硅基流动', minimax: 'MiniMax' }[d.image_provider] || d.image_provider || '';
+          if (!isMuse && !confirm(`API 套生成 ${d.missing.length} 张设定图，通道 ${provLabel2} ${d.image_model || ''}，约 ¥${d.image_price ?? '?'} /张（产品图复制原图不计费），确认计费生成？`)) return;
           genBtn.disabled = true;
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/generate?ep=${ep}`,

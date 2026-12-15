@@ -215,21 +215,62 @@ def style_brief(style: dict | None) -> str:
     return "\n".join(lines)
 
 
+# 与选定画风冲突的风格词：生成前从提示词原文剔除，不与画风块并列堆叠
+# （实测：画风块只追加末尾时，MiniMax 等模型会被「三视图设定图」等
+# 惯用词带向动漫风；硬约束必须前置 + 冲突词覆盖。）
+_ANIME_TERMS = ("动漫风", "动漫", "二次元", "卡通", "插画风", "插画", "国漫",
+                "日漫", "漫画", "anime", "cartoon", "illustration",
+                "cel shading", "3D渲染", "3D 渲染", "CGI", "游戏CG", "游戏 CG")
+_PHOTOREAL_TERMS = ("真人实拍", "真人演员", "照片级写实", "超写实真人",
+                    "photorealistic", "live-action", "live action",
+                    "real actors", "shot on ARRI")
+
+
+def _strip_conflicting_terms(prompt: str, style: dict) -> str:
+    neg = (style.get("negative") or "").lower()
+    terms: tuple = ()
+    if style.get("style_id") in ("photoreal", "photoreal_drama") or "anime" in neg:
+        terms += _ANIME_TERMS
+    if "photorealistic" in neg:
+        terms += _PHOTOREAL_TERMS
+    body = prompt
+    for t in terms:
+        body = re.sub(re.escape(t), "", body, flags=re.IGNORECASE)
+    return re.sub(r"[ \t]{2,}", " ", body).strip(" ，,；;")
+
+
 def apply_style_to_prompt(prompt: str, style: dict | None) -> str:
-    """图片/视频生成提示词自动带风格块（已带不重复）。"""
+    """图片/视频生成提示词带画风硬约束：前置强约束句 + 冲突风格词剔除。
+
+    幂等：已带本函数生成的硬约束块时先剥掉旧块再重建，用户在确认框里
+    改过提示词也不会重复堆叠；选定画风永远压过提示词原文的风格词。
+    """
     if not style or not (style.get("prompt") or style.get("name")):
         return prompt
     block = style.get("prompt") or style["name"]
-    if block[:40] in prompt or f"画风定版：{style['name']}" in prompt:
-        return prompt
-    extra = f"\n【画风定版：{style['name']}】{block}"
+    body = re.sub(r"【画风硬约束：[^】]*】[^\n]*(\n避免：[^\n]*)?\n?",
+                  "", prompt or "")
+    body = re.sub(r"\n?【画风定版：[^】]*】[^\n]*(\n避免：[^\n]*)?",
+                  "", body)
+    body = _strip_conflicting_terms(body.strip(), style)
+    if style.get("style_id") in ("photoreal", "photoreal_drama"):
+        head = (f"【画风硬约束：{style['name']}】必须生成真人演员实拍照片，"
+                "照片级写实：photorealistic live-action photograph of real "
+                "human actors, shot on ARRI Alexa, natural skin texture with "
+                "visible pores, realistic anatomy and proportions. "
+                f"{block}。严禁动漫、二次元、卡通、插画、国漫、3D渲染、"
+                "CGI 风格：not anime, not cartoon, not illustration, "
+                "not 3D render, not CGI, not game art.")
+    else:
+        head = (f"【画风硬约束：{style['name']}】全片统一此画风，"
+                f"不得漂移或混搭其它风格：{block}。")
     if style.get("color_light"):
-        extra += f"；色彩光影：{style['color_light']}"
+        head += f"色彩光影：{style['color_light']}。"
     if style.get("line_texture"):
-        extra += f"；线条质感：{style['line_texture']}"
+        head += f"线条质感：{style['line_texture']}。"
     if style.get("negative"):
-        extra += f"\n避免：{style['negative']}"
-    return prompt.rstrip() + extra
+        head += f"\n避免：{style['negative']}"
+    return head + ("\n" + body if body else "")
 
 
 def style_payload(p, ep: str = "EP001") -> dict:

@@ -493,19 +493,31 @@ def assets_status(p, ep: str = "EP001") -> dict:
     parsed = load_segments(p.root, ep)
     home = asset_home(p.root, ep)
     cfg = p.product_drama() or {}
+    from . import styles as _styles
+    style_changed = _styles.style_changed_at(p)
     assets = []
     for a in extract_assets(parsed):
         f = home / a["file"]
         assets.append({**a, "exists": f.is_file(),
                        "path": f.relative_to(p.root).as_posix() if f.is_file() else "",
                        "size": f.stat().st_size if f.is_file() else 0,
-                       # 单张生成确认框展示的设定提示词（产品图不 AI 重画）
+                       # 切画风前生成的图：卡面标「旧画风·已过期」，不误认新图
+                       "style_stale": bool(f.is_file() and style_changed
+                                           and f.stat().st_mtime < style_changed),
+                       # 单张生成确认框展示的最终提示词（画风硬约束已注入；
+                       # 产品图不 AI 重画）
                        "prompt": ("产品图用上传原图，不 AI 重画" if a["kind"] == "product"
-                                  else _asset_prompt(a, cfg))})
+                                  else _final_asset_prompt(p, ep, a, cfg))})
     # 节点页独立生成的自定义设定图（不在段清单里）也同源显示，工作室④可见
     known = {a["file"] for a in assets}
+    known_stems = {Path(x).stem for x in known}
     if home.is_dir():
         for f in sorted(home.iterdir()):
+            # 生图版本文件（<素材>_v1.jpeg 等）是同一素材的版本产物，
+            # 不单独成卡（曾把清单 16 张撑成 20 张重复卡）
+            if re.fullmatch(r"(.+)_v\d+", f.stem) and \
+                    re.fullmatch(r"(.+)_v\d+", f.stem).group(1) in known_stems:
+                continue
             if f.is_file() and f.name not in known and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
                 kind = asset_kind(f.name, f.stem)
                 assets.append({"file": f.name, "name": f.stem,
@@ -513,29 +525,59 @@ def assets_status(p, ep: str = "EP001") -> dict:
                                "custom": True, "exists": True,
                                "path": f.relative_to(p.root).as_posix(),
                                "size": f.stat().st_size,
+                               "style_stale": bool(style_changed
+                                                   and f.stat().st_mtime < style_changed),
                                "prompt": ("产品图用上传原图，不 AI 重画" if kind == "product"
-                                          else _asset_prompt({"name": f.stem, "kind": kind}, cfg))})
+                                          else _final_asset_prompt(
+                                              p, ep, {"name": f.stem, "kind": kind}, cfg))})
     missing = [a for a in assets if not a["exists"]]
+    from . import media as _media
+    from .config import settings as _settings
+    prov = _asset_image_provider()
+    model = (_settings.seedream_image_model if prov == "volcengine"
+             else _settings.siliconflow_image_model if prov == "siliconflow"
+             else _settings.minimax_image_model)
     return {"assets": assets, "missing": missing,
             "ready": bool(assets) and not missing,
-            "segment_count": len(parsed["segments"])}
+            "segment_count": len(parsed["segments"]),
+            "image_provider": prov, "image_model": model,
+            "image_price": _media.IMAGE_PRICE.get(model, 0)}
+
+
+def _asset_image_provider(provider: str | None = None) -> str:
+    """④设定图默认生图通道：显式指定优先；未指定时火山 Seedream 已配置
+    就用它（实测默认 MiniMax image-01-live 偏动漫风，超写实真人也出
+    动漫设定图），否则回落全局 IMAGE_PROVIDER。费用在确认框明示。"""
+    if provider:
+        return provider
+    from .config import settings
+    if settings.volcengine_image_configured:
+        return "volcengine"
+    return settings.image_provider
+
+
+def _final_asset_prompt(p, ep: str, a: dict, cfg: dict) -> str:
+    """确认框展示 = 实际发出的最终提示词（画风硬约束已注入）。"""
+    from . import styles as _styles
+    return _styles.apply_style_to_prompt(
+        _asset_prompt(a, cfg), _styles.project_style(p, ep))
 
 
 def _asset_prompt(a: dict, cfg: dict) -> str:
     name, kind = a["name"], a["kind"]
     prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
     if kind == "character":
-        return (f"人物设定图：{name}，一张图含正面/侧面/背面三视图（全身）+4个表情特写"
-                "（喜/怒/哀/惊），同一人物同一服装同一发型，写实电影感，干净背景，"
+        return (f"人物定妆图：{name}，一张图含正面/侧面/背面全身照+4个表情特写"
+                "（喜/怒/哀/惊），同一人物同一服装同一发型，干净背景，"
                 "无文字无水印。外貌以剧本人物表为准。")
     if kind == "scene":
-        return (f"场景首帧图：{name}，写实电影感，空镜无人物，光线色调与剧本一致，"
+        return (f"场景首帧图：{name}，空镜无人物，光线色调与剧本一致，"
                 "无文字无水印。")
     if kind == "product_use":
         return (f"产品使用图：人物手持/使用{prod.get('name') or name}的真实使用场景，"
                 "包装正面清晰可读且与参考的商品原图完全一致，不改包装文字与版式，"
                 "写实摄影，无额外文字水印。")
-    return f"道具设定图：{name}，写实电影感，干净背景，主体完整，无文字无水印。"
+    return f"道具图：{name}，干净背景，主体完整，无文字无水印。"
 
 
 def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
@@ -622,6 +664,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             res = media.run_image(_styles.apply_style_to_prompt(
                                       prompt, _styles.project_style(p, ep)),
                                   pid=p.root.name, ep=ep,
+                                  provider=_asset_image_provider(),
                                   aspect_ratio="3:2" if a["kind"] == "character"
                                   else nodes.project_aspect(p),
                                   anchor_label=Path(a["file"]).stem,
@@ -726,6 +769,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
             refs = [{"path": imgs[0], "role": "reference_image",
                      "label": "商品原图（包装以此为准）"}]
     mode = "image_to_image" if refs else "text_to_image"
+    provider = _asset_image_provider(provider)
     params = {"provider": provider, "model": model,
               "aspect_ratio": aspect or None, "target_file": fname,
               "asset_kind": kind}
@@ -736,7 +780,10 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                              references=refs, category=category, name=name,
                              preview=True,
                              slot="turnaround" if kind == "character" else "")
-        return {**out, "file": fname}
+        from . import styles as _styles
+        return {**out, "file": fname,
+                "final_prompt": _styles.apply_style_to_prompt(
+                    prompt, _styles.project_style(p, ep))}
     if suite == "muse":
         _backup_asset_file(home, fname)
         out = nodes.generate(p, ep=ep, suite="muse", kind="image", mode=mode,

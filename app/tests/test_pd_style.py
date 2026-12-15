@@ -146,7 +146,7 @@ def test_style_injected_into_stages_assets_segments(env, monkeypatch):
     (ep / "设定图").mkdir(exist_ok=True)
     (ep / "设定图/s1_街道.jpg").write_bytes(b"jpg")
     seg = pd.create_segment_muse_task(p, "EP001", 1)
-    assert seg["task"]["prompt"].count("画风定版：超写实真人剧") == 1
+    assert seg["task"]["prompt"].count("画风硬约束：超写实真人剧") == 1
     # ⑤付费 API payload 组装带画风（mock client，不真实调用）
     seen = {}
 

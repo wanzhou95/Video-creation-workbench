@@ -26,7 +26,8 @@ def _proj(tmp_path, monkeypatch):
 def test_assets_status_carries_prompt_and_product_note(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     by_file = {a["file"]: a for a in product_drama.assets_status(p, "EP001")["assets"]}
-    assert "人物设定图：苏晚" in by_file["01_苏晚.jpg"]["prompt"]
+    assert "苏晚" in by_file["01_苏晚.jpg"]["prompt"]
+    assert "画风硬约束" in by_file["01_苏晚.jpg"]["prompt"]
     assert by_file["_ref_product.png"]["kind"] == "product"
     assert "不 AI 重画" in by_file["_ref_product.png"]["prompt"]
 

@@ -152,6 +152,22 @@ CHARACTER_SHEET_PROMPT = (
     "同一人物、同一服装、同一发型、同一画风，识别标记（痣/眼镜/配饰等）每格一致；"
     "干净纯色背景、格与格清晰分隔、无文字无标签无水印；"
     "与上文布局描述冲突时以本模式为准。")
+CHARACTER_SHEET_PROMPT_PHOTOREAL = (
+    "真人演员定妆照拼图：横版宽幅 3:2（不跟视频画幅），一张实拍照片拼图上排"
+    "同一真人演员正面/侧面/背面全身照，下排 4个表情特写照片（喜/怒/哀/惊）；"
+    "同一演员、同一服装、同一发型，识别标记（痣/眼镜/配饰等）每格一致；"
+    "影棚干净纯色背景、格与格清晰分隔、无文字无标签无水印；"
+    "照片级写实，严禁动漫/二次元/卡通/插画/3D渲染风格。")
+
+
+def _character_sheet_prompt(p, ep: str = "EP001") -> str:
+    """人物定妆模板按画风选措辞：真人画风不用「三视图设定图」动漫惯用词。"""
+    style = styles.project_style(p, ep)
+    if style and style.get("style_id") in ("photoreal", "photoreal_drama"):
+        return CHARACTER_SHEET_PROMPT_PHOTOREAL
+    return CHARACTER_SHEET_PROMPT
+
+
 CHARACTER_FIELDS = ("不变特征", "识别标记", "正向提示词块", "负向提示词块", "固定音色（A套）", "固定音色（B套）")
 
 
@@ -800,7 +816,7 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
         a_aspect = anchor_aspect(a, aspect)
         if a["category"] == "character" and a["slot"] == "turnaround" \
                 and "三视图+4表情" not in prompt and "4个表情" not in prompt:
-            prompt += "\n" + CHARACTER_SHEET_PROMPT
+            prompt += "\n" + _character_sheet_prompt(p, ep)
         if suite == "muse":
             prompt += (f"\n画幅 {a_aspect}；锚点 {a['label']}《{a['title']}》；"
                        f"登记归属 {a['category']}/{a['name']}"
@@ -1091,7 +1107,7 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
                          "label": "画风参考图（只控画风，勿照搬人物/构图）"}]
     if kind == "image" and category == "character" and slot == "turnaround" \
             and "4个表情" not in prompt:
-        prompt += "\n" + CHARACTER_SHEET_PROMPT
+        prompt += "\n" + _character_sheet_prompt(p, ep)
     if kind == "image" and category in ("character", "prop", "product") \
             and not params.get("aspect_ratio"):
         # 人物/道具图画幅按槽位/类别，不默认跟视频画幅
