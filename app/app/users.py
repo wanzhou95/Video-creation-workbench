@@ -30,11 +30,12 @@ def _hash(password: str, salt: str) -> str:
                                _ITERATIONS).hex()
 
 
-def _new_record(username: str, password: str, role: str) -> dict:
+def _new_record(username: str, password: str, role: str,
+                paid_enabled: bool = True) -> dict:
     salt = secrets.token_hex(16)
     return {"username": username, "salt": salt,
             "password_hash": _hash(password, salt), "role": role,
-            "paid_enabled": True,
+            "paid_enabled": bool(paid_enabled),
             "created_at": int(time.time())}
 
 
@@ -105,7 +106,28 @@ def set_paid_enabled(username: str, enabled: bool) -> dict:
     raise ValueError("账号不存在")
 
 
-def create_user(username: str, password: str, role: str = "user") -> dict:
+def set_role(username: str, role: str, actor: str) -> dict:
+    """管理员改账号级别（普通 ↔ 管理员）。护栏：不能把自己降级、
+    不能降级最后一个管理员；paid_enabled 原值保留（升管理员后永远允许，
+    降回普通后恢复按原开关判定）。返回公开记录。"""
+    if role not in ROLES:
+        raise ValueError("级别只能是 admin（管理员）或 user（普通账号）")
+    if username == actor and role != "admin":
+        raise ValueError("不能把自己降级为普通账号")
+    users = load_users()
+    target = next((u for u in users if u["username"] == username), None)
+    if target is None:
+        raise ValueError("账号不存在")
+    if target.get("role") == "admin" and role != "admin" and \
+            sum(1 for u in users if u.get("role") == "admin") <= 1:
+        raise ValueError("不能降级最后一个管理员")
+    target["role"] = role
+    save_users(users)
+    return public(target)
+
+
+def create_user(username: str, password: str, role: str = "user",
+                paid_enabled: bool = True) -> dict:
     username = username.strip()
     if not username or not password:
         raise ValueError("用户名和密码不能为空")
@@ -113,8 +135,8 @@ def create_user(username: str, password: str, role: str = "user") -> dict:
         raise ValueError("角色只能是 admin 或 user")
     users = load_users()
     if any(u["username"] == username for u in users):
-        raise ValueError("账号已存在")
-    rec = _new_record(username, password, role)
+        raise ValueError("账号已存在，用户名不能重复")
+    rec = _new_record(username, password, role, paid_enabled)
     users.append(rec)
     save_users(users)
     return public(rec)

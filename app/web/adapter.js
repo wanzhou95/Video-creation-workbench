@@ -3218,24 +3218,28 @@
     if (av && !av.dataset.bound) { av.dataset.bound = '1'; av.onclick = () => accountMenu(); }
   }
 
-  /** 账号管理面板（仅管理员）：账号列表 + 付费功能权限开关 + 新增/删除/重置密码。
-   *  每行一眼看出付费权限（允许/禁止标签）；普通账号可逐个开关，切换即调
-   *  PUT /api/admin/users/{username}/paid 并刷新列表；管理员行开关禁用并说明。 */
+  /** 账号管理面板（仅管理员）：每行直接操作——付费功能开关/改密码/改级别/删除，
+   *  底部新增账号。付费切换即调 PUT /api/admin/users/{username}/paid 并刷新列表；
+   *  管理员行付费开关禁用并说明；自己/最后一个管理员的降级与删除禁用并说明。 */
   async function accountAdminDialog() {
-    let list = [];
-    try { list = await api('/api/admin/users'); } catch (e) { notify(e.message); return; }
+    let list = [], me = '';
+    try {
+      list = await api('/api/admin/users');
+      me = (await api('/api/session')).username || '';
+    } catch (e) { notify(e.message); return; }
     const old = document.getElementById('accountAdmin');
     if (old) old.remove();
     const el = document.createElement('div');
     el.className = 'modal on';
     el.id = 'accountAdmin';
-    el.innerHTML = '<div class="box" style="width:min(560px,100%)">' +
+    el.innerHTML = '<div class="box" style="width:min(720px,100%)">' +
       '<h3>👥 账号管理</h3>' +
-      '<div class="sub">付费功能开关：关闭后该账号所有付费 API 生成（创作页/工作室/节点/画布/商品短剧）' +
-      '都会被服务端拦截，Muse ¥0 通道仍可用。管理员账号永远允许。</div>' +
+      '<div class="sub">每行可直接改密码、改级别、删除，或开关付费功能：关闭后该账号所有付费 API 生成' +
+      '（创作页/工作室/节点/画布/商品短剧）都会被服务端拦截，Muse ¥0 通道仍可用。管理员永远允许。' +
+      '用户名不能改名（项目归属以用户名为键）。</div>' +
       '<div id="acctList"></div>' +
       '<div class="cf-actions">' +
-      '<button class="btn btn-ghost" data-acct="manage" style="margin-right:auto">新增 / 重置密码 / 删除账号</button>' +
+      '<button class="btn btn-ghost" data-acct="add" style="margin-right:auto">➕ 新增账号</button>' +
       '<button class="btn btn-primary" data-acct="close">关闭</button></div></div>';
     document.body.appendChild(el);
     const listEl = el.querySelector('#acctList');
@@ -3255,11 +3259,26 @@
           : '<button class="btn ' + (allowed ? 'btn-ghost' : 'btn-primary') + ' btn-sm" data-paid-toggle="' +
             esc(u.username) + '" data-next="' + (allowed ? '0' : '1') + '">' +
             (allowed ? '关闭付费功能' : '开通付费功能') + '</button>';
+        const adminCount = list.filter(x => x.role === 'admin').length;
+        const isSelf = u.username === me;
+        const lastAdmin = isAdmin && adminCount <= 1;
+        const roleDis = isSelf || lastAdmin;
+        const roleTitle = isSelf ? '不能把自己降级' : (lastAdmin ? '不能降级最后一个管理员' : '');
+        const delDis = isSelf || lastAdmin;
+        const delTitle = isSelf ? '不能删除自己' : (lastAdmin ? '不能删除最后一个管理员' : '');
+        const act = (name, label, dis, title) =>
+          '<button class="btn btn-ghost btn-sm" data-acct-action="' + name +
+          '" data-username="' + esc(u.username) + '"' +
+          (dis ? ' disabled title="' + title + '"' : '') + '>' + label + '</button>';
+        const actions = act('password', '改密码', false, '') +
+          act('role', isAdmin ? '降为普通' : '升为管理员', roleDis, roleTitle) +
+          act('delete', '删除', delDis, delTitle);
         return '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;' +
           'padding:9px 2px;border-bottom:1px solid rgba(255,255,255,.07)">' +
-          '<b>' + esc(u.username) + '</b>' +
+          '<b>' + esc(u.username) + (isSelf ? '（我）' : '') + '</b>' +
           '<span style="color:#9aa3b2;font-size:12px">' + (isAdmin ? '管理员' : '普通账号') + '</span>' +
-          tag + '<span style="margin-left:auto">' + btn + '</span></div>';
+          tag + '<span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">' +
+          btn + actions + '</span></div>';
       }).join('');
       listEl.querySelectorAll('[data-paid-toggle]').forEach(b => {
         b.onclick = async () => {
@@ -3279,6 +3298,19 @@
           }
         };
       });
+      listEl.querySelectorAll('[data-acct-action]').forEach(b => {
+        b.onclick = async () => {
+          const u = list.find(x => x.username === b.dataset.username);
+          if (!u) return;
+          close();
+          let r = '';
+          if (b.dataset.acctAction === 'password') r = await accountPasswordForm(u, u.username === me);
+          else if (b.dataset.acctAction === 'role') await accountRoleForm(u);
+          else await accountDeleteForm(u);
+          if (r === 'self') { notify('自己的密码已修改，请用新密码重新登录'); location.reload(); return; }
+          accountAdminDialog();  // 操作完回列表，状态一眼可见（取消也回）
+        };
+      });
     };
     paint();
     const close = () => { document.removeEventListener('keydown', onKey, true); el.remove(); };
@@ -3286,38 +3318,97 @@
     document.addEventListener('keydown', onKey, true);
     el.onclick = (e) => { if (e.target === el) close(); };
     el.querySelector('[data-acct="close"]').onclick = close;
-    el.querySelector('[data-acct="manage"]').onclick = async () => {
+    el.querySelector('[data-acct="add"]').onclick = async () => {
       close();
-      await accountManageForm(list);
+      await accountAddForm();
       accountAdminDialog();  // 操作完回列表，状态一眼可见（取消也回）
     };
   }
 
-  /** 新增 / 重置密码 / 删除账号表单（账号管理面板的子操作）。 */
-  async function accountManageForm(list) {
-    const rows = (list || []).map(u =>
-      `${u.username}（${u.role === 'admin' ? '管理员' : '普通'}，付费功能${u.paid_enabled === false ? '禁止' : '允许'}）`).join('\n');
+  /** 新增账号：用户名/密码/级别/付费功能初始开关，重名服务端明确报错。 */
+  async function accountAddForm() {
     const v = await appForm({
-      icon: '👥', title: '账号操作', sub: '现有账号：\n' + rows +
-        '\n新建账号默认开通付费功能，可回列表关闭。',
+      icon: '➕', title: '新增账号',
+      sub: '用户名创建后不能改名（项目归属以用户名为键），请一次填对。',
       fields: [
-        { key: 'action', label: '操作', type: 'select', value: 'add',
-          options: [{ value: 'add', label: '新增账号' }, { value: 'reset', label: '重置密码' }, { value: 'delete', label: '删除账号' }] },
-        { key: 'username', label: '用户名', placeholder: '目标用户名' },
-        { key: 'pwd', label: '密码（新增/重置时填）', type: 'password', placeholder: '删除时可空' },
-        { key: 'role', label: '角色（新增时）', type: 'select', value: 'user',
-          options: [{ value: 'user', label: '普通账号' }, { value: 'admin', label: '管理员' }] }
+        { key: 'username', label: '用户名', placeholder: '新账号用户名' },
+        { key: 'pwd', label: '密码', type: 'password', placeholder: '设置登录密码' },
+        { key: 'pwd2', label: '确认密码', type: 'password', placeholder: '再输入一次' },
+        { key: 'role', label: '级别', type: 'select', value: 'user',
+          options: [{ value: 'user', label: '普通账号' }, { value: 'admin', label: '管理员' }] },
+        { key: 'paid', label: '付费功能', type: 'select', value: '1',
+          options: [{ value: '1', label: '允许' }, { value: '0', label: '禁止（Muse ¥0 仍可用）' }] }
       ],
-      okText: '执行',
-      validate: x => (!x.username ? '请输入用户名' : (x.action !== 'delete' && !x.pwd ? '请输入密码' : ''))
+      okText: '创建账号',
+      validate: x => (!x.username.trim() ? '请输入用户名'
+        : (!x.pwd ? '请输入密码' : (x.pwd !== x.pwd2 ? '两次输入的密码不一致' : '')))
     });
     if (!v) return;
     try {
-      if (v.action === 'add') await api('/api/admin/users', { method: 'POST', body: JSON.stringify({ username: v.username, password: v.pwd, role: v.role }) });
-      else if (v.action === 'reset') await api('/api/admin/users/' + encodeURIComponent(v.username) + '/password', { method: 'POST', body: JSON.stringify({ password: v.pwd }) });
-      else await api('/api/admin/users/' + encodeURIComponent(v.username), { method: 'DELETE' });
-      notify('操作成功 ✓');
-    } catch (e) { notify('操作失败：' + e.message); }
+      await api('/api/admin/users', { method: 'POST', body: JSON.stringify({
+        username: v.username.trim(), password: v.pwd, role: v.role,
+        paid_enabled: v.paid === '1' }) });
+      notify('账号「' + v.username.trim() + '」已创建 ✓');
+    } catch (e) { notify('新增账号失败：' + e.message); }
+  }
+
+  /** 改密码：管理员改任意账号；改自己须验当前密码。改完旧会话失效。
+   *  返回 'self' 表示改的是自己（当前会话已失效，调用方刷新回登录）。 */
+  async function accountPasswordForm(u, isSelf) {
+    const fields = [];
+    if (isSelf) fields.push({ key: 'cur', label: '当前密码', type: 'password', placeholder: '验证身份' });
+    fields.push(
+      { key: 'pwd', label: '新密码', type: 'password', placeholder: '设置新密码' },
+      { key: 'pwd2', label: '确认新密码', type: 'password', placeholder: '再输入一次' });
+    const v = await appForm({
+      icon: '🔑', title: '改密码：' + u.username,
+      sub: '改完后该账号在所有设备上的旧登录都会失效，须用新密码重新登录。',
+      fields, okText: '保存新密码',
+      validate: x => ((isSelf && !x.cur) ? '请输入当前密码'
+        : (!x.pwd ? '请输入新密码' : (x.pwd !== x.pwd2 ? '两次输入的新密码不一致' : '')))
+    });
+    if (!v) return '';
+    try {
+      await api('/api/admin/users/' + encodeURIComponent(u.username) + '/password',
+        { method: 'POST', body: JSON.stringify({
+          password: v.pwd, current_password: isSelf ? v.cur : null }) });
+      notify('「' + u.username + '」密码已修改，旧登录已失效 ✓');
+      return isSelf ? 'self' : 'done';
+    } catch (e) { notify('改密码失败：' + e.message); return ''; }
+  }
+
+  /** 改级别：普通 ↔ 管理员，确认弹窗说明影响；护栏服务端同样拦截。 */
+  async function accountRoleForm(u) {
+    const toAdmin = u.role !== 'admin';
+    const ok = await appConfirm({
+      icon: '🎚️', title: (toAdmin ? '升为管理员：' : '降为普通账号：') + u.username,
+      message: toAdmin
+        ? '升为管理员后：可见全部项目、可管理账号、付费功能永远允许。立即生效。'
+        : '降为普通账号后：只能看自己的项目、不能管理账号，付费功能按原开关判定（当前' +
+          (u.paid_enabled === false ? '禁止' : '允许') + '）。立即生效。',
+      okText: toAdmin ? '升为管理员' : '降为普通账号'
+    });
+    if (!ok) return;
+    try {
+      await api('/api/admin/users/' + encodeURIComponent(u.username) + '/role',
+        { method: 'PUT', body: JSON.stringify({ role: toAdmin ? 'admin' : 'user' }) });
+      notify('「' + u.username + '」已' + (toAdmin ? '升为管理员' : '降为普通账号') + ' ✓');
+    } catch (e) { notify('改级别失败：' + e.message); }
+  }
+
+  /** 删除账号：二次确认点名账号；项目数据不随账号删除。 */
+  async function accountDeleteForm(u) {
+    const ok = await appConfirm({
+      icon: '🗑️', title: '删除账号：' + u.username, danger: true,
+      message: '删除后「' + u.username + '」不能再登录，已登录会话立即失效。' +
+        '其项目数据不会随账号删除，项目归属仍记在该用户名下，管理员仍可查看和管理。',
+      okText: '删除账号'
+    });
+    if (!ok) return;
+    try {
+      await api('/api/admin/users/' + encodeURIComponent(u.username), { method: 'DELETE' });
+      notify('账号「' + u.username + '」已删除 ✓');
+    } catch (e) { notify('删除账号失败：' + e.message); }
   }
 
   /** 新建项目对话框：一次收完 4 个字段 → POST /api/projects → 跳转。 */

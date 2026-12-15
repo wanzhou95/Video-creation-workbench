@@ -169,7 +169,11 @@ def _current_user(request) -> dict | None:
     sess = _load_sessions().get(cookie)
     if not sess:
         return None
-    return {"username": sess["username"], "role": sess.get("role", "user")}
+    # 级别每次回查 users.json 最新记录：改级别/删账号对已登录 session 立即生效
+    rec = user_store.get_user(sess["username"])
+    if rec is None:
+        return None
+    return {"username": sess["username"], "role": rec.get("role", "user")}
 
 
 def _check_session(request) -> bool:
@@ -590,10 +594,16 @@ class UserIn(BaseModel):
     username: str
     password: str
     role: str = "user"
+    paid_enabled: bool = True
 
 
 class PasswordIn(BaseModel):
     password: str
+    current_password: str | None = None
+
+
+class RoleIn(BaseModel):
+    role: str
 
 
 @app.get("/api/admin/users")
@@ -606,7 +616,8 @@ def admin_list_users(request: Request):
 def admin_create_user(body: UserIn, request: Request):
     _require_admin(request)
     try:
-        return user_store.create_user(body.username, body.password, body.role)
+        return user_store.create_user(body.username, body.password, body.role,
+                                      body.paid_enabled)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -625,11 +636,20 @@ def admin_delete_user(username: str, request: Request):
 
 @app.post("/api/admin/users/{username}/password")
 def admin_reset_password(username: str, body: PasswordIn, request: Request):
-    _require_admin(request)
+    """管理员改任意账号密码；改自己密码须验当前密码。
+    改完该账号全部旧 session 失效，须用新密码重新登录。"""
+    actor = _require_admin(request)
+    if username == actor["username"]:
+        if not body.current_password or not user_store.verify(
+                username, body.current_password):
+            raise HTTPException(400, "改自己的密码需输入正确的当前密码")
     try:
         user_store.reset_password(username, body.password)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    sessions = {t: v for t, v in _load_sessions().items()
+                if v["username"] != username}
+    _save_sessions(sessions)
     return {"ok": True}
 
 
@@ -643,6 +663,17 @@ def admin_set_paid(username: str, body: PaidIn, request: Request):
     _require_admin(request)
     try:
         return user_store.set_paid_enabled(username, body.paid_enabled)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/admin/users/{username}/role")
+def admin_set_role(username: str, body: RoleIn, request: Request):
+    """管理员改账号级别（普通 ↔ 管理员），对已登录 session 立即生效；
+    不能把自己降级、不能降级最后一个管理员。"""
+    actor = _require_admin(request)
+    try:
+        return user_store.set_role(username, body.role, actor["username"])
     except ValueError as e:
         raise HTTPException(400, str(e))
 

@@ -70,3 +70,89 @@ def test_cannot_delete_self_or_last_admin(client):
     from app import users
     with pytest.raises(ValueError):
         users.delete_user("boss", "someone-else")
+
+
+def test_role_change_guards_and_immediate_effect(client):
+    from fastapi.testclient import TestClient
+    from app import main
+    _login(client, "boss", "boss-pass-1")
+    client.post("/api/admin/users", json={"username": "alice",
+                "password": "alice-pass", "role": "user",
+                "paid_enabled": False})
+    # 新增时付费初始开关生效；重名明确报错
+    listed = {u["username"]: u for u in client.get("/api/admin/users").json()}
+    assert listed["alice"]["paid_enabled"] is False
+    r = client.post("/api/admin/users", json={"username": "alice",
+                    "password": "x-pass"})
+    assert r.status_code == 400 and "不能重复" in r.json()["detail"]
+    # alice 登录后升管理员：已登录 session 立即变管理员、付费永远允许
+    alice = TestClient(main.app)
+    _login(alice, "alice", "alice-pass")
+    assert alice.get("/api/admin/users").status_code == 403
+    r = client.put("/api/admin/users/alice/role", json={"role": "admin"})
+    assert r.status_code == 200 and r.json()["role"] == "admin"
+    assert r.json()["paid_enabled"] is True
+    assert alice.get("/api/session").json()["role"] == "admin"
+    assert alice.get("/api/admin/users").status_code == 200
+    # 降回普通：立即生效，付费开关恢复原值（禁止）
+    r = client.put("/api/admin/users/alice/role", json={"role": "user"})
+    assert r.status_code == 200 and r.json()["paid_enabled"] is False
+    assert alice.get("/api/session").json()["role"] == "user"
+    assert alice.get("/api/admin/users").status_code == 403
+    # 普通账号改级别/改密码/删除一律 403
+    assert alice.put("/api/admin/users/boss/role",
+                     json={"role": "user"}).status_code == 403
+    assert alice.post("/api/admin/users/boss/password",
+                      json={"password": "hacked"}).status_code == 403
+    assert alice.delete("/api/admin/users/boss").status_code == 403
+    # 护栏：不能把自己降级、不能降级最后一个管理员、级别值校验
+    assert client.put("/api/admin/users/boss/role",
+                      json={"role": "user"}).status_code == 400
+    from app import users
+    with pytest.raises(ValueError):
+        users.set_role("boss", "user", "someone-else")
+    assert client.put("/api/admin/users/alice/role",
+                      json={"role": "super"}).status_code == 400
+    assert client.put("/api/admin/users/ghost/role",
+                      json={"role": "admin"}).status_code == 400
+
+
+def test_password_change_invalidates_sessions(client):
+    from fastapi.testclient import TestClient
+    from app import main
+    _login(client, "boss", "boss-pass-1")
+    client.post("/api/admin/users", json={"username": "alice",
+                "password": "alice-pass", "role": "user"})
+    alice = TestClient(main.app)
+    _login(alice, "alice", "alice-pass")
+    assert alice.get("/api/session").json()["authed"] is True
+    # 管理员改 alice 密码：alice 旧 session 立即失效，旧密码不能登、新密码能登
+    r = client.post("/api/admin/users/alice/password",
+                    json={"password": "alice-new2"})
+    assert r.status_code == 200
+    assert alice.get("/api/session").json()["authed"] is False
+    assert _login(alice, "alice", "alice-pass").status_code == 401
+    assert _login(alice, "alice", "alice-new2").status_code == 200
+    # 改自己密码须验当前密码；改完自己 session 也失效
+    assert client.post("/api/admin/users/boss/password",
+                       json={"password": "boss-new"}).status_code == 400
+    assert client.post("/api/admin/users/boss/password",
+                       json={"password": "boss-new",
+                             "current_password": "wrong"}).status_code == 400
+    assert client.post("/api/admin/users/boss/password",
+                       json={"password": "boss-new",
+                             "current_password": "boss-pass-1"}).status_code == 200
+    assert client.get("/api/session").json()["authed"] is False
+    assert _login(client, "boss", "boss-pass-1").status_code == 401
+    assert _login(client, "boss", "boss-new").status_code == 200
+
+
+def test_account_admin_frontend_buttons():
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
+          ).read_text(encoding="utf-8")
+    for label in ("改密码", "升为管理员", "降为普通", "删除", "新增账号",
+                  "不能把自己降级", "不能删除最后一个管理员",
+                  "项目数据不会随账号删除", "用户名不能改名"):
+        assert label in js, label
+    assert "新增 / 重置密码 / 删除账号" not in js
+    assert "/role" in js and "current_password" in js

@@ -295,7 +295,7 @@ def test_frontend_paid_controls():
     # 账号管理：状态标签 + 开关 + 管理员禁用说明 + 调权限接口
     for s in ("付费功能：允许", "付费功能：禁止", "data-paid-toggle",
               "管理员不可关", "/paid", "开通付费功能", "关闭付费功能",
-              "新增 / 重置密码 / 删除账号"):
+              "新增账号", "改密码", "升为管理员", "删除"):
         assert s in js, s
     # 创作页/节点/顶部选择器置灰标注
     assert "未开通付费功能" in js and "PAID_ENABLED" in js
