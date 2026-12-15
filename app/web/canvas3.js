@@ -225,14 +225,15 @@
       port.addEventListener('pointerdown', e => {
         e.stopPropagation(); e.preventDefault();
         const source = port.dataset.cv3Port;
-        const up = ev => {
+        const up = async ev => {
           document.removeEventListener('pointerup', up);
           const t = document.elementFromPoint(ev.clientX, ev.clientY);
           const nodeEl = t && t.closest('[data-cv3-node]');
           if (!nodeEl || nodeEl.dataset.cv3Node === source) return;
           const target = nodeEl.dataset.cv3Node;
-          const role = prompt('连线角色：first_frame 首帧 / last_frame 尾帧 / reference 参考图 / prompt 提示词参考 / chain 尾帧接力 / style 风格参考',
-            'reference');
+          const role = await window.appPrompt({ title: '连线角色', icon: '🔗',
+            label: '这条连线在生成时作什么用', value: 'reference',
+            options: Object.entries(ROLE_LABEL).map(([v, l]) => ({ value: v, label: l + '（' + v + '）' })) });
           if (!role || !ROLE_LABEL[role]) { toast3('已取消连线'); return; }
           C.data.layout.edges.push({ id: 'e' + Date.now().toString(36),
             source, target, role });
@@ -277,11 +278,10 @@
         return;
       }
       const cost = pv.estimated_cost || 0;
-      const ok = window.appConfirm ? await window.appConfirm({
+      const ok = await window.appConfirm({
         title: suite === 'muse' ? '用 Muse 生成（¥0）' : '确认计费生成', icon: '🎨',
         message: `${n.title} · ${suite === 'muse' ? '建队列任务，巡检生成回写' : ({ volcengine: '火山 Seedream-5.0-flash', siliconflow: '硅基流动', minimax: 'MiniMax Image' }[pv.provider] || pv.provider || '付费 API') + ' 预计 ¥' + cost.toFixed(2)}\n连线引用会自动带入（首帧/尾帧/参考图按角色）。`,
-        okText: suite === 'muse' ? '建任务' : '确认计费', cancelText: '取消' })
-        : confirm('确认生成？');
+        okText: suite === 'muse' ? '建任务' : '确认计费', cancelText: '取消' });
       if (!ok) return;
       await api3(`/api/projects/${encodeURIComponent(C.pid)}/canvas/generate?ep=${C.ep}`,
         { method: 'POST', body: JSON.stringify({ ...body, confirm: true }) });
@@ -294,10 +294,8 @@
     if (!n || !n.versions) return;
     const txt = n.versions.map(v =>
       `v${v.version}${v.selected ? ' ★选定' : ''} · ${v.source || v.suite || ''} · ${v.path}`).join('\n');
-    if (window.appConfirm) window.appConfirm({ title: n.title + ' 版本', icon: '🗂️',
-      message: txt + '\n\n选定/对比在节点工作台视频页操作，画布与版本树同源。',
-      okText: '知道了', cancelText: '关闭' });
-    else alert(txt);
+    window.appAlert({ title: n.title + ' 版本', icon: '🗂️',
+      message: txt + '\n\n选定/对比在节点工作台视频页操作，画布与版本树同源。' });
   }
   async function loadCanvas() {
     const body = document.getElementById('canvasBody');
@@ -394,9 +392,10 @@
     C.data.layout.positions[id] = { x, y };
     paintNodes(); saveSoon();
   }
-  function groupSel() {
+  async function groupSel() {
     if (C.sel.size < 2) { toast3('先框选或 Shift 点选至少 2 个节点'); return; }
-    const title = prompt('分组名', '分镜组');
+    const title = await window.appPrompt({ title: '新建分组', icon: '🗂️',
+      label: '分组名', value: '分镜组', okText: '打组' });
     if (!title) return;
     C.data.layout.groups.push({ id: 'g' + Date.now().toString(36), title,
       members: [...C.sel] });
@@ -444,10 +443,12 @@
       C.vp.y = my - (my - C.vp.y) * k2 / C.vp.k;
       C.vp.k = k2; applyVp(); persistVp();
     }, { passive: false });
-    wrap.addEventListener('dblclick', e => {
+    wrap.addEventListener('dblclick', async e => {
       if (e.target.closest('.cv3-node')) return;
       const r = wrap.getBoundingClientRect();
-      const kind = prompt('添加节点类型：text/image/video/audio/character/scene/storyboard', 'text');
+      const kind = await window.appPrompt({ title: '添加节点', icon: '➕',
+        label: '节点类型', value: 'text', okText: '添加',
+        options: Object.entries(KIND_LABEL).map(([v, l]) => ({ value: v, label: l + '节点（' + v + '）' })) });
       if (!kind || !KIND_LABEL[kind]) return;
       addFree(kind, (e.clientX - r.left - C.vp.x) / C.vp.k,
         (e.clientY - r.top - C.vp.y) / C.vp.k);
@@ -657,10 +658,8 @@
       }, 60);
     });
     body.querySelectorAll('[data-mc-del]').forEach(b => b.onclick = async () => {
-      const ok = window.appConfirm
-        ? await window.appConfirm({ title: '删除这条创作', icon: '🗑️',
-            message: '记录和文件会一并删除，不能恢复。', okText: '删除', cancelText: '取消' })
-        : confirm('删除这条创作？记录和文件会一并删除，不能恢复。');
+      const ok = await window.appConfirm({ title: '删除这条创作', icon: '🗑️', danger: true,
+        message: '记录和文件会一并删除，不能恢复。', okText: '删除', cancelText: '取消' });
       if (!ok) return;
       try {
         await api3('/api/create-video/records/' + b.dataset.mcDel, { method: 'DELETE' });
@@ -682,22 +681,34 @@
     catch (e) { toast3('挂载选项加载失败：' + e.message); return; }
     const projects = opts.projects || [];
     if (!projects.length) { toast3('还没有可挂的项目，先建项目'); return; }
-    const pid = prompt('挂到哪个项目？\n' + projects.map(p => p.id).join('\n'), projects[0].id);
+    const pid = await window.appPrompt({ title: '挂到项目', icon: '📎',
+      label: '选择项目', value: projects[0].id, okText: '下一步',
+      options: projects.map(p => ({ value: p.id, label: p.id })) });
     if (!pid) return;
     const proj = projects.find(p => p.id === pid.trim());
     if (!proj) { toast3('项目不存在：' + pid); return; }
     const body = { project_id: proj.id };
     if (kind === 'video') {
       if (!proj.episodes.length) { toast3('该项目还没有剧集，先在工作室建集'); return; }
-      const ep = prompt('选剧集（视频必须选集）：\n' + proj.episodes.join('\n'), proj.episodes[0]);
+      const ep = await window.appPrompt({ title: '选剧集', icon: '🎬',
+        label: '视频必须选集', value: proj.episodes[0], okText: '下一步',
+        options: proj.episodes.map(e => ({ value: e, label: e })) });
       if (!ep) return;
       body.episode = ep.trim();
-      body.select = confirm('挂入后设为该段选定版？（参与拼接/尾帧接力）');
+      body.select = await window.appConfirm({ title: '设为选定版？', icon: '🎬',
+        message: '挂入后设为该段选定版，参与拼接/尾帧接力。',
+        okText: '设为选定版', cancelText: '只挂入' });
     } else {
-      const cat = prompt('图片用途类别：character 角色 / scene 场景 / prop 道具 / product 商品', 'scene');
+      const cat = await window.appPrompt({ title: '图片用途类别', icon: '🖼️',
+        label: '挂入项目后作什么参考', value: 'scene', okText: '下一步',
+        options: [{ value: 'character', label: '角色（character）' },
+          { value: 'scene', label: '场景（scene）' },
+          { value: 'prop', label: '道具（prop）' },
+          { value: 'product', label: '商品（product）' }] });
       if (!cat) return;
       body.category = cat.trim();
-      body.name = prompt('资产名称（留空用提示词）', '') || '';
+      body.name = (await window.appPrompt({ title: '资产名称', icon: '🏷️',
+        label: '资产名称（留空用提示词）', value: '', okText: '挂入' })) || '';
     }
     try {
       const out = await api3(`/api/create-video/records/${rid}/attach`,

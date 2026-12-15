@@ -106,10 +106,12 @@
   const sameUploadName = (picked, expected) =>
     String(picked || '').split(/[\\/]/).pop().toLowerCase() ===
     String(expected || '').split(/[\\/]/).pop().toLowerCase();
-  const confirmUploadName = (picked, expected) => sameUploadName(picked, expected) ||
-    confirm('你选的文件名是「' + picked + '」，与期望的「' + expected + '」不同。\n\n' +
-      '点「确定」：按期望文件名「' + expected + '」保存登记，继续上传。\n' +
-      '点「取消」：不上传，重新选同名文件。');
+  const confirmUploadName = async (picked, expected) => sameUploadName(picked, expected) ||
+    await appConfirm({ icon: '⬆️', title: '上传文件名不同', okText: '按期望名保存',
+      cancelText: '取消重选',
+      message: '你选的文件名是「' + picked + '」，与期望的「' + expected + '」不同。\n\n' +
+        '按期望文件名「' + expected + '」保存登记，继续上传；' +
+        '或取消不上传，重新选同名文件。' });
   /* 上传一张设定图到既有接口（旧图备份历史、登记同源）；失败抛后端原文 */
   const pdAssetUpload = async (picked, kind, name, fileId, ep) => {
     const qs = new URLSearchParams({ kind, name, file_id: fileId, ep });
@@ -277,7 +279,8 @@
           if (payload.rows && payload.rows.some(r => !r.name))
             return err('有行没填人物名，请补上或删掉该行');
           if (payload.rows && payload.rows.some(r => !r.look) &&
-              !confirm('有人的造型是空的（发型/服装），人物图可能随机长相。仍要保存吗？'))
+              !(await appConfirm({ icon: '⚠️', title: '造型为空', okText: '仍要保存',
+                message: '有人的造型是空的（发型/服装），人物图可能随机长相。仍要保存吗？' })))
             return;
           b.disabled = true; b.textContent = '保存中…';
           try {
@@ -325,10 +328,12 @@
             btn.disabled = false; btn.textContent = label0;
             return notify('该账号未开通付费功能，付费文本生成被拦截；切到 Muse 套可 ￥0 补生成人物表，或联系管理员开通');
           }
-          const ok = confirm('补生成人物表\n\n模型：' + (pv.model || '') +
-            '\n费用：' + (pv.cost_note || '') +
-            '\n覆盖人物：' + ((pv.characters || []).join('、') || '剧本全部人物') +
-            '\n写回：' + (pv.target || '人物表.md') + '（不覆盖剧本）\n\n确认生成？');
+          const ok = await appConfirm({ icon: '👥', title: '补生成人物表',
+            okText: '确认生成', cancelText: '取消',
+            message: '模型：' + (pv.model || '') +
+              '\n费用：' + (pv.cost_note || '') +
+              '\n覆盖人物：' + ((pv.characters || []).join('、') || '剧本全部人物') +
+              '\n写回：' + (pv.target || '人物表.md') + '（不覆盖剧本）' });
           if (!ok) { btn.disabled = false; btn.textContent = label0; return; }
           btn.textContent = pv.suite === 'muse' ? '建任务中…' : '生成中…';
           const r = await api(base, { method: 'POST',
@@ -472,7 +477,7 @@
   };
 
   /* =========================================================
-     统一确认框：替掉浏览器原生 confirm()（那玩意儿是浏览器 chrome，
+     统一确认框：替掉浏览器原生确认弹窗（那玩意儿是浏览器 chrome，
      跟这套深色 UI 完全不搭，也无法换按钮文案）
      ========================================================= */
   let _cfStyleDone = false;
@@ -488,7 +493,8 @@
         background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);color:var(--txt2);
         max-height:132px;overflow:auto;word-break:break-word}
       /* .cf-actions 两套弹窗共用，不能只挂在 #appConfirm 上，否则表单弹窗的按钮会跑到左边 */
-      .cf-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+      .cf-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
+      .cf-actions .btn{min-height:44px;padding:10px 22px;font-size:14px;font-weight:600;border-radius:10px}
       #appConfirm .cf-danger{background:linear-gradient(135deg,#e5484d,#c93b40);color:#fff}
       #appConfirm .cf-danger:hover{filter:brightness(1.08)}
       #appConfirm .btn:focus-visible,#appForm .btn:focus-visible{
@@ -521,7 +527,7 @@
         '<div class="cf-actions">' +
           (o.extraAction ? '<button class="btn btn-ghost" data-cf="extra" style="margin-right:auto">' +
             esc(o.extraAction.label) + '</button>' : '') +
-          '<button class="btn btn-ghost" data-cf="0">' + esc(o.cancelText) + '</button>' +
+          (o.hideCancel ? '' : '<button class="btn btn-ghost" data-cf="0">' + esc(o.cancelText) + '</button>') +
           '<button class="btn ' + (o.danger ? 'cf-danger' : 'btn-primary') + '" data-cf="1">' + esc(o.okText) + '</button>' +
         '</div></div>';
       document.body.appendChild(el);
@@ -708,6 +714,30 @@
     });
   }
   window.appForm = appForm;
+
+  /**
+   * 应用内输入弹窗。const v = await appPrompt({title, message, value, options, placeholder});
+   * options 给了就渲染下拉选择；取消返回 null，确认返回输入/选中字符串。
+   */
+  async function appPrompt(opts) {
+    const o = Object.assign({ title: '请输入', icon: '✏️', message: '', value: '',
+      placeholder: '', options: null, okText: '确定', cancelText: '取消', label: '' }, opts || {});
+    const r = await appForm({ title: o.title, icon: o.icon, sub: o.message,
+      okText: o.okText, cancelText: o.cancelText,
+      fields: [{ key: 'v', label: o.label || o.title,
+        type: o.options ? 'select' : 'text', value: o.value,
+        placeholder: o.placeholder, options: o.options || undefined }] });
+    return r ? r.v : null;
+  }
+  window.appPrompt = appPrompt;
+
+  /** 应用内提示弹窗（重要结果用；轻提示走 toast）。 */
+  function appAlert(opts) {
+    const o = typeof opts === 'string' ? { message: opts } : (opts || {});
+    return appConfirm(Object.assign({ icon: 'ℹ️', title: '提示', okText: '知道了',
+      hideCancel: true }, o));
+  }
+  window.appAlert = appAlert;
 
   /** 按地点名猜封面插图类型（beach/street/balcony/room），仅用于原型占位图。 */
   function guessKind(place) {
@@ -2884,7 +2914,7 @@
     body.querySelectorAll('[data-node-seg-upload]').forEach(inp => inp.onchange = async () => {
       const [file, name] = inp.dataset.nodeSegUpload.split('|');
       if (!inp.files[0]) return;
-      if (!confirmUploadName(inp.files[0].name, file)) { inp.value = ''; msg('已取消上传，请重新选同名文件：' + file); return; }
+      if (!(await confirmUploadName(inp.files[0].name, file))) { inp.value = ''; msg('已取消上传，请重新选同名文件：' + file); return; }
       const ep = (NODE.data || {}).episode || 'EP001';
       const kind = file.startsWith('s') && /s\d+_/.test(file) ? 'scene'
         : (/使用/.test(name) ? 'product_use' : (/产品|包装/.test(name) ? 'product' : 'prop'));
@@ -2902,7 +2932,8 @@
       }
       const suite = segSuiteVal();
       const useMuse = suite === 'muse' || (!suite && (NODE.data || {}).suite === 'muse');
-      if (!useMuse && !confirm('API 套生成段' + idx + '，确认计费？')) return;
+      if (!useMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
+        message: 'API 套生成段' + idx + '，将调用付费模型生成本段视频。' }))) return;
       b.disabled = true;
       try {
         const ep = (NODE.data || {}).episode || 'EP001';
@@ -2919,7 +2950,8 @@
     if (genAllBtn) genAllBtn.onclick = async () => {
       const suite = segSuiteVal();
       const useMuse = suite === 'muse' || (!suite && (NODE.data || {}).suite === 'muse');
-      if (!useMuse && !confirm('API 套一键生成全部可生成段，确认计费？')) return;
+      if (!useMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
+        message: 'API 套一键生成全部可生成段，将调用付费模型逐段生成。' }))) return;
       genAllBtn.disabled = true;
       try {
         const ep = (NODE.data || {}).episode || 'EP001';
@@ -3063,7 +3095,8 @@
       const suite = document.getElementById('pdSuite').value;
       const useMuse = suite === 'muse' || (!suite && d.suite === 'muse');
       const kind = document.getElementById('pdKind').value;
-      if (!useMuse && kind !== 'product' && !confirm('原配置 API 生成设定图，确认计费？')) return;
+      if (!useMuse && kind !== 'product' && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
+        message: '原配置 API 生成设定图，将调用付费生图模型。' }))) return;
       pdGenBtn.disabled = true;
       try {
         const ep = (NODE.data || {}).episode || 'EP001';
@@ -3110,7 +3143,7 @@
     body.querySelectorAll('[data-pd-asset-upload]').forEach(inp => inp.onchange = async () => {
       const [file, kind, name] = inp.dataset.pdAssetUpload.split('|');
       if (!inp.files[0]) return;
-      if (!confirmUploadName(inp.files[0].name, file)) { inp.value = ''; msg('已取消上传，请重新选同名文件：' + file); return; }
+      if (!(await confirmUploadName(inp.files[0].name, file))) { inp.value = ''; msg('已取消上传，请重新选同名文件：' + file); return; }
       const ep = (NODE.data || {}).episode || 'EP001';
       try {
         await pdAssetUpload(inp.files[0], kind, name, file, ep);
@@ -3120,7 +3153,8 @@
     const pdMissingBtn = document.getElementById('nodePdGenMissing');
     if (pdMissingBtn) pdMissingBtn.onclick = async () => {
       const isMuse = d.suite === 'muse';
-      if (!isMuse && !confirm('API 套生成全部缺图（产品图复制原图不计费），确认计费？')) return;
+      if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
+        message: 'API 套生成全部缺图（产品图复制原图不计费），将调用付费生图模型。' }))) return;
       pdMissingBtn.disabled = true;
       try {
         const ep = (NODE.data || {}).episode || 'EP001';
@@ -3306,7 +3340,8 @@
     if (gen) gen.onclick = async () => {
       const suite = document.getElementById('naSuite').value;
       const useMuse = suite === 'muse' || (!suite && d.suite === 'muse');
-      if (!useMuse && !confirm('原配置 API 生成设定图，确认计费？')) return;
+      if (!useMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
+        message: '原配置 API 生成设定图，将调用付费生图模型。' }))) return;
       try {
         const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate',
           { method: 'POST', body: JSON.stringify(await naBody(false, !useMuse)) });
@@ -3348,7 +3383,8 @@
     if (nvG) nvG.onclick = async () => {
       const suite = document.getElementById('nvSuite').value;
       const useMuse = suite === 'muse' || (!suite && d.suite === 'muse');
-      if (!useMuse && !confirm('原配置 API 生成视频，确认计费？（先点 Preview 估价）')) return;
+      if (!useMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
+        message: '原配置 API 生成视频，将调用付费视频模型（先点 Preview 可估价）。' }))) return;
       try {
         const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/generate',
           { method: 'POST', body: JSON.stringify(nvBody(false)) });
@@ -5694,7 +5730,7 @@
         box.querySelectorAll('[data-pd-studio-upload]').forEach(inp => inp.onchange = async () => {
           const [file, kind, name] = inp.dataset.pdStudioUpload.split('|');
           if (!inp.files[0]) return;
-          if (!confirmUploadName(inp.files[0].name, file)) {
+          if (!(await confirmUploadName(inp.files[0].name, file))) {
             inp.value = ''; notify('已取消上传，请重新选同名文件：' + file); return;
           }
           try {
@@ -5724,7 +5760,8 @@
           }
           const isMuse = META.generation_suite === 'muse';
           const provLabel2 = { volcengine: '火山 Seedream', siliconflow: '硅基流动', minimax: 'MiniMax' }[d.image_provider] || d.image_provider || '';
-          if (!isMuse && !confirm(`API 套生成 ${d.missing.length} 张设定图，通道 ${provLabel2} ${d.image_model || ''}，约 ¥${d.image_price ?? '?'} /张（产品图复制原图不计费），确认计费生成？`)) return;
+          if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
+            message: `API 套生成 ${d.missing.length} 张设定图\n通道：${provLabel2} ${d.image_model || ''}\n约 ¥${d.image_price ?? '?'} /张（产品图复制原图不计费）` }))) return;
           genBtn.disabled = true;
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/generate?ep=${ep}`,
@@ -5797,7 +5834,8 @@
               return showPrereqDialog({ studio: 'product', step: 4, stepLabel: '④设定图',
                 msg: `段${idx} 还缺设定图：${seg.missing.join('、')}。先去④设定图补齐，再回来生成本段。` });
             }
-            if (!isMuse && !confirm(`API 套生成段${idx}，确认计费？`)) return;
+            if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
+              message: `API 套生成段${idx}，将调用付费模型生成本段视频。` }))) return;
             b.disabled = true;
             try {
               const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/${idx}/generate?ep=${ep}`,
@@ -5825,7 +5863,8 @@
               msg: '所有段都缺设定图（' + listSummaryText(missNames, '张') + '）：先去④设定图补齐，再回来一键生成。' });
           }
           const skippedN = d.segments.length - runnable.length;
-          if (!isMuse && !confirm(`API 套一键生成全部可生成段${skippedN ? `（${skippedN} 段缺图将跳过）` : ''}，预览总价 ¥${d.preview_total_cost}，确认计费？`)) return;
+          if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
+            message: `API 套一键生成全部可生成段${skippedN ? `（${skippedN} 段缺图将跳过）` : ''}\n预览总价 ¥${d.preview_total_cost}` }))) return;
           ev.target.disabled = true;
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/generate-all?ep=${ep}`,
