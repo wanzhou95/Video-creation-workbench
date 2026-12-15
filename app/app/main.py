@@ -534,6 +534,16 @@ def health():
             },
         },
         "image": {
+            "provider": settings.image_provider,
+            "volcengine": {
+                "model": settings.seedream_image_model,
+                "enabled": settings.volcengine_image_configured,
+                "price_per_image": 0.12,
+            },
+            "siliconflow": {
+                "model": settings.siliconflow_image_model,
+                "enabled": bool(settings.siliconflow_api_key),
+            },
             "minimax": {
                 "model": settings.minimax_image_model or None,
                 "base_url": settings.minimax_image_url or None,
@@ -1685,11 +1695,14 @@ def produce_image(pid: str, body: ImageIn, request: Request, ep: str = "EP001"):
     """单张出图（原配置套）。Muse 套走 /produce/anchors 建队列任务，不调计费 API。"""
     p = _project(pid)
     if node_layer.effective_suite(p, ep) == "muse":
-        raise HTTPException(400, "当前是 Muse 套：锚点出图请走建 Muse 出图任务（巡检生成回写），不调 MiniMax/SiliconFlow")
+        raise HTTPException(400, "当前是 Muse 套：锚点出图请走建 Muse 出图任务（巡检生成回写），不调付费生图 API")
     _require_paid(request)
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
-    if (body.provider or settings.image_provider) == "minimax" and not settings.minimax_image_configured:
+    _img_prov = (body.provider or settings.image_provider or "volcengine").strip().lower()
+    if _img_prov == "volcengine" and not settings.volcengine_image_configured:
+        raise HTTPException(400, "火山方舟 key 未配置：请在 app/.env 填 ARK_API_KEY 后重启后端")
+    if _img_prov == "minimax" and not settings.minimax_image_configured:
         raise HTTPException(400, "MINIMAX_IMAGE_URL 未配置")
     jid = uuid.uuid4().hex[:12]
     JOBS[jid] = {"id": jid, "kind": "image", "stage": "image", "episode": ep,

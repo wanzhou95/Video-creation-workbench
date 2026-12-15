@@ -53,7 +53,7 @@ IMAGE_MODES = ("text_to_image", "reference_image")
 CREATE_IMAGE_MODELS: dict[str, dict] = {
     "muse": {"label": "Muse · ¥0 半自动", "provider": "muse", "model": "muse-image",
              "modes": list(IMAGE_MODES), "ref_image_max": 10, "price": 0.0},
-    "volcengine": {"label": "火山 Seedream-5.0-flash", "provider": "volcengine",
+    "volcengine": {"label": "火山 Seedream-5.0-flash · ¥0.12/张", "provider": "volcengine",
                    "model": "doubao-seedream-5-0-flash-260915",
                    "modes": list(IMAGE_MODES), "ref_image_max": 1, "price": 0.12},
     "siliconflow": {"label": "硅基流动 Kolors", "provider": "siliconflow",

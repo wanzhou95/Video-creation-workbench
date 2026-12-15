@@ -756,7 +756,7 @@ def anchor_status(p: Project, ep: str = "EP001") -> dict:
                     "task_status": (task or {}).get("status", "")})
     return {"suite": effective_suite(p, ep), "aspect": project_aspect(p),
             "episode": ep, "anchors": out,
-            "image_provider": settings.image_provider}
+            "image_provider": media.default_image_provider()}
 
 
 def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] | None = None,
@@ -766,7 +766,7 @@ def create_anchor_image_tasks(p: Project, ep: str = "EP001", labels: list[str] |
     """锚点出图按项目套件分流。
 
     Muse 套：逐锚点建图片队列任务（巡检生成回写、页面确认登记 REF），去重已登记/已建任务。
-    原配置套：confirm=true 才调 MiniMax/SiliconFlow 出图并登记资产（计费闸门不绕）。
+    原配置套：confirm=true 才调生图供应商出图并登记资产（默认火山 Seedream，计费闸门不绕）。
     regenerate=True（单张）：已登记也建新版本任务（v2/v3 不覆盖旧版，旧图保留可回退），
     prompt_override 替换原提示词，note 作为修改意见追加；一键全部只建未登记的。
     """
@@ -1221,19 +1221,17 @@ def _preview(p: Project, *, ep, suite, kind, mode, prompt, node_id, params, refe
         return {"suite": "api", "preview": True, **media.preview_video_spec(p, spec, ep=ep)}
     if kind == "image":
         if mode == "image_to_image":
-            prov = params.get("provider") or settings.image_provider
+            prov = media.default_image_provider(params.get("provider"))
             cap = media.IMAGE_PROVIDERS.get(prov, {})
             model0 = params.get("model") or ""
             if not cap.get("reference_image") or (model0 and model0 not in cap.get("reference_models", [])):
                 raise NodeError("该供应商/模型不支持参考图生图，已灰化；请选火山 Seedream、硅基流动 FLUX.1-Kontext-dev，或走 Muse 套")
             if not (references or params.get("reference_image")):
                 raise NodeError("参考图生图需提供参考图")
-        _prov = params.get("provider") or settings.image_provider
-        model = params.get("model") or (settings.siliconflow_image_model if _prov == "siliconflow"
-                                        else settings.seedream_image_model if _prov == "volcengine"
-                                        else settings.minimax_image_model)
+        _prov = media.default_image_provider(params.get("provider"))
+        model = params.get("model") or media.image_model_for(_prov)
         return {"suite": "api", "preview": True, "model": model,
-                "provider": params.get("provider") or settings.image_provider,
+                "provider": _prov,
                 "estimated_cost": media.IMAGE_PRICE.get(model, 0)}
     if kind == "voice":
         model = params.get("model") or (settings.siliconflow_speech_model

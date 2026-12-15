@@ -545,15 +545,11 @@ def assets_status(p, ep: str = "EP001") -> dict:
 
 
 def _asset_image_provider(provider: str | None = None) -> str:
-    """④设定图默认生图通道：显式指定优先；未指定时火山 Seedream 已配置
-    就用它（实测默认 MiniMax image-01-live 偏动漫风，超写实真人也出
-    动漫设定图），否则回落全局 IMAGE_PROVIDER。费用在确认框明示。"""
-    if provider:
-        return provider
-    from .config import settings
-    if settings.volcengine_image_configured:
-        return "volcengine"
-    return settings.image_provider
+    """④设定图默认生图通道：显式指定优先；未指定默认火山 Seedream
+    （全局默认已统一，key 未配置时明确报错不静默回落 MiniMax）。
+    费用在确认框明示。"""
+    from . import media as _media
+    return _media.default_image_provider(provider)
 
 
 def _final_asset_prompt(p, ep: str, a: dict, cfg: dict) -> str:

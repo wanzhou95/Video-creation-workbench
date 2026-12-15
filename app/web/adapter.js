@@ -1256,7 +1256,7 @@
     'minimax-h3': { label: 'MiniMax H3', modes: ['text_to_video','first_frame'], duration_min: 4, duration_max: 15, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' } };
   const CV_FALLBACK_IMAGE_MODELS = {
     muse: { label: 'Muse · ¥0 半自动', modes: ['text_to_image','reference_image'], ready: true, hint: '建队列任务，巡检自动生成回写' },
-    volcengine: { label: '火山 Seedream-5.0-flash', modes: ['text_to_image','reference_image'], ready: false, hint: '模型状态加载中…' },
+    volcengine: { label: '火山 Seedream-5.0-flash · ¥0.12/张', modes: ['text_to_image','reference_image'], price: 0.12, ready: false, hint: '模型状态加载中…' },
     siliconflow: { label: '硅基流动 Kolors', modes: ['text_to_image'], ready: false, hint: '模型状态加载中…' },
     'siliconflow-kontext': { label: '硅基流动 FLUX.1-Kontext-dev', modes: ['text_to_image','reference_image'], ready: false, hint: '模型状态加载中…' },
     minimax: { label: 'MiniMax Image', modes: ['text_to_image'], ready: false, hint: '模型状态加载中…' } };
@@ -1535,7 +1535,9 @@
   function cvFillModels() {
     const sel = cvEl('cvModel');
     const models = CV.kind === 'image' ? CV.imageModels : CV.models;
-    const keep = sel.value;
+    // 图片生成默认火山 Seedream（付费开通时）；用户手动选过则尊重其选择
+    const keep = (CV.kind === 'image' && !CV.imageModelChosen && PAID_ENABLED
+      && (models || {}).volcengine) ? 'volcengine' : sel.value;
     sel.innerHTML = Object.entries(models || {})
       .map(([k, s]) => {
         const banned = k !== 'muse' && !PAID_ENABLED;
@@ -1557,7 +1559,8 @@
     });
     ['cvModel', 'cvMode', 'cvAspect', 'cvResolution'].forEach(id =>
       cvEl(id).addEventListener('change', () => {
-        if (id === 'cvModel') cvSyncOptions(); else cvPreview();
+        if (id === 'cvModel') { if (CV.kind === 'image') CV.imageModelChosen = true; cvSyncOptions(); }
+        else cvPreview();
       }));
     cvEl('cvDuration').addEventListener('click', e => {
       const preset = e.target.closest('[data-cdur-preset]');
@@ -2221,7 +2224,7 @@
           '<option value="">跟随项目套（' + (d.suite === 'muse' ? 'Muse ¥0' : '原配置') + '）</option>' +
           '<option value="muse">Muse ¥0</option><option value="api">原配置 API</option></select>' +
           '<select id="pdProvider" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
-          '<option value="volcengine">火山 Seedream</option><option value="siliconflow">硅基流动 Kolors/Kontext</option>' +
+          '<option value="volcengine">火山 Seedream-5.0-flash · ¥0.12/张</option><option value="siliconflow">硅基流动 Kolors/Kontext</option>' +
           '<option value="minimax">MiniMax Image</option></select>' +
           '<select id="pdModel" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></select></div>' +
           '<textarea id="pdPrompt" placeholder="设定图提示词（如：阿强，30岁，黑框眼镜，灰色卫衣，三视图+4表情，干净浅灰背景，无文字）" ' +
@@ -2274,7 +2277,7 @@
         '<select id="naRef" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
         '<option value="">选参考图</option>' + d.assets.map(a => '<option value="' + esc(a.path) + '">' + esc(a.name) + (a.look ? '/' + esc(a.look) : '') + '</option>').join('') + '</select>' +
         '<select id="naProvider" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
-        '<option value="minimax">MiniMax Image</option><option value="siliconflow">硅基流动</option><option value="volcengine">火山引擎 Seedream</option></select>' +
+        '<option value="volcengine">火山 Seedream-5.0-flash · ¥0.12/张</option><option value="siliconflow">硅基流动 Kolors/Kontext</option><option value="minimax">MiniMax Image</option></select>' +
         '<select id="naModel" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px"></select>' +
         '<select id="naSuite" style="background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px">' +
         '<option value="">跟随项目套（' + (d.suite === 'muse' ? 'Muse' : '原配置') + '）</option><option value="api">原配置</option><option value="muse">Muse</option></select>' +
@@ -2919,7 +2922,8 @@
       let confirm = false;
       if (d.suite !== 'muse') {
         confirm = await appConfirm({ icon: '🎨', title: '原配置套重新生成',
-          message: '将计费生成新版本参考图，旧图保留可回退。', okText: '确认出图' });
+          message: '将调 ' + ({ volcengine: '火山 Seedream-5.0-flash（¥0.12/张）', siliconflow: '硅基流动', minimax: 'MiniMax Image' }[(d.capabilities || {}).image_provider] || '默认生图通道') +
+            ' 计费生成新版本参考图，旧图保留可回退。', okText: '确认出图' });
         if (!confirm) return;
       }
       try {
@@ -6498,7 +6502,7 @@
         speech: { minimax: { enabled: false } }, image: { minimax: { enabled: false } }
       }));
       const speechOn = !!health?.speech?.minimax?.enabled;
-      const imageOn = !!health?.image?.minimax?.enabled;
+      const imageOn = !!(health?.image?.volcengine?.enabled || health?.image?.minimax?.enabled);
 
       const [outs, jobs] = await Promise.all([
         api(`/api/projects/${encodeURIComponent(PID)}/outputs`).catch(() => []),
@@ -6537,7 +6541,7 @@
               return `<div style="width:240px;max-width:100%"><a href="${u}" target="_blank" title="点击打开原图大图"><img src="${u}" style="width:100%;aspect-ratio:3/2;object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in"></a><div class="sub muted">${esc(a.label)} · ${esc(a.aspect || '')}${a.asset_version ? ' · v' + a.asset_version : ''} <a href="${u}&download=1">⬇下载</a> <button class="btn btn-ghost btn-sm anchorRegenBtn" data-label="${esc(a.label)}" data-title="${esc(a.title)}" title="图片有问题时重新生成新版本，旧图保留可回退">重新生成</button></div></div>`;
             }).join('')}</div><div class="sub muted">${muse
               ? `点击未登记锚点 → 建 Muse 出图任务（画幅按类别，巡检自动生成回写，确认后登记参考图）；图片有问题点卡片「重新生成」建新版本任务，可改提示词/填修改意见，队列预览确认后登记，旧图保留可回退（一键全部只建未登记的）`
-              : `点击未登记锚点 → 计费确认后调 ${esc(anch.image_provider || '图片供应商')} 按类别画幅出图并登记参考图；图片有问题点卡片「重新生成」计费出新版本，旧图保留可回退（一键全部只建未登记的）`}</div></div>`;
+              : `点击未登记锚点 → 计费确认后调 ${esc({ volcengine: '火山 Seedream-5.0-flash（¥0.12/张）', siliconflow: '硅基流动', minimax: 'MiniMax Image' }[anch.image_provider] || anch.image_provider || '图片供应商')} 按类别画幅出图并登记参考图；图片有问题点卡片「重新生成」计费出新版本，旧图保留可回退（一键全部只建未登记的）`}</div></div>`;
         } else if (anch) {
           imageBtns = `<div style="margin-top:10px" class="muted">🎨 先跑完图片提示词阶段生成 IMG-* 条目再出图锚点</div>`;
         }
@@ -6760,7 +6764,7 @@
         confirm = await appConfirm({
           icon: '🎨', title: '原配置套锚点出图',
           sub: '按张计费 · ' + (anch.aspect || ''),
-          message: '将调 ' + (anch.image_provider || '图片供应商') + ' 生成' + (regen ? '锚点 ' + label + ' 的新版本（旧图保留可回退）' : label ? '锚点 ' + label : '全部未登记锚点') + '并登记参考图。',
+          message: '将调 ' + ({ volcengine: '火山 Seedream-5.0-flash（¥0.12/张）', siliconflow: '硅基流动', minimax: 'MiniMax Image' }[anch.image_provider] || anch.image_provider || '图片供应商') + ' 生成' + (regen ? '锚点 ' + label + ' 的新版本（旧图保留可回退）' : label ? '锚点 ' + label : '全部未登记锚点') + '并登记参考图。',
           okText: '确认出图'
         });
         if (!confirm) { if (btn) { btn.disabled = false; btn.textContent = btnText; } return; }

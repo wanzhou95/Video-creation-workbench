@@ -83,13 +83,26 @@ IMAGE_PRICE = {"image-01-live": 0.0, "Kwai-Kolors/Kolors": 0.0,
 SPEECH_PRICE_PER_1K = {"speech-2.8-hd": 0.0, "FunAudioLLM/CosyVoice2-0.5B": 0.015,
                        "IndexTeam/IndexTTS-2": 0.015, "fishaudio/fish-speech-1.5": 0.03}
 
+def default_image_provider(provider: str | None = None) -> str:
+    """通用生图默认通道：显式指定优先；未指定默认火山 Seedream
+    （2026-12-16 统一，旧默认 MiniMax image-01-live 偏动漫风）。
+    火山 key 未配置时仍返回 volcengine，由调用方明确报错提示填
+    ARK_API_KEY，不静默回落 MiniMax。"""
+    return (provider or settings.image_provider or "volcengine").strip().lower()
+
+
+def image_model_for(provider: str | None = None) -> str:
+    prov = default_image_provider(provider)
+    return (settings.siliconflow_image_model if prov == "siliconflow"
+            else settings.seedream_image_model if prov == "volcengine"
+            else settings.minimax_image_model)
+
+
 def capabilities() -> dict:
     """供应商/模型能力与默认选择（前端下拉与灰化的数据源）。"""
     return {"video": VIDEO_CAPABILITIES, "video_provider": active_provider(),
-            "image": IMAGE_PROVIDERS, "image_provider": settings.image_provider,
-            "image_model": (settings.siliconflow_image_model if settings.image_provider == "siliconflow"
-                            else settings.seedream_image_model if settings.image_provider == "volcengine"
-                            else settings.minimax_image_model),
+            "image": IMAGE_PROVIDERS, "image_provider": default_image_provider(),
+            "image_model": image_model_for(),
             "speech": SPEECH_PROVIDERS, "speech_provider": settings.speech_provider,
             "speech_model": (settings.siliconflow_speech_model if settings.speech_provider == "siliconflow"
                              else settings.minimax_speech_model),
@@ -1110,12 +1123,15 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
     anchor_label 用于命名锚点角色/场景（如 IMG-CHAR-01）；shot 用于命名某镜首帧图。
     """
     import requests
-    if (provider or settings.image_provider) == "siliconflow":
+    prov = default_image_provider(provider)
+    if prov not in IMAGE_PROVIDERS:
+        raise MediaError(f"未知生图供应商: {prov}（可用: volcengine/siliconflow/minimax）")
+    if prov == "siliconflow":
         return _run_image_siliconflow(prompt, pid=pid, ep=ep, aspect_ratio=aspect_ratio,
                                       image_model=image_model, shot=shot,
                                       anchor_label=anchor_label, out_dir=out_dir,
                                       node_type=node_type, reference_image=reference_image)
-    if (provider or settings.image_provider) == "volcengine":
+    if prov == "volcengine":
         return _run_image_volcengine(prompt, pid=pid, ep=ep, aspect_ratio=aspect_ratio,
                                      image_model=image_model, shot=shot,
                                      anchor_label=anchor_label, out_dir=out_dir,

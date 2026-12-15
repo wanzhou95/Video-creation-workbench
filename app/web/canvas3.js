@@ -279,7 +279,7 @@
       const cost = pv.estimated_cost || 0;
       const ok = window.appConfirm ? await window.appConfirm({
         title: suite === 'muse' ? '用 Muse 生成（¥0）' : '确认计费生成', icon: '🎨',
-        message: `${n.title} · ${suite === 'muse' ? '建队列任务，巡检生成回写' : '预计 ¥' + cost.toFixed(2)}\n连线引用会自动带入（首帧/尾帧/参考图按角色）。`,
+        message: `${n.title} · ${suite === 'muse' ? '建队列任务，巡检生成回写' : ({ volcengine: '火山 Seedream-5.0-flash', siliconflow: '硅基流动', minimax: 'MiniMax Image' }[pv.provider] || pv.provider || '付费 API') + ' 预计 ¥' + cost.toFixed(2)}\n连线引用会自动带入（首帧/尾帧/参考图按角色）。`,
         okText: suite === 'muse' ? '建任务' : '确认计费', cancelText: '取消' })
         : confirm('确认生成？');
       if (!ok) return;

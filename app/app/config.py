@@ -142,7 +142,7 @@ class Settings:
     minimax_image_configured: bool = bool(_env("MINIMAX_API_KEY")) and bool(_env("MINIMAX_IMAGE_URL"))
 
     # 2.0 第二期：A 套图片/配音供应商选择 + 硅基流动第二通道（key 默认复用文本 LLM_API_KEY 体系）
-    image_provider: str = _env("IMAGE_PROVIDER", "minimax").strip().lower()      # minimax | siliconflow | volcengine
+    image_provider: str = _env("IMAGE_PROVIDER", "volcengine").strip().lower()  # 默认火山 Seedream；minimax | siliconflow 手动切换
     # 火山引擎方舟 Seedream 生图（2026-12-14 用户要求接入）：key 只放 .env 的 ARK_API_KEY
     ark_api_key: str = _env("ARK_API_KEY")
     ark_base_url: str = _env("ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3")
