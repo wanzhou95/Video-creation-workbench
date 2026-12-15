@@ -141,42 +141,135 @@ def segment_price(model: str, duration: float, resolution: str = "720P") -> dict
 
 
 # ------------------------------------------------------------ 段提示词格式
-_SEG_HEAD = re.compile(r"^##\s*段\s*(\d+)\s*[｜|]\s*(?:场\s*(\d+)\s*[｜|]\s*)?(.+?)\s*$", re.M)
+# 两种标题格式都兼容：
+# ① 生成格式：## 段 1｜场 1｜场景名 · 本段标题
+# ② 场/段层级格式（用户外部文件，如《掀桌》订婚宴规格版）：
+#    ## 场 1｜麻将室（场标题=场景上下文，场号可不连续）
+#    ### 段 1｜掀桌 / ### 段 16 上｜唯一继承人 / ### 段 16 下｜…
+_SEG_HEAD = re.compile(
+    r"^#{2,3}\s*段\s*(\d+)\s*(上|下)?\s*[｜|]\s*"
+    r"(?:场\s*(\d+)\s*[｜|]\s*)?(.+?)\s*$", re.M)
+_PD_SCENE_HEAD = re.compile(r"^##\s*场\s*(\d+)\s*[｜|]\s*(.+?)\s*$", re.M)
 _UPLOAD_LINE = re.compile(r"\*\*上传素材\*\*\s*[:：]\s*(.+)$", re.M)
-_UPLOAD_ITEM = re.compile(r"(?:图|图片)\s*(\d+)\s*=\s*`([^`]+)`\s*[（(]([^）)]*)[）)]")
+# 上传素材两种写法：图1=`01_小林.jpg`（小林）/ 图 1 = `S01`（编码素材，
+# 无括号名无扩展名，名字从代码块「图2（张佳琳）」引用里取）
+_UPLOAD_ITEM = re.compile(
+    r"(?:图|图片)\s*(\d+)\s*=\s*`([^`]+)`\s*(?:[（(]([^）)]*)[）)])?")
 _SHOT_LINE = re.compile(r"分镜\s*(\d+)\s*[（(]\s*([\d.]+)\s*[-–~]\s*([\d.]+)\s*s\s*[）)]\s*[:：]\s*(.*)")
 _CODE_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.S)
+_IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+_LOOK_SUFFIX = ("前期", "后期", "初期", "中期", "末期")
+SEGMENT_FORMAT_HINT = (
+    "支持两种段标题格式：「## 段 N｜场 M｜场景 · 标题」或"
+    "「## 场 M｜场景名」+「### 段 N｜标题」（段 N 上/下亦可）")
+
+
+def _upload_name_from_prompt(prompt: str, n: int) -> str:
+    """编码素材无括号名时，从代码块「图N（名字）」引用取素材名。"""
+    m = re.search(r"(?:图|图片)\s*" + str(n) + r"\s*[（(]([^）)]+)[）)]",
+                  prompt or "")
+    return m.group(1).strip() if m else ""
 
 
 def parse_segment_prompts(text: str) -> dict:
-    """解析《视频提示词.md》：通用负向词 + 逐段（上传素材/代码块/分镜时间戳）。"""
+    """解析《视频提示词.md》：通用负向词 + 逐段（上传素材/代码块/分镜时间戳）。
+
+    兼容生成格式（## 段 N｜场 M｜场景 · 标题）与场/段层级格式
+    （## 场 M｜场景名 + ### 段 N｜标题，含段 N 上/下拆段）。
+    内部 index 按文档顺序顺延（上/下不撞号），label 保留「段16上」
+    显示；场号/场景名取所属场标题，场号不连续不报错。
+    """
     text = text or ""
     negative = ""
     m = re.search(r"通用负向词.*?\n\s*```[^\n]*\n(.*?)```", text, re.S)
     if m:
         negative = " ".join(m.group(1).split())
-    heads = list(_SEG_HEAD.finditer(text))
+    # 场标题与段标题按出现顺序扫描：场标题给后续段提供场景上下文，
+    # 段正文截到下一个场/段标题为止（场标题不混进上一段正文）
+    events = [(h.start(), "scene", h) for h in _PD_SCENE_HEAD.finditer(text)]
+    events += [(h.start(), "seg", h) for h in _SEG_HEAD.finditer(text)]
+    events.sort(key=lambda x: x[0])
     segments = []
-    for i, h in enumerate(heads):
-        body = text[h.end(): heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+    cur_scene_no: int | None = None
+    cur_scene = ""
+    for i, (pos, kind, h) in enumerate(events):
+        if kind == "scene":
+            cur_scene_no = int(h.group(1))
+            cur_scene = h.group(2).strip()
+            continue
+        body = text[h.end(): events[i + 1][0]
+                    if i + 1 < len(events) else len(text)]
+        cm = _CODE_BLOCK.search(body)
+        prompt = cm.group(1).strip() if cm else ""
+        declared = int(h.group(1))
+        part = h.group(2) or ""
+        seg_scene_no = int(h.group(3)) if h.group(3) else cur_scene_no
+        raw_title = h.group(4).strip()
+        if cur_scene:
+            # 场/段层级：场景取场标题，段标题里的「·」是标题本身
+            scene = cur_scene
+            title = f"{cur_scene} · {raw_title}"
+        elif "·" in raw_title:
+            scene = raw_title.split("·")[0].strip()
+            title = raw_title
+        else:
+            scene = raw_title
+            title = raw_title
         uploads = []
         um = _UPLOAD_LINE.search(body)
         if um:
             for n, fn, name in _UPLOAD_ITEM.findall(um.group(1)):
-                uploads.append({"n": int(n), "file": fn.strip(), "name": name.strip()})
-        cm = _CODE_BLOCK.search(body)
-        prompt = cm.group(1).strip() if cm else ""
-        shots = [{"n": int(n), "start": float(a), "end": float(b), "text": t.strip()}
+                code = fn.strip()
+                # 编码素材（C01/S01/P00）无扩展名：落盘文件名补 .jpg，
+                # 与④设定图/⑤参考图同一口径，code 保留原编码
+                fname = code if Path(code).suffix.lower() in _IMG_EXTS \
+                    else f"{Path(code).stem}.jpg"
+                uname = (name or "").strip() \
+                    or _upload_name_from_prompt(prompt, int(n))
+                if not uname:
+                    if re.match(r"S\d+$", code):
+                        uname = scene
+                    elif code == "P00":
+                        uname = "产品包装"
+                    else:
+                        uname = code
+                uploads.append({"n": int(n), "file": fname, "code": code,
+                                "name": uname})
+        shots = [{"n": int(n), "start": float(a), "end": float(b),
+                  "text": t.strip()}
                  for n, a, b, t in _SHOT_LINE.findall(prompt)]
         duration = round(max((s["end"] for s in shots), default=0.0), 1)
-        title = h.group(3).strip()
-        scene = title.split("·")[0].strip() if "·" in title else title
         segments.append({
-            "index": int(h.group(1)), "scene_no": int(h.group(2)) if h.group(2) else None,
+            "index": len(segments) + 1, "declared_index": declared,
+            "part": part, "label": f"段{declared}{part}",
+            "scene_no": seg_scene_no,
             "title": title, "scene": scene, "uploads": uploads,
             "prompt": prompt, "shots": shots, "duration": duration,
         })
-    segments.sort(key=lambda s: s["index"])
+    # 人物造型变体编码：同文档有「张佳琳后期」(C02) 时，无后缀的
+    # 「张佳琳」(C01) 即前期造型——标注 character/look_tag，④不再把
+    # C01 按人物表多造型二次展开、⑤不挂错造型图
+    char_names = {u["name"] for s in segments for u in s["uploads"]
+                  if asset_kind(u["file"], u["name"]) == "character"}
+    variant_bases = {}
+    for nm in char_names:
+        for suf in _LOOK_SUFFIX:
+            if nm.endswith(suf) and len(nm) > len(suf):
+                variant_bases[nm[:-len(suf)]] = suf
+    for s in segments:
+        for u in s["uploads"]:
+            if asset_kind(u["file"], u["name"]) != "character":
+                continue
+            nm = u["name"]
+            hit = next((suf for suf in _LOOK_SUFFIX
+                        if nm.endswith(suf) and len(nm) > len(suf)), "")
+            if hit:
+                u["character"] = nm[:-len(hit)]
+                u["look_tag"] = hit
+            elif nm in variant_bases:
+                u["character"] = nm
+                u["look_tag"] = "前期" if variant_bases[nm] == "后期" \
+                    else "造型1"
     return {"negative": negative, "segments": segments,
             "total_seconds": round(sum(s["duration"] for s in segments), 1)}
 
@@ -188,11 +281,23 @@ def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
     errors: list[str] = []
     segs = parsed.get("segments") or []
     if not segs:
-        return ["未解析到任何段（需「## 段 N｜场 M｜场景 · 标题」标题）"]
+        return [f"未解析到任何段（{SEGMENT_FORMAT_HINT}）"]
+    prev_declared, prev_part = 0, ""
     for pos, s in enumerate(segs, 1):
-        tag = f"段{s['index']}"
-        if s["index"] != pos:
-            errors.append(f"{tag}: 段号不连续（期望段{pos}）")
+        tag = s.get("label") or f"段{s['index']}"
+        # 段号连续按声明段号校验：段16上→段16下→段17 合法，
+        # 内部 index 顺延不撞号；跳号/重号仍报错
+        declared = s.get("declared_index") or s["index"]
+        part = s.get("part") or ""
+        if pos == 1:
+            if declared != 1:
+                errors.append(f"{tag}: 段号不连续（期望段1）")
+        elif declared == prev_declared:
+            if not (prev_part == "上" and part == "下"):
+                errors.append(f"{tag}: 段号重复（同段拆分请标上/下）")
+        elif declared != prev_declared + 1:
+            errors.append(f"{tag}: 段号不连续（期望段{prev_declared + 1}）")
+        prev_declared, prev_part = declared, part
         if not s["uploads"]:
             errors.append(f"{tag}: 缺上传素材清单")
         ns = [u["n"] for u in s["uploads"]]
@@ -238,10 +343,14 @@ def asset_kind(filename: str, name: str = "") -> str:
         return "product_use"
     if stem.startswith("_ref_product") or "包装" in name or "产品" in name:
         return "product"
-    if re.match(r"s\d+_", stem):
+    if re.match(r"s\d+_", stem) or re.match(r"S\d+$", stem):
         return "scene"
-    if re.match(r"\d+_", stem):
+    if re.match(r"\d+_", stem) or re.match(r"C\d+$", stem):
         return "character"
+    if stem == "P00":
+        return "product"
+    # P01/P02 等编码多为道具/产品相关物件（如羽绒服），按道具生成；
+    # 名字带使用/包装/产品时已在上方按 product_use/product 判定
     return "prop"
 
 
@@ -252,7 +361,15 @@ def extract_assets(parsed: dict) -> list[dict]:
         for u in s["uploads"]:
             a = by_file.setdefault(u["file"], {
                 "file": u["file"], "name": u["name"],
-                "kind": asset_kind(u["file"], u["name"]), "segments": []})
+                "kind": asset_kind(u["file"], u["name"]), "segments": [],
+                "character": u.get("character") or "",
+                "look_tag": u.get("look_tag") or ""})
+            # 首现名字是编码本身、后段给了真名时以后者为准
+            if a["name"] in ("", Path(u["file"]).stem) and u["name"]:
+                a["name"] = u["name"]
+            if u.get("character") and not a.get("character"):
+                a["character"] = u["character"]
+                a["look_tag"] = u.get("look_tag") or ""
             if s["index"] not in a["segments"]:
                 a["segments"].append(s["index"])
     order = {"character": 0, "scene": 1, "prop": 2, "product": 3, "product_use": 4}
@@ -1035,8 +1152,29 @@ def assets_status(p, ep: str = "EP001") -> dict:
     from . import pd_looks as _looks
     expanded = []
     for a in extract_assets(parsed):
+        # 编码造型变体（C01 张佳琳前期 / C02 张佳琳后期）：清单本身
+        # 已按造型拆图，不再按人物表多造型二次展开；造型描述按
+        # character+look_tag 对人物表取，文件保持编码名
+        if a["kind"] == "character" and a.get("look_tag"):
+            base = a.get("character") or a["name"]
+            looks = _looks.character_looks(characters.get(base))
+            idx = next((i for i, lk in enumerate(looks)
+                        if _looks.look_tag(lk.get("label") or "")
+                        == a["look_tag"]), 0)
+            look = looks[idx] if looks else {}
+            expanded.append({
+                **a, "base_file": a["file"], "character": base,
+                "look_index": idx,
+                "look_label": look.get("label") or a["look_tag"],
+                "look_desc": look.get("desc") or "",
+                "asset_role": "sheet",
+                "role_label": _looks.ROLE_LABEL["sheet"],
+                "group": f"{base}·{a['look_tag']}",
+                "consistency_note": (
+                    "一致性锚点：⑤生成视频时作为参考图传入，"
+                    "图内人脸近景锁脸、三视图锁服装全身")})
         # 人物按造型展开：每套造型一张图（三视图+人脸同图，旧单图兼容/保留）
-        if a["kind"] == "character" and not _looks.parse_look_asset_file(a["file"]):
+        elif a["kind"] == "character" and not _looks.parse_look_asset_file(a["file"]):
             expanded.extend(_looks.expand_character_asset(a, characters))
         else:
             expanded.append(a)
@@ -1066,7 +1204,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
                            a, home, p.root),
                         "has_character_table": bool(
                             a["kind"] == "character"
-                            and a["name"] in characters),
+                            and (a.get("character") or a["name"])
+                            in characters),
                         # 单张生成确认框展示的最终提示词（画风硬约束已注入；
                        # 产品图不 AI 重画）
                        "prompt": ("产品图用上传原图，不 AI 重画" if a["kind"] == "product"
@@ -1117,7 +1256,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
     model = (_settings.seedream_image_model if prov == "volcengine"
              else _settings.siliconflow_image_model if prov == "siliconflow"
              else _settings.minimax_image_model)
-    char_names = [a["name"] for a in assets if a["kind"] == "character"]
+    char_names = [(a.get("character") or a["name"]) for a in assets
+                  if a["kind"] == "character"]
     return {"assets": assets, "missing": missing,
             "character_table": {
                 "found": char_table["found"],
@@ -1275,7 +1415,8 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                    for u in s.get("uploads") or [])]
     if not segs:
         # 无段引用但有人物表：人物图仍按人物表生成，不套空模板
-        info = (characters or {}).get(name) if kind == "character" else None
+        info = (characters or {}).get(
+            a.get("character") or name) if kind == "character" else None
         if info:
             part, note = character_table_prompt_part(
                 info, a.get("look_index") or 0)
@@ -1289,7 +1430,8 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
         return _asset_prompt(a, cfg, style), (
             "提示词不完整：③段提示词里没有引用这张图的段落，"
             "请在确认框补充画面描述再生成" if parsed else "")
-    char_names = {u["name"] for s in (parsed or {}).get("segments") or []
+    char_names = {(u.get("character") or u["name"])
+                  for s in (parsed or {}).get("segments") or []
                   for u in s.get("uploads") or []
                   if asset_kind(u["file"], u["name"]) == "character"}
     if kind == "scene":
@@ -1328,18 +1470,25 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             "请在确认框补充地点/时间/光线/陈设再生成")
         return body + "。", note
     if kind == "character":
-        # 多造型：段线索只取本造型段落，后期服装不串进前期图（反之亦然）
-        info0 = (characters or {}).get(name)
-        if info0 and len(info0.get("looks") or []) > 1:
+        base_name = a.get("character") or name
+        # 多造型：段线索只取本造型段落，后期服装不串进前期图（反之亦然）；
+        # 编码变体资产 segs 已按文件过滤（C01 只含前期段），不重复判定
+        info0 = (characters or {}).get(base_name)
+        # 编码变体资产 base_file==file（清单已按造型拆段）；展开造型
+        # 资产 base_file 是原单图，仍需按段造型判定过滤线索
+        is_code_variant = bool(a.get("look_tag")) and \
+            a.get("base_file") == a.get("file")
+        if info0 and len(info0.get("looks") or []) > 1 \
+                and not is_code_variant:
             from . import pd_looks as _looks
             segs = [s for s in segs
                     if _looks.detect_segment_look(
-                        s, name, info0["looks"])[0]
+                        s, base_name, info0["looks"])[0]
                     == (a.get("look_index") or 0)]
         clues: list[str] = []
         for s in segs:
             for sh in s.get("shots") or []:
-                if name not in sh["text"]:
+                if base_name not in sh["text"]:
                     continue
                 for c in _clauses(sh["text"]):
                     # 只留本人线索：含其他人物名的子句是别人的外貌，不能混入
@@ -1348,7 +1497,8 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                             and not any(w in c for w in
                                         _TRANSIENT_STATE_WORDS
                                         + ("雨水", "积水", "湿冷")) \
-                            and not any(n in c for n in char_names if n != name):
+                            and not any(n in c for n in char_names
+                                        if n != base_name):
                         clues.append(c)
             if len(clues) >= 5:
                 break
@@ -1356,7 +1506,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                                a.get("asset_role") or "sheet",
                                a.get("look_label") or "")
         # 人物表优先（年龄/本套造型/气质），段提示词线索叠加在后
-        info = (characters or {}).get(name)
+        info = (characters or {}).get(base_name)
         notes = []
         if info:
             part, look_note = character_table_prompt_part(
@@ -1375,7 +1525,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                 "提示词仅来自段提示词线索，年龄发型可能随机；"
                 "去①/②文档补人物表，或点④「补生成人物表」后重新生成")
         if clues:
-            clues.sort(key=lambda c: name not in c)  # 本人名的线索优先
+            clues.sort(key=lambda c: base_name not in c)  # 本人名的线索优先
             body += "。外貌服装线索（来自段提示词）：" + "；".join(clues[:5])
         body += "。干净浅灰背景，不带具体场景剧情，无文字无水印。"
         if not clues and not info:
@@ -1428,8 +1578,8 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
         raise ValueError("还没有①原剧本/②剧本/③段提示词，"
                          "先生成或上传剧本，再补生成人物表")
     parsed = load_segments(p.root, ep)
-    names = [a["name"] for a in extract_assets(parsed)
-             if a["kind"] == "character"]
+    names = [(a.get("character") or a["name"])
+             for a in extract_assets(parsed) if a["kind"] == "character"]
     existing = load_character_table(p.root, ep)
     instruction = (
         "根据现有剧本文档补生成人物表，只输出 Markdown 人物表，"
@@ -1975,7 +2125,7 @@ def import_segment_prompt_upload(p, ep: str, data: bytes, filename: str,
     text, encoding = decode_segment_prompt_upload(data, filename)
     summary = _segment_prompt_upload_summary(p, ep, text, filename, encoding, model)
     if not summary["can_import"]:
-        raise ValueError("未解析到任何段（需「## 段 N｜场 M｜场景 · 标题」标题），"
+        raise ValueError(f"未解析到任何段（{SEGMENT_FORMAT_HINT}），"
                          "已拒绝导入，现有视频提示词.md 未改动")
     f = _prompts_path(p.root, ep)
     _check_doc_mtime(f, expected_mtime, "视频提示词.md")

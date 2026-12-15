@@ -211,7 +211,14 @@ def resolve_segment_refs(seg: dict, *, home: Path, project_root: Path,
     for u in seg.get("uploads") or []:
         kind = asset_kind_fn(u["file"], u.get("name") or "")
         parsed = parse_look_asset_file(u["file"]) if kind == "character" else None
-        if kind == "character" and not parsed:
+        # 编码造型变体（C01前期/C02后期，解析器已标 look_tag）：清单
+        # 文件本身就是该造型图，原样挂载，不按人物表再换造型文件名
+        if kind == "character" and u.get("look_tag"):
+            refs.append({"file": u["file"], "name": u.get("name") or "",
+                         "kind": "character", "asset_role": "sheet",
+                         "role_label": ROLE_LABEL["sheet"],
+                         "look_tag": u["look_tag"], "src_n": u.get("n")})
+        elif kind == "character" and not parsed:
             info = (characters or {}).get(u.get("name") or "")
             looks = character_looks(info)
             idx, explicit = detect_segment_look(seg, u.get("name") or "", looks)

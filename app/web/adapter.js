@@ -2845,8 +2845,8 @@
                 encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(sel.path) + '"></video>' : '';
               return '<div class="seg-card" data-seg-card data-seg-index="' + sg.index +
                 '" data-seg-tags="' + segTags(sg) + '">' +
-                '<div class="seg-title"><b title="段' + sg.index + '｜' + esc(sg.title) + '">段' +
-                sg.index + '｜' + esc(sg.title) + '</b><span class="seg-meta">' +
+                '<div class="seg-title"><b title="' + esc(sg.label || ('段' + sg.index)) + '｜' + esc(sg.title) + '">' +
+                esc(sg.label || ('段' + sg.index)) + '｜' + esc(sg.title) + '</b><span class="seg-meta">' +
                 sg.duration + 's · ¥' + sg.price.cost + '</span></div>' +
                 '<div style="display:flex;gap:5px;flex-wrap:wrap">' + thumbs + '</div>' +
                 '<div style="color:var(--txt2);font-size:12px">' + esc(segStatusText(sg)) + '</div>' +
@@ -5004,7 +5004,8 @@
         pv = await send(base + 'preview-upload?ep=' + encodeURIComponent(ep));
       } catch (e) { return notify('上传校验失败：' + e.message); }
       if (!pv.can_import) {
-        return notify('未解析到任何段（需「## 段 N｜场 M｜场景 · 标题」标题），' +
+        return notify('未解析到任何段（支持「## 段 N｜场 M｜场景 · 标题」或' +
+          '「## 场 M｜场景名」+「### 段 N｜标题」，段 N 上/下亦可），' +
           '已拒绝导入，现有视频提示词.md 未改动');
       }
       const lines = [
@@ -5393,7 +5394,8 @@
             { method: 'POST', body: fd, headers: {} });
           if (!pv.segment_count) {
             const go = await appConfirm({ icon: '⚠️', title: '解析不到段落',
-              message: '这份视频提示词解析不到任何段（需「## 段 N｜场 M｜场景 · 标题」），' +
+              message: '这份视频提示词解析不到任何段（支持「## 段 N｜场 M｜场景 · 标题」或' +
+                '「## 场 M｜场景名」+「### 段 N｜标题」），' +
                 '保存后④设定图与⑤段卡片将无段可用。仍要保存吗？',
               okText: '仍要保存', cancelText: '返回修改', danger: true });
             if (!go) { syncState(); return; }
@@ -5813,7 +5815,7 @@
             const dl = sel
               ? `<a class="btn btn-ghost btn-sm" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}&download=1&dl_name=${encodeURIComponent(sel.download_name || (ep + '_段' + String(s.index).padStart(3, '0') + '_v' + sel.version))}" download>下载</a>` : '';
             return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" data-seg-tags="${segTags(s)}">` +
-              `<div class="seg-title"><b title="段${s.index}｜${esc(s.title)}">段${s.index}｜${esc(s.title)}</b>` +
+              `<div class="seg-title"><b title="${esc(s.label || ('段' + s.index))}｜${esc(s.title)}">${esc(s.label || ('段' + s.index))}｜${esc(s.title)}</b>` +
               `<span class="seg-meta">${s.duration}s · ¥${s.price.cost}</span></div>` +
               `<div style="display:flex;gap:5px;flex-wrap:wrap">${thumbs}</div>` +
               `<div style="color:var(--txt2);font-size:12px">${esc(segStatusText(s))}</div>` +
