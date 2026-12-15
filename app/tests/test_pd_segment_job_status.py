@@ -236,3 +236,33 @@ def test_failed_refund_pending_state(env, monkeypatch):
     assert _wait_job(c, r.json()["id"])["status"] == "error"
     d = c.get(f"{BASE}/segments").json()
     assert d["segments"][0]["job"]["charge_state"] == "refund_pending"
+
+
+def test_poll_ciyuan_success_result_field(tmp_path):
+    """实测平台终态 success + result URL（非文档 completed/result_url）。"""
+    from app import product_drama as pd
+
+    class Resp:
+        status_code = 200
+        headers = {}
+        content = b"mp4bytes"
+
+        def __init__(self, data=None):
+            self._data = data or {}
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._data
+
+    class Client:
+        def get(self, url, headers=None):
+            if url.endswith("/videos/task_s"):
+                return Resp({"status": "success",
+                             "result": "https://example.com/v.mp4"})
+            return Resp()
+
+    out = tmp_path / "SEG-02_v1.mp4"
+    res = pd.poll_ciyuan_video(Client(), "task_s", out)
+    assert res["task_id"] == "task_s" and out.read_bytes() == b"mp4bytes"

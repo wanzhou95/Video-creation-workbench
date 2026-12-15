@@ -2829,8 +2829,10 @@ def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None) -> dict
 
 
 def poll_ciyuan_video(client, task_id: str, out: Path, progress_cb=None) -> dict:
-    """只轮询已有 Ciyuan 任务（不提交、不重复扣费）：completed 下载，
-    failed 抛错并带退款头信息。服务重启恢复与正常提交共用。"""
+    """只轮询已有 Ciyuan 任务（不提交、不重复扣费）：成功下载，
+    失败抛错并带退款头信息。服务重启恢复与正常提交共用。
+    实测平台终态 status=success、成片 URL 在 result 字段（2026-12-16
+    段2真任务），兼容文档口径 completed/result_url。"""
     from .config import settings
     base = settings.ciyuanart_base_url.rstrip("/")
     headers = {"Authorization": f"Bearer {settings.ciyuanart_api_key}"}
@@ -2845,13 +2847,15 @@ def poll_ciyuan_video(client, task_id: str, out: Path, progress_cb=None) -> dict
             progress_cb(provider_task_id=task_id,
                         provider_status=status or "processing",
                         refunded=refunded)
-        if status == "completed" and data.get("result_url"):
-            dl = client.get(data["result_url"])
+        result_url = (data.get("result_url") or data.get("result")
+                      or data.get("video_url") or "")
+        if status in ("completed", "success", "succeeded") and result_url:
+            dl = client.get(result_url)
             dl.raise_for_status()
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(dl.content)
             return {"task_id": task_id, "refunded": refunded}
-        if status == "failed":
+        if status in ("failed", "fail", "error", "cancelled", "canceled"):
             if progress_cb:
                 progress_cb(phase="failed", provider_task_id=task_id,
                             provider_status="failed", refunded=refunded)
