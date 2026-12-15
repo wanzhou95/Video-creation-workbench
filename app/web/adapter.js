@@ -4202,8 +4202,13 @@
     const chips = (state.steps || []).map(s => {
       const color = { done: '#7ee2a0', skipped: '#7ee2a0', running: '#b7aaff',
         waiting: '#f5b301', failed: '#ff8a8e', cancelled: '#ff8a8e' }[s.status] || 'var(--txt2)';
+      const statusText = s.rerun && s.status === 'done' ? '已重新生成'
+        : s.rerun && s.status === 'running' ? '已过期·重新生成中'
+        : s.rerun && s.status === 'waiting' ? '已过期·等待回写'
+        : s.stale && s.status === 'pending' ? '已过期·将重新生成'
+        : (PD_AUTO_STATUS[s.status] || s.status);
       return `<span style="border:1px solid ${color};color:${color};border-radius:999px;` +
-        `padding:2px 10px;font-size:12px">${esc(s.label)} · ${PD_AUTO_STATUS[s.status] || s.status}</span>`;
+        `padding:2px 10px;font-size:12px">${esc(s.label)} · ${statusText}</span>`;
     }).join(' ');
     const elapsed = state.elapsed != null ? ` · 已运行 ${Math.round(state.elapsed)}s` : '';
     panel.innerHTML =
@@ -4284,13 +4289,15 @@
         `<label style="display:flex;gap:8px;align-items:center;padding:6px 0;cursor:pointer">` +
         `<input type="radio" name="pdAutoTarget" value="${s.step}" ${s.step === target ? 'checked' : ''}>` +
         `<span>跑到 ${esc(s.label)}</span>` +
-        `<span class="hint" style="margin:0">${s.done ? '✓ 已完成（跳过）'
-          : s.step <= target ? '将执行' : '不跑'}</span></label>`).join('');
+        `<span class="hint" style="margin:0">${s.step > target ? '不跑'
+          : s.stale ? '⚠ 已过期·将重新生成'
+          : s.done && s.will_run ? '上游重生·将重新生成'
+          : s.done ? '✓ 已完成（跳过）' : '将执行'}</span></label>`).join('');
       el.innerHTML = '<div class="box" style="width:min(560px,100%)">' +
         '<h3>🤖 一键自动化</h3>' +
         `<div class="hint">当前套：${pv.suite === 'muse' ? 'Muse 半自动 ¥0（建任务巡检回写）'
           : 'API 付费（文本 ' + esc(pv.llm_model) + ' · 视频 ' + esc(pv.model_label) + '）'}。` +
-        '已完成步自动跳过；checker 不过会停在该步说明，不硬闯。</div>' +
+        '已完成且未过期步自动跳过；已过期步及其下游重新生成；checker 不过会停在该步说明，不硬闯。</div>' +
         stepRows +
         (pv.notes.length ? `<div class="cf-detail">${pv.notes.map(esc).join('<br>')}</div>` : '') +
         (pv.suite !== 'muse'

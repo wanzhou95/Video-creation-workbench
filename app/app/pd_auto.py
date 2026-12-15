@@ -104,6 +104,66 @@ def step_done(p, ep: str, step: int) -> bool:
     return False
 
 
+def step_stale(p, ep: str, step: int) -> bool:
+    """已完成但已过期：上游产物比本步产物新，自动化必须重生而非跳过。
+
+    ①②③与步骤条 ●过期 同源（nodes.stage_stale_map，按文档 mtime）；
+    ④段提示词比已有设定图新；⑤段提示词比成片新。
+    """
+    if step <= 3:
+        stage = STEPS[step - 1]["stage"]
+        return bool((nodes.stage_stale_map(p, ep).get(stage) or {}).get("stale"))
+    prompts = p.ep_dir(ep) / "视频提示词.md"
+    if not prompts.is_file():
+        return False
+    pm = prompts.stat().st_mtime
+    if step == 4:
+        home = pd.asset_home(p.root, ep)
+        mtimes = [f.stat().st_mtime for f in home.iterdir()
+                  if f.is_file()] if home.is_dir() else []
+        return bool(mtimes) and pm > min(mtimes) + 1
+    if step == 5:
+        sp = splice_path(p, ep)
+        return sp.is_file() and pm > sp.stat().st_mtime + 1
+    return False
+
+
+def _plan(p, ep: str, target_step: int) -> list[dict]:
+    """自动化计划：已完成且未过期才跳过；过期步及其下游全部重生。
+
+    文本步（①②③）只要重跑，下游产物即基于旧上游，一并强制重生；
+    ④仅缺图补图不强制⑤已选定视频重生，④过期重生则强制⑤。
+    """
+    out, forced = [], False
+    for s in STEPS:
+        step = s["step"]
+        done = step_done(p, ep, step)
+        stale = bool(done and step_stale(p, ep, step))
+        will = step <= target_step and (not done or stale or forced)
+        rerun = bool(will and done)
+        out.append({**s, "done": done, "stale": stale, "will_run": will,
+                    "rerun": rerun, "beyond_target": step > target_step})
+        if will and (step <= 3 or stale or forced):
+            forced = True
+    return out
+
+
+def _product_image_blocker(p, ep: str) -> str:
+    """④需要产品图但①还没上传商品图时的拦截文案（有图/已有产品图则空）。
+
+    与页面缩略图、④生成同源：都看 输入/商品图/（media.product_images）。
+    """
+    from . import media
+    if media.product_images(p.root):
+        return ""
+    status = pd.assets_status(p, ep)
+    prod = [a for a in status["assets"] if a["kind"] == "product"]
+    if prod and all(a["exists"] for a in prod):
+        return ""
+    return ("④设定图需要商品图：先在①上传商品图（产品图用上传原图不 AI 重画），"
+            "上传后再启动自动化")
+
+
 def _model_blockers(model: str) -> list[str]:
     """⑤付费模型未配置提前拦截（不读 .env，只看 settings 就绪标记）。"""
     if model == "happywan":
@@ -134,14 +194,19 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
     model = str(cfg.get("target_model") or "wan3")
     if model not in pd.VIDEO_MODELS:
         model = "wan3"
-    steps, blockers, notes = [], [], []
+    steps = _plan(p, ep, target_step)
+    blockers, notes = [], []
     est_image = est_video = 0.0
-    for s in STEPS:
-        done = step_done(p, ep, s["step"])
-        will = s["step"] <= target_step and not done
-        steps.append({**s, "done": done, "will_run": will,
-                      "beyond_target": s["step"] > target_step})
     will_steps = [s["step"] for s in steps if s["will_run"]]
+    stale_steps = [s for s in steps if s["stale"] and s["step"] <= target_step]
+    if stale_steps:
+        notes.append("已过期步将重新生成（及其下游）："
+                     + "、".join(s["label"] for s in stale_steps)
+                     + "，不会按已完成跳过")
+    if 4 in will_steps:
+        blocker = _product_image_blocker(p, ep)
+        if blocker:
+            blockers.append(blocker)
     if 1 in will_steps:
         ref = p.input_dir() / "参考视频" / "解析.json"
         if not (cfg.get("inspiration") or "").strip() and not ref.is_file():
@@ -159,17 +224,21 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
                                 "或切 Muse 套 ¥0")
         if 4 in will_steps:
             from .media import IMAGE_PRICE
-            missing = [a for a in pd.assets_status(p, ep)["missing"]
-                       if a["kind"] != "product"]
+            status4 = pd.assets_status(p, ep)
+            rerun4 = next(s["rerun"] for s in steps if s["step"] == 4)
+            pool = status4["assets"] if rerun4 else status4["missing"]
+            todo_assets = [a for a in pool if a["kind"] != "product"]
             # ③未跑时清单未知，按规划段数粗估设定图张数
-            n = len(missing) if missing else 8
+            n = len(todo_assets) if todo_assets else 8
             unit = max(IMAGE_PRICE.values()) if IMAGE_PRICE else 0.12
             est_image = round(n * unit, 2)
             notes.append(f"④设定图约 {n} 张，图片预估约 ¥{est_image}（按最高单价估）")
         if 5 in will_steps:
             blockers += _model_blockers(model)
             st = pd.segments_status(p, ep, model=model)
-            todo = [s for s in st["segments"] if not s["selected"]]
+            rerun5 = next(s["rerun"] for s in steps if s["step"] == 5)
+            todo = st["segments"] if rerun5 else \
+                [s for s in st["segments"] if not s["selected"]]
             if todo:
                 est_video = round(sum(s["price"]["cost"] for s in todo), 2)
             else:
@@ -232,9 +301,11 @@ def start(p, ep: str = "EP001", target_step: int = 5, *, confirm: bool = False,
             "steps": [{"step": s["step"], "label": s["label"],
                        "status": ("pending" if s["step"] <= pv["target_step"]
                                   else "beyond_target"),
-                       "detail": "", "error": "",
+                       "stale": s["stale"], "rerun": s["rerun"],
+                       "detail": ("已过期·将重新生成" if s["stale"] else ""),
+                       "error": "",
                        "started_at": None, "finished_at": None}
-                      for s in STEPS],
+                      for s in pv["steps"]],
             "task_ids": [],
         }
         _save_state(p, ep, state)
@@ -361,7 +432,7 @@ def _run_text_stage_api(p, ep, stage, cancel_event) -> dict:
     return {"turns": r.turns, "tokens": r.usage}
 
 
-def _run_step(p, ep, state, step, cancel_event) -> None:
+def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
     suite, model = state["suite"], state["model"]
     if step <= 3:
         stage = STEPS[step - 1]["stage"]
@@ -381,7 +452,12 @@ def _run_step(p, ep, state, step, cancel_event) -> None:
             raise AutoError(f"{STEPS[step-1]['label']}生成后产物仍为空，停住检查")
         return
     if step == 4:
-        out = pd.generate_assets(p, ep, suite=suite, confirm=(suite != "muse"))
+        # 先预检商品图再建任何任务，避免失败时留下一批孤儿设定图任务
+        blocker = _product_image_blocker(p, ep)
+        if blocker:
+            raise AutoError(blocker)
+        out = pd.generate_assets(p, ep, suite=suite, confirm=(suite != "muse"),
+                                 force=force)
         bad = [r for r in out["results"] if r["status"] == "missing_product_image"]
         if bad:
             raise AutoError("产品图缺失：先在①上传商品图（产品图用原图不 AI 重画）")
@@ -407,7 +483,9 @@ def _run_step(p, ep, state, step, cancel_event) -> None:
                for s in st["segments"] if s["missing"]]
     if missing:
         raise AutoError("设定图未齐：" + "；".join(missing))
-    todo = [s for s in st["segments"] if not s["selected"]]
+    # 过期/上游重生强制时全部段重新生成，不只补未选定段
+    todo = list(st["segments"]) if force else \
+        [s for s in st["segments"] if not s["selected"]]
     total = len(st["segments"])
     if suite == "muse":
         task_ids = []
@@ -460,19 +538,32 @@ def _run(p, ep, run_id, cancel_event) -> None:
         state = load_state(p, ep)
         if not state or state.get("id") != run_id:
             return
+        forced = False
         for s in STEPS:
             step = s["step"]
             if step > state["target_step"]:
                 continue
             if _cancelled(p, ep, cancel_event):
                 raise _Cancelled()
-            if step_done(p, ep, step):
+            done = step_done(p, ep, step)
+            stale = bool(done and step_stale(p, ep, step))
+            if done and not stale and not forced:
                 _set_step(p, ep, state, step, "skipped",
-                          f"{s['label']}已完成，跳过")
+                          f"{s['label']}已完成且未过期，跳过")
                 continue
-            _set_step(p, ep, state, step, "running", f"{s['label']}生成中…")
-            _run_step(p, ep, state, step, cancel_event)
-            _set_step(p, ep, state, step, "done", f"{s['label']}完成")
+            rerun = bool(done)
+            for entry in state["steps"]:
+                if entry["step"] == step:
+                    entry["stale"] = stale
+                    entry["rerun"] = rerun
+            _set_step(p, ep, state, step, "running",
+                      f"{s['label']}{'已过期，重新生成中…' if rerun else '生成中…'}")
+            _run_step(p, ep, state, step, cancel_event,
+                      force=bool(rerun or forced))
+            _set_step(p, ep, state, step, "done",
+                      f"{s['label']}{'已重新生成' if rerun else '完成'}")
+            if step <= 3 or stale or forced:
+                forced = True
         state["status"] = "done"
         state["finished_at"] = time.time()
         state["detail"] = (f"一键自动化完成：已跑到"

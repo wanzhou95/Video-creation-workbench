@@ -1,5 +1,6 @@
-"""商品短剧一键自动化：选步/跳过已完成/取消不推进/失败停住/状态持久化（mock）。"""
+"""商品短剧一键自动化：选步/跳过已完成/过期重生/取消不推进/失败停住/状态持久化（mock）。"""
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -84,7 +85,7 @@ def test_run_to_assets_only(tmp_path, monkeypatch):
     calls = []
     _fake_stage(monkeypatch, calls)
 
-    def fake_assets(p_, ep, suite=None, confirm=False, files=None):
+    def fake_assets(p_, ep, suite=None, confirm=False, files=None, force=False):
         assert confirm is True
         home = pd.asset_home(p_.root, ep)
         home.mkdir(parents=True, exist_ok=True)
@@ -186,11 +187,95 @@ def test_state_persisted_and_interrupted(tmp_path):
     assert (p.ep_dir("EP001") / "自动化运行.json").is_file()
 
 
+def _write_done_docs(p, stale=False):
+    ep_dir = p.ep_dir("EP001")
+    (ep_dir / "原剧本.md").write_text("# 原剧本\n新版内容足够长", encoding="utf-8")
+    (ep_dir / "剧本.md").write_text("# 剧本\n旧版内容足够长", encoding="utf-8")
+    (ep_dir / "视频提示词.md").write_text(DOC, encoding="utf-8")
+    home = pd.asset_home(p.root)
+    home.mkdir(parents=True, exist_ok=True)
+    for a in pd.assets_status(p)["assets"]:
+        (home / a["file"]).write_bytes(b"fake")
+    now = time.time()
+    # stale：①比②③新（①刚重生），②③过期；否则按序递增未过期
+    times = {"原剧本.md": now, "剧本.md": now - 100, "视频提示词.md": now - 90} \
+        if stale else {"原剧本.md": now - 100, "剧本.md": now - 90,
+                       "视频提示词.md": now - 80}
+    for name, ts in times.items():
+        os.utime(ep_dir / name, (ts, ts))
+    for f in home.iterdir():
+        os.utime(f, (now - 70, now - 70))
+
+
+def test_stale_steps_regenerate_not_skip(tmp_path, monkeypatch):
+    """②③已过期：preview 标将重新生成，执行真重跑②③④，不跳过。"""
+    p = _proj(tmp_path)
+    _write_done_docs(p, stale=True)
+    pv = pd_auto.preview(p, "EP001", 4)
+    assert pv["will_run"] == [2, 3, 4], pv
+    assert [s["stale"] for s in pv["steps"]] == [False, True, True, False, False]
+    assert any("已过期步将重新生成" in n for n in pv["notes"])
+    calls, asset_forces = [], []
+    _fake_stage(monkeypatch, calls)
+
+    def fake_assets(p_, ep, suite=None, confirm=False, files=None, force=False):
+        asset_forces.append(force)
+        return {"suite": suite, "results": [], "remaining_missing": []}
+    monkeypatch.setattr(pd_auto.pd, "generate_assets", fake_assets)
+    pd_auto.start(p, "EP001", 4, confirm=True)
+    st = _wait(p)
+    assert st["status"] == "done", st
+    assert calls == ["product-implant", "segment-prompts"]
+    assert asset_forces == [True]  # ④已有图也强制重生
+    assert [s["status"] for s in st["steps"]] == \
+        ["skipped", "done", "done", "done", "beyond_target"]
+    assert [s["rerun"] for s in st["steps"][:4]] == [False, True, True, True]
+    assert "已重新生成" in st["steps"][1]["detail"]
+
+
+def test_fresh_done_steps_still_skip(tmp_path):
+    """未过期已完成：preview 不重跑（继续自动化同口径）。"""
+    p = _proj(tmp_path)
+    _write_done_docs(p, stale=False)
+    pv = pd_auto.preview(p, "EP001", 4)
+    assert pv["will_run"] == []
+    assert not any(s["stale"] for s in pv["steps"])
+
+
+def test_product_image_blocker_and_upload_recognized(tmp_path):
+    """无商品图：preview 先拦截不启动；上传 hash 名 jpg 后④认并复制原图。"""
+    p = _proj(tmp_path)
+    _write_done_docs(p, stale=False)
+    home = pd.asset_home(p.root)
+    for f in home.iterdir():
+        f.unlink()
+    for f in (p.root / "输入" / "商品图").iterdir():
+        f.unlink()
+    pv = pd_auto.preview(p, "EP001", 4)
+    assert any("上传商品图" in b for b in pv["blockers"]), pv["blockers"]
+    try:
+        pd_auto.start(p, "EP001", 4, confirm=True)
+        assert False
+    except pd_auto.AutoError as e:
+        assert "上传商品图" in str(e)
+    # 页面缩略图同源目录上传（hash 文件名）后不再拦截，④复制第一张原图
+    (p.root / "输入" / "商品图" / "e03bd14551d594fa8a2369caa5ee7e19.jpg") \
+        .write_bytes(b"\xff\xd8fakejpg")
+    pv = pd_auto.preview(p, "EP001", 4)
+    assert not any("上传商品图" in b for b in pv["blockers"])
+    prod = next(a for a in pd.assets_status(p)["assets"]
+                if a["kind"] == "product")
+    out = pd.generate_assets(p, "EP001", suite="muse", files=[prod["file"]])
+    assert out["results"][0]["status"] == "copied_original"
+    assert (home / prod["file"]).read_bytes() == b"\xff\xd8fakejpg"
+
+
 def test_frontend_wiring():
     web = Path(__file__).resolve().parent.parent / "web"
     js = (web / "adapter.js").read_text(encoding="utf-8")
     for token in ("pdAutoBtn", "pdAutoPanel", "pdAutoOpenDialog", "一键自动化",
                   "/product-drama/auto/preview", "/product-drama/auto/start",
                   "/product-drama/auto/cancel", "取消自动化", "继续自动化",
-                  "跑到"):
+                  "跑到", "已过期·将重新生成", "已重新生成",
+                  "已完成且未过期步自动跳过"):
         assert token in js, token

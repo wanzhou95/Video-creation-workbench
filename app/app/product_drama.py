@@ -521,35 +521,47 @@ def _asset_prompt(a: dict, cfg: dict) -> str:
 
 
 def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
-                    confirm: bool = False, files: list[str] | None = None) -> dict:
+                    confirm: bool = False, files: list[str] | None = None,
+                    force: bool = False) -> dict:
     """缺图生成：产品图直接复制上传原图登记；其余 Muse 建任务 / API 生图（confirm 门禁）。
 
     API 生图产物复制归位到 设定图/<素材文件名> 并登记资产表；
     Muse 任务 target 同样指向该文件名，巡检回写即落位，确认后登记。
+    force=True（上游过期重生）：已有设定图也全部重新生成，旧图先备份到
+    设定图/历史/；产品图仍复制上传原图，无上传但已有产品图时保留现有图。
     """
     from . import media, nodes
     status = assets_status(p, ep)
     cfg = p.product_drama() or {}
     home = asset_home(p.root, ep)
     home.mkdir(parents=True, exist_ok=True)
-    todo = [a for a in status["missing"] if not files or a["file"] in files]
+    pool = status["assets"] if force else status["missing"]
+    todo = [a for a in pool if not files or a["file"] in files]
     suite = nodes.effective_suite(p, ep, suite)
     results = []
     for a in todo:
         if a["kind"] == "product":
             imgs = media.product_images(p.root)
+            dst = home / a["file"]
             if not imgs:
+                if dst.is_file():
+                    results.append({**a, "status": "kept_existing",
+                                    "note": "无新上传商品图，保留已有产品图"})
+                    continue
                 results.append({**a, "status": "missing_product_image",
-                                "note": "先在②上传商品图，产品图用原图不 AI 重画"})
+                                "note": "先在①上传商品图，产品图用原图不 AI 重画"})
                 continue
             src = p.root / imgs[0]
-            dst = home / a["file"]
+            if force:
+                _backup_asset_file(home, a["file"])
             shutil.copyfile(src, dst)
             entry = nodes.register_asset(p, category="product", name=a["name"],
                                          file_path=dst, version=1, source="upload",
                                          locked=True)
             results.append({**a, "status": "copied_original", "asset": entry})
             continue
+        if force:
+            _backup_asset_file(home, a["file"])
         prompt = _asset_prompt(a, cfg)
         refs = []
         if a["kind"] == "product_use":
