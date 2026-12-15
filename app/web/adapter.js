@@ -1007,7 +1007,7 @@
     wan3: { label: 'Wan3.0（万相）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 2, duration_max: 30, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
     happywan: { label: 'HappyWan', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 2, duration_max: 45, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
     seedance: { label: 'Seedance 2.0（火山方舟）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 15, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
-    'seedance-2.5': { label: 'Seedance 2.5（火山方舟）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 30, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
+    'seedance-2.5': { label: 'Seedance 2.5（Ciyuan）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 30, resolutions: ['480P','720P'], ready: false, hint: '模型状态加载中…' },
     'minimax-h3': { label: 'MiniMax H3', modes: ['text_to_video','first_frame'], duration_min: 4, duration_max: 15, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' } };
   const CV_FALLBACK_IMAGE_MODELS = {
     muse: { label: 'Muse · ¥0 半自动', modes: ['text_to_image','reference_image'], ready: true, hint: '建队列任务，巡检自动生成回写' },

@@ -176,7 +176,10 @@ def _model_blockers(model: str) -> list[str]:
         return out
     if model == "wan3" and not settings.wan3_configured:
         return ["Wan3 未配置：DASHSCOPE_API_KEY 未填（app/.env 填后重启）"]
-    if model in ("seedance", "seedance-2.5") and not settings.ark_api_key:
+    if model == "seedance-2.5" and not settings.ciyuanart_api_key:
+        return ["Seedance 2.5（Ciyuan）未配置：CIYUANART_API_KEY 未填"
+                "（app/.env 填后重启）"]
+    if model == "seedance" and not settings.ark_api_key:
         return [f"{pd.VIDEO_MODELS[model]['label']} 未开通/未配置："
                 "ARK_API_KEY 未填（火山方舟开通后填 app/.env 重启）"]
     if model == "h3" and not settings.minimax_configured:

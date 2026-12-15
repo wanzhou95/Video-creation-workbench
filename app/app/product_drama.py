@@ -62,14 +62,18 @@ VIDEO_MODELS: dict[str, dict] = {
         "price_per_second": {"480P": 0.16, "720P": 0.5, "1080P": 0.5},
         "price_estimated": True, "return_last_frame": False,
     },
+    # Seedance 2.5 来源=Ciyuan 平台 FY-seedance2.5-flash（2026-12-15 用户决定，
+    # 方舟账号未开通）：4–30s、仅 480p/720p、参考图≤10、积分/秒 0.18/0.31
+    # （1 积分≈1 元，提交按秒×单价向上取整 0.01 积分，失败自动退）。
     "seedance-2.5": {
-        "label": "Seedance 2.5（火山方舟）", "provider": "ark",
-        "model_id": "doubao-seedance-2-5-260628", "prime_model_id": "",
+        "label": "Seedance 2.5（Ciyuan）", "provider": "ciyuan",
+        "model_id": "FY-seedance2.5-flash", "prime_model_id": "",
         "duration_min": 4, "duration_max": 30, "segment_seconds": 11.8,
-        "ref_image_max": 30, "ref_word": "图片", "native_audio": True,
-        "resolutions": ["480P", "720P", "1080P"],
-        "price_per_second": {"480P": 0.70, "720P": 1.51, "1080P": 3.75},
-        "price_estimated": True, "return_last_frame": True,
+        "ref_image_max": 10, "ref_word": "图片", "native_audio": True,
+        "resolutions": ["480P", "720P"],
+        "price_per_second": {"480P": 0.18, "720P": 0.31},
+        "price_estimated": False, "return_last_frame": False,
+        "price_note": "Ciyuan 积分≈元，按秒扣积分（失败自动退）",
     },
 }
 
@@ -122,9 +126,14 @@ def segment_price(model: str, duration: float, resolution: str = "720P") -> dict
     unit = spec["price_per_second"].get(res)
     if unit is None:
         raise ValueError(f"{spec['label']} 不支持分辨率 {resolution}（可用: {spec['resolutions']}）")
+    raw = unit * float(duration)
+    # Ciyuan 按秒×单价向上取整到 0.01 积分；其余模型四舍五入到分
+    cost = math.ceil(raw * 100 - 1e-9) / 100 if spec["provider"] == "ciyuan" \
+        else round(raw, 2)
     return {"model": model, "resolution": res, "duration": duration,
-            "unit_price_per_second": unit, "cost": round(unit * float(duration), 2),
-            "estimated": spec["price_estimated"]}
+            "unit_price_per_second": unit, "cost": cost,
+            "estimated": spec["price_estimated"],
+            "price_note": spec.get("price_note", "")}
 
 
 # ------------------------------------------------------------ 段提示词格式
@@ -923,6 +932,111 @@ def seedance_payload(model: str, prompt: str, image_paths: list[Path], *,
             "watermark": False, "return_last_frame": True}
 
 
+CIYUAN_ASPECTS = ("16:9", "4:3", "1:1", "3:4", "9:16")
+
+
+def _ciyuan_image_uri(path: Path) -> str:
+    """本地参考图 → Base64 Data URL；大图先压缩（请求体上限 64MB）。"""
+    data = path.read_bytes()
+    if len(data) > 6 * 1024 * 1024:
+        try:
+            import io
+            from PIL import Image
+            im = Image.open(io.BytesIO(data)).convert("RGB")
+            im.thumbnail((2048, 2048))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=88)
+            return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+        except Exception:
+            pass
+    return _data_uri(path)
+
+
+def ciyuan_payload(prompt: str, image_paths: list[Path], *, duration: float,
+                   ratio: str, resolution: str, negative: str = "",
+                   first_frame: Path | None = None,
+                   last_frame: Path | None = None, model_id: str = "") -> dict:
+    """Ciyuan POST /v1/videos payload（FY-seedance2.5-flash）。
+
+    参考图走 images（Base64 Data URL 保序，≤10）；首/尾帧单独字段不混进 images。
+    """
+    from .config import settings
+    if ratio not in CIYUAN_ASPECTS:
+        raise ValueError(f"Seedance 2.5（Ciyuan）不支持比例 {ratio}"
+                         f"（可用: {'/'.join(CIYUAN_ASPECTS)}）")
+    res = (resolution or "720P").lower()
+    if res not in ("480p", "720p"):
+        raise ValueError(f"Seedance 2.5（Ciyuan）不支持分辨率 {resolution}（可用: 480P/720P）")
+    if len(image_paths) > 10:
+        raise ValueError(f"Seedance 2.5（Ciyuan）参考图上限 10 张，当前 {len(image_paths)} 张")
+    full = prompt.strip()
+    if negative and negative not in full:
+        full += f"\n负向清单：{negative}"
+    body: dict = {"model": model_id or settings.ciyuanart_seedance_model,
+                  "prompt": full, "seconds": float(duration),
+                  "aspect_ratio": ratio, "resolution": res}
+    if image_paths:
+        body["images"] = [_ciyuan_image_uri(p) for p in image_paths]
+    if first_frame is not None:
+        body["first_frame"] = _ciyuan_image_uri(first_frame)
+    if last_frame is not None:
+        body["last_frame"] = _ciyuan_image_uri(last_frame)
+    return body
+
+
+def run_ciyuan_video(client, payload: dict, out: Path) -> dict:
+    """Ciyuan 提交→轮询→下载。返回 {task_id, cost_points, remaining_points}。
+
+    提交成功即扣积分，失败/被拒自动退——必须轮询到 failed 才触发退款，
+    所以失败状态也走完轮询再抛错；429 按 Retry-After 退避重试提交。
+    """
+    import uuid
+    from .config import settings
+    if not settings.ciyuanart_api_key:
+        raise ValueError("CIYUANART_API_KEY 未配置（填 app/.env 后重启）")
+    base = settings.ciyuanart_base_url.rstrip("/")
+    headers = {"Authorization": f"Bearer {settings.ciyuanart_api_key}",
+               "Content-Type": "application/json",
+               "Idempotency-Key": uuid.uuid4().hex}
+    cost_points = remaining = None
+    task_id = ""
+    for attempt in range(4):
+        r = client.post(f"{base}/videos", headers=headers, json=payload)
+        cost_points = r.headers.get("X-Vozeb-Pro-Points-Cost", cost_points)
+        remaining = r.headers.get("X-Vozeb-Pro-Points-Remaining", remaining)
+        if r.status_code == 429 and attempt < 3:
+            wait = r.headers.get("Retry-After") or "10"
+            time.sleep(min(float(wait) if str(wait).replace(".", "").isdigit() else 10, 60))
+            continue
+        if r.status_code >= 400:
+            raise ValueError(f"Ciyuan 提交失败 HTTP {r.status_code}: {r.text[:300]}")
+        task_id = str((r.json() or {}).get("id") or "")
+        break
+    if not task_id:
+        raise ValueError("Ciyuan 未返回任务 id")
+    print(f"[ciyuan] task={task_id} points_cost={cost_points} remaining={remaining}")
+    deadline = time.time() + 1800
+    while time.time() < deadline:
+        r = client.get(f"{base}/videos/{task_id}",
+                       headers={"Authorization": headers["Authorization"]})
+        r.raise_for_status()
+        data = r.json() or {}
+        refunded = r.headers.get("X-Vozeb-Pro-Points-Refunded")
+        status = str(data.get("status") or "")
+        if status == "completed" and data.get("result_url"):
+            dl = client.get(data["result_url"])
+            dl.raise_for_status()
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(dl.content)
+            return {"task_id": task_id, "cost_points": cost_points,
+                    "remaining_points": remaining}
+        if status == "failed":
+            raise ValueError(f"Ciyuan 视频任务失败（积分自动退 refunded={refunded}）: "
+                             f"{str(data.get('error') or data)[:300]}")
+        time.sleep(15)
+    raise ValueError("Ciyuan 视频任务轮询超时（任务可能仍在生成，勿重复提交）")
+
+
 def dashscope_host() -> str:
     """百炼端点：填了 WorkspaceId 用专属域名，否则回退 WAN3_API_HOST。"""
     from .config import settings
@@ -1019,6 +1133,16 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
             out=out,
             extract_url=lambda d: ((d.get("output") or {}).get("task_status"),
                                    (d.get("output") or {}).get("video_url")))
+    elif spec["provider"] == "ciyuan":
+        payload = ciyuan_payload(prompt, image_paths, duration=seg["duration"],
+                                 ratio=ratio, resolution=resolution,
+                                 negative=status["negative"])
+        res = run_ciyuan_video(client, payload, out)
+        if res.get("cost_points") not in (None, ""):
+            try:
+                price = {**price, "cost": float(res["cost_points"])}
+            except (TypeError, ValueError):
+                pass
     else:
         if not settings.ark_api_key:
             raise ValueError("ARK_API_KEY 未配置（填 app/.env 后重启）")
@@ -1041,12 +1165,14 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
             headers=headers, out=out,
             extract_url=lambda d: (d.get("status"),
                                    (d.get("content") or {}).get("video_url")))
-    entry = register_segment_version(p, ep, index, out, model=spec["model_id"],
+    actual_model = (settings.ciyuanart_seedance_model
+                    if spec["provider"] == "ciyuan" else spec["model_id"])
+    entry = register_segment_version(p, ep, index, out, model=actual_model,
                                      cost=price["cost"], source="api")
     try:
         media._record_job(id=f"SEG-{index:02d}-v{version}-{int(time.time())}",
                           pid=p.root.name, ep=ep, shot=f"SEG-{index:02d}",
-                          provider=model, model=spec["model_id"],
+                          provider=model, model=actual_model,
                           seconds=seg["duration"], price=price["unit_price_per_second"],
                           cost=price["cost"], status="succeeded", suite="api",
                           version=version, node_type="segment",

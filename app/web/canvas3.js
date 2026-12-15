@@ -508,7 +508,7 @@
   let mcTimer = null;
   const MC_MODEL_LABEL = { muse: 'Muse · ¥0 半自动', wan3: 'Wan3.0（万相）',
     happywan: 'HappyWan', seedance: 'Seedance 2.0（火山方舟）',
-    'seedance-2.5': 'Seedance 2.5（火山方舟）', 'minimax-h3': 'MiniMax H3',
+    'seedance-2.5': 'Seedance 2.5（Ciyuan）', 'minimax-h3': 'MiniMax H3',
     volcengine: '火山 Seedream-5.0-flash', siliconflow: '硅基流动 Kolors',
     'siliconflow-kontext': '硅基流动 FLUX.1-Kontext-dev', minimax: 'MiniMax Image' };
   const MC_MODE_LABEL = { text_to_video: '文生视频', first_frame: '首帧生视频',

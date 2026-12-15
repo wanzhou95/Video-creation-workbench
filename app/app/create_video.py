@@ -135,7 +135,9 @@ def _ready(model: str) -> tuple[bool, str]:
         return False, "HappyWan 需在 app/.env 填 DASHSCOPE_WORKSPACE_ID（百炼业务空间 ID）后重启"
     if model in ("wan3", "happywan") and not settings.wan3_configured:
         return False, "DASHSCOPE_API_KEY 未配置（填 app/.env 后重启）"
-    if model.startswith("seedance") and not settings.ark_api_key:
+    if model == "seedance-2.5" and not settings.ciyuanart_api_key:
+        return False, "CIYUANART_API_KEY 未配置（填 app/.env 后重启）"
+    if model == "seedance" and not settings.ark_api_key:
         return False, "ARK_API_KEY 未配置（填 app/.env 后重启）"
     if model == "minimax-h3" and not (settings.minimax_configured and settings.minimax_video_model):
         return False, "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置（填 app/.env 后重启）"
@@ -162,6 +164,9 @@ def validate(*, prompt: str, model: str, mode: str, duration: float,
         raise ValueError(f"{spec['label']} 不支持该模式（仅文生/首帧），请换模型或改模式")
     if aspect not in ASPECTS:
         raise ValueError(f"不支持的比例: {aspect}")
+    if model == "seedance-2.5" and aspect not in product_drama.CIYUAN_ASPECTS:
+        raise ValueError(f"Seedance 2.5（Ciyuan）不支持比例 {aspect}"
+                         f"（可用: {'/'.join(product_drama.CIYUAN_ASPECTS)}）")
     res = (resolution or "720P").upper()
     if res not in spec["resolutions"]:
         raise ValueError(f"{spec['label']} 不支持分辨率 {resolution}（可用: {spec['resolutions']}）")
@@ -459,6 +464,14 @@ def run_paid(rec: dict, client=None) -> str:
             client, poll_url=f"{host}/api/v1/tasks/{task_id}", headers=headers, out=out,
             extract_url=lambda d: ((d.get("output") or {}).get("task_status"),
                                    (d.get("output") or {}).get("video_url")))
+    elif spec["provider"] == "ciyuan":
+        first = image_paths[0] if rec["mode"] in ("first_frame", "first_last_frame") else None
+        last = image_paths[1] if rec["mode"] == "first_last_frame" and len(image_paths) > 1 else None
+        refs = image_paths if rec["mode"] == "reference_image" else []
+        payload = product_drama.ciyuan_payload(
+            rec["prompt"], refs, duration=rec["duration"], ratio=rec["aspect"],
+            resolution=rec["resolution"], first_frame=first, last_frame=last)
+        product_drama.run_ciyuan_video(client, payload, out)
     else:
         payload = product_drama.seedance_payload(
             rec["model"], rec["prompt"], image_paths, duration=rec["duration"],

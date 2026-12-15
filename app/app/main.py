@@ -501,6 +501,12 @@ def health():
                 "model": settings.seedance_model or None,
                 "key_configured": settings.seedance_configured,
             },
+            "seedance-2.5": {
+                "provider": "ciyuan",
+                "model": settings.ciyuanart_seedance_model,
+                "base_url": settings.ciyuanart_base_url,
+                "key_configured": settings.ciyuanart_configured,
+            },
             "wan3": {
                 "model": settings.wan3_model,
                 "base_url": settings.wan3_api_host,
