@@ -3428,7 +3428,7 @@ def poll_ciyuan_video(client, task_id: str, out: Path, progress_cb=None, *,
     失败抛错并带退款头信息。服务重启恢复与正常提交共用。
     官方口径（2026-12-16 文档）：每 10-30 秒查一次到 completed/failed；
     本地新提交先等 first_delay_sec（150 秒）再首查、之后 40 秒/次，
-    是并发6轮询节流（6 任务合计 9 次/分，见 video_concurrency），
+    每任务 40 秒/次（用户定版轮询不按 15 次/分额度节流，见 video_concurrency），
     提交错峰使各任务轮询天然错开；恢复轮询 first_delay_sec=0 立即查；
     404/502 重试窗口从首查失败起算，延迟不吃重试窗口；
     查询不计费；failed 自动退积分（响应头 X-Vozeb-Pro-Points-Refunded，

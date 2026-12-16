@@ -1,4 +1,4 @@
-"""视频生成并发6（2026-12-17 用户定版小批试）：上限/补位/错峰/取消/熔断/
+"""视频生成并发10（2026-12-17 用户定版试）：上限/补位/错峰/取消/熔断/
 余额停批/失败继续。全部 mock，不真实计费。"""
 import sys
 import threading
@@ -11,9 +11,9 @@ from app import video_concurrency as vc
 WEB = Path(__file__).resolve().parent.parent / "web"
 
 
-def test_concurrency_cap6_and_refill():
+def test_concurrency_cap10_and_refill():
     started, lock = [], threading.Lock()
-    release = {i: threading.Event() for i in range(12)}
+    release = {i: threading.Event() for i in range(20)}
     active = {"n": 0, "max": 0}
 
     def worker(i):
@@ -28,24 +28,24 @@ def test_concurrency_cap6_and_refill():
 
     result = {}
     t = threading.Thread(target=lambda: result.update(
-        vc.run_batch(list(range(12)), worker, stagger=0)))
+        vc.run_batch(list(range(20)), worker, stagger=0)))
     t.start()
     deadline = time.time() + 5
-    while len(started) < 6 and time.time() < deadline:
+    while len(started) < 10 and time.time() < deadline:
         time.sleep(0.02)
-    assert sorted(started) == [0, 1, 2, 3, 4, 5], "同时最多6段"
+    assert sorted(started) == list(range(10)), "同时最多10段"
     time.sleep(0.2)
-    assert len(started) == 6, "未完成不补位超6"
+    assert len(started) == 10, "未完成不补位超10"
     release[0].set()  # 完成一个补一个
     deadline = time.time() + 5
-    while len(started) < 7 and time.time() < deadline:
+    while len(started) < 11 and time.time() < deadline:
         time.sleep(0.02)
-    assert len(started) == 7
+    assert len(started) == 11
     for e in release.values():
         e.set()
     t.join(5)
-    assert active["max"] == 6
-    assert result["completed"] == 12 and not result["not_started"]
+    assert active["max"] == 10
+    assert result["completed"] == 20 and not result["not_started"]
 
 
 def test_submit_stagger():
@@ -58,7 +58,7 @@ def test_submit_stagger():
     vc.run_batch([1, 2, 3], worker, stagger=0.2)
     gaps = [b - a for a, b in zip(times, times[1:])]
     assert all(g >= 0.18 for g in gaps), gaps
-    assert vc.VIDEO_CONCURRENCY == 6
+    assert vc.VIDEO_CONCURRENCY == 10
     assert vc.SUBMIT_STAGGER_SECONDS == 5.0
     assert vc.SUBMIT_RATE_PER_MINUTE == 12
 
@@ -70,10 +70,10 @@ def test_transient_circuit_breaker_no_extra_submit():
         seen.append(i)
         return {"ok": False, "transient": True, "error": "404"}
 
-    r = vc.run_batch(list(range(10)), worker, stagger=0)
-    assert sorted(seen) == [0, 1, 2, 3, 4, 5], "首窗全瞬时失败熔断后不再提交"
+    r = vc.run_batch(list(range(14)), worker, stagger=0)
+    assert sorted(seen) == list(range(10)), "首窗10段全瞬时失败熔断后不再提交"
     assert r["stopped_reason"] == "provider_transient"
-    assert r["not_started"] == [6, 7, 8, 9]
+    assert r["not_started"] == [10, 11, 12, 13]
 
 
 def test_balance_stops_and_failure_continues():
@@ -104,19 +104,19 @@ def test_cancel_stops_new_submits_inflight_finish():
 
     result = {}
     t = threading.Thread(target=lambda: result.update(vc.run_batch(
-        list(range(12)), worker, stagger=0,
+        list(range(20)), worker, stagger=0,
         should_stop=lambda: "cancelled" if cancel.is_set() else "")))
     t.start()
     deadline = time.time() + 5
-    while len(started) < 6 and time.time() < deadline:
+    while len(started) < 10 and time.time() < deadline:
         time.sleep(0.02)
     cancel.set()
     release.set()
     t.join(5)
-    assert sorted(started) == [0, 1, 2, 3, 4, 5], "取消后排队段不再提交"
-    assert result["completed"] == 6, "在途6段完成"
+    assert sorted(started) == list(range(10)), "取消后排队段不再提交"
+    assert result["completed"] == 10, "在途10段完成"
     assert result["stopped_reason"] == "cancelled"
-    assert result["not_started"] == [6, 7, 8, 9, 10, 11]
+    assert result["not_started"] == list(range(10, 20))
 
 
 def test_success_resets_transient_count():
@@ -135,11 +135,12 @@ def test_frontend_batch_concurrency_wiring():
     assert "批次取消中（在途段完成后停）" in js
 
 
-def test_ciyuan_poll_throttle_rate_under_limit():
-    """并发6轮询+补位提交压在 Ciyuan 视频 15 次/分内留余量。"""
-    poll_per_min = vc.VIDEO_CONCURRENCY * 60 / vc.CIYUAN_POLL_INTERVAL_SECONDS
-    # 单段约5分钟、6并发补位提交约 6/5=1.2 次/分
-    assert poll_per_min + 1.2 < 15
+def test_ciyuan_poll_params_user_spec():
+    """用户定版：并发10、提交12次/分匀速、延迟首查150秒、
+    之后每任务40秒轮询（轮询不按 15 次/分额度节流）。"""
+    assert vc.VIDEO_CONCURRENCY == 10
+    assert vc.SUBMIT_RATE_PER_MINUTE == 12
+    assert vc.CIYUAN_POLL_INTERVAL_SECONDS == 40
     assert vc.CIYUAN_FIRST_POLL_DELAY_SECONDS == 150
 
 

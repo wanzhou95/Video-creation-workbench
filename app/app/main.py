@@ -2738,9 +2738,9 @@ def _segment_job_view(job: dict) -> dict:
             "model": job.get("model"), "resolution": job.get("resolution"),
             "cost": job.get("cost"), "started": started,
             # 排队段 started 是批次开始时间，显示已用时会误导（74分钟排队）：
-            # 排队只显示等待提交，不报已用时；当前段 started 在开跑时重置
+            # 排队/排队被取消只显示等待提交，不报已用时；当前段 started 在开跑时重置
             "elapsed_seconds": (max(0, int(time.time() - started))
-                                if started and job.get("status") != "queued"
+                                if started and job.get("status") not in ("queued", "cancelled")
                                 else 0),
             "finished": job.get("finished"), "error": job.get("error"),
             "phase": job.get("phase") or "",
@@ -3020,7 +3020,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
 @app.post("/api/projects/{pid}/product-drama/segments/generate-all", status_code=202)
 def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                                         request: Request, ep: str = "EP001"):
-    """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台并发6生成。"""
+    """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台并发10生成。"""
     p = _project(pid)
     cfg = p.product_drama() or {}
     model = body.model or str(cfg.get("target_model") or "wan3")
@@ -3083,7 +3083,7 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                      "batch_id": jid}
 
     def _run_all():
-        """并发6：同时最多6段提交/轮询，完成一个补一个，提交匀速限速12次/分（每5秒1个）；
+        """并发10：同时最多10段提交/轮询，完成一个补一个，提交匀速限速12次/分（每5秒1个）；
         取消/熔断/余额停批只停新提交，在途段轮询到终态，未启动段
         标未提交未计费。进度/错误在协调线程串行落库免竞态。"""
         proj = Project(settings.projects_root / pid)
