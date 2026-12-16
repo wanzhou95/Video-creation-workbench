@@ -2989,7 +2989,7 @@ def _save_seg_registry(project_root: Path, ep: str, reg: dict) -> None:
 
 def register_segment_version(p, ep: str, index: int, path: Path, *,
                              model: str = "", cost: float = 0.0,
-                             source: str = "api") -> dict:
+                             source: str = "api", select: bool = True) -> dict:
     reg = _load_seg_registry(p.root, ep)
     key = str(index)
     entry = reg.setdefault(key, {"versions": [], "selected": 0})
@@ -2999,7 +2999,8 @@ def register_segment_version(p, ep: str, index: int, path: Path, *,
         entry["versions"].append({"version": version, "path": rel, "model": model,
                                   "cost": cost, "source": source,
                                   "created_at": time.strftime("%Y-%m-%d %H:%M:%S")})
-        entry["selected"] = version
+        if select or not entry.get("selected"):
+            entry["selected"] = version
     _save_seg_registry(p.root, ep, reg)
     return entry
 
@@ -3228,6 +3229,27 @@ def ciyuan_payload(prompt: str, image_paths: list[Path], *, duration: float,
     return body
 
 
+class CiyuanTransientError(ValueError):
+    """Ciyuan 提交期平台抖动（404/502/断连）：未拿到任务 id、未扣费，
+    批次连续出现应熔断停批，避免整批无意义跑完。"""
+    transient_submit = True
+
+    def __init__(self, message, status_code=None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class CiyuanPollUnknownError(ValueError):
+    """已提交已扣费，但轮询重试窗口内平台查询一直不可用：
+    任务可能仍在生成/已完成，保留任务号拦截重生，可后续恢复下载。"""
+    charged_unknown = True
+
+    def __init__(self, message, task_id="", refunded=None):
+        super().__init__(message)
+        self.task_id = task_id
+        self.refunded = refunded
+
+
 def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None) -> dict:
     """Ciyuan 提交→轮询→下载。返回 {task_id, cost_points, remaining_points}。
 
@@ -3247,7 +3269,11 @@ def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None) -> dict
     if progress_cb:  # 提交前先落幂等键：崩在提交响应前也有据可查，不盲目重提
         progress_cb(phase="submitting", idempotency_key=headers["Idempotency-Key"])
     for attempt in range(4):
-        r = client.post(f"{base}/videos", headers=headers, json=payload)
+        try:
+            r = client.post(f"{base}/videos", headers=headers, json=payload)
+        except Exception as e:  # noqa: BLE001 断连/SSL抖动：未拿到任务id未扣费
+            raise CiyuanTransientError(
+                f"Ciyuan 提交连接失败（未提交未扣费）: {type(e).__name__}: {e}") from e
         cost_points = r.headers.get("X-Vozeb-Pro-Points-Cost", cost_points)
         remaining = r.headers.get("X-Vozeb-Pro-Points-Remaining", remaining)
         if r.status_code == 429 and attempt < 3:
@@ -3259,6 +3285,10 @@ def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None) -> dict
                                                  r.status_code)
             if bal:
                 raise ValueError(bal)
+            if r.status_code in (404, 429, 500, 502, 503, 504):
+                raise CiyuanTransientError(
+                    f"Ciyuan 提交失败 HTTP {r.status_code}（平台暂时不可用，"
+                    f"未提交未扣费）: {r.text[:300]}", r.status_code)
             raise ValueError(f"Ciyuan 提交失败 HTTP {r.status_code}: {r.text[:300]}")
         task_id = str((r.json() or {}).get("id") or "")
         break
@@ -3274,45 +3304,107 @@ def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None) -> dict
     return res
 
 
-def poll_ciyuan_video(client, task_id: str, out: Path, progress_cb=None) -> dict:
+def poll_ciyuan_video(client, task_id: str, out: Path, progress_cb=None, *,
+                      retry_window_sec: float = 600,
+                      interval_sec: float = 15,
+                      timeout_sec: float = 1800,
+                      _sleep=None, _now=None) -> dict:
     """只轮询已有 Ciyuan 任务（不提交、不重复扣费）：成功下载，
     失败抛错并带退款头信息。服务重启恢复与正常提交共用。
-    实测平台终态 status=success、成片 URL 在 result 字段（2026-12-16
-    段2真任务），兼容文档口径 completed/result_url。"""
+    官方口径（2026-12-16 文档）：每 10-30 秒查一次到 completed/failed；
+    查询不计费；failed 自动退积分（响应头 X-Vozeb-Pro-Points-Refunded，
+    重复轮询只退一次）；只有同一账户提交的任务能查，别人的返回 404；
+    GET /v1/tasks/{任务号} 与 /v1/videos/{任务号} 等价；不轮询不触发退款，
+    保留任务号可后续再查。实测终态还有 success、成片在 result 字段。
+    平台抖动（404/502/断连）有限重试 retry_window_sec（默认 10 分钟，
+    404 时交替试等价路径）；窗口内仍查不到标已扣费状态不明拦截重生，
+    绝不标可重新生成——2026-12-16 实测任务在后台照常生成完。"""
     from .config import settings
+    sleep = _sleep or time.sleep
+    now = _now or time.time
     base = settings.ciyuanart_base_url.rstrip("/")
     headers = {"Authorization": f"Bearer {settings.ciyuanart_api_key}"}
-    deadline = time.time() + 1800
-    while time.time() < deadline:
-        r = client.get(f"{base}/videos/{task_id}", headers=headers)
-        r.raise_for_status()
-        data = r.json() or {}
-        refunded = r.headers.get("X-Vozeb-Pro-Points-Refunded")
-        status = str(data.get("status") or "")
-        if progress_cb:
-            progress_cb(provider_task_id=task_id,
-                        provider_status=status or "processing",
-                        refunded=refunded)
-        result_url = (data.get("result_url") or data.get("result")
-                      or data.get("video_url") or "")
-        if status in ("completed", "success", "succeeded") and result_url:
-            dl = client.get(result_url)
-            dl.raise_for_status()
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(dl.content)
-            return {"task_id": task_id, "refunded": refunded}
-        if status in ("failed", "fail", "error", "cancelled", "canceled"):
+    deadline = now() + timeout_sec
+    transient_since = None
+    attempt = 0
+    last_err = ""
+    while now() < deadline:
+        # 404 时交替等价路径：videos -> tasks -> videos ...
+        path = "tasks" if attempt % 2 == 1 else "videos"
+        attempt += 1
+        try:
+            r = client.get(f"{base}/{path}/{task_id}", headers=headers)
+        except Exception as e:  # noqa: BLE001 断连抖动重试，不放弃已扣费任务
+            r = None
+            last_err = f"{type(e).__name__}: {e}"
+        if r is not None and r.status_code < 400:
+            transient_since = None
+            data = r.json() or {}
+            refunded = r.headers.get("X-Vozeb-Pro-Points-Refunded")
+            status = str(data.get("status") or "")
             if progress_cb:
-                progress_cb(phase="failed", provider_task_id=task_id,
-                            provider_status="failed", refunded=refunded)
-            bal = provider_errors.friendly_error(
-                "Ciyuan", str(data.get("error") or data)[:300])
-            if bal:
-                raise ValueError(bal + "（已扣积分自动退回）")
-            raise ValueError(f"Ciyuan 视频任务失败（积分自动退 refunded={refunded}）: "
-                             f"{str(data.get('error') or data)[:300]}")
-        time.sleep(15)
-    raise ValueError("Ciyuan 视频任务轮询超时（任务可能仍在生成，勿重复提交）")
+                progress_cb(provider_task_id=task_id,
+                            provider_status=status or "processing",
+                            refunded=refunded)
+            result_url = (data.get("result_url") or data.get("result")
+                          or data.get("video_url") or "")
+            if status in ("completed", "success", "succeeded") and result_url:
+                try:
+                    dl = client.get(result_url)
+                except Exception as e:  # noqa: BLE001 下载抖动回轮询拿新地址
+                    dl = None
+                    last_err = f"下载连接失败 {type(e).__name__}: {e}"
+                if dl is not None and dl.status_code < 400:
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    out.write_bytes(dl.content)
+                    return {"task_id": task_id, "refunded": refunded}
+                last_err = last_err or f"成片下载 HTTP {dl.status_code}"
+                # 落到下方 transient 重试（重新轮询刷新成片地址）
+            elif status in ("failed", "fail", "error", "cancelled", "canceled"):
+                if progress_cb:
+                    progress_cb(phase="failed", provider_task_id=task_id,
+                                provider_status="failed", refunded=refunded)
+                bal = provider_errors.friendly_error(
+                    "Ciyuan", str(data.get("error") or data)[:300])
+                if bal:
+                    err = ValueError(bal + "（已扣积分自动退回）")
+                else:
+                    err = ValueError(
+                        f"Ciyuan 视频任务失败（积分自动退 refunded={refunded}）: "
+                        f"{str(data.get('error') or data)[:300]}")
+                err.refunded = refunded  # 落库退款状态
+                raise err
+            else:
+                sleep(interval_sec)
+                continue
+        elif r is not None:
+            if r.status_code not in (404, 429, 500, 502, 503, 504):
+                r.raise_for_status()
+            last_err = f"HTTP {r.status_code}"
+        # transient：404/502/断连/下载失败，有限重试
+        if transient_since is None:
+            transient_since = now()
+        if progress_cb:
+            progress_cb(phase="polling", provider_task_id=task_id,
+                        provider_status=f"平台查询暂时不可用（{last_err}），重试中")
+        if now() - transient_since >= retry_window_sec:
+            if progress_cb:
+                progress_cb(phase="unknown", provider_task_id=task_id,
+                            provider_status="已扣费状态不明")
+            raise CiyuanPollUnknownError(
+                f"Ciyuan 已扣费状态不明：任务 {task_id} 轮询重试 "
+                f"{int(retry_window_sec)} 秒仍查不到（{last_err}），任务可能"
+                "仍在生成或已完成。不要重新生成（二次扣费），稍后点"
+                "「按平台任务号恢复下载」再查（查询不计费；404 也可能是"
+                "任务不属于当前账户）", task_id=task_id)
+        sleep(interval_sec)
+    if progress_cb:
+        progress_cb(phase="unknown", provider_task_id=task_id,
+                    provider_status="已扣费状态不明")
+    raise CiyuanPollUnknownError(
+        f"Ciyuan 已扣费状态不明：任务 {task_id} 轮询超时，任务可能仍在"
+        "生成。不要重新生成，稍后按平台任务号恢复下载",
+        task_id=task_id)
 
 def dashscope_host() -> str:
     """百炼端点：填了 WorkspaceId 用专属域名，否则回退 WAN3_API_HOST。"""
@@ -3500,7 +3592,8 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
 
 def resume_segment_api(p, ep: str, index: int, *, model: str,
                        provider_task_id: str, resolution: str | None = None,
-                       client=None, progress_cb=None) -> dict:
+                       client=None, progress_cb=None,
+                       select_version: bool = True) -> dict:
     """服务重启恢复：只轮询已提交的平台任务并登记版本，绝不重新提交计费。"""
     import httpx
     from . import media
@@ -3552,7 +3645,8 @@ def resume_segment_api(p, ep: str, index: int, *, model: str,
     actual_model = (settings.ciyuanart_seedance_model
                     if spec["provider"] == "ciyuan" else spec["model_id"])
     entry = register_segment_version(p, ep, index, out, model=actual_model,
-                                     cost=price["cost"], source="api")
+                                     cost=price["cost"], source="api",
+                                     select=select_version)
     try:
         media._record_job(id=f"SEG-{index:02d}-v{version}-{int(time.time())}",
                           pid=p.root.name, ep=ep, shot=f"SEG-{index:02d}",

@@ -266,3 +266,218 @@ def test_poll_ciyuan_success_result_field(tmp_path):
     out = tmp_path / "SEG-02_v1.mp4"
     res = pd.poll_ciyuan_video(Client(), "task_s", out)
     assert res["task_id"] == "task_s" and out.read_bytes() == b"mp4bytes"
+
+
+# ---- 2026-12-16 Ciyuan 官方文档口径：轮询重试/恢复下载/熔断/批次取消 ----
+
+class _Resp:
+    def __init__(self, status_code=200, data=None, headers=None,
+                 content=b"mp4bytes"):
+        self.status_code = status_code
+        self._data = data or {}
+        self.headers = headers or {}
+        self.content = content
+        self.text = str(self._data)
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def json(self):
+        return self._data
+
+
+def test_poll_ciyuan_404_retry_alternate_tasks_path(tmp_path, monkeypatch):
+    """404/502 抖动重试，404 交替试 /tasks 等价路径，最终 success 下载。"""
+    from app import product_drama as pd
+    from app.config import settings
+    monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key")
+    monkeypatch.setattr(settings, "ciyuanart_base_url",
+                        "https://ciyuanart.im/v1")
+    calls = []
+
+    class Client:
+        def get(self, url, headers=None):
+            calls.append(url)
+            if url.endswith("/videos/task_r"):
+                return _Resp(404)
+            if url.endswith("/tasks/task_r"):
+                return _Resp(502)
+            if url.endswith("/videos/task_r2"):
+                pass
+            if "example.com" in url:
+                return _Resp(200)
+            return _Resp(200, {"status": "success",
+                               "result": "https://example.com/v.mp4"})
+
+    # 第3次轮询回到 /videos 需 success：用计数客户端
+    seq = [_Resp(404), _Resp(502),
+           _Resp(200, {"status": "completed",
+                       "result_url": "https://example.com/v.mp4"}),
+           _Resp(200)]
+
+    class SeqClient:
+        def get(self, url, headers=None):
+            calls.append(url)
+            return seq.pop(0)
+
+    out = tmp_path / "SEG-01_v1.mp4"
+    res = pd.poll_ciyuan_video(SeqClient(), "task_r", out,
+                               interval_sec=0, _sleep=lambda x: None)
+    assert res["task_id"] == "task_r" and out.read_bytes() == b"mp4bytes"
+    assert calls[0].endswith("/v1/videos/task_r")
+    assert calls[1].endswith("/v1/tasks/task_r")  # 等价路径交替
+    assert calls[2].endswith("/v1/videos/task_r")
+
+
+def test_poll_ciyuan_failed_refund_header(tmp_path, monkeypatch):
+    """failed 终态读退款响应头并挂到异常上落库。"""
+    from app import product_drama as pd
+    from app.config import settings
+    monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key")
+
+    class Client:
+        def get(self, url, headers=None):
+            return _Resp(200, {"status": "failed", "error": "审核未通过"},
+                         headers={"X-Vozeb-Pro-Points-Refunded": "2.16"})
+
+    with pytest.raises(ValueError) as ei:
+        pd.poll_ciyuan_video(Client(), "task_f", tmp_path / "o.mp4",
+                             interval_sec=0, _sleep=lambda x: None)
+    assert getattr(ei.value, "refunded", None) == "2.16"
+
+
+def test_poll_ciyuan_unknown_after_retry_window(tmp_path, monkeypatch):
+    """重试窗口内一直 404：标已扣费状态不明（拦截重生），不标可重生。"""
+    from app import product_drama as pd
+    from app.config import settings
+    monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key")
+    clock = [0.0]
+
+    class Client:
+        def get(self, url, headers=None):
+            return _Resp(404)
+
+    with pytest.raises(pd.CiyuanPollUnknownError) as ei:
+        pd.poll_ciyuan_video(
+            Client(), "task_u", tmp_path / "o.mp4", retry_window_sec=30,
+            interval_sec=15, _sleep=lambda x: clock.__setitem__(0, clock[0] + x),
+            _now=lambda: clock[0])
+    assert ei.value.charged_unknown and ei.value.task_id == "task_u"
+    assert "不要重新生成" in str(ei.value)
+
+
+def test_batch_transient_circuit_breaker(env, monkeypatch):
+    """连续3段提交404/502熔断停批，剩余未提交未计费。"""
+    c = env
+    from app import product_drama as pd
+    seen = []
+
+    def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
+                 progress_cb=None):
+        seen.append(index)
+        raise pd.CiyuanTransientError("Ciyuan 提交失败 HTTP 404", 404)
+
+    # 夹具 DOC 只有 2 段，扩到 5 段验证熔断后剩余段不提交
+    from app.config import settings
+    from tests.test_product_drama_segments import DOC as _DOC
+    body = "**上传素材**" + _DOC.split("**上传素材**", 1)[1]
+    extra = "".join(f"\n## 段 {i}｜场 1｜街道 · 段{i}\n" + body
+                    for i in (3, 4, 5))
+    ep_doc = (settings.projects_root / "seg_job" / "剧集" / "EP001"
+              / "视频提示词.md")
+    ep_doc.write_text(_DOC + extra, encoding="utf-8")
+    monkeypatch.setattr(pd, "run_segment_api", fake_run)
+    r = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})
+    assert r.status_code == 202, r.text
+    batch = _wait_job(c, r.json()["id"])
+    assert seen == [1, 2, 3], "熔断后不应再提交后续段"
+    assert batch["stopped_reason"] == "provider_transient"
+    d = c.get(f"{BASE}/segments").json()
+    rest = [s for s in d["segments"] if s["index"] > 3]
+    assert rest and all(s["job"]["status"] == "cancelled" for s in rest)
+    assert all("未提交未计费" in s["job"]["error"] for s in rest)
+
+
+def test_batch_cancel_queued_not_submitted(env, monkeypatch):
+    """取消批次：排队段立刻取消未计费不再提交，当前段跑完批次停，
+    取消后可一键续跑剩余。"""
+    c = env
+    from app import product_drama as pd
+    seen = []
+    release = threading.Event()
+
+    def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
+                 progress_cb=None):
+        seen.append(index)
+        if index == 1 and not release.is_set():
+            release.wait(5)
+        return {"version": 1, "cost": 2.13, "path": "x.mp4"}
+
+    monkeypatch.setattr(pd, "run_segment_api", fake_run)
+    r = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})
+    assert r.status_code == 202, r.text
+    bid = r.json()["id"]
+    for _ in range(100):
+        if seen:
+            break
+        time.sleep(0.05)
+    rc = c.post(f"{BASE}/segments/generate-all/cancel", json={})
+    assert rc.status_code == 200, rc.text
+    assert rc.json()["cancelled_segments"], "排队段应被取消"
+    d = c.get(f"{BASE}/segments").json()
+    queued = [s for s in d["segments"] if s["index"] > 1]
+    assert all(s["job"]["status"] == "cancelled" for s in queued)
+    assert all(s["job"]["elapsed_seconds"] == 0 for s in queued)
+    release.set()
+    batch = _wait_job(c, bid)
+    assert batch["stopped_reason"] == "cancelled"
+    assert seen == [1], "取消后排队段不得再提交"
+    # 取消后可一键续跑剩余（段1 已有 job done 但无版本登记，
+    # only_missing 仍会包含段1，这里只验证能再次提交不 409）
+    r2 = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})
+    assert r2.status_code == 202, r2.text
+    _wait_job(c, r2.json()["id"])
+
+
+def test_recover_provider_download(env, monkeypatch):
+    """失败卡按平台任务号恢复下载：只查询登记，不重新提交计费。"""
+    c = env
+    from app import main, product_drama as pd
+    main.JOBS["SEG-failed1"] = {
+        "id": "SEG-failed1", "kind": "segment_produce", "stage": "produce",
+        "episode": "EP001", "status": "error", "started": time.time() - 600,
+        "pid": "seg_job", "segment": 1, "model": "seedance-2.5",
+        "resolution": "480P", "cost": 2.13, "phase": "polling",
+        "provider_task_id": "XM-old-task",
+        "error": "HTTPStatusError: 404"}
+    d = c.get(f"{BASE}/segments").json()
+    assert d["segments"][0]["job"]["provider_task_id"] == "XM-old-task"
+    seen = {}
+
+    def fake_resume(p, ep, index, *, model, provider_task_id,
+                    resolution=None, progress_cb=None, select_version=True):
+        seen.update(task=provider_task_id, index=index,
+                    select=select_version)
+        return {"index": index, "version": 1, "recovered": True}
+
+    monkeypatch.setattr(pd, "resume_segment_api", fake_resume)
+    r = c.post(f"{BASE}/segments/1/recover-provider", json={})
+    assert r.status_code == 202, r.text
+    job = _wait_job(c, r.json()["id"])
+    assert job["status"] == "done" and seen["task"] == "XM-old-task"
+    # 无任务号段恢复应 400 明示
+    r2 = c.post(f"{BASE}/segments/2/recover-provider", json={})
+    assert r2.status_code == 400
+
+
+def test_frontend_recover_cancel_wiring():
+    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    assert "按平台任务号恢复下载" in js and "recover-provider" in js
+    assert "取消批次" in js and "generate-all/cancel" in js
+    assert "排队中（未提交未扣费，等待提交）" in js
+    assert "segJobRecoverable" in js
+    # 轮询增量更新不重置筛选/滚动/展开/视频
+    assert "segPatchInPlace" in js and "segCaptureUi" in js
+    assert "segRestoreUi" in js and "data-seg-counts" in js
+    assert "不重置筛选" in js
