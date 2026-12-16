@@ -15,6 +15,11 @@
     return res.status === 204 ? null : res.json();
   }
   const toast3 = m => (typeof toast === 'function' ? toast(m) : console.log(m));
+  // 项目显示名：名称（ID）；名称为空/与 ID 相同只显示一个，选中值仍是 ID
+  const projLabel3 = p => {
+    const t = String((p && p.title) || '').trim(), id = String((p && p.id) || '');
+    return t && t !== id ? t + '（' + id + '）' : (t || id);
+  };
   const KIND_LABEL = { text: '文本', image: '图片', video: '视频', audio: '音频',
     character: '角色', scene: '场景', storyboard: '分镜组' };
   const ROLE_LABEL = { first_frame: '首帧', last_frame: '尾帧', reference: '参考图',
@@ -358,7 +363,7 @@
     const projSel = document.getElementById('cv3Proj');
     api3('/api/projects').then(list => {
       projSel.innerHTML = (list || []).map(p =>
-        `<option value="${esc3(p.id)}" ${p.id === C.pid ? 'selected' : ''}>${esc3(p.title || p.id)}</option>`).join('');
+        `<option value="${esc3(p.id)}" ${p.id === C.pid ? 'selected' : ''}>${esc3(projLabel3(p))}</option>`).join('');
     }).catch(() => {});
     projSel.onchange = () => { C.pid = projSel.value; C.ep = 'EP001'; C.sel.clear(); loadCanvas(); };
     document.getElementById('cv3Ep').onchange = e => { C.ep = e.target.value; C.sel.clear(); loadCanvas(); };
@@ -683,7 +688,7 @@
     if (!projects.length) { toast3('还没有可挂的项目，先建项目'); return; }
     const pid = await window.appPrompt({ title: '挂到项目', icon: '📎',
       label: '选择项目', value: projects[0].id, okText: '下一步',
-      options: projects.map(p => ({ value: p.id, label: p.id })) });
+      options: projects.map(p => ({ value: p.id, label: projLabel3(p) })) });
     if (!pid) return;
     const proj = projects.find(p => p.id === pid.trim());
     if (!proj) { toast3('项目不存在：' + pid); return; }

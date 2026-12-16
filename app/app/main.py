@@ -3122,7 +3122,12 @@ def create_attach_options(request: Request):
             continue
         eps = sorted(d.name for d in (proj.root / "剧集").iterdir() if d.is_dir()) \
             if (proj.root / "剧集").exists() else []
-        out.append({"id": proj.root.name, "episodes": eps})
+        try:
+            title = str(json.loads(
+                proj.config_path.read_text(encoding="utf-8")).get("title") or "")
+        except Exception:
+            title = ""
+        out.append({"id": proj.root.name, "title": title, "episodes": eps})
     return {"projects": out}
 
 

@@ -127,3 +127,28 @@ def test_canvas_data_derived_nodes(home):
     assert "text" in kinds
     assert data["layout"]["positions"] == {}
     assert "storyboard" in data and "history" in data
+
+
+def test_attach_options_include_title_and_frontend_label(home, monkeypatch):
+    """挂到项目下拉显示「名称（ID）」：接口带 title，前端 label 用 projLabel3。"""
+    proj = _project(home, pid="1")
+    (proj.root / "short-drama.json").write_text(
+        json.dumps({"title": "商品短剧test", "owner": "alice"}),
+        encoding="utf-8")
+    from app import main
+    monkeypatch.setattr(main, "_auth_user", lambda req: ALICE)
+    out = main.create_attach_options(None)
+    assert out["projects"] == [
+        {"id": "1", "title": "商品短剧test", "episodes": ["EP001", "EP002"]}]
+    web = Path(__file__).resolve().parent.parent / "web"
+    canvas_js = (web / "canvas3.js").read_text(encoding="utf-8")
+    adapter_js = (web / "adapter.js").read_text(encoding="utf-8")
+    # 挂载弹窗与画布项目下拉：名称（ID），值仍是 id；同名/空名不重复
+    assert "options: projects.map(p => ({ value: p.id, label: projLabel3(p) }))" \
+        in canvas_js
+    assert "esc3(projLabel3(p))" in canvas_js
+    assert "t && t !== id ? t + '（' + id + '）' : (t || id)" in canvas_js
+    # 节点下拉/空状态、/video 项目按钮同口径
+    assert "esc(studioTag(p) + projLabel(p))" in adapter_js
+    assert "esc(projLabel(p)) + '</button>'" in adapter_js
+    assert "esc(projLabel(p)) +" in adapter_js

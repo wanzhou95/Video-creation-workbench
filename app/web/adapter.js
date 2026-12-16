@@ -14,6 +14,11 @@
   const VIDEO_MODE = /^\/video\/?$/.test(location.pathname);
   window.__VIDEO_MODE__ = VIDEO_MODE;
   const isDrama10Project = p => !!(p && p.product_drama && p.product_drama.flow === 'drama10');
+  // 项目显示名：名称（ID）；名称为空/与 ID 相同只显示一个，选中值仍是 ID
+  const projLabel = p => {
+    const t = String((p && p.title) || '').trim(), id = String((p && p.id) || '');
+    return t && t !== id ? t + '（' + id + '）' : (t || id);
+  };
   let PID = null, META = null, LIVE = false, ASSETS = [];
   let LAST_PREVIEW = null;   // 最近一次 /produce/preview（单价与预估的唯一来源）
   let LAST_ANCHORS = null;   // 最近一次 /produce/anchors（套件/画幅/锚点状态）
@@ -2499,7 +2504,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (!pid) {
       const projects = await api('/api/projects').catch(() => []);
       body.innerHTML = '<h2 style="margin:8px 0">节点工作台</h2><p style="color:var(--txt2)">先选一个项目：</p>' +
-        projects.map(p => '<button class="btn btn-ghost btn-sm" style="margin:4px" data-npid="' + esc(p.id) + '">' + esc(p.title || p.id) + '</button>').join('');
+        projects.map(p => '<button class="btn btn-ghost btn-sm" style="margin:4px" data-npid="' + esc(p.id) + '">' + esc(projLabel(p)) + '</button>').join('');
       body.querySelectorAll('[data-npid]').forEach(b => b.onclick = () => { PID = b.dataset.npid; openNodeWorkbench(); });
       return;
     }
@@ -2541,7 +2546,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     };
     const projOpts = (_PROJECTS_CACHE.length ? _PROJECTS_CACHE : [{ id: PID, title: PID }])
       .map(p => '<option value="' + esc(p.id) + '"' + (p.id === PID ? ' selected' : '') + '>' +
-        esc(studioTag(p) + (p.title || p.id)) + '（' + esc(p.id) + '）</option>').join('');
+        esc(studioTag(p) + projLabel(p)) + '</option>').join('');
     const views = (flow.views && flow.views.length)
       ? flow.views.map(v => [v.id, v.label]) : NODE_VIEWS;
     if (!views.some(([v]) => v === NODE.view)) NODE.view = 'texts';
@@ -8130,7 +8135,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '<b>① 项目</b>' +
       VP.projects.map(p =>
         '<button class="btn btn-sm ' + (p.id === VP.pid ? 'btn-primary' : 'btn-ghost') +
-        '" data-vp-proj="' + esc(p.id) + '">' + esc(p.title) +
+        '" data-vp-proj="' + esc(p.id) + '">' + esc(projLabel(p)) +
         '（图' + p.image_count + ' · 段' + p.done_count + '/' +
         p.segment_count + '）</button>').join('') +
       '<button class="btn btn-ghost btn-sm" id="vpNewProj">＋ 新建项目</button>' +
