@@ -465,7 +465,41 @@ def parse_segment_prompts(text: str) -> dict:
             "total_seconds": round(sum(s["duration"] for s in segments), 1)}
 
 
-PLACEHOLDER_RE = re.compile(r"\[\d+\s*字符已写入[^\]]*不要重复重写\]")
+# 生成占位行两种措辞都认：旧「[N 字符已写入…不要重复重写]」与
+# 引擎历史压缩的「（历史参数已省略 N 字符…禁止抄入文件）」。
+# 2026-12-16 实测后者不在旧正则里，模型整批抄回 14 行且清理/校验全漏。
+PLACEHOLDER_RE = re.compile(
+    r"(?:\[\d+\s*字符已写入[^\]]*不要重复重写\]"
+    r"|[（(]历史参数已省略\s*\d+\s*字符[^\n）)]*[）)])")
+
+
+def strip_placeholder_lines(text: str) -> tuple[str, int]:
+    """剔除占位行（整行删除），其余正文逐字保留。
+    返回 (新文本, 剔除行数)。已有段正文绝不改动——续写补齐只靠它
+    清占位、只 append 缺失段。"""
+    out, removed = [], 0
+    for ln in (text or "").splitlines(keepends=True):
+        cleaned, n = PLACEHOLDER_RE.subn("", ln)
+        removed += n
+        if n and not cleaned.strip():
+            continue
+        out.append(cleaned)
+    return "".join(out), removed
+
+
+def cleanup_placeholder_doc(p, ep: str, filename: str) -> dict:
+    """①②文档占位行自动清理：旧版备份到 历史/，只删占位行、
+    正文原样保留。无占位时不写文件。"""
+    f = p.ep_dir(ep) / filename
+    if not f.is_file():
+        return {"placeholder_removed": 0, "backup": ""}
+    text = f.read_text(encoding="utf-8", errors="replace")
+    cleaned, removed = strip_placeholder_lines(text)
+    if not removed:
+        return {"placeholder_removed": 0, "backup": ""}
+    backup = _backup_doc_version(p, f)
+    f.write_text(cleaned, encoding="utf-8")
+    return {"placeholder_removed": removed, "backup": backup}
 
 
 def segment_completeness(parsed: dict, target_seconds: float,
@@ -531,9 +565,7 @@ def dedupe_segment_text(text: str) -> tuple[str, dict]:
     kept = text
     for pos, end in sorted(drop, reverse=True):
         kept = kept[:pos] + kept[end:]
-    placeholder_removed = len(PLACEHOLDER_RE.findall(kept))
-    kept = re.sub(r"(?m)^.*\[\d+\s*字符已写入[^\]]*不要重复重写\].*\n?",
-                  "", kept)
+    kept, placeholder_removed = strip_placeholder_lines(kept)
     return kept, {"removed_entries": len(drop),
                   "placeholder_removed": placeholder_removed,
                   "kept_count": len(last_pos)}
@@ -569,9 +601,8 @@ def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
         diag = parsed.get("diagnosis") or ""
         return [f"未解析到任何段。{diag}（{SEGMENT_FORMAT_HINT}）"]
     if parsed.get("placeholder_count"):
-        errors.append(f"文档含 {parsed['placeholder_count']} 行生成占位符"
-                      "（字符已写入…不要重复重写），对应正文已丢失，"
-                      "须续写补齐并删除占位行")
+        errors.append(f"文档含 {parsed['placeholder_count']} 行生成占位符，"
+                      "清理占位行后按缺失段号续写补齐")
     prev_declared, prev_part = 0, ""
     for pos, s in enumerate(segs, 1):
         tag = s.get("label") or f"段{s['index']}"

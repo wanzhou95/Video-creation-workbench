@@ -153,3 +153,75 @@ def test_frontend_banner_states_wiring():
               "pdCleanupSegs", "cleanup-duplicates", "running_stage",
               "段提示词生成中"):
         assert s in js, s
+
+
+NEW_PH = "（历史参数已省略 3510 字符，正文已落盘；此说明不是正文，禁止抄入文件）\n"
+
+
+def test_strip_placeholder_both_wordings_keeps_body():
+    text = _doc(51) + NEW_PH * 3 + "[100 字符已写入 x，正文见文件，不要重复重写]\n"
+    cleaned, removed = pd.strip_placeholder_lines(text)
+    assert removed == 4 and cleaned == _doc(51)
+    parsed = pd.parse_segment_prompts(text)
+    assert parsed["placeholder_count"] == 4
+    comp = pd.segment_completeness(parsed, 630, "seedance-2.5")
+    assert comp["actual_count"] == 51
+    assert comp["missing_segments"] == [52, 53, 54]
+
+
+def test_write_tool_strips_placeholder_and_rejects_pure(tmp_path):
+    p = Project.init(tmp_path / "proj", title="t", aspect="9:16")
+    p.scaffold_episode("EP001", title="t")
+    ep = p.ep_dir("EP001")
+    (ep / "视频提示词.md").write_text(_doc(51) + NEW_PH * 2, encoding="utf-8")
+    kit = _Toolkit(p, "EP001", STAGES["segment-prompts"])
+    # 纯占位批次拒绝，不动已有 51 段
+    out = kit.write_file("剧集/EP001/视频提示词.md", NEW_PH * 5, mode="append")
+    assert out.startswith("[拒绝]")
+    assert (ep / "视频提示词.md").read_text(encoding="utf-8") == _doc(51) + NEW_PH * 2
+    # 续写 52-54 混入占位行：自动剔除，只 append 缺失段，已有段原样
+    batch = NEW_PH + "".join(SEG.format(n=i) for i in (52, 53, 54)) + NEW_PH
+    out = kit.write_file("剧集/EP001/视频提示词.md", batch, mode="append")
+    assert out.startswith("[已写入") and "剔除占位行 2 行" in out
+    final = (ep / "视频提示词.md").read_text(encoding="utf-8")
+    assert final.startswith(_doc(51) + NEW_PH * 2)
+    assert "历史参数已省略" not in final[len(_doc(51)) + len(NEW_PH) * 2:]
+    comp = pd.segment_completeness(pd.load_segments(p.root, "EP001"), 630,
+                                   "seedance-2.5")
+    assert comp["actual_count"] == 54 and comp["missing_count"] == 0
+
+
+def test_history_args_no_copyable_text():
+    from types import SimpleNamespace
+    from app.engine import _history_args
+    tc = SimpleNamespace(name="write_file", arguments={
+        "path": "剧集/EP001/视频提示词.md", "mode": "append",
+        "content": "正文" * 500})
+    args = _history_args(tc)
+    assert "content" not in args
+    assert args["content_omitted"] is True and args["content_chars"] == 1000
+    assert "历史参数已省略" not in str(args)
+
+
+def test_save_text_strips_placeholder(tmp_path):
+    from app import nodes
+    p = Project.init(tmp_path / "proj", title="t", aspect="9:16")
+    p.scaffold_episode("EP001", title="t")
+    r = nodes.save_text(p, "EP001", "视频提示词.md", _doc(3) + NEW_PH * 2)
+    assert r["placeholder_removed"] == 2
+    saved = (p.ep_dir("EP001") / "视频提示词.md").read_text(encoding="utf-8")
+    assert saved == _doc(3)
+
+
+def test_script_completeness_auto_cleans_placeholder(tmp_path):
+    p = Project.init(tmp_path / "proj", title="t", aspect="9:16")
+    p.scaffold_episode("EP001", title="t")
+    p.set_product_drama({"flow": "drama10", "target_seconds": 630,
+                         "target_model": "seedance-2.5"})
+    ep = p.ep_dir("EP001")
+    body = "### 场 8｜老街｜8:50–10:10\n" + "正文台词。" * 500
+    (ep / "原剧本.md").write_text(body + NEW_PH * 3, encoding="utf-8")
+    # 占位行系统自动清理（备份历史/），不再打回烧 token
+    assert _stage_completeness(p, "EP001", "script-source") == []
+    assert (ep / "原剧本.md").read_text(encoding="utf-8") == body + "\n"
+    assert list((ep / "历史").glob("原剧本_v*.md"))

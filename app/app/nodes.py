@@ -329,12 +329,15 @@ def save_text(p: Project, ep: str, name: str, content: str, expected_mtime: int 
         f = p.ep_dir(ep) / name
     else:
         raise NodeError(f"未知文本节点: {name}")
-    if not (content or "").strip():
+    from . import product_drama as _pd
+    content, placeholder_removed = _pd.strip_placeholder_lines(content or "")
+    if not content.strip():
         raise NodeError(f"内容为空，已拦截：不要存空文档覆盖 {name}，粘贴正文后再保存")
     _check_mtime(f, expected_mtime)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(content, encoding="utf-8")
-    return {"ok": True, "name": name, "mtime": int(f.stat().st_mtime)}
+    return {"ok": True, "name": name, "mtime": int(f.stat().st_mtime),
+            "placeholder_removed": placeholder_removed}
 
 
 def save_shot(p: Project, ep: str, shot: str, fields: dict, expected_mtime: int | None = None) -> dict:

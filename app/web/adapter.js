@@ -5689,7 +5689,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       c.actual_count + '/' + c.target_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds + 's</div>';
     const needCleanup = !!(c.duplicate_count || c.placeholder_count);
     const cleanupBtn = needCleanup
-      ? ' <button class="btn btn-ghost btn-sm" id="pdCleanupSegs">清理重复段（保留最新版）</button>' : '';
+      ? ' <button class="btn btn-ghost btn-sm" id="pdCleanupSegs">' +
+        (c.duplicate_count ? '清理重复段（保留最新版）' : '清理占位行（保留全部段）') +
+        '</button>' : '';
+    if (!c.missing_count && needCleanup && !c.over_count) {
+      return box('⚠ 段数已齐：唯一段号 ' + c.actual_count + '/目标 ' +
+        c.target_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds +
+        's' + dupTxt + phTxt + cleanupBtn +
+        '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
+        '只清理占位行/重复条目，已有段正文原样保留，旧版先备份到历史/，不计费</div>');
+    }
     if (c.over_count > 0 && !c.missing_count) {
       return box('⚠ 段数超额：唯一段号 ' + c.actual_count + '/目标 ' +
         c.target_count + ' 段（多 ' + c.over_count + ' 段）· ' +
@@ -6040,7 +6049,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           if (window.__REAL__.doc_mtimes) window.__REAL__.doc_mtimes[doc] = r.mtime;
         }
         exitEdit();
-        notify('已保存 ' + doc + '，下游已有产物标过期，可进下一步');
+        notify('已保存 ' + doc +
+          (r.placeholder_removed ? '，已自动剔除占位行 ' + r.placeholder_removed + ' 行' : '') +
+          '，下游已有产物标过期，可进下一步');
         await reload();
       } catch (e) {
         syncState();

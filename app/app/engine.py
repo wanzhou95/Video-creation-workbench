@@ -217,9 +217,12 @@ class _Toolkit:
         project_path = (self.project.root / path).resolve()
         if p != self.target and ep_path != self.target and project_path != self.target:
             return f"[拒绝] 本阶段只能写 {self.target}，收到: {path}"
-        if re.search(r"\[\d+\s*字符已写入[^\]]*不要重复重写\]", content or ""):
-            return ("[拒绝] content 含历史省略占位符，不是正文，禁止写入文件。"
-                    "请写出本批真实完整内容（长文档每批最多 6 段/1 场，append 续写）")
+        from . import product_drama as _pd_strip
+        content, _stripped = _pd_strip.strip_placeholder_lines(content or "")
+        if not content.strip():
+            return ("[拒绝] 本批 content 只有历史省略占位行、没有正文，"
+                    "已拒绝写入。请写出本批真实完整内容"
+                    "（长文档每批最多 6 段/1 场，append 续写）")
         if mode == "append" and self.require_overwrite_first \
                 and not self.wrote_overwrite:
             return ("[拒绝] 本次是重新生成，第一批必须用 mode=overwrite "
@@ -237,7 +240,8 @@ class _Toolkit:
         self.wrote = True
         if mode != "append":
             self.wrote_overwrite = True
-        return f"[已写入 {mode}] {self.target.name}，当前 {self.target.stat().st_size} 字节，{len(self.target.read_text(encoding='utf-8').splitlines())} 行"
+        note = f"，已自动剔除占位行 {_stripped} 行" if _stripped else ""
+        return f"[已写入 {mode}] {self.target.name}，当前 {self.target.stat().st_size} 字节，{len(self.target.read_text(encoding='utf-8').splitlines())} 行{note}"
 
     def _duplicate_append_error(self, content: str, mode: str) -> str:
         """append/overwrite 批次段号（或场号）与已有文档/本批内重复时拒绝，
@@ -363,13 +367,17 @@ def build_messages(stage: Stage, brief: str, listing: str, marketing: bool,
 
 
 def _history_args(tc) -> dict:
-    """写文件的历史只留指针：正文已落盘，若每轮重发全文，上下文会随轮次滚雪球。"""
+    """写文件的历史只留结构化指针：正文已落盘，若每轮重发全文，
+    上下文会随轮次滚雪球。省略标记用非文本字段（布尔+字符数），
+    不放任何可抄的说明句进模型上下文——2026-12-16 实测模型把
+    「（历史参数已省略…禁止抄入文件）」整批抄回③文档 14 行。"""
     args = dict(tc.arguments)
     if tc.name == "write_file":
         content = args.get("content")
         if isinstance(content, str) and len(content) > 240:
-            args["content"] = (f"（历史参数已省略 {len(content)} 字符，正文已落盘；"
-                               "此说明不是正文，禁止抄入文件）")
+            del args["content"]
+            args["content_omitted"] = True
+            args["content_chars"] = len(content)
     return args
 
 
@@ -414,10 +422,11 @@ def _stage_completeness(project: Project, ep: str, stage_id: str) -> list[str]:
         f = ep_dir / name
         if not f.is_file():
             return [f"目标文档 {name} 不存在"]
+        # 占位行是确定性垃圾：系统直接清理（备份 历史/，正文原样
+        # 保留），不打回模型——打回只会让模型再抄一遍占位说明
+        _pd.cleanup_placeholder_doc(project, ep, name)
         text = f.read_text(encoding="utf-8", errors="replace")
         errs = []
-        if _pd.PLACEHOLDER_RE.search(text):
-            errs.append("文档含生成占位行，正文已丢失，须删除占位并续写补齐")
         ends = [int(m.group(1)) * 60 + int(m.group(2)) for m in re.finditer(
             r"[–—-]\s*(\d+)[:：](\d{2})", text)]
         scenes = len(re.findall(r"(?m)^#{1,4}\s*场\s*\d+", text))
