@@ -344,10 +344,13 @@ def parse_segment_prompts(text: str) -> dict:
         if um:
             for n, fn, name in _UPLOAD_ITEM.findall(um.group(1)):
                 code = fn.strip()
-                # 编码素材（C01/S01/P00）无扩展名：落盘文件名补 .jpg，
-                # 与④设定图/⑤参考图同一口径，code 保留原编码
-                fname = code if Path(code).suffix.lower() in _IMG_EXTS \
-                    else f"{Path(code).stem}.jpg"
+                # 外部资产包写法带目录（慢火_蛋糕粉版_资产/产品参考/
+                # 产品参考_….png）：资产文件名只取最后一段，目录只作
+                # 来源/类别线索。旧口径把整条路径当文件名，④上传按
+                # basename 落盘、⑤按整条路径找图，永远对不上缺图。
+                # 编码素材（C01/S01/P00）无扩展名：落盘文件名补 .jpg。
+                fname = Path(code).name if Path(code).suffix.lower() \
+                    in _IMG_EXTS else f"{Path(code).stem}.jpg"
                 uname = (name or "").strip() \
                     or _upload_name_from_prompt(prompt, int(n))
                 if not uname:
@@ -358,6 +361,7 @@ def parse_segment_prompts(text: str) -> dict:
                     else:
                         uname = code
                 uploads.append({"n": int(n), "file": fname, "code": code,
+                                "source": code if "/" in code else "",
                                 "name": uname})
         ref_declared = False
         if not uploads:
@@ -416,6 +420,12 @@ def parse_segment_prompts(text: str) -> dict:
                               "end": round(acc + d, 1), "text": t.strip()})
                 acc += d
         duration = round(max((s["end"] for s in shots), default=0.0), 1)
+        # DeepSeek 模板段头带生成秒数（段1｜场1｜标题｜0:00–0:12｜
+        # 12s｜6分镜）：段头秒数是生成参数，优先于分镜时间预算求和
+        hm = re.search(r"[｜|]\s*(?:约\s*)?(\d+(?:\.\d+)?)\s*s\s*(?:[｜|]|$)",
+                       raw_title)
+        if hm:
+            duration = float(hm.group(1))
         if not duration and kind in ("seg_bare", "seg_xiaojie"):
             # 无镜号时长：小节标题「约Xs」优先，否则回退默认段长
             duration = float(h.group(4)) if kind == "seg_xiaojie" \
@@ -440,7 +450,7 @@ def parse_segment_prompts(text: str) -> dict:
     variant_bases = {}
     for s in segments:
         for u in s["uploads"]:
-            if asset_kind(u["file"], u["name"]) != "character":
+            if asset_kind(u.get("source") or u["file"], u["name"]) != "character":
                 continue
             base, tag = _looks.normalize_character_name(u["name"], u["file"])
             u["character"] = base
@@ -450,7 +460,7 @@ def parse_segment_prompts(text: str) -> dict:
                 variant_bases[base] = tag
     for s in segments:
         for u in s["uploads"]:
-            if asset_kind(u["file"], u["name"]) != "character":
+            if asset_kind(u.get("source") or u["file"], u["name"]) != "character":
                 continue
             base = u.get("character") or ""
             if not u.get("look_tag") and base in variant_bases:
@@ -650,7 +660,10 @@ def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
         if s.get("ref_declared"):
             continue
         for u in s["uploads"]:
-            if f"{word}{u['n']}" not in s["prompt"] and f"{word} {u['n']}" not in s["prompt"]:
+            # 引用词写法兼容：图N / 图片N / @图片N 都算引用（模板
+            # 导入的③常写图N、目标模型口径是图片N，不误报未引用）
+            if not re.search(r"(?:@\s*)?(?:图片|图)\s*" + str(u["n"])
+                             + r"(?!\d)", s["prompt"]):
                 errors.append(f"{tag}: 提示词未引用{word}{u['n']}（{u['name']}）")
     return errors
 
@@ -661,6 +674,19 @@ def asset_kind(filename: str, name: str = "") -> str:
     _ref_product / 产品|包装 产品图、*_使用 产品使用图、其余道具。"""
     fn = Path(filename).name
     stem = Path(fn).stem
+    # 外部资产包目录即类别（…/场景图/01_….jpg、…/道具图/…、
+    # …/产品参考/…、…/人物三视图/…）：目录优先于数字前缀，
+    # 否则场景/道具的 01_ 前缀全被误判人物三视图
+    dirs = "/".join(Path(str(filename)).parts[:-1])
+    if "场景" in dirs:
+        return "scene"
+    if "道具" in dirs:
+        return "prop"
+    if "产品" in dirs:
+        return "product_use" if "使用" in stem or "使用" in name \
+            else "product"
+    if "人物" in dirs:
+        return "character"
     if "使用" in stem or "使用" in name:
         return "product_use"
     if stem.startswith("_ref_product") or "包装" in name or "产品" in name:
@@ -683,7 +709,9 @@ def extract_assets(parsed: dict) -> list[dict]:
         for u in s["uploads"]:
             a = by_file.setdefault(u["file"], {
                 "file": u["file"], "name": u["name"],
-                "kind": asset_kind(u["file"], u["name"]), "segments": [],
+                "kind": asset_kind(u.get("source") or u["file"],
+                                   u["name"]),
+                "source": u.get("source") or "", "segments": [],
                 "character": u.get("character") or "",
                 "look_tag": u.get("look_tag") or ""})
             # 首现名字是编码本身、后段给了真名时以后者为准
@@ -936,6 +964,24 @@ def analyze_reference_video(project_root: Path, video_rel: str, *,
 def asset_home(project_root: Path, ep: str = "EP001") -> Path:
     """设定图目录：文件名即素材 ID，与段提示词上传素材清单一一对应。"""
     return project_root / "剧集" / ep / "设定图"
+
+
+def resolve_asset_path(home: Path, fname: str) -> Path:
+    """按资产名找已落盘图：精确名优先，同名不同扩展名也算同一张。
+
+    上传任意文件名图片时按③资产名落盘、扩展名按实际图片
+    （提示词写 .png、选的是 .jpg 就存 .jpg），④⑤按 stem 对应，
+    不要求用户先改名/转格式。找不到返回精确名路径（缺图口径）。
+    """
+    exact = home / Path(str(fname)).name
+    if exact.is_file():
+        return exact
+    if home.is_dir():
+        for ext in _IMG_EXTS:
+            cand = home / (exact.stem + ext)
+            if cand.is_file():
+                return cand
+    return exact
 
 
 def _prompts_path(project_root: Path, ep: str) -> Path:
@@ -1693,11 +1739,12 @@ def assets_status(p, ep: str = "EP001") -> dict:
     # 多造型引用段按造型拆分：后期卡不再重复标全部段引用
     _looks.assign_look_segments(expanded, parsed["segments"], characters)
     for a in expanded:
-        f = home / a["file"]
+        f = resolve_asset_path(home, a["file"])
         if not f.is_file():
             _heal_missing_asset(
                 home, a["file"],
                 allow_history=a["file"] in prompt_state)
+            f = resolve_asset_path(home, a["file"])
         # 缺图预备：从③引用段总结专属图片提示词（场景空镜/人物外貌），
         # ③变更后未生成图的总结随之更新；提取不足带 prompt_note 提醒补充
         raw, note = (("", "") if a["kind"] == "product"
@@ -1707,7 +1754,9 @@ def assets_status(p, ep: str = "EP001") -> dict:
             a.get("character") or a["name"], a["file"])[0] \
             if a["kind"] == "character" else ""
         prompt_stale = _asset_prompt_stale(prompt_state, a, raw, f)
-        assets.append({**a, "exists": f.is_file(),
+        assets.append({**a, "prompt_file": a["file"],
+                       "file": f.name if f.is_file() else a["file"],
+                       "exists": f.is_file(),
                        "path": f.relative_to(p.root).as_posix() if f.is_file() else "",
                        "size": f.stat().st_size if f.is_file() else 0,
                         "mtime": int(f.stat().st_mtime) if f.is_file() else 0,
@@ -1735,6 +1784,7 @@ def assets_status(p, ep: str = "EP001") -> dict:
     # 缺图统计，归入 unreferenced 折叠区；还没有③时节点页独立
     # 生成的自定义图仍在主列表（无清单可引用，不算孤儿）
     known = {a["file"] for a in assets}
+    known |= {a["prompt_file"] for a in assets if a.get("prompt_file")}
     known |= {a["base_file"] for a in assets if a.get("base_file")}
     orphans = _scan_unreferenced_assets(home, known, p.root)
     if parsed["segments"]:
@@ -1991,7 +2041,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                       u.get("character") or u["name"], u["file"])[0]
                   for s in (parsed or {}).get("segments") or []
                   for u in s.get("uploads") or []
-                  if asset_kind(u["file"], u["name"]) == "character"}
+                  if asset_kind(u.get("source") or u["file"], u["name"]) == "character"}
     if kind == "scene":
         scene_name = next((s["scene"] for s in segs if s.get("scene")), name)
         env = list(dict.fromkeys(
@@ -2620,7 +2670,12 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
 
 def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
                         name: str, file_id: str = "") -> dict:
-    """节点页④上传/替换设定图：落 设定图/<素材ID>，旧图备份历史并登记。"""
+    """④上传/替换设定图：任意文件名都按③资产名落盘对应。
+
+    file_id 是提示词里的资产文件名，用户选的图片叫什么都行，
+    系统自动存为资产名（扩展名按实际图片），卡片即就绪、
+    ⑤按 stem 挂图；同名旧图（任意扩展名）先备份历史再覆盖。
+    """
     from . import nodes
     if kind not in _ASSET_KINDS:
         raise ValueError(f"未知设定图类别: {kind}")
@@ -2629,10 +2684,16 @@ def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
     if len(data) > 30 * 1024 * 1024:
         raise ValueError("文件过大（单张上限 30MB）")
     name = str(name or "").strip() or Path(filename).stem
-    fname = _safe_asset_file(file_id or filename, name)
+    stem = Path(_safe_asset_file(file_id or filename, name)).stem
+    fname = stem + Path(filename).suffix.lower()
     home = asset_home(p.root, ep)
     home.mkdir(parents=True, exist_ok=True)
-    _backup_asset_file(home, fname)
+    for ext in _IMG_EXTS:
+        old = home / (stem + ext)
+        if old.is_file():
+            _backup_asset_file(home, old.name)
+            if old.name != fname:
+                old.unlink()
     dst = home / fname
     dst.write_bytes(data)
     category = _KIND_CATEGORY[kind]
@@ -2987,8 +3048,9 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
     for s in parsed["segments"]:
         uploads = []
         for u in s["uploads"]:
-            f = home / u["file"]
-            uploads.append({**u, "exists": f.is_file(),
+            f = resolve_asset_path(home, u["file"])
+            uploads.append({**u, "file": f.name if f.is_file() else u["file"],
+                            "exists": f.is_file(),
                             "path": f.relative_to(p.root).as_posix() if f.is_file() else ""})
         # 实际传入参考图：人物换对应造型一张图（三视图+人脸同图锁脸锁服装），
         # 超通道上限按人物>场景>产品>道具舍弃并明确提示；

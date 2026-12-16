@@ -36,12 +36,14 @@ def test_no_raw_segment_string_on_cards():
     # 旧写法：整串段号直接拼进占位区（截图溢出根源），不许回来
     assert "' · 段' + a.segments.join(',')" not in ADAPTER
     assert "'缺图 · 段' + a.segments.join(',')" not in ADAPTER
-    assert "a.segments.join" not in ADAPTER
+    # 来源行允许列引用段，但必须走 truncLine 截断+title，不裸拼溢出
+    assert "truncLine('来源：③段' + a.segments.join('、')" in ADAPTER
 
 
 def test_card_filename_and_kind_truncated():
     assert "const truncLine = (text, extra) =>" in ADAPTER
-    assert "truncLine(a.file)" in ADAPTER
+    # 卡片文件名完整换行显示可复制（assetFileLine），不截断看不清
+    assert "assetFileLine(a)" in ADAPTER and "word-break:break-all" in ADAPTER
     assert "a.group || a.name" in ADAPTER  # 人物按造型分组展示
     # 生成/上传按钮接线不变
     assert 'data-pd-asset-gen="' in ADAPTER

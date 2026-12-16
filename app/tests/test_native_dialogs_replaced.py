@@ -42,8 +42,8 @@ def test_key_confirm_flows_use_app_confirm():
     # 用户截图那处：补生成人物表确认框保留模型/费用/覆盖人物/写回信息
     assert "title: '补生成人物表'" in ADAPTER
     assert "覆盖人物：" in ADAPTER and "写回：" in ADAPTER
-    # 上传同名确认、造型为空保存确认
-    assert "title: '上传文件名不同'" in ADAPTER
+    # 上传自动对应、仅覆盖已有图确认；造型为空保存确认
+    assert "title: '覆盖已有设定图'" in ADAPTER
     assert "await confirmUploadName(" in ADAPTER
     assert "title: '造型为空'" in ADAPTER
     # 计费确认闸门仍在（await 后才继续，取消 return）；④设定图确认框

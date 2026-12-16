@@ -68,16 +68,16 @@ def test_upload_endpoint_not_paid_gated():
     assert "_require_paid" not in seg
 
 
-def test_frontend_upload_same_name_wiring():
+def test_frontend_upload_auto_name_wiring():
     adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
-    # 工作室④每卡上传入口（此前只有生成全部缺图）+ 节点④/段卡片同名提醒
+    # 上传任意文件名自动按③资产名对应，不要求先改同名；
+    # 只有覆盖已有图才弹确认（旧图备份历史/）
     for token in ("data-pd-studio-upload", "data-pd-asset-upload", "data-node-seg-upload",
-                  "请上传同名文件：", "confirmUploadName", "sameUploadName",
-                  "与期望的「", "按期望文件名「", "重新选同名文件",
-                  "已取消上传，请重新选同名文件",
-                  "pdBatchUpload", "nodePdBatchUpload", "批量上传（按同名匹配）",
-                  "文件名与设定图清单对不上未上传", "上传图片", "上传替换"):
+                  "上传任意图片，自动按此名对应：", "confirmUploadName",
+                  "覆盖已有设定图", "旧图自动备份到历史/",
+                  "pdBatchUpload", "nodePdBatchUpload", "批量上传（自动对应）",
+                  "批量上传对应关系", "多出未对应未上传",
+                  "上传图片", "上传替换", "assetFileLine", "来源：③段"):
         assert token in adapter, token
-    # 同名直传、异名才弹确认（大小写不敏感比较）
-    assert "toLowerCase() ===" in adapter
-    assert "sameUploadName(picked, expected) ||" in adapter
+    assert "请上传同名文件" not in adapter
+    assert "重新选同名文件" not in adapter

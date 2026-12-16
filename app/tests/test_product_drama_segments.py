@@ -68,8 +68,9 @@ def test_parse_and_validate_ok():
 
 def test_validate_seedance_ref_word_and_limit():
     parsed = pd.parse_segment_prompts(DOC)
+    # 引用词兼容：正文图N对 Seedance 图片N 口径也算引用，不误报
     errs = pd.validate_segments(parsed, "seedance")
-    assert any("未引用图片" in e for e in errs)
+    assert not any("未引用" in e for e in errs)
 
 
 def test_validate_catches_gap():

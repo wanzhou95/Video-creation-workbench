@@ -306,7 +306,8 @@ def resolve_segment_refs(seg: dict, *, home: Path, project_root: Path,
     refs: list[dict] = []
     warnings: list[str] = []
     for u in seg.get("uploads") or []:
-        kind = asset_kind_fn(u["file"], u.get("name") or "")
+        kind = asset_kind_fn(u.get("source") or u["file"],
+                             u.get("name") or "")
         parsed = parse_look_asset_file(u["file"]) if kind == "character" else None
         char, name_tag = normalize_character_name(
             u.get("character") or u.get("name") or "", u["file"])
@@ -361,7 +362,17 @@ def resolve_segment_refs(seg: dict, *, home: Path, project_root: Path,
             "优先级舍弃：" + "、".join(d["file"] for d in dropped))
     missing = []
     for i, r in enumerate(refs):
-        f = home / r["file"]
+        # 同名不同扩展名算同一张（上传任意名按资产名落盘、
+        # 扩展名按实际图片），与④ assets_status 同口径
+        f = home / Path(str(r["file"])).name
+        if not f.is_file() and home.is_dir():
+            for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                cand = home / (f.stem + ext)
+                if cand.is_file():
+                    f = cand
+                    break
+        if f.is_file():
+            r["file"] = f.name
         r["n"] = i + 1
         r["exists"] = f.is_file()
         r["path"] = (f.relative_to(project_root).as_posix()
