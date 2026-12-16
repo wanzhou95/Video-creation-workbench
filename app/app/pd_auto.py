@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import nodes, product_drama as pd
+from . import nodes, product_drama as pd, provider_errors, video_concurrency
 from .config import settings
 
 STEPS = [
@@ -563,15 +563,49 @@ def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
                 pd.register_segment_version(p, ep, s["index"], p.root / target,
                                             model="muse", cost=0.0, source="muse")
     else:
-        for i, s in enumerate(todo):
-            if _cancelled(p, ep, cancel_event):
-                raise _Cancelled()
-            _set_step(p, ep, state, step, "running",
-                      f"段 {s['index']}/{total} 生成中（{model}，已完成 "
-                      f"{total - len(todo) + i}/{total}）")
-            pd.run_segment_api(p, ep, s["index"], model=model, resolution=res)
-            if _cancelled(p, ep, cancel_event):
-                raise _Cancelled()
+        # 并发3（与一键生成同口径）：完成一个补一个，提交错峰；
+        # 取消/余额/熔断只停新提交，在途段完成登记后停住汇报。
+        done_count = {"n": 0}
+        first_error: list[str] = []
+        progress_lock = threading.Lock()
+
+        def _seg_worker(seg):
+            with progress_lock:
+                _set_step(p, ep, state, step, "running",
+                          f"段 {seg['index']} 生成中（{model}，并发"
+                          f"{video_concurrency.VIDEO_CONCURRENCY}，已完成 "
+                          f"{total - len(todo) + done_count['n']}/{total}）")
+            try:
+                pd.run_segment_api(p, ep, seg["index"], model=model,
+                                   resolution=res)
+                return {"ok": True}
+            except Exception as e:  # noqa: BLE001 汇总后停住汇报
+                return {"ok": False, "error": str(e),
+                        "transient": bool(getattr(e, "transient_submit", False)),
+                        "balance": bool(getattr(e, "balance", False))
+                        or provider_errors.is_balance_error(str(e))}
+
+        def _seg_outcome(seg, outcome):
+            done_count["n"] += 1
+            if not outcome.get("ok"):
+                if not first_error:
+                    first_error.append(
+                        f"段{seg['index']} 生成失败：{outcome.get('error', '')}")
+                if not outcome.get("transient") and not outcome.get("balance"):
+                    return "failed"  # 非瞬时失败停新提交（旧顺序口径）
+            return ""
+
+        result = video_concurrency.run_batch(
+            todo, _seg_worker,
+            should_stop=lambda: "cancelled"
+            if _cancelled(p, ep, cancel_event) else "",
+            on_outcome=_seg_outcome)
+        if result["stopped_reason"] == "cancelled":
+            raise _Cancelled()
+        if first_error:
+            raise AutoError(first_error[0] + (
+                f"；剩余 {len(result['not_started'])} 段未提交未计费"
+                if result["not_started"] else ""))
     st = pd.segments_status(p, ep, model=model, resolution=res)
     unselected = [s["index"] for s in st["segments"] if not s["selected"]]
     if unselected:

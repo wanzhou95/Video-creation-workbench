@@ -17,6 +17,7 @@ import math
 import re
 import shutil
 import subprocess
+import threading
 import tempfile
 import time
 import uuid
@@ -2987,9 +2988,22 @@ def _save_seg_registry(project_root: Path, ep: str, reg: dict) -> None:
     f.write_text(json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+_SEG_REGISTRY_LOCK = threading.Lock()  # 并发3完成登记串行，防版本表竞态丢版
+
+
 def register_segment_version(p, ep: str, index: int, path: Path, *,
                              model: str = "", cost: float = 0.0,
                              source: str = "api", select: bool = True) -> dict:
+    with _SEG_REGISTRY_LOCK:
+        return _register_segment_version_locked(
+            p, ep, index, path, model=model, cost=cost,
+            source=source, select=select)
+
+
+def _register_segment_version_locked(p, ep: str, index: int, path: Path, *,
+                                     model: str = "", cost: float = 0.0,
+                                     source: str = "api",
+                                     select: bool = True) -> dict:
     reg = _load_seg_registry(p.root, ep)
     key = str(index)
     entry = reg.setdefault(key, {"versions": [], "selected": 0})
@@ -3006,6 +3020,12 @@ def register_segment_version(p, ep: str, index: int, path: Path, *,
 
 
 def select_segment_version(p, ep: str, index: int, version: int) -> dict:
+    with _SEG_REGISTRY_LOCK:
+        return _select_segment_version_locked(p, ep, index, version)
+
+
+def _select_segment_version_locked(p, ep: str, index: int,
+                                   version: int) -> dict:
     reg = _load_seg_registry(p.root, ep)
     entry = reg.get(str(index))
     if not entry or not any(v["version"] == version for v in entry["versions"]):

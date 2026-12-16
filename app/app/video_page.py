@@ -28,7 +28,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import create_video, product_drama, provider_errors
+from . import create_video, product_drama, provider_errors, video_concurrency
 from .config import settings
 
 _LOCK = threading.Lock()
@@ -838,7 +838,8 @@ def generate_segment(user: dict, pid: str, sid: str, *,
 
 def generate_all(user: dict, pid: str, *, confirm: bool = False,
                  only_missing: bool = True) -> dict:
-    """多段排队顺序生成：逐段过同一闸门，余额错误停批。"""
+    """多段并发3生成：逐段过同一闸门，完成一个补一个，提交错峰；
+    余额错误/连续提交瞬时失败熔断停新提交，在途段完成。"""
     get_project(user, pid)
     segs = [s for s in _segments(pid)
             if s.get("status") not in ACTIVE + ("unknown",)
@@ -865,31 +866,44 @@ def generate_all(user: dict, pid: str, *, confirm: bool = False,
         _update_segment(pid, sid, status="queued", phase="queued",
                         error="", started_at=time.time())
 
-    def _batch():
-        for sid in ids:
+    def _worker(sid):
+        seg = _get_segment(pid, sid)
+        if seg.get("status") != "queued":
+            return {"ok": True, "skipped": True}
+        try:
+            # 复用单段入口（已 queued 时先回 draft 再走完整闸门）
+            _update_segment(pid, sid, status="draft")
+            generate_segment(user, pid, sid, confirm=True)
+            while _seg_view(pid, _get_segment(pid, sid)).get("status") in ACTIVE:
+                time.sleep(3)
             seg = _get_segment(pid, sid)
-            if seg.get("status") != "queued":
-                continue
-            try:
-                # 复用单段入口（已 queued 时先回 draft 再走完整闸门）
-                _update_segment(pid, sid, status="draft")
-                generate_segment(user, pid, sid, confirm=True)
-                while _seg_view(pid, _get_segment(pid, sid)).get("status") in ACTIVE:
-                    time.sleep(3)
-                seg = _get_segment(pid, sid)
-                if seg.get("status") == "failed" and \
-                        provider_errors.is_balance_error(seg.get("error")):
-                    for rest in ids[ids.index(sid) + 1:]:
-                        if _get_segment(pid, rest).get("status") == "queued":
-                            _update_segment(
-                                pid, rest, status="draft", phase="",
-                                error="前段余额不足停批，未提交未计费")
-                    break
-            except Exception as e:  # noqa: BLE001
-                _update_segment(pid, sid, status="failed", phase="",
-                                error=str(e)[:500])
+            if seg.get("status") == "failed":
+                err = seg.get("error") or ""
+                return {"ok": False, "error": err,
+                        "balance": provider_errors.is_balance_error(err),
+                        "transient": not seg.get("provider_task_id") and any(
+                            k in err for k in ("404", "502", "断连", "Bad Gateway"))}
+            return {"ok": True}
+        except Exception as e:  # noqa: BLE001
+            _update_segment(pid, sid, status="failed", phase="",
+                            error=str(e)[:500])
+            return {"ok": False, "error": str(e),
+                    "balance": provider_errors.is_balance_error(str(e)),
+                    "transient": bool(getattr(e, "transient_submit", False))}
+
+    def _batch():
+        result = video_concurrency.run_batch(ids, _worker)
+        if result["stopped_reason"]:
+            label = ("前段余额不足停批，未提交未计费"
+                     if result["stopped_reason"] == "balance"
+                     else "平台连续提交失败熔断停批，未提交未计费")
+            for rest in result["not_started"]:
+                if _get_segment(pid, rest).get("status") == "queued":
+                    _update_segment(pid, rest, status="draft", phase="",
+                                    error=label)
     threading.Thread(target=_batch, daemon=True).start()
     return {"queued": ids, "count": len(ids),
+            "concurrency": video_concurrency.VIDEO_CONCURRENCY,
             "estimated_total": round(total, 2),
             "detail": project_detail(user, pid)}
 

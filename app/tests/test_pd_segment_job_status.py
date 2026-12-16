@@ -140,7 +140,7 @@ def test_batch_child_jobs_and_progress(env, monkeypatch):
     assert r.status_code == 202, r.text
     batch = _wait_job(c, r.json()["id"])
     assert batch["status"] == "done" and batch["done"] == batch["total"]
-    assert seen == list(range(1, batch["total"] + 1))
+    assert sorted(seen) == list(range(1, batch["total"] + 1))  # 并发3完成顺序不定
     d = c.get(f"{BASE}/segments").json()
     assert d["batch_job"]["status"] == "done"
     assert d["batch_job"]["done"] == d["batch_job"]["total"]
@@ -391,7 +391,7 @@ def test_batch_transient_circuit_breaker(env, monkeypatch):
     r = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})
     assert r.status_code == 202, r.text
     batch = _wait_job(c, r.json()["id"])
-    assert seen == [1, 2, 3], "熔断后不应再提交后续段"
+    assert sorted(seen) == [1, 2, 3], "并发3首窗3连败熔断，后续段不提交"
     assert batch["stopped_reason"] == "provider_transient"
     d = c.get(f"{BASE}/segments").json()
     rest = [s for s in d["segments"] if s["index"] > 3]
@@ -400,8 +400,8 @@ def test_batch_transient_circuit_breaker(env, monkeypatch):
 
 
 def test_batch_cancel_queued_not_submitted(env, monkeypatch):
-    """取消批次：排队段立刻取消未计费不再提交，当前段跑完批次停，
-    取消后可一键续跑剩余。"""
+    """取消批次（并发3）：排队段立刻取消未计费不再提交，在途3段
+    跑完批次停，取消后可一键续跑剩余。"""
     c = env
     from app import product_drama as pd
     seen = []
@@ -410,29 +410,42 @@ def test_batch_cancel_queued_not_submitted(env, monkeypatch):
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
                  progress_cb=None):
         seen.append(index)
-        if index == 1 and not release.is_set():
+        if not release.is_set():
             release.wait(5)
         return {"version": 1, "cost": 2.13, "path": "x.mp4"}
 
+    # 扩到5段：并发3在途段1-3，段4-5排队可取消
+    from app.config import settings
+    from tests.test_product_drama_segments import DOC as _DOC
+    body = "**上传素材**" + _DOC.split("**上传素材**", 1)[1]
+    extra = "".join(f"\n## 段 {i}｜场 1｜街道 · 段{i}\n" + body
+                    for i in (3, 4, 5))
+    (settings.projects_root / "seg_job" / "剧集" / "EP001"
+     / "视频提示词.md").write_text(_DOC + extra, encoding="utf-8")
     monkeypatch.setattr(pd, "run_segment_api", fake_run)
     r = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})
     assert r.status_code == 202, r.text
     bid = r.json()["id"]
     for _ in range(100):
-        if seen:
+        if len(seen) >= 3:
             break
         time.sleep(0.05)
+    assert sorted(seen) == [1, 2, 3]
+    d = c.get(f"{BASE}/segments").json()
+    assert d["batch_job"]["concurrency"] == 3
+    assert d["batch_job"]["running_segments"] == [1, 2, 3]
+    assert d["batch_job"]["queued_count"] == d["batch_job"]["total"] - 3
     rc = c.post(f"{BASE}/segments/generate-all/cancel", json={})
     assert rc.status_code == 200, rc.text
-    assert rc.json()["cancelled_segments"], "排队段应被取消"
+    assert rc.json()["cancelled_segments"] == list(range(4, d["batch_job"]["total"] + 1))
     d = c.get(f"{BASE}/segments").json()
-    queued = [s for s in d["segments"] if s["index"] > 1]
+    queued = [s for s in d["segments"] if s["index"] > 3]
     assert all(s["job"]["status"] == "cancelled" for s in queued)
     assert all(s["job"]["elapsed_seconds"] == 0 for s in queued)
     release.set()
     batch = _wait_job(c, bid)
     assert batch["stopped_reason"] == "cancelled"
-    assert seen == [1], "取消后排队段不得再提交"
+    assert sorted(seen) == [1, 2, 3], "取消后排队段不得再提交"
     # 取消后可一键续跑剩余（段1 已有 job done 但无版本登记，
     # only_missing 仍会包含段1，这里只验证能再次提交不 409）
     r2 = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})

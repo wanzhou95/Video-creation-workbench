@@ -45,6 +45,7 @@ from . import provider_errors
 from . import pd_auto
 from . import canvas as canvas_layer
 from . import create_video
+from . import video_concurrency
 from . import video_page
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
@@ -2755,6 +2756,22 @@ def _segment_jobs(pid: str, ep: str) -> tuple[dict, dict | None]:
                          "total_cost": job.get("total_cost"),
                          "errors": job.get("errors") or [],
                          "note": job.get("note") or "",
+                         "concurrency": job.get("concurrency")
+                         or video_concurrency.VIDEO_CONCURRENCY,
+                         "running_segments": sorted({
+                             j["segment"] for j in jobs
+                             if j.get("batch_id") == job.get("id")
+                             and j.get("status") == "running"
+                             and isinstance(j.get("segment"), int)}),
+                         "queued_count": len({
+                             j["segment"] for j in jobs
+                             if j.get("batch_id") == job.get("id")
+                             and j.get("status") == "queued"
+                             and isinstance(j.get("segment"), int)} - {
+                             j["segment"] for j in jobs
+                             if j.get("batch_id") == job.get("id")
+                             and j.get("status") == "running"
+                             and isinstance(j.get("segment"), int)}),
                          "stopped_reason": job.get("stopped_reason") or ""}
             continue
         seg = job.get("segment")
@@ -2989,7 +3006,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
 @app.post("/api/projects/{pid}/product-drama/segments/generate-all", status_code=202)
 def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                                         request: Request, ep: str = "EP001"):
-    """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台顺序生成。"""
+    """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台并发3生成。"""
     p = _project(pid)
     cfg = p.product_drama() or {}
     model = body.model or str(cfg.get("target_model") or "wan3")
@@ -3034,6 +3051,8 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
     JOBS[jid] = {"id": jid, "kind": "segment_batch", "stage": "produce",
                  "episode": ep, "status": "running", "started": time.time(),
                  "pid": pid, "total": len(todo), "done": 0, "current": None,
+                 "concurrency": video_concurrency.VIDEO_CONCURRENCY,
+                 "running_segments": [], "queued_count": len(todo),
                  "model": model, "resolution": res,
                  "total_cost": round(sum(x["price"]["cost"] for x in todo), 2),
                  "skipped": skipped, "errors": []}
@@ -3050,27 +3069,27 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                      "batch_id": jid}
 
     def _run_all():
+        """并发3：同时最多3段提交/轮询，完成一个补一个，提交错峰2.5秒；
+        取消/熔断/余额停批只停新提交，在途段轮询到终态，未启动段
+        标未提交未计费。进度/错误在协调线程串行落库免竞态。"""
         proj = Project(settings.projects_root / pid)
-        stopped = False
-        consecutive_transient = 0
-        for i, x in enumerate(todo):
+        lock = threading.Lock()
+        running: set[int] = set()
+        state = {"done": 0, "errors": []}
+
+        def _sync_batch():
+            with lock:
+                segs = sorted(running)
+            JOBS[jid].update(
+                done=state["done"], running_segments=segs,
+                current=segs[0] if segs else None,
+                queued_count=max(0, len(todo) - state["done"] - len(segs)))
+
+        def _worker(x):
             cid = child_ids[x["index"]]
             if JOBS[jid].get("cancel_requested") or \
                     (JOBS.get(cid) or {}).get("status") == "cancelled":
-                # 批次取消：排队未提交段不再提交（取消接口已标取消未计费）
-                for y in todo[i:]:
-                    yc = child_ids[y["index"]]
-                    if (JOBS.get(yc) or {}).get("status") == "queued":
-                        JOBS[yc].update(
-                            status="cancelled", ok=False,
-                            error="批次已取消，未提交未计费",
-                            finished=time.time())
-                JOBS[jid].update(
-                    done=i, current=None, stopped_reason="cancelled",
-                    note=f"批次已取消：已处理 {i} 段，剩余 "
-                         f"{len(todo) - i} 段未提交未计费，可一键续跑")
-                stopped = True
-                break
+                return {"ok": False, "cancelled": True}
             if body.only_missing:
                 # 排队期间该段已被「恢复下载」登记版本：跳过不重复扣费
                 try:
@@ -3085,11 +3104,12 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                         status="done", ok=True, phase="recovered_skip",
                         error="", finished=time.time(),
                         result={"index": x["index"], "skipped": "已恢复登记"})
-                    JOBS[jid]["done"] = i + 1
-                    continue
-            JOBS[jid].update(current=x["index"], done=i)
+                    return {"ok": True, "skipped": True}
+            with lock:
+                running.add(x["index"])
             JOBS[cid].update(status="running", started=time.time(),
                              phase="submitting")
+            _sync_batch()
             try:
                 res_seg = product_drama.run_segment_api(
                     proj, ep, x["index"], model=model,
@@ -3097,52 +3117,57 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                     progress_cb=lambda _cid=cid, **kw: JOBS[_cid].update(**kw))
                 JOBS[cid].update(status="done", ok=True, result=res_seg,
                                  finished=time.time())
-                consecutive_transient = 0
+                return {"ok": True}
             except Exception as e:  # noqa: BLE001 单段失败记录后继续其余段
                 _segment_job_failed(cid, e)
-                if getattr(e, "transient_submit", False):
-                    consecutive_transient += 1
-                else:
-                    consecutive_transient = 0
-                if consecutive_transient >= 3 and i + 1 < len(todo):
-                    # 平台连续3段提交404/502熔断：剩余未提交未计费，
-                    # 不再逐段无意义跑完（2026-12-16 铜鱼25段全失败）
-                    for y in todo[i + 1:]:
-                        JOBS[child_ids[y["index"]]].update(
-                            status="cancelled", ok=False,
-                            error="平台连续提交失败熔断停批，未提交未计费",
-                            finished=time.time())
-                    JOBS[jid].update(
-                        done=i + 1, current=None,
-                        stopped_reason="provider_transient", error=str(e),
-                        note=f"平台连续 3 段提交失败（404/502）已熔断停批："
-                             f"已处理 {i + 1} 段，剩余 {len(todo) - i - 1} "
-                             "段未提交未计费，平台恢复后一键续跑")
-                    stopped = True
-                    break
-                errs = list(JOBS[jid].get("errors") or [])
-                errs.append({"index": x["index"], "error": str(e)})
-                JOBS[jid].update(errors=errs)
-                if getattr(e, "balance", False) or \
-                        provider_errors.is_balance_error(str(e)):
-                    # 欠费立即停批：后续段不再逐段重复报错/提交
-                    for y in todo[i + 1:]:
-                        JOBS[child_ids[y["index"]]].update(
-                            status="cancelled", ok=False,
-                            error="余额不足停批，未提交未计费",
-                            finished=time.time())
-                    JOBS[jid].update(
-                        done=i + 1, current=None, stopped_reason="balance",
-                        error=str(e),
-                        note=f"余额不足已停止后续生成：已处理 {i + 1} 段，"
-                             f"剩余 {len(todo) - i - 1} 段未生成未计费，"
-                             "充值后重新一键生成")
-                    stopped = True
-                    break
-            JOBS[jid]["done"] = i + 1
-        if not stopped:
-            JOBS[jid].update(current=None)
-        JOBS[jid].update(status="done", ok=not JOBS[jid].get("errors"),
+                return {"ok": False, "error": str(e),
+                        "transient": bool(getattr(e, "transient_submit", False)),
+                        "balance": bool(getattr(e, "balance", False))
+                        or provider_errors.is_balance_error(str(e))}
+            finally:
+                with lock:
+                    running.discard(x["index"])
+
+        def _on_outcome(x, outcome):
+            state["done"] += 1
+            if not outcome.get("ok") and not outcome.get("cancelled"):
+                state["errors"].append(
+                    {"index": x["index"], "error": outcome.get("error", "")})
+                JOBS[jid].update(errors=list(state["errors"]))
+            _sync_batch()
+            return ""
+
+        result = video_concurrency.run_batch(
+            todo, _worker,
+            should_stop=lambda: "cancelled"
+            if JOBS[jid].get("cancel_requested") else "",
+            on_outcome=_on_outcome)
+        stopped = result["stopped_reason"]
+        not_started = result["not_started"]
+        if stopped:
+            label = {"cancelled": "批次已取消，未提交未计费",
+                     "balance": "余额不足停批，未提交未计费",
+                     "provider_transient":
+                         "平台连续提交失败熔断停批，未提交未计费"}[stopped]
+            for y in not_started:
+                yc = child_ids[y["index"]]
+                if (JOBS.get(yc) or {}).get("status") == "queued":
+                    JOBS[yc].update(status="cancelled", ok=False,
+                                    error=label, finished=time.time())
+            note = {
+                "cancelled": f"批次已取消：已处理 {state['done']} 段，"
+                             f"剩余 {len(not_started)} 段未提交未计费，可一键续跑",
+                "balance": f"余额不足已停止后续生成：已处理 {state['done']} 段，"
+                           f"剩余 {len(not_started)} 段未生成未计费，"
+                           "充值后重新一键生成",
+                "provider_transient":
+                    f"平台连续 3 段提交失败（404/502）已熔断停批："
+                    f"已处理 {state['done']} 段，剩余 {len(not_started)} "
+                    "段未提交未计费，平台恢复后一键续跑"}[stopped]
+            JOBS[jid].update(stopped_reason=stopped, note=note)
+        _sync_batch()
+        JOBS[jid].update(current=None, running_segments=[], queued_count=0,
+                         status="done", ok=not state["errors"],
                          finished=time.time())
     threading.Thread(target=_run_all, daemon=True).start()
     return JOBS[jid]
@@ -3254,7 +3279,7 @@ def product_drama_segments_generate_all_cancel(pid: str,
             cancelled.append(j.get("segment"))
     return {"ok": True, "job": bid, "cancelled_segments": sorted(
         x for x in cancelled if isinstance(x, int)),
-        "note": "排队段已取消未计费；当前段已扣费不强杀，"
+        "note": "排队段已取消未计费；在途段已扣费不强杀，"
                 "轮询到终态下载登记或标状态不明后批次停止，可一键续跑"}
 
 

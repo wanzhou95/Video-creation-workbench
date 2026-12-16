@@ -775,9 +775,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const b = d && d.batch_job;
     if (!b) return '';
     if (['queued', 'running'].includes(b.status))
-      return ' · ⏳ ' + (b.cancel_requested ? '批次取消中（当前段完成后停） ' : '批量生成中 ') +
+      return ' · ⏳ ' + (b.cancel_requested ? '批次取消中（在途段完成后停） ' : '批量生成中（并发' + (b.concurrency || 3) + '） ') +
         (b.done || 0) + '/' + (b.total || 0) +
-        (b.current ? ' · 当前段' + b.current : '') +
+        ((b.running_segments || []).length ? ' · 生成中段' + b.running_segments.join('、') : (b.current ? ' · 当前段' + b.current : '')) +
+        (b.queued_count ? ' · 排队' + b.queued_count : '') +
         ' · 已用时 ' + segElapsed(b.elapsed_seconds) +
         ((b.errors || []).length ? ' · 失败 ' + b.errors.length : '');
     if (b.note) return ' · ' + b.note;
@@ -794,7 +795,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       j.charge_state || '', (sg.versions || []).length,
       sg.selected || ''].join(':');
   }).join('|') + '#' + ((d.batch_job || {}).status || '') + ':' +
-    ((d.batch_job || {}).done || 0) + ':' + ((d.batch_job || {}).current || '');
+    ((d.batch_job || {}).done || 0) + ':' + ((d.batch_job || {}).current || '') +
+    ':' + ((d.batch_job || {}).running_segments || []).join(',') +
+    ':' + ((d.batch_job || {}).queued_count || 0);
   const segCaptureUi = scope => {
     const rootEl = scope || document;
     const videos = {};
