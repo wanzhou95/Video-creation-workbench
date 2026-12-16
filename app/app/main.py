@@ -74,6 +74,7 @@ _LOCKS: dict[str, threading.Lock] = {}   # 每个项目一把锁：同一项目�
 _LOCK_OWNERS: dict[str, dict] = {}       # key -> {jid, stage, pid, started}，报错/页面要能说清谁占着
 _LOCK_META = threading.Lock()
 LOCK_STALE_SEC = 3600                    # 持有超 1 小时视为卡死残留，自动释放（阶段正常远短于此）
+CANCEL_FORCE_SEC = 60                    # 点取消后当前模型调用最长再等 60 秒，超时强制标已取消释放锁
 
 
 def _lock_holder(key: str) -> dict | None:
@@ -83,13 +84,24 @@ def _lock_holder(key: str) -> dict | None:
         if not owner:
             return None
         job = JOBS.get(owner["jid"]) or {}
-        stale = (job.get("status") in _TERMINAL or not job
+        # 已点取消但当前模型调用迟迟不返回（LLM 无超时可阻塞数分钟）：
+        # 超过 CANCEL_FORCE_SEC 强制收敛为已取消并释放锁，用户可立刻重新操作；
+        # 旧线程返回后写文件仍被取消事件拦截，也不会误放新持有者的锁。
+        cancel_stale = bool(job.get("cancelling") and job.get("cancel_requested_at")
+                            and time.time() - job["cancel_requested_at"] > CANCEL_FORCE_SEC)
+        stale = (job.get("status") in _TERMINAL or not job or cancel_stale
                  or time.time() - owner["started"] > LOCK_STALE_SEC)
         if not stale:
             return dict(owner)
-        # 残留/卡死：标记原 job 已取消（若还挂着 running），强制释放锁
+        # 残留/卡死：标记原 job 终态（若还挂着 running），强制释放锁
         if job.get("status") == "running":
-            job.update(status="error", error="运行超时/残留锁已自动释放", finished=time.time())
+            if cancel_stale:
+                job.update(status="cancelled", ok=False, cancelling=False,
+                           error="已手动取消：当前模型调用超时未返回，已强制释放"
+                                 "（已落盘内容保留，未回滚）",
+                           finished=time.time())
+            else:
+                job.update(status="error", error="运行超时/残留锁已自动释放", finished=time.time())
         lock = _LOCKS.get(key)
         if lock is not None and lock.locked():
             lock.release()
@@ -1092,11 +1104,23 @@ def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""
         _JOB_CANCEL.pop(jid, None)
         return
     cancel_event = _JOB_CANCEL.setdefault(jid, threading.Event())
-    # 运行前快照目标文档：取消后恢复，绝不让半成品覆盖已有内容
+    # 运行前把目标文档备份到 历史/（可恢复），但取消绝不回滚覆盖已落盘新内容：
+    # 2026-12-16 实测续写已生成到 54 段，用户点取消后旧逻辑恢复运行前
+    # 51 段快照，刚生成的 52–54 段被丢弃。取消只停后续生成。
     _st = STAGES[stage]
     _target = ((p.root / _st.target) if getattr(_st, "target_scope", "ep") == "root"
                else (p.ep_dir(ep) / _st.target))
-    _snapshot = _target.read_bytes() if _target.is_file() else None
+    if _target.is_file():
+        try:
+            _hist = _target.parent / "历史"
+            _hist.mkdir(parents=True, exist_ok=True)
+            _n = 1
+            while (_hist / f"{_target.stem}_v{_n}{_target.suffix}").exists():
+                _n += 1
+            (_hist / f"{_target.stem}_v{_n}{_target.suffix}").write_bytes(
+                _target.read_bytes())
+        except OSError:
+            pass
     try:
         brief_file = p.resolve("输入/卖点.md")
         brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
@@ -1106,26 +1130,21 @@ def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""
                       on_turn=_emit, user_instruction=user_instruction,
                       cancel_event=cancel_event)
         if cancel_event.is_set() or getattr(r, "cancelled", False):
-            # 真取消：恢复运行前快照（原来没有就删掉半成品），已有内容不被破坏
-            try:
-                if _snapshot is None:
-                    _target.unlink(missing_ok=True)
-                else:
-                    _target.parent.mkdir(parents=True, exist_ok=True)
-                    _target.write_bytes(_snapshot)
-            except OSError:
-                pass
-            job.update(status="cancelled", ok=False, turns=r.turns, tokens=r.usage,
-                       error="已被手动取消，结果未回写（已恢复生成前内容）",
-                       log=r.log[-12:], finished=time.time())
+            # 真取消：只停后续生成，已落盘内容原样保留不回滚
+            # （运行前版在 历史/ 备份里，需要时可手动恢复）
+            if job.get("status") == "running":
+                job.update(status="cancelled", ok=False, cancelling=False,
+                           turns=r.turns, tokens=r.usage,
+                           error="已被手动取消：已停止后续生成，已落盘内容保留（未回滚）",
+                           log=r.log[-12:], finished=time.time())
         elif job.get("status") == "running":
             # 只回传最近 12 条日志给前端展示；完整日志在 CLI 模式才落 .engine-<stage>.log
             job.update(status="done", ok=r.ok, turns=r.turns, tokens=r.usage,
                        check_output=r.check_output, log=r.log[-12:], finished=time.time())
     except Exception as e:  # noqa: BLE001 —— 线程内异常必须落到 job，否则前端轮询永远 running
-        if cancel_event.is_set():
-            job.update(status="cancelled", ok=False,
-                       error="已被手动取消，结果未回写（已恢复生成前内容）",
+        if cancel_event.is_set() and job.get("status") == "running":
+            job.update(status="cancelled", ok=False, cancelling=False,
+                       error="已被手动取消：已停止后续生成，已落盘内容保留（未回滚）",
                        finished=time.time())
         elif job.get("status") == "running":
             job.update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
@@ -1337,6 +1356,9 @@ def job_status(jid: str):
     job = JOBS.get(jid)
     if not job:
         raise HTTPException(404, "任务不存在")
+    if job.get("status") == "running" and job.get("cancelling") and job.get("pid"):
+        _lock_holder(_project_lock_key(job["pid"]))   # 取消超时则强制收敛+释放锁
+        job = JOBS.get(jid) or job
     out = dict(job)
     if job["status"] == "running":
         out["elapsed"] = round(time.time() - job["started"], 1)
@@ -1357,9 +1379,15 @@ def run_lock_status(pid: str):
     if not holder:
         return {"locked": False}
     job = JOBS.get(holder["jid"]) or {}
+    cancelling = bool(job.get("cancelling"))
+    cancel_elapsed = (round(time.time() - job["cancel_requested_at"], 1)
+                      if cancelling and job.get("cancel_requested_at") else 0)
     return {"locked": True, "stage": holder["stage"], "jid": holder["jid"],
             "stage_label": node_layer.STAGE_LABELS.get(holder["stage"], holder["stage"]),
             "model": job.get("model") or settings.text_model_label(),
+            "cancelling": cancelling, "cancel_elapsed": cancel_elapsed,
+            "cancel_force_in": max(0, round(CANCEL_FORCE_SEC - cancel_elapsed, 1))
+            if cancelling else None,
             "events_tail": list(job.get("events") or [])[-8:],
             "started": holder["started"], "elapsed": round(time.time() - holder["started"], 1)}
 
@@ -1368,9 +1396,10 @@ def run_lock_status(pid: str):
 def run_lock_cancel(pid: str):
     """取消正在运行的阶段（项目属主/管理员经中间件校验）。
 
-    真取消语义：置取消事件，引擎在当前模型调用结束后停下、不执行写文件，
-    并恢复运行前快照；锁在线程真正退出后释放（避免旧线程与新运行并发写同一文档）。
-    当前这一轮模型调用无法强杀，其 token 费用已产生，后续轮次不再调用。"""
+    真取消语义：置取消事件并落库 cancelling+时间，引擎在当前模型调用
+    结束后停下、不再写文件；已落盘内容保留不回滚（运行前版在 历史/）。
+    当前调用无法强杀，但超过 CANCEL_FORCE_SEC 未返回就强制标已取消释放锁
+    （旧线程写文件仍被取消事件拦截），刷新后状态一致不复活运行中。"""
     _project(pid)
     key = _project_lock_key(pid)
     holder = _lock_holder(key)
@@ -1388,15 +1417,17 @@ def run_lock_cancel(pid: str):
                 "status": "cancelled"}
     ev.set()
     if job is not None and job.get("status") == "running":
-        job.update(cancelling=True)
+        job.update(cancelling=True,
+                   cancel_requested_at=job.get("cancel_requested_at") or time.time())
         evts = job.get("events")
         if evts is not None:
             evts.append({"t": time.time(), "turn": 0, "action": "cancel",
-                         "chunk": "已请求取消：当前模型调用结束后停止，结果不回写",
+                         "chunk": "取消中：停止后续生成，已落盘内容保留",
                          "usage": {}})
     return {"locked": True, "cancelled": True, "stage": holder["stage"],
             "status": "cancelling",
-            "message": "已请求取消：当前模型调用结束后停止，结果不回写并恢复生成前内容"}
+            "message": f"取消中：已停止后续生成，已落盘内容保留不回滚；"
+                       f"当前模型调用最长再等 {CANCEL_FORCE_SEC} 秒自动释放"}
 
 
 @app.post("/api/projects/{pid}/check")

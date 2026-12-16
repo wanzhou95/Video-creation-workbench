@@ -4932,16 +4932,20 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     bar.style.cssText = 'margin-left:8px;font-size:13px;font-weight:600;color:#f0b429';
     const mins = Math.floor((info.elapsed || 0) / 60);
     const tail = (info.events_tail || []).slice(-1)[0];
-    bar.textContent = `⏳ ${info.stage_label || info.stage}（${info.stage}）运行中 · 模型 ${info.model || ''}` +
-      ` · 已 ${mins} 分钟${tail ? ' · ' + tail.chunk : ''}` +
-      (info.elapsed > 300 ? ' · ⚠ 超过 5 分钟，建议取消重试或查文本 API' : '');
+    bar.textContent = info.cancelling
+      ? `🛑 ${info.stage_label || info.stage}取消中…已等待 ${Math.round(info.cancel_elapsed || 0)} 秒` +
+        `，最长再等 ${Math.ceil(info.cancel_force_in || 0)} 秒自动释放 · 已落盘内容保留不回滚`
+      : `⏳ ${info.stage_label || info.stage}（${info.stage}）运行中 · 模型 ${info.model || ''}` +
+        ` · 已 ${mins} 分钟${tail ? ' · ' + tail.chunk : ''}` +
+        (info.elapsed > 300 ? ' · ⚠ 超过 5 分钟，建议取消重试或查文本 API' : '');
     const cancel = document.createElement('button');
     cancel.className = 'btn btn-ghost btn-sm';
-    cancel.textContent = '取消运行';
+    cancel.textContent = info.cancelling ? '取消中…' : '取消运行';
+    cancel.disabled = !!info.cancelling;
     cancel.onclick = async () => {
       const ok = await appConfirm({ icon: '🛑', title: '取消正在运行的生成',
-        message: `取消「${info.stage_label || info.stage}」？当前模型调用结束后停止，` +
-          '结果不回写并恢复生成前内容；当前这一轮的 token 费用已产生。',
+        message: `取消「${info.stage_label || info.stage}」？停止后续生成，已落盘内容保留不回滚；` +
+          '当前模型调用最长再等 60 秒自动释放，其 token 费用已产生。',
         okText: '取消生成', cancelText: '继续生成', danger: true });
       if (!ok) return;
       cancel.disabled = true; cancel.textContent = '取消中…';
@@ -5202,7 +5206,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     }
     if (opts && opts.instruction) lines.push('修改意见（最高优先级）：' + opts.instruction);
     const exists = /重新生成|重生/.test(btn.textContent || '');
-    if (exists) lines.push('⚠ 已有' + label + '：确认后将重新生成并覆盖当前内容（取消生成则恢复覆盖前内容）');
+    if (exists) lines.push('⚠ 已有' + label + '：确认后将重新生成并覆盖当前内容（运行前版备份到历史/，取消不回滚已落盘内容）');
     return appConfirm({
       icon: isMuse ? '🟣' : '✨',
       title: (exists ? '重新生成' : '生成') + label,
@@ -5257,7 +5261,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       }
       notify(`已提交${label}生成（模型 ${job.model || ''}），生成中可点「取消生成」`);
       live.textContent = `⏳ 已提交 · ${job.stage_label || label}（${stage}）· 模型 ${job.model || ''}（原配置文本 API）· 已运行 0s`;
-      // 生成中取消按钮：真取消（后端停后续调用、不回写、恢复生成前内容）
+      // 生成中取消按钮：真取消（后端停后续调用、已落盘内容保留不回滚）
       let cancelBtn = document.getElementById('genCancelBtn');
       if (cancelBtn) cancelBtn.remove();
       cancelBtn = document.createElement('button');
@@ -5267,7 +5271,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       cancelBtn.style.marginLeft = '8px';
       cancelBtn.onclick = async () => {
         const ok = await appConfirm({ icon: '🛑', title: '取消生成' + label,
-          message: '当前模型调用结束后停止，结果不回写并恢复生成前内容；当前这一轮的 token 费用已产生，后续轮次不再调用。',
+          message: '停止后续生成，已落盘内容保留不回滚；当前模型调用最长再等 60 秒自动释放，其 token 费用已产生，后续轮次不再调用。',
           okText: '取消生成', cancelText: '继续生成', danger: true });
         if (!ok) return;
         cancelBtn.disabled = true; cancelBtn.textContent = '取消中…';
@@ -5305,16 +5309,18 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const secs = Math.round((Date.now() - t0) / 1000);
         btn.textContent = `${turnsSeen ? 'T' + turnsSeen : '生成中'} ${secs}s`;
         const tail = (j.events_tail || []).slice(-1)[0] || (j.log_tail || []).slice(-1)[0];
-        live.textContent = `⏳ ${j.stage_label || label}（${stage}）· 模型 ${j.model || ''} · 已运行 ${secs}s` +
-          (tail ? ' · ' + (tail.chunk || tail) : '') +
-          (secs > 300 ? ' · ⚠ 超过 5 分钟，建议取消重试或查文本 API' : '');
+        live.textContent = j.cancelling
+          ? `🛑 ${label}取消中…已落盘内容保留不回滚，最长再等 60 秒自动释放`
+          : `⏳ ${j.stage_label || label}（${stage}）· 模型 ${j.model || ''} · 已运行 ${secs}s` +
+            (tail ? ' · ' + (tail.chunk || tail) : '') +
+            (secs > 300 ? ' · ⚠ 超过 5 分钟，建议取消重试或查文本 API' : '');
         await sleep(2000);
         j = await api('/api/jobs/' + job.id);
       }
       if (stream) { try { stream.close(); } catch (_) {} }
       if (j.status === 'cancelled') {
         await reload();
-        notify(`《${label}》已取消，结果未回写，已恢复生成前内容，可重新生成`);
+        notify(`《${label}》已取消：已停止后续生成，已落盘内容保留，可继续操作`);
       } else if (j.status === 'done' && j.ok) {
         await reload();
         notify(`《${label}》已生成并回写 · ${j.turns} 轮 · ${(Date.now() - t0) / 1000 | 0}s`);
