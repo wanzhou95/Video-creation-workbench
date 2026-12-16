@@ -125,3 +125,53 @@ def test_bare_segment_head_mirror_shots_and_ref_line():
     assert s2["duration"] == 5.0
     assert pd.validate_segments(r, "seedance-2.5") == []
     assert {a["kind"] for a in pd.extract_assets(r)} == {"scene", "character"}
+
+
+XIAOJIE = """小节32　（约13.5s · 4:53–7:29）
+场景：白天｜小店·店堂（试吃）｜小店：木格花窗、货架、茶台
+人物：阿青、阿蓝
+站位：店堂柜台后
+参考图：场景【04_小店店堂】｜角色【阿青_店里、阿蓝】
+镜号1（2.5s）：【近景】阿青开口。
+镜号2（2s）：【特写】阿蓝点头。
+镜号3（2.5s）：【中景】阿青递茶。
+镜号4（2.5s）：【近景】阿蓝尝一口。
+镜号5（2s）：【特写】茶汤特写。
+镜号6（2s）：【双人中景】两人对视。
+小节33　（约5s · 4:53–7:29）
+场景：白天｜小店·直播台｜茶台前：手机支架、玻璃壶
+人物：阿青
+参考图：场景【05_小店直播台】｜角色【阿青_店里】
+镜号1（5s）：【全景】阿青对镜头举杯，正文提到小节32不算新段。
+小节34｜门口（约6s）
+场景：夜晚｜小店门口
+人物：阿蓝
+参考图：场景【06_小店门口】｜角色【阿蓝】
+镜号1（3s）：【中景】阿蓝关门。
+镜号2（3s）：【全景】招牌熄灯。
+"""
+
+
+def test_xiaojie_heads_from_32_mirror_shots_and_ref_line():
+    r = pd.parse_segment_prompts(XIAOJIE)
+    assert [s["label"] for s in r["segments"]] == ["小节32", "小节33", "小节34"]
+    assert [s["duration"] for s in r["segments"]] == [13.5, 5.0, 6.0]
+    assert r["total_seconds"] == 24.5
+    s1 = r["segments"][0]
+    assert s1["title"] == "小店·店堂（试吃）" and s1["scene"] == s1["title"]
+    assert [u["file"] for u in s1["uploads"]] == [
+        "s04_小店店堂.jpg", "C01_阿青_店里.jpg", "C02_阿蓝.jpg"]
+    assert r["segments"][2]["title"] == "门口"
+    # 节选从 32 起不报段号不连续；跳号仍报
+    assert pd.validate_segments(r, "seedance-2.5") == []
+    bad = pd.parse_segment_prompts(XIAOJIE.replace("小节34", "小节36"))
+    assert any("段号不连续" in e
+               for e in pd.validate_segments(bad, "seedance-2.5"))
+    assert {a["file"] for a in pd.extract_assets(r)} == {
+        "s04_小店店堂.jpg", "s05_小店直播台.jpg", "s06_小店门口.jpg",
+        "C01_阿青_店里.jpg", "C02_阿蓝.jpg"}
+    errs = pd.validate_segments(pd.parse_segment_prompts("# 无段\n"), "wan3")
+    assert "小节N（约Xs）" in errs[0]
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
+          ).read_text(encoding="utf-8")
+    assert "小节N（约Xs）" in js

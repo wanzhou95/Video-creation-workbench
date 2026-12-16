@@ -179,6 +179,13 @@ _SHOT_LINE = re.compile(r"分镜\s*(\d+)\s*[（(]\s*([\d.]+)\s*[-–~]\s*([\d.]+
 # 角色【林挽清_果坊、林父】」「镜号1（2.5s）：…」共 N 镜。
 # 整行仅段号±上/下才算标题，防正文「段1里他说…」误匹配。
 _SEG_HEAD_BARE = re.compile(r"^段\s*(\d+)\s*(上|下)?\s*$", re.M)
+# ⑤ 小节标题格式（2026-12-16 用户实测）：「小节32　（约13.5s ·
+# 4:53–7:29）」全角空格+约时长+时间范围，随后同裸段的场景/人物/
+# 站位/参考图/镜号行；小节号可从任意号起（节选文档 32–52）。
+_SEG_HEAD_XIAOJIE = re.compile(
+    r"^(?:#{2,3}\s*)?小节\s*(\d+)\s*(上|下)?"
+    r"(?:\s*[｜|:：]\s*([^（(\n]+?))?"
+    r"(?:\s*[（(]\s*约?\s*([\d.]+)\s*s[^）)]*[）)])?\s*$", re.M)
 _MIRROR_SHOT = re.compile(
     r"镜号\s*(\d+)\s*[（(]\s*([\d.]+)\s*s\s*[）)]\s*[:：]\s*(.*)")
 _REF_LINE = re.compile(r"^参考图\s*[:：]\s*(.+)$", re.M)
@@ -190,7 +197,8 @@ SEGMENT_FORMAT_HINT = (
     "支持段标题格式：「## 段 N｜场 M｜场景 · 标题」、"
     "「## 场 M｜场景名」+「### 段 N｜标题」，或纯文本粘贴格式"
     "「场 M｜场景名」+「段 N｜标题」（段 N 上/下亦可），或单独一行"
-    "「段N」+场景/人物/参考图/镜号行")
+    "「段N」+场景/人物/参考图/镜号行，或「小节N（约Xs）」+"
+    "场景/人物/参考图/镜号行")
 
 
 def _segment_parse_diagnosis(text: str) -> str:
@@ -198,7 +206,7 @@ def _segment_parse_diagnosis(text: str) -> str:
     near = []
     for no, line in enumerate((text or "").splitlines(), 1):
         t = line.strip()
-        if t and re.search(r"段\s*\d+|第\s*\d+\s*段|场\s*\d+|"
+        if t and re.search(r"段\s*\d+|第\s*\d+\s*段|小节\s*\d+|场\s*\d+|"
                            r"上传素材|分镜\s*\d+|镜号\s*\d+", t):
             near.append(f"第{no}行「{t[:50]}」")
         if len(near) >= 3:
@@ -208,7 +216,8 @@ def _segment_parse_diagnosis(text: str) -> str:
                 "如单独一行「段 1｜本段标题」")
     return ("最接近的标记：" + "；".join(near) +
             "。段标题需单独一行且段号后跟分隔符与标题，"
-            "如「段 1｜掀桌」或「## 段 1｜场 1｜场景 · 标题」")
+            "如「段 1｜掀桌」「## 段 1｜场 1｜场景 · 标题」，"
+            "或单独一行「段N」「小节N（约Xs）」后跟场景/镜号行")
 
 
 def _upload_name_from_prompt(prompt: str, n: int) -> str:
@@ -249,6 +258,8 @@ def parse_segment_prompts(text: str) -> dict:
     events += [(h.start(), "seg", h) for h in _SEG_HEAD.finditer(text)]
     events += [(h.start(), "seg_bare", h)
                for h in _SEG_HEAD_BARE.finditer(text)]
+    events += [(h.start(), "seg_xiaojie", h)
+               for h in _SEG_HEAD_XIAOJIE.finditer(text)]
     events.sort(key=lambda x: x[0])
     segments = []
     _ref_files: dict[str, dict] = {}   # 参考图行资产名→文件/编码（跨段稳定）
@@ -279,14 +290,22 @@ def parse_segment_prompts(text: str) -> dict:
             prompt = "\n".join(keep).strip()
         declared = int(h.group(1))
         part = h.group(2) or ""
-        if kind == "seg_bare":
+        if kind in ("seg_bare", "seg_xiaojie"):
             seg_scene_no = cur_scene_no
             sm = re.search(r"^场景\s*[:：]\s*(.+)$", body, re.M)
-            raw_title = sm.group(1).strip() if sm else f"段{declared}{part}"
+            scene_line = sm.group(1).strip() if sm else ""
+            # 场景行「白天｜小店·店堂（试吃）｜小店：木格窗…」取中段
+            # 作标题/场景名，不把整行描述塞进段卡标题
+            parts = [x.strip() for x in scene_line.split("｜") if x.strip()]
+            scene_title = parts[1] if len(parts) >= 2 else scene_line
+            head_title = (h.group(3) or "").strip() \
+                if kind == "seg_xiaojie" else ""
+            raw_title = head_title or scene_title or \
+                f"{'小节' if kind == 'seg_xiaojie' else '段'}{declared}{part}"
         else:
             seg_scene_no = int(h.group(3)) if h.group(3) else cur_scene_no
             raw_title = h.group(4).strip()
-        if kind == "seg_bare":
+        if kind in ("seg_bare", "seg_xiaojie"):
             scene = raw_title
             title = raw_title
         elif cur_scene:
@@ -376,11 +395,15 @@ def parse_segment_prompts(text: str) -> dict:
                               "end": round(acc + d, 1), "text": t.strip()})
                 acc += d
         duration = round(max((s["end"] for s in shots), default=0.0), 1)
-        if not duration and kind == "seg_bare":
-            duration = 11.8  # 无镜号时长回退默认段长
+        if not duration and kind in ("seg_bare", "seg_xiaojie"):
+            # 无镜号时长：小节标题「约Xs」优先，否则回退默认段长
+            duration = float(h.group(4)) if kind == "seg_xiaojie" \
+                and h.group(4) else 11.8
         segments.append({
             "index": len(segments) + 1, "declared_index": declared,
-            "part": part, "label": f"段{declared}{part}",
+            "part": part,
+            "label": f"{'小节' if kind == 'seg_xiaojie' else '段'}"
+                     f"{declared}{part}",
             "scene_no": seg_scene_no,
             "title": title, "scene": scene, "uploads": uploads,
             "prompt": prompt, "shots": shots, "duration": duration,
@@ -437,8 +460,7 @@ def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
         declared = s.get("declared_index") or s["index"]
         part = s.get("part") or ""
         if pos == 1:
-            if declared != 1:
-                errors.append(f"{tag}: 段号不连续（期望段1）")
+            pass  # 节选文档可从任意号起（如小节32–52），只查后续连续
         elif declared == prev_declared:
             if not (prev_part == "上" and part == "下"):
                 errors.append(f"{tag}: 段号重复（同段拆分请标上/下）")

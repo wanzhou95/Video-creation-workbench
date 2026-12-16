@@ -5398,7 +5398,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       if (!pv.can_import) {
         return notify('未解析到任何段：' +
           (pv.diagnosis || (pv.errors && pv.errors[0]) ||
-            '支持「段 N｜标题」纯文本或「## 段 N｜场 M｜场景 · 标题」') +
+            '支持「段 N｜标题」「段N」「小节N（约Xs）」纯文本或「## 段 N｜场 M｜场景 · 标题」') +
           '，已拒绝导入，现有视频提示词.md 未改动');
       }
       const lines = [
@@ -5823,7 +5823,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             const go = await appConfirm({ icon: '⚠️', title: '解析不到段落',
               message: '这份视频提示词解析不到任何段：' +
                 (pv.diagnosis || (pv.errors && pv.errors[0]) ||
-                  '支持「段 N｜标题」纯文本或「## 段 N｜场 M｜场景 · 标题」') +
+                  '支持「段 N｜标题」「段N」「小节N（约Xs）」纯文本或「## 段 N｜场 M｜场景 · 标题」') +
                 '。保存后④设定图与⑤段卡片将无段可用。仍要保存吗？',
               okText: '仍要保存', cancelText: '返回修改', danger: true });
             if (!go) { syncState(); return; }
