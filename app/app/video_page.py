@@ -408,6 +408,8 @@ def preview(user: dict, pid: str, *, prompt: str, model: str,
             "missing": matched["missing"], "warnings": warnings,
             "unit_price_per_second": unit, "estimated_cost": cost,
             "price_estimated": estimated, "ready": ready, "hint": hint,
+            "platform_seconds": price["platform_seconds"],
+            "duration_note": price["duration_note"],
             "resolutions": spec["resolutions"],
             "duration_min": spec["duration_min"],
             "duration_max": spec["duration_max"]}

@@ -171,7 +171,11 @@ def validate(*, prompt: str, model: str, mode: str, duration: float,
     res = (resolution or spec.get("default_resolution") or "720P").upper()
     if res not in spec["resolutions"]:
         raise ValueError(f"{spec['label']} 不支持分辨率 {resolution}（可用: {spec['resolutions']}）")
-    dur = int(round(float(duration or 0)))
+    # Seedance 2.5 小数时长向上取整（13.5→14 生成/计费，用户定口径）
+    import math as _math
+    dur = (_math.ceil(float(duration or 0) - 1e-9)
+           if model == "seedance-2.5"
+           else int(round(float(duration or 0))))
     if dur < spec["duration_min"] or dur > spec["duration_max"]:
         raise ValueError(f"{spec['label']} 时长须 {spec['duration_min']}–{spec['duration_max']} 秒")
     need = {"text_to_video": (0, 0), "first_frame": (1, 1),

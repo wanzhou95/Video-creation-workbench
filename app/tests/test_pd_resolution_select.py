@@ -46,21 +46,21 @@ def env(tmp_path, monkeypatch):
 
 def test_480_price_and_persistence(env):
     c, _ = env
-    # Seedance 2.5 无保存选择时默认 480P：11.8 × 0.18 → 向上取整 2.13
+    # Seedance 2.5 默认 480P：11.8→12s × 0.18 = 2.16
     d = c.get(f"{BASE}/segments").json()
     assert d["resolution"] == "480P"
     assert d["resolutions"] == ["480P", "720P"]
     assert d["price_per_second"] == {"480P": 0.18, "720P": 0.31}
-    assert d["segments"][0]["price"]["cost"] == 2.13
-    assert d["preview_total_cost"] == round(2.13 * len(d["segments"]), 2)
+    assert d["segments"][0]["price"]["cost"] == 2.16
+    assert d["preview_total_cost"] == round(2.16 * len(d["segments"]), 2)
     assert c.get(f"{BASE}/settings").json()["resolution"] == "480P"
-    # 手动切 720P 持久化保留：11.8s × 0.31 = 3.66
+    # 手动切 720P 持久化保留：12s × 0.31 = 3.72
     r = c.put(f"{BASE}/settings", json={"resolution": "720P"})
     assert r.status_code == 200, r.text
     assert r.json()["settings"]["resolution"] == "720P"
     d = c.get(f"{BASE}/segments").json()
     assert d["resolution"] == "720P"
-    assert d["segments"][0]["price"]["cost"] == 3.66
+    assert d["segments"][0]["price"]["cost"] == 3.72
     assert c.get(f"{BASE}/settings").json()["resolution"] == "720P"
 
 

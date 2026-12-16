@@ -155,7 +155,8 @@ def test_preview_price_refs_and_paid_gate(env, monkeypatch):
     assert r.status_code == 200, r.text
     pv = r.json()
     assert pv["refs"] == ["C01_张佳琳.jpg"]
-    assert pv["estimated_cost"] == 2.13      # 11.8s × 0.18 向上取整
+    assert pv["estimated_cost"] == 2.16      # 11.8→12s × 0.18
+    assert pv["platform_seconds"] == 12 and "按12s生成/计费" in pv["duration_note"]
     # 不传分辨率默认 480P；手动 720P 保留
     pv = client.post(f"/api/video/projects/{pid}/segments/preview", json={
         "prompt": "图1=C01 走进房间", "model": "seedance-2.5",

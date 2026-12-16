@@ -17,15 +17,30 @@ def test_registry_and_price():
     assert spec["label"] == "Seedance 2.5（Ciyuan）"
     assert spec["ref_image_max"] == 10
     assert spec["resolutions"] == ["480P", "720P"]
-    # 11.8s × 0.31 = 3.658 → 向上取整 3.66 积分≈元
+    # 11.8s 向上取整 12s × 0.31 = 3.72 积分≈元
     p = pd.segment_price("seedance-2.5", 11.8, "720P")
-    assert p["cost"] == 3.66 and p["unit_price_per_second"] == 0.31
+    assert p["cost"] == 3.72 and p["unit_price_per_second"] == 0.31
     assert p["estimated"] is False and "积分" in p["price_note"]
     assert pd.segment_price("seedance-2.5", 4, "480P")["cost"] == 0.72
     with pytest.raises(ValueError):  # Ciyuan 无 1080P
         pd.segment_price("seedance-2.5", 4, "1080P")
     # Seedance 2.0 保持方舟不变
     assert pd.VIDEO_MODELS["seedance"]["provider"] == "ark"
+
+
+def test_ciyuan_platform_seconds_ceil_billed_exact():
+    # 用户口径：13.5→14 生成/计费（¥2.52）；整数不变
+    p = pd.segment_price("seedance-2.5", 13.5, "480P")
+    assert p["platform_seconds"] == 14 and p["billed_seconds"] == 14
+    assert p["cost"] == 2.52 and "原13.5s→按14s生成/计费" in p["duration_note"]
+    p2 = pd.segment_price("seedance-2.5", 14.5, "480P")
+    assert p2["platform_seconds"] == 15 and p2["cost"] == 2.7
+    p3 = pd.segment_price("seedance-2.5", 10, "480P")
+    assert p3["platform_seconds"] == 10 and p3["duration_note"] == ""
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
+          ).read_text(encoding="utf-8")
+    assert "segDurationText" in js and "平台生成约" in js
+    assert "duration_note" in js and "成片实际" in js
 
 
 def test_ciyuan_payload(tmp_path, monkeypatch):
@@ -36,7 +51,7 @@ def test_ciyuan_payload(tmp_path, monkeypatch):
                              resolution="720P", negative="No text",
                              first_frame=first)
     assert body["model"] == "FY-seedance2.5-flash"
-    assert body["seconds"] == 11.8 and body["aspect_ratio"] == "9:16"
+    assert body["seconds"] == 12 and body["aspect_ratio"] == "9:16"  # 11.8 向上取整提交
     assert body["resolution"] == "720p"
     assert body["images"][0].startswith("data:image/jpeg;base64,")
     assert body["first_frame"].startswith("data:image/jpeg;base64,")

@@ -569,6 +569,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     s.job && s.job.status === 'error' ? 'failed' : '',
     s.versions && s.versions.length ? 'generated' : 'ungenerated',
     s.selected ? 'selected' : ''].filter(Boolean).join(' ');
+  const segDurationText = s => {
+    const p = s.price || {};
+    const base = s.duration + 's';
+    return (p.duration_note ? base + '（平台生成约' + p.platform_seconds + 's）' : base) +
+      ' · ¥' + p.cost;
+  };
   const segStatusText = s => {
     const j = s.job;
     if (j && j.charge_state === 'unknown')
@@ -595,8 +601,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     }
     if (j && j.status === 'cancelled')
       return '已取消/未提交：' + String(j.error ? j.error : '').slice(0, 120);
+    const selVer = (s.versions || []).find(v => v.version === s.selected);
     return (s.selected ? '已选定 v' + s.selected
       : (s.versions && s.versions.length ? '已生成 ' + s.versions.length + ' 版 · 未选定' : '未生成')) +
+      (selVer && selVer.actual_seconds ? ' · 成片实际 ' + selVer.actual_seconds + 's' : '') +
       (s.muse_task ? ' · Muse任务 ' + s.muse_task.status : '');
   };
   const segBatchText = d => {
@@ -3138,7 +3146,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 '" data-seg-tags="' + segTags(sg) + '">' +
                 '<div class="seg-title"><b title="' + esc(sg.label || ('段' + sg.index)) + '｜' + esc(sg.title) + '">' +
                 esc(sg.label || ('段' + sg.index)) + '｜' + esc(sg.title) + '</b><span class="seg-meta">' +
-                sg.duration + 's · ¥' + sg.price.cost + '</span></div>' +
+                segDurationText(sg) + '</span></div>' +
                 '<div style="display:flex;gap:5px;flex-wrap:wrap">' + thumbs + '</div>' +
                 '<div data-seg-status="' + sg.index + '" style="color:var(--txt2);font-size:12px">' + esc(segStatusText(sg)) + '</div>' +
                 segMissingHtml(sg, '<button class="btn btn-ghost btn-sm" data-node-go-assets="1">去④补齐</button>') +
@@ -6309,7 +6317,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               ? `<a class="btn btn-ghost btn-sm" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}&download=1&dl_name=${encodeURIComponent(sel.download_name || (ep + '_段' + String(s.index).padStart(3, '0') + '_v' + sel.version))}" download>下载</a>` : '';
             return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" data-seg-tags="${segTags(s)}">` +
               `<div class="seg-title"><b title="${esc(s.label || ('段' + s.index))}｜${esc(s.title)}">${esc(s.label || ('段' + s.index))}｜${esc(s.title)}</b>` +
-              `<span class="seg-meta">${s.duration}s · ¥${s.price.cost}</span></div>` +
+              `<span class="seg-meta">${segDurationText(s)}</span></div>` +
               `<div style="display:flex;gap:5px;flex-wrap:wrap">${thumbs}</div>` +
               `<div data-seg-status="${s.index}" style="color:var(--txt2);font-size:12px">${esc(segStatusText(s))}</div>` +
               segMissingHtml(s, '<button class="btn btn-ghost btn-sm pdGoStep4Card">去④补齐</button>') +
@@ -6341,7 +6349,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 msg: `段${idx} 还缺设定图：${seg.missing.join('、')}。先去④设定图补齐，再回来生成本段。` });
             }
             if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-              message: `API 套生成段${idx}：${d.model_label} · ${d.resolution} · ${seg.duration}s · ¥${seg.price.cost}` }))) return;
+              message: `API 套生成段${idx}：${d.model_label} · ${d.resolution} · ${seg.duration}s · ¥${seg.price.cost}` +
+                (seg.price.duration_note ? '\n' + seg.price.duration_note : '') }))) return;
             b.disabled = true;
             try {
               const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/${idx}/generate?ep=${ep}`,
@@ -8445,7 +8454,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           : '无（纯文生视频）') +
           ' ｜ ' + pv.label + ' ' + pv.resolution + ' ' + pv.duration +
           's ｜ ' + vpMoney(pv.estimated_cost) +
-          (pv.price_estimated ? '（估算）' : '');
+          (pv.price_estimated ? '（估算）' : '') +
+          (pv.duration_note ? ' ｜ ' + pv.duration_note : '');
         if (pv.missing.length) t += ' ｜ ⚠ 缺图：' + pv.missing.join('、');
         (pv.warnings || []).forEach(w => { t += ' ｜ ⚠ ' + w; });
         if (!pv.ready) t += ' ｜ ⚠ ' + pv.hint;
@@ -8475,6 +8485,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         '\n分辨率：' + seg.resolution + ' ｜ 时长：' + seg.duration +
         's ｜ 画幅：' + seg.aspect + '\n挂图：' + refs +
         '\n预计费用：' + cost +
+        (pv && pv.duration_note ? '\n' + pv.duration_note : '') +
         (pv && pv.warnings && pv.warnings.length
           ? '\n⚠ ' + pv.warnings.join('\n⚠ ') : '') });
   }

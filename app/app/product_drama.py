@@ -71,7 +71,7 @@ VIDEO_MODELS: dict[str, dict] = {
     },
     # Seedance 2.5 来源=Ciyuan 平台 FY-seedance2.5-flash（2026-12-15 用户决定，
     # 方舟账号未开通）：4–30s、仅 480p/720p、参考图≤10、积分/秒 0.18/0.31
-    # （1 积分≈1 元，提交按秒×单价向上取整 0.01 积分，失败自动退）。
+    # （1 积分≈1 元；小数时长向上取整秒生成/计费，失败自动退）。
     "seedance-2.5": {
         "label": "Seedance 2.5（Ciyuan）", "provider": "ciyuan",
         "model_id": "FY-seedance2.5-flash", "prime_model_id": "",
@@ -134,6 +134,20 @@ def plan_segments(target_seconds: float, model: str = "wan3",
             "total_seconds": round(sum(durations), 1)}
 
 
+def platform_seconds(model: str, duration: float) -> float:
+    """平台生成秒数：Ciyuan 实测向上取整到整秒成片（11.8→12.04s、
+    14.5→15.04s，2026-12-16 两段真任务）；用户定口径小数一律向上
+    取整作为生成与计费秒（13.5→14），提交 seconds 同步取整，
+    不再出现标 13.5 生成 15 的错位。百炼/方舟 payload int(round)。"""
+    spec = model_spec(model)
+    d = float(duration or 0)
+    if spec["provider"] == "ciyuan":
+        return float(math.ceil(d - 1e-9))
+    if spec["provider"] in ("dashscope", "ark", "minimax"):
+        return float(int(round(d)))
+    return d
+
+
 def segment_price(model: str, duration: float,
                   resolution: str | None = None) -> dict:
     spec = model_spec(model)
@@ -141,11 +155,18 @@ def segment_price(model: str, duration: float,
     unit = spec["price_per_second"].get(res)
     if unit is None:
         raise ValueError(f"{spec['label']} 不支持分辨率 {resolution}（可用: {spec['resolutions']}）")
-    raw = unit * float(duration)
+    plat = platform_seconds(model, duration)
+    billed = plat if spec["provider"] == "ciyuan" else float(duration)
+    raw = unit * billed
     # Ciyuan 按秒×单价向上取整到 0.01 积分；其余模型四舍五入到分
     cost = math.ceil(raw * 100 - 1e-9) / 100 if spec["provider"] == "ciyuan" \
         else round(raw, 2)
+    note = ""
+    if spec["provider"] == "ciyuan" and plat != float(duration):
+        note = f"原{duration}s→按{plat:g}s生成/计费"
     return {"model": model, "resolution": res, "duration": duration,
+            "platform_seconds": plat, "billed_seconds": billed,
+            "duration_note": note,
             "unit_price_per_second": unit, "cost": cost,
             "estimated": spec["price_estimated"],
             "price_note": spec.get("price_note", "")}
@@ -2772,6 +2793,36 @@ def select_segment_version(p, ep: str, index: int, version: int) -> dict:
     return entry
 
 
+_ACTUAL_SEC_CACHE: dict = {}
+
+
+def _actual_seconds(path: Path) -> float | None:
+    """成片实际时长（ffprobe，mtime+size 缓存；读不出返回 None 不阻断段卡）。"""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key in _ACTUAL_SEC_CACHE:
+        return _ACTUAL_SEC_CACHE[key]
+    val = None
+    exe = shutil.which("ffprobe")
+    if exe:
+        try:
+            r = subprocess.run(
+                [exe, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "json", str(path)],
+                capture_output=True, text=True, timeout=20,
+                encoding="utf-8", errors="replace")
+            dur = float((json.loads(r.stdout or "{}").get("format") or {})
+                        .get("duration") or 0)
+            val = round(dur, 2) if dur else None
+        except Exception:
+            val = None
+    _ACTUAL_SEC_CACHE[key] = val
+    return val
+
+
 def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                     resolution: str | None = None) -> dict:
     """段卡片数据源：提示词/按序图片/缺图/版本/选版/单段与总价预览。"""
@@ -2825,7 +2876,10 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
         versions = [{**v, "download_name": segment_download_name(
             ep, s, v.get("version") or 1,
             Path(str(v.get("path") or "")).suffix or ".mp4",
-            total=len(parsed["segments"]))} for v in entry["versions"]]
+            total=len(parsed["segments"])),
+            "actual_seconds": (_actual_seconds(p.root / str(v.get("path")))
+                               if v.get("path") else None)}
+            for v in entry["versions"]]
         sel = next((v for v in versions
                     if v["version"] == entry["selected"]), None)
         if sel and (p.root / sel["path"]).is_file():
@@ -2937,7 +2991,8 @@ def ciyuan_payload(prompt: str, image_paths: list[Path], *, duration: float,
     if negative and negative not in full:
         full += f"\n负向清单：{negative}"
     body: dict = {"model": model_id or settings.ciyuanart_seedance_model,
-                  "prompt": full, "seconds": float(duration),
+                  "prompt": full,
+                  "seconds": float(math.ceil(float(duration) - 1e-9)),
                   "aspect_ratio": ratio, "resolution": res}
     if image_paths:
         body["images"] = [_ciyuan_image_uri(p) for p in image_paths]
