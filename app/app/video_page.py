@@ -838,7 +838,7 @@ def generate_segment(user: dict, pid: str, sid: str, *,
 
 def generate_all(user: dict, pid: str, *, confirm: bool = False,
                  only_missing: bool = True) -> dict:
-    """多段并发3生成：逐段过同一闸门，完成一个补一个，提交错峰；
+    """多段并发6生成：逐段过同一闸门，完成一个补一个，提交错峰；
     余额错误/连续提交瞬时失败熔断停新提交，在途段完成。"""
     get_project(user, pid)
     segs = [s for s in _segments(pid)

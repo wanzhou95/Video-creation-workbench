@@ -1,4 +1,4 @@
-"""视频生成并发3（2026-12-16 用户定版）：上限/补位/错峰/取消/熔断/
+"""视频生成并发6（2026-12-17 用户定版小批试）：上限/补位/错峰/取消/熔断/
 余额停批/失败继续。全部 mock，不真实计费。"""
 import sys
 import threading
@@ -11,9 +11,9 @@ from app import video_concurrency as vc
 WEB = Path(__file__).resolve().parent.parent / "web"
 
 
-def test_concurrency_cap3_and_refill():
+def test_concurrency_cap6_and_refill():
     started, lock = [], threading.Lock()
-    release = {i: threading.Event() for i in range(6)}
+    release = {i: threading.Event() for i in range(12)}
     active = {"n": 0, "max": 0}
 
     def worker(i):
@@ -28,24 +28,24 @@ def test_concurrency_cap3_and_refill():
 
     result = {}
     t = threading.Thread(target=lambda: result.update(
-        vc.run_batch(list(range(6)), worker, stagger=0)))
+        vc.run_batch(list(range(12)), worker, stagger=0)))
     t.start()
     deadline = time.time() + 5
-    while len(started) < 3 and time.time() < deadline:
+    while len(started) < 6 and time.time() < deadline:
         time.sleep(0.02)
-    assert sorted(started) == [0, 1, 2], "同时最多3段"
+    assert sorted(started) == [0, 1, 2, 3, 4, 5], "同时最多6段"
     time.sleep(0.2)
-    assert len(started) == 3, "未完成不补位超3"
+    assert len(started) == 6, "未完成不补位超6"
     release[0].set()  # 完成一个补一个
     deadline = time.time() + 5
-    while len(started) < 4 and time.time() < deadline:
+    while len(started) < 7 and time.time() < deadline:
         time.sleep(0.02)
-    assert len(started) == 4
+    assert len(started) == 7
     for e in release.values():
         e.set()
     t.join(5)
-    assert active["max"] == 3
-    assert result["completed"] == 6 and not result["not_started"]
+    assert active["max"] == 6
+    assert result["completed"] == 12 and not result["not_started"]
 
 
 def test_submit_stagger():
@@ -58,8 +58,9 @@ def test_submit_stagger():
     vc.run_batch([1, 2, 3], worker, stagger=0.2)
     gaps = [b - a for a, b in zip(times, times[1:])]
     assert all(g >= 0.18 for g in gaps), gaps
-    assert vc.VIDEO_CONCURRENCY == 3
-    assert 2 <= vc.SUBMIT_STAGGER_SECONDS <= 3
+    assert vc.VIDEO_CONCURRENCY == 6
+    assert vc.SUBMIT_STAGGER_SECONDS == 5.0
+    assert vc.SUBMIT_RATE_PER_MINUTE == 12
 
 
 def test_transient_circuit_breaker_no_extra_submit():
@@ -69,10 +70,10 @@ def test_transient_circuit_breaker_no_extra_submit():
         seen.append(i)
         return {"ok": False, "transient": True, "error": "404"}
 
-    r = vc.run_batch(list(range(8)), worker, stagger=0)
-    assert sorted(seen) == [0, 1, 2], "3连败熔断后不再提交"
+    r = vc.run_batch(list(range(10)), worker, stagger=0)
+    assert sorted(seen) == [0, 1, 2, 3, 4, 5], "首窗全瞬时失败熔断后不再提交"
     assert r["stopped_reason"] == "provider_transient"
-    assert r["not_started"] == [3, 4, 5, 6, 7]
+    assert r["not_started"] == [6, 7, 8, 9]
 
 
 def test_balance_stops_and_failure_continues():
@@ -103,19 +104,19 @@ def test_cancel_stops_new_submits_inflight_finish():
 
     result = {}
     t = threading.Thread(target=lambda: result.update(vc.run_batch(
-        list(range(8)), worker, stagger=0,
+        list(range(12)), worker, stagger=0,
         should_stop=lambda: "cancelled" if cancel.is_set() else "")))
     t.start()
     deadline = time.time() + 5
-    while len(started) < 3 and time.time() < deadline:
+    while len(started) < 6 and time.time() < deadline:
         time.sleep(0.02)
     cancel.set()
     release.set()
     t.join(5)
-    assert sorted(started) == [0, 1, 2], "取消后排队段不再提交"
-    assert result["completed"] == 3, "在途3段完成"
+    assert sorted(started) == [0, 1, 2, 3, 4, 5], "取消后排队段不再提交"
+    assert result["completed"] == 6, "在途6段完成"
     assert result["stopped_reason"] == "cancelled"
-    assert result["not_started"] == [3, 4, 5, 6, 7]
+    assert result["not_started"] == [6, 7, 8, 9, 10, 11]
 
 
 def test_success_resets_transient_count():
@@ -132,3 +133,70 @@ def test_frontend_batch_concurrency_wiring():
     assert "批量生成中（并发" in js
     assert "生成中段" in js and "排队" in js
     assert "批次取消中（在途段完成后停）" in js
+
+
+def test_ciyuan_poll_throttle_rate_under_limit():
+    """并发6轮询+补位提交压在 Ciyuan 视频 15 次/分内留余量。"""
+    poll_per_min = vc.VIDEO_CONCURRENCY * 60 / vc.CIYUAN_POLL_INTERVAL_SECONDS
+    # 单段约5分钟、6并发补位提交约 6/5=1.2 次/分
+    assert poll_per_min + 1.2 < 15
+    assert vc.CIYUAN_FIRST_POLL_DELAY_SECONDS == 150
+
+
+def test_ciyuan_delayed_first_poll(tmp_path):
+    """新提交先等150秒再首查；恢复轮询默认立即查。"""
+    import inspect
+    from app import product_drama as pd
+    sig = inspect.signature(pd.poll_ciyuan_video)
+    assert sig.parameters["interval_sec"].default == vc.CIYUAN_POLL_INTERVAL_SECONDS
+    assert sig.parameters["first_delay_sec"].default == 0
+
+    events = []
+
+    class Resp:
+        status_code = 200
+        headers = {}
+        content = b"mp4bytes"
+
+        def __init__(self, data=None):
+            self._data = data or {}
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._data
+
+    class Client:
+        def get(self, url, headers=None):
+            events.append(("get", url))
+            if "/videos/" in url:
+                return Resp({"status": "success",
+                             "result": "https://example.com/v.mp4"})
+            return Resp()
+
+    statuses = []
+    out = tmp_path / "SEG-01_v1.mp4"
+    res = pd.poll_ciyuan_video(
+        Client(), "task_d", out,
+        progress_cb=lambda **kw: statuses.append(kw.get("provider_status")),
+        first_delay_sec=vc.CIYUAN_FIRST_POLL_DELAY_SECONDS,
+        _sleep=lambda s: events.append(("sleep", s)))
+    assert events[0] == ("sleep", 150.0), "首查前先等150秒"
+    assert events[1][0] == "get"
+    assert any("已提交·生成中" in (s or "") and "开始查询" in s
+               for s in statuses)
+    assert res["task_id"] == "task_d"
+
+
+def test_submit_rate_limiter_even_pacing():
+    """匀速限速：相邻提交至少间隔 interval，不是攒批瞬间全发。"""
+    limiter = vc.SubmitRateLimiter(0.2)
+    times = []
+    for _ in range(4):
+        limiter.wait_turn()
+        times.append(time.monotonic())
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert all(g >= 0.18 for g in gaps), gaps
+    # 滚动窗口：任意 0.6 秒窗口内不超过 4 个（对应生产 60 秒不超过 12 个）
+    assert times[-1] - times[0] >= 0.54

@@ -785,7 +785,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const b = d && d.batch_job;
     if (!b) return '';
     if (['queued', 'running'].includes(b.status))
-      return ' · ⏳ ' + (b.cancel_requested ? '批次取消中（在途段完成后停） ' : '批量生成中（并发' + (b.concurrency || 3) + '） ') +
+      return ' · ⏳ ' + (b.cancel_requested ? '批次取消中（在途段完成后停） ' : '批量生成中（并发' + (b.concurrency || 6) + '） ') +
         (b.done || 0) + '/' + (b.total || 0) +
         ((b.running_segments || []).length ? ' · 生成中段' + b.running_segments.join('、') : (b.current ? ' · 当前段' + b.current : '')) +
         (b.queued_count ? ' · 排队' + b.queued_count : '') +

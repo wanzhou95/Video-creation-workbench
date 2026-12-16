@@ -140,7 +140,7 @@ def test_batch_child_jobs_and_progress(env, monkeypatch):
     assert r.status_code == 202, r.text
     batch = _wait_job(c, r.json()["id"])
     assert batch["status"] == "done" and batch["done"] == batch["total"]
-    assert sorted(seen) == list(range(1, batch["total"] + 1))  # 并发3完成顺序不定
+    assert sorted(seen) == list(range(1, batch["total"] + 1))  # 并发6完成顺序不定
     d = c.get(f"{BASE}/segments").json()
     assert d["batch_job"]["status"] == "done"
     assert d["batch_job"]["done"] == d["batch_job"]["total"]
@@ -378,12 +378,12 @@ def test_batch_transient_circuit_breaker(env, monkeypatch):
         seen.append(index)
         raise pd.CiyuanTransientError("Ciyuan 提交失败 HTTP 404", 404)
 
-    # 夹具 DOC 只有 2 段，扩到 5 段验证熔断后剩余段不提交
+    # 夹具 DOC 只有 2 段，扩到 8 段验证熔断后剩余段不提交
     from app.config import settings
     from tests.test_product_drama_segments import DOC as _DOC
     body = "**上传素材**" + _DOC.split("**上传素材**", 1)[1]
     extra = "".join(f"\n## 段 {i}｜场 1｜街道 · 段{i}\n" + body
-                    for i in (3, 4, 5))
+                    for i in (3, 4, 5, 6, 7, 8))
     ep_doc = (settings.projects_root / "seg_job" / "剧集" / "EP001"
               / "视频提示词.md")
     ep_doc.write_text(_DOC + extra, encoding="utf-8")
@@ -391,16 +391,16 @@ def test_batch_transient_circuit_breaker(env, monkeypatch):
     r = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})
     assert r.status_code == 202, r.text
     batch = _wait_job(c, r.json()["id"])
-    assert sorted(seen) == [1, 2, 3], "并发3首窗3连败熔断，后续段不提交"
+    assert sorted(seen) == [1, 2, 3, 4, 5, 6], "并发6首窗全连败熔断，后续段不提交"
     assert batch["stopped_reason"] == "provider_transient"
     d = c.get(f"{BASE}/segments").json()
-    rest = [s for s in d["segments"] if s["index"] > 3]
+    rest = [s for s in d["segments"] if s["index"] > 6]
     assert rest and all(s["job"]["status"] == "cancelled" for s in rest)
     assert all("未提交未计费" in s["job"]["error"] for s in rest)
 
 
 def test_batch_cancel_queued_not_submitted(env, monkeypatch):
-    """取消批次（并发3）：排队段立刻取消未计费不再提交，在途3段
+    """取消批次（并发6）：排队段立刻取消未计费不再提交，在途6段
     跑完批次停，取消后可一键续跑剩余。"""
     c = env
     from app import product_drama as pd
@@ -414,12 +414,12 @@ def test_batch_cancel_queued_not_submitted(env, monkeypatch):
             release.wait(5)
         return {"version": 1, "cost": 2.13, "path": "x.mp4"}
 
-    # 扩到5段：并发3在途段1-3，段4-5排队可取消
+    # 扩到8段：并发6在途段1-6，段7-8排队可取消
     from app.config import settings
     from tests.test_product_drama_segments import DOC as _DOC
     body = "**上传素材**" + _DOC.split("**上传素材**", 1)[1]
     extra = "".join(f"\n## 段 {i}｜场 1｜街道 · 段{i}\n" + body
-                    for i in (3, 4, 5))
+                    for i in (3, 4, 5, 6, 7, 8))
     (settings.projects_root / "seg_job" / "剧集" / "EP001"
      / "视频提示词.md").write_text(_DOC + extra, encoding="utf-8")
     monkeypatch.setattr(pd, "run_segment_api", fake_run)
@@ -427,25 +427,25 @@ def test_batch_cancel_queued_not_submitted(env, monkeypatch):
     assert r.status_code == 202, r.text
     bid = r.json()["id"]
     for _ in range(100):
-        if len(seen) >= 3:
+        if len(seen) >= 6:
             break
         time.sleep(0.05)
-    assert sorted(seen) == [1, 2, 3]
+    assert sorted(seen) == [1, 2, 3, 4, 5, 6]
     d = c.get(f"{BASE}/segments").json()
-    assert d["batch_job"]["concurrency"] == 3
-    assert d["batch_job"]["running_segments"] == [1, 2, 3]
-    assert d["batch_job"]["queued_count"] == d["batch_job"]["total"] - 3
+    assert d["batch_job"]["concurrency"] == 6
+    assert d["batch_job"]["running_segments"] == [1, 2, 3, 4, 5, 6]
+    assert d["batch_job"]["queued_count"] == d["batch_job"]["total"] - 6
     rc = c.post(f"{BASE}/segments/generate-all/cancel", json={})
     assert rc.status_code == 200, rc.text
-    assert rc.json()["cancelled_segments"] == list(range(4, d["batch_job"]["total"] + 1))
+    assert rc.json()["cancelled_segments"] == list(range(7, d["batch_job"]["total"] + 1))
     d = c.get(f"{BASE}/segments").json()
-    queued = [s for s in d["segments"] if s["index"] > 3]
+    queued = [s for s in d["segments"] if s["index"] > 6]
     assert all(s["job"]["status"] == "cancelled" for s in queued)
     assert all(s["job"]["elapsed_seconds"] == 0 for s in queued)
     release.set()
     batch = _wait_job(c, bid)
     assert batch["stopped_reason"] == "cancelled"
-    assert sorted(seen) == [1, 2, 3], "取消后排队段不得再提交"
+    assert sorted(seen) == [1, 2, 3, 4, 5, 6], "取消后排队段不得再提交"
     # 取消后可一键续跑剩余（段1 已有 job done 但无版本登记，
     # only_missing 仍会包含段1，这里只验证能再次提交不 409）
     r2 = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})

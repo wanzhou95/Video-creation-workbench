@@ -25,7 +25,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import provider_errors
+from . import provider_errors, video_concurrency
 
 # ---------------------------------------------------------------- 模型注册表
 # 参数/计价来源：2026-12-14 官方文档核实（百炼 Wan3/HappyWan、火山方舟 Seedance）。
@@ -3086,7 +3086,7 @@ def _save_seg_registry(project_root: Path, ep: str, reg: dict) -> None:
     f.write_text(json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-_SEG_REGISTRY_LOCK = threading.Lock()  # 并发3完成登记串行，防版本表竞态丢版
+_SEG_REGISTRY_LOCK = threading.Lock()  # 并发完成登记串行，防版本表竞态丢版
 
 
 def register_segment_version(p, ep: str, index: int, path: Path, *,
@@ -3411,19 +3411,26 @@ def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None) -> dict
         progress_cb(phase="polling", provider_task_id=task_id,
                     provider_status="queued", cost_points=cost_points,
                     remaining_points=remaining, charged=True)
-    res = poll_ciyuan_video(client, task_id, out, progress_cb=progress_cb)
+    res = poll_ciyuan_video(
+        client, task_id, out, progress_cb=progress_cb,
+        first_delay_sec=video_concurrency.CIYUAN_FIRST_POLL_DELAY_SECONDS)
     res.update({"cost_points": cost_points, "remaining_points": remaining})
     return res
 
 
 def poll_ciyuan_video(client, task_id: str, out: Path, progress_cb=None, *,
                       retry_window_sec: float = 600,
-                      interval_sec: float = 15,
+                      interval_sec: float = video_concurrency.CIYUAN_POLL_INTERVAL_SECONDS,
+                      first_delay_sec: float = 0,
                       timeout_sec: float = 1800,
                       _sleep=None, _now=None) -> dict:
     """只轮询已有 Ciyuan 任务（不提交、不重复扣费）：成功下载，
     失败抛错并带退款头信息。服务重启恢复与正常提交共用。
     官方口径（2026-12-16 文档）：每 10-30 秒查一次到 completed/failed；
+    本地新提交先等 first_delay_sec（150 秒）再首查、之后 40 秒/次，
+    是并发6轮询节流（6 任务合计 9 次/分，见 video_concurrency），
+    提交错峰使各任务轮询天然错开；恢复轮询 first_delay_sec=0 立即查；
+    404/502 重试窗口从首查失败起算，延迟不吃重试窗口；
     查询不计费；failed 自动退积分（响应头 X-Vozeb-Pro-Points-Refunded，
     重复轮询只退一次）；只有同一账户提交的任务能查，别人的返回 404；
     GET /v1/tasks/{任务号} 与 /v1/videos/{任务号} 等价；不轮询不触发退款，
@@ -3437,6 +3444,13 @@ def poll_ciyuan_video(client, task_id: str, out: Path, progress_cb=None, *,
     base = settings.ciyuanart_base_url.rstrip("/")
     headers = {"Authorization": f"Bearer {settings.ciyuanart_api_key}"}
     deadline = now() + timeout_sec
+    if first_delay_sec and first_delay_sec > 0:
+        if progress_cb:
+            progress_cb(
+                phase="polling", provider_task_id=task_id,
+                provider_status=(f"已提交·生成中（约"
+                                 f"{max(1, round(first_delay_sec / 60))} 分钟后开始查询）"))
+        sleep(first_delay_sec)
     transient_since = None
     attempt = 0
     last_err = ""

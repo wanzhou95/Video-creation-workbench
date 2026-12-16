@@ -563,7 +563,7 @@ def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
                 pd.register_segment_version(p, ep, s["index"], p.root / target,
                                             model="muse", cost=0.0, source="muse")
     else:
-        # 并发3（与一键生成同口径）：完成一个补一个，提交错峰；
+        # 并发6（与一键生成同口径）：完成一个补一个，提交错峰；
         # 取消/余额/熔断只停新提交，在途段完成登记后停住汇报。
         done_count = {"n": 0}
         first_error: list[str] = []

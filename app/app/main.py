@@ -3020,7 +3020,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
 @app.post("/api/projects/{pid}/product-drama/segments/generate-all", status_code=202)
 def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                                         request: Request, ep: str = "EP001"):
-    """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台并发3生成。"""
+    """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台并发6生成。"""
     p = _project(pid)
     cfg = p.product_drama() or {}
     model = body.model or str(cfg.get("target_model") or "wan3")
@@ -3083,7 +3083,7 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                      "batch_id": jid}
 
     def _run_all():
-        """并发3：同时最多3段提交/轮询，完成一个补一个，提交错峰2.5秒；
+        """并发6：同时最多6段提交/轮询，完成一个补一个，提交匀速限速12次/分（每5秒1个）；
         取消/熔断/余额停批只停新提交，在途段轮询到终态，未启动段
         标未提交未计费。进度/错误在协调线程串行落库免竞态。"""
         proj = Project(settings.projects_root / pid)
