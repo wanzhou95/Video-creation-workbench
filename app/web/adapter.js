@@ -8078,9 +8078,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       if (m.paid_allowed === false) setPaidEnabled(false);
       const list = await api('/api/video/projects');
       VP.projects = list.projects || [];
+      if (!VP.pid) VP.pid = localStorage.getItem('vpPid') || null;
       if (!VP.pid || !VP.projects.some(p => p.id === VP.pid)) {
         VP.pid = VP.projects.length ? VP.projects[0].id : null;
       }
+      if (VP.pid) localStorage.setItem('vpPid', VP.pid);
       VP.detail = VP.pid
         ? await api('/api/video/projects/' + encodeURIComponent(VP.pid))
         : null;
@@ -8093,20 +8095,18 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   window.__videoLanding = videoLanding;
 
   function vpModelOptions(sel) {
-    return Object.entries(VP.models).map(([k, s]) => {
-      const paidOff = !PAID_ENABLED && k !== 'muse';
-      const dis = paidOff || !s.ready;
-      const note = paidOff ? '（付费未开通）' : (!s.ready ? '（未配置）' : '');
-      return '<option value="' + esc(k) + '"' + (k === sel ? ' selected' : '') +
-        (dis ? ' disabled' : '') + '>' + esc(s.label) + note + '</option>';
-    }).join('');
+    // /video 只用 Seedance 2.5（Ciyuan）：下拉只剩一项，明示模型
+    const s = VP.models['seedance-2.5'] || {};
+    const note = !PAID_ENABLED ? '（付费未开通）'
+      : (s.ready === false ? '（未配置）' : '');
+    return '<option value="seedance-2.5" selected>' +
+      esc(s.label || 'Seedance 2.5（Ciyuan）') + note + '</option>';
   }
   function vpResOptions(model, sel) {
     const spec = VP.models[model] || {};
     return (spec.resolutions || ['720P']).map(r => {
       const unit = (spec.price_per_second || {})[r];
-      const price = model === 'muse' ? '¥0'
-        : (unit != null ? vpMoney(unit) + '/秒' : '');
+      const price = unit != null ? vpMoney(unit) + '/秒' : '';
       return '<option value="' + r + '"' + (r === sel ? ' selected' : '') +
         '>' + r + (price ? ' · ' + price : '') + '</option>';
     }).join('');
@@ -8120,41 +8120,56 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const body = vpEl('videoBody');
     if (!body) return;
     const proj = VP.detail && VP.detail.project;
-    const selModel = localStorage.getItem('vpModel') || 'muse';
-    const model = VP.models[selModel] &&
-      (PAID_ENABLED || selModel === 'muse') ? selModel : 'muse';
+    const model = 'seedance-2.5';
     const res = localStorage.getItem('vpResolution') || '720P';
     const aspect = (proj && proj.aspect) || '9:16';
     let h = '<h2 style="margin:4px 0 4px">🎬 视频生成</h2>' +
       '<div style="color:var(--txt2);font-size:13px;margin-bottom:16px">' +
       '建项目 → 上传参考图片（命名如 C01_张佳琳.jpg）→ 一段一段粘贴提示词生成；' +
       '提示词里写「图1=C01」或直接写图片名/编码，自动挂图。</div>';
-    // ① 项目列表
-    h += '<div class="card" style="padding:14px;margin-bottom:14px">' +
-      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
-      '<b>① 项目</b>' +
-      VP.projects.map(p =>
-        '<button class="btn btn-sm ' + (p.id === VP.pid ? 'btn-primary' : 'btn-ghost') +
-        '" data-vp-proj="' + esc(p.id) + '">' + esc(projLabel(p)) +
-        '（图' + p.image_count + ' · 段' + p.done_count + '/' +
-        p.segment_count + '）</button>').join('') +
-      '<button class="btn btn-ghost btn-sm" id="vpNewProj">＋ 新建项目</button>' +
-      (proj ? '<span style="margin-left:auto;display:flex;gap:6px;align-items:center">' +
-        '<label style="font-size:12px;color:var(--txt2)">画幅</label>' +
-        '<select class="select" id="vpProjAspect">' + vpAspectOptions(proj.aspect) + '</select>' +
-        '<button class="btn btn-ghost btn-sm" id="vpRenameProj">重命名</button>' +
-        '<button class="btn btn-ghost btn-sm" id="vpDelProj">删除项目</button></span>' : '') +
-      '</div>' +
-      (VP.projects.length ? '' :
-        '<div style="color:var(--txt2);margin-top:10px">还没有项目，点「新建项目」开始。</div>') +
-      '</div>';
-    const dis = proj ? '' : ' disabled';
+    // 左侧项目列表 + 右侧项目详情（图片/生成/已生成视频）
+    h += '<div style="display:flex;gap:16px;align-items:flex-start">' +
+      '<aside class="card" style="width:260px;flex:none;padding:14px;' +
+      'position:sticky;top:14px">' +
+      '<div style="display:flex;align-items:center;gap:8px">' +
+      '<b>项目列表</b><button class="btn btn-primary btn-sm" ' +
+      'data-vp-new="1" style="margin-left:auto">＋ 新建项目</button></div>' +
+      (VP.projects.length ? VP.projects.map(p =>
+        '<button class="btn ' + (p.id === VP.pid ? 'btn-primary' : 'btn-ghost') +
+        '" data-vp-proj="' + esc(p.id) + '" style="display:block;width:100%;' +
+        'text-align:left;margin-top:10px">' + esc(projLabel(p)) +
+        '<br><span style="font-size:12px;opacity:.85">图 ' + p.image_count +
+        ' · 段 ' + p.done_count + '/' + p.segment_count +
+        ' 已完成</span></button>').join('')
+        : '<div style="color:var(--txt2);margin-top:12px">' +
+          '还没有项目，点「新建项目」开始。</div>') +
+      '</aside><div style="flex:1;min-width:0">';
+    if (!proj) {
+      h += '<div class="card" style="padding:28px;text-align:center">' +
+        '<div style="font-size:16px;font-weight:700;margin-bottom:8px">' +
+        '先新建一个项目</div><div style="color:var(--txt2);margin-bottom:16px">' +
+        '建好后在这里上传图片、逐段生成，并查看已生成视频。</div>' +
+        '<button class="btn btn-primary" data-vp-new="1">＋ 新建项目</button></div>' +
+        '</div></div>';
+      body.innerHTML = h;
+      bindVideoPage();
+      return;
+    }
+    h += '<div class="card" style="padding:14px;margin-bottom:14px;' +
+      'display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+      '<b style="font-size:17px">' + esc(projLabel(proj)) + '</b>' +
+      '<span style="margin-left:auto;display:flex;gap:6px;align-items:center">' +
+      '<label style="font-size:12px;color:var(--txt2)">画幅</label>' +
+      '<select class="select" id="vpProjAspect">' + vpAspectOptions(proj.aspect) + '</select>' +
+      '<button class="btn btn-ghost btn-sm" id="vpRenameProj">重命名</button>' +
+      '<button class="btn btn-ghost btn-sm" id="vpDelProj">删除项目</button></span></div>';
+    const dis = '';
     const noProj = '先新建/选择项目后可用。';
     // ② 图片管理（无项目也常显，禁用空状态）
     const images = (VP.detail && VP.detail.images) || [];
     h += '<div class="card" style="padding:14px;margin-bottom:14px">' +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
-      '<b>② 项目图片</b><span style="color:var(--txt2);font-size:12px">' +
+      '<b>项目图片</b><span style="color:var(--txt2);font-size:12px">' +
       '文件名即资产名，如 C01_张佳琳.jpg / S01_麻将室.jpg；jpg/png/webp，单张≤30MB</span>' +
       '<span style="margin-left:auto"><input type="file" id="vpFiles" ' +
       'accept=".jpg,.jpeg,.png,.webp" multiple' + dis + '> ' +
@@ -8175,14 +8190,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '</div>';
     // ③ 视频生成
     h += '<div class="card" style="padding:14px;margin-bottom:14px">' +
-      '<b>③ 视频生成</b>' +
+      '<b>视频生成</b>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:end">' +
       '<label style="font-size:12px;color:var(--txt2)">段标题<br>' +
       '<input class="input" id="vpTitle" placeholder="如 段1 掀桌" style="width:150px"' + dis + '></label>' +
       '<label style="font-size:12px;color:var(--txt2)">模型<br>' +
       '<select class="select" id="vpModel"' + dis + '>' + vpModelOptions(model) + '</select></label>' +
       '<label style="font-size:12px;color:var(--txt2)">时长(秒)<br>' +
-      '<input class="input" id="vpDuration" type="number" step="0.1" min="2" max="45" value="10" style="width:90px"' + dis + '></label>' +
+      '<input class="input" id="vpDuration" type="number" step="0.1" min="4" max="30" value="10" style="width:90px"' + dis + '></label>' +
       '<label style="font-size:12px;color:var(--txt2)">分辨率<br>' +
       '<select class="select" id="vpResolution"' + dis + '>' + vpResOptions(model, res) + '</select></label>' +
       '<label style="font-size:12px;color:var(--txt2)">画幅<br>' +
@@ -8202,9 +8217,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '<textarea class="input" id="vpBatchText" rows="9" style="width:100%;box-sizing:border-box" ' +
       'placeholder="粘贴整份段提示词（场/段标题 + 上传素材 + 分镜，纯文本格式也可），自动拆成多段草稿"' + dis + '></textarea>' +
       '<button class="btn btn-primary btn-sm" id="vpBatchParse" style="margin-top:8px"' + dis + '>拆段并添加</button>' +
-      '<span style="color:var(--txt2);font-size:12px;margin-left:8px">用上方模型/分辨率/画幅建草稿，逐段确认生成</span></div>' +
+      '<span style="color:var(--txt2);font-size:12px;margin-left:8px">用 Seedance 2.5（Ciyuan）/上方分辨率/画幅建草稿，逐段确认生成</span></div>' +
       '</div>' +
-      '<div id="vpSegList"></div>';
+      '<h3 style="margin:18px 0 10px">已生成视频 / 段列表</h3>' +
+      '<div id="vpSegList"></div></div></div>';
     body.innerHTML = h;
     bindVideoPage();
     paintVideoSegments();
@@ -8225,7 +8241,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '<span style="color:var(--txt2);font-size:12px">' +
       esc(spec.label || s.model) + ' · ' + esc(s.resolution) + ' · ' +
       s.duration + 's · ' + esc(s.aspect) + ' · ' +
-      (s.model === 'muse' ? '¥0' : vpMoney(s.estimated_cost)) + '</span>' +
+      vpMoney(s.estimated_cost) + '</span>' +
       '<span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">' +
       (s.has_output ? '<a class="btn btn-ghost btn-sm" href="/api/video/projects/' +
         encodeURIComponent(VP.pid) + '/segments/' + encodeURIComponent(s.id) +
@@ -8240,6 +8256,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '">已核对，解除拦截</button>' : '') +
       '<button class="btn btn-ghost btn-sm" data-vp-del="' + esc(s.id) + '"' +
       (active ? ' disabled' : '') + '>删除</button></span></div>';
+    if (s.model_notice) {
+      h += '<div style="font-size:12.5px;color:#e8c15a;margin-top:6px">⚠ ' +
+        esc(s.model_notice) + '</div>';
+    }
     if (s.refs && s.refs.length) {
       h += '<div style="font-size:12px;color:var(--txt2);margin-top:6px">挂图：' +
         s.refs.map((r, i) => '图' + (i + 1) + '=' + esc(r)).join('、') + '</div>';
@@ -8368,8 +8388,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           ? pv.refs.map((r, i) => '图' + (i + 1) + '=' + r).join('、')
           : '无（纯文生视频）') +
           ' ｜ ' + pv.label + ' ' + pv.resolution + ' ' + pv.duration +
-          's ｜ ' + (pv.model === 'muse' ? '¥0'
-            : vpMoney(pv.estimated_cost) + (pv.price_estimated ? '（估算）' : ''));
+          's ｜ ' + vpMoney(pv.estimated_cost) +
+          (pv.price_estimated ? '（估算）' : '');
         if (pv.missing.length) t += ' ｜ ⚠ 缺图：' + pv.missing.join('、');
         (pv.warnings || []).forEach(w => { t += ' ｜ ⚠ ' + w; });
         if (!pv.ready) t += ' ｜ ⚠ ' + pv.hint;
@@ -8388,12 +8408,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const refs = pv && pv.refs && pv.refs.length
       ? pv.refs.map((r, i) => '图' + (i + 1) + '=' + r).join('、')
       : '无（纯文生视频）';
-    const cost = seg.model === 'muse' ? '¥0（Muse 队列巡检回写）'
-      : vpMoney(pv ? pv.estimated_cost : seg.estimated_cost) +
-        (pv && pv.price_estimated ? '（估算）' : '');
+    const cost = vpMoney(pv ? pv.estimated_cost : seg.estimated_cost) +
+      (pv && pv.price_estimated ? '（估算）' : '');
     return appConfirm({ icon: '🎬', title: '确认生成本段',
-      okText: seg.model === 'muse' ? '建 Muse 任务' : '确认生成并扣费',
-      message: '模型：' + ((VP.models[seg.model] || {}).label || seg.model) +
+      okText: '确认生成并扣费',
+      message: (seg.legacy_model
+          ? '⚠ 本段是旧模型（' + seg.model + '），确认后迁移到 ' +
+            'Seedance 2.5（Ciyuan）并按新模型计费。\n' : '') +
+        '模型：Seedance 2.5（Ciyuan）' +
         '\n分辨率：' + seg.resolution + ' ｜ 时长：' + seg.duration +
         's ｜ 画幅：' + seg.aspect + '\n挂图：' + refs +
         '\n预计费用：' + cost +
@@ -8407,16 +8429,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     try {
       const pv = await api('/api/video/projects/' +
         encodeURIComponent(VP.pid) + '/segments/preview',
-        { method: 'POST', body: JSON.stringify(seg) });
+        { method: 'POST', body: JSON.stringify(
+          { ...seg, model: 'seedance-2.5' }) });
       if (pv.missing.length) {
         notify('缺图不能生成：' + pv.missing.join('、')); return;
       }
       if (!await vpConfirmGenerate(seg, pv)) return;
       await api('/api/video/projects/' + encodeURIComponent(VP.pid) +
         '/segments/' + encodeURIComponent(sid) + '/generate',
-        { method: 'POST', body: JSON.stringify({ confirm: true }) });
-      notify(seg.model === 'muse' ? '已建 Muse 任务，巡检自动生成回写'
-                                  : '已提交生成，段卡显示状态');
+        { method: 'POST', body: JSON.stringify(
+          { confirm: true, model: 'seedance-2.5' }) });
+      notify('已提交生成，段卡显示状态');
       await vpReloadDetail(); paintVideoPage();
     } catch (e) { notify('生成失败：' + e.message); }
   }
@@ -8435,7 +8458,6 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '/segments', { method: 'POST', body: JSON.stringify(f) });
       }
       VP.editing = null;
-      localStorage.setItem('vpModel', f.model);
       localStorage.setItem('vpResolution', f.resolution);
       await vpReloadDetail();
       if (generate) { paintVideoPage(); await vpGenerate(seg.id); return; }
@@ -8450,8 +8472,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     VP.editing = sid;
     vpEl('vpTitle').value = seg.title || '';
     vpEl('vpPrompt').value = seg.prompt || '';
-    vpEl('vpModel').value = seg.model;
-    vpEl('vpResolution').innerHTML = vpResOptions(seg.model, seg.resolution);
+    vpEl('vpModel').value = 'seedance-2.5';
+    vpEl('vpResolution').innerHTML =
+      vpResOptions('seedance-2.5', seg.resolution);
+    if (seg.legacy_model) notify('本段是旧模型（' + seg.model +
+      '），保存后迁移到 Seedance 2.5（Ciyuan）');
     vpEl('vpDuration').value = seg.duration;
     vpEl('vpAspect').value = seg.aspect;
     vpEl('vpAdd').textContent = '保存修改';
@@ -8489,11 +8514,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     document.querySelectorAll('[data-vp-proj]').forEach(b =>
       b.onclick = async () => {
         VP.pid = b.dataset.vpProj; VP.editing = null;
+        localStorage.setItem('vpPid', VP.pid);
         try { await vpReloadDetail(); } catch (e) { notify(e.message); }
         paintVideoPage();
       });
-    const nb = vpEl('vpNewProj');
-    if (nb) nb.onclick = async () => {
+    document.querySelectorAll('[data-vp-new]').forEach(nb =>
+      nb.onclick = async () => {
       const v = await appForm({ icon: '🎬', title: '新建视频项目',
         fields: [
           { key: 'title', label: '项目名称', placeholder: '如 掀桌短剧' },
@@ -8504,10 +8530,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       try {
         const p = await api('/api/video/projects',
           { method: 'POST', body: JSON.stringify(v) });
-        VP.pid = p.id; await vpReloadDetail(); paintVideoPage();
+        VP.pid = p.id; localStorage.setItem('vpPid', VP.pid);
+        await vpReloadDetail(); paintVideoPage();
         notify('项目已建，上传参考图片后逐段生成');
       } catch (e) { notify('新建失败：' + e.message); }
-    };
+      });
     const rp = vpEl('vpRenameProj');
     if (rp) rp.onclick = async () => {
       const v = await appPrompt({ title: '重命名项目',
@@ -8528,7 +8555,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       try {
         await api('/api/video/projects/' + encodeURIComponent(VP.pid) +
           '/delete', { method: 'POST' });
-        VP.pid = null; await videoLanding();
+        VP.pid = null; localStorage.removeItem('vpPid');
+        await videoLanding();
       } catch (e) { notify(e.message); }
     };
     const pa = vpEl('vpProjAspect');
@@ -8605,12 +8633,6 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       });
     const model = vpEl('vpModel');
     if (model) {
-      model.onchange = () => {
-        vpEl('vpResolution').innerHTML =
-          vpResOptions(model.value, vpEl('vpResolution').value);
-        localStorage.setItem('vpModel', model.value);
-        vpRefreshPreview();
-      };
       ['vpPrompt', 'vpTitle'].forEach(id =>
         vpEl(id).addEventListener('input', vpRefreshPreview));
       ['vpDuration', 'vpResolution', 'vpAspect'].forEach(id =>
@@ -8648,13 +8670,31 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             (s.title || s.id) + ' 缺 ' + s.missing.join('、')).join('；'));
           return;
         }
-        const total = todo.reduce((a, s) => a + (s.estimated_cost || 0), 0);
+        const legacy = todo.filter(s => s.legacy_model);
+        let total = 0;
+        try {
+          for (const s of todo) {
+            const pv = await api('/api/video/projects/' +
+              encodeURIComponent(VP.pid) + '/segments/preview',
+              { method: 'POST', body: JSON.stringify(
+                { ...s, model: 'seedance-2.5' }) });
+            total += pv.estimated_cost || 0;
+          }
+        } catch (e) { notify('预览失败：' + e.message); return; }
         if (!await appConfirm({ icon: '🎬', title: '生成全部未完成',
           okText: '确认排队生成',
-          message: '共 ' + todo.length + ' 段顺序生成，预计总费用 ' +
-            vpMoney(total) + '（Muse 段 ¥0）。\n' +
+          message: '模型：Seedance 2.5（Ciyuan）\n共 ' + todo.length +
+            ' 段顺序生成，预计总费用 ' + vpMoney(total) + '。\n' +
+            (legacy.length ? '⚠ 其中 ' + legacy.length +
+              ' 段是旧模型，确认后迁移到 Seedance 2.5 并按新模型计费。\n' : '') +
             '生成中段卡显示状态，不要重复提交。' })) return;
         try {
+          for (const s of legacy) {
+            await api('/api/video/projects/' + encodeURIComponent(VP.pid) +
+              '/segments/' + encodeURIComponent(s.id),
+              { method: 'PUT', body: JSON.stringify(
+                { model: 'seedance-2.5' }) });
+          }
           await api('/api/video/projects/' + encodeURIComponent(VP.pid) +
             '/segments/generate-all',
             { method: 'POST', body: JSON.stringify(

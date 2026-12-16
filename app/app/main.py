@@ -3514,7 +3514,7 @@ class VideoProjectPatch(BaseModel):
 class VideoSegmentIn(BaseModel):
     prompt: str = ""
     title: str = ""
-    model: str = "muse"
+    model: str = "seedance-2.5"
     duration: float = 10
     resolution: str = "720P"
     aspect: str = ""
@@ -3539,7 +3539,7 @@ class VideoGenerateIn(BaseModel):
 
 class VideoBatchIn(BaseModel):
     text: str = ""
-    model: str = "muse"
+    model: str = "seedance-2.5"
     resolution: str = "720P"
     aspect: str = ""
 
@@ -3562,7 +3562,11 @@ def _video_call(fn):
 
 @app.get("/api/video/models")
 def video_models(request: Request):
+    # /video 只用 Seedance 2.5（Ciyuan）；其他页面模型列表不受影响
     out = create_video.models_payload()
+    out["models"] = {k: v for k, v in out["models"].items()
+                     if k == video_page.MODEL}
+    out["aspects"] = list(product_drama.CIYUAN_ASPECTS)
     out["paid_allowed"] = _paid_allowed(_auth_user(request))
     return out
 
@@ -3679,9 +3683,9 @@ def video_segments_generate_all(pid: str, body: VideoGenerateAllIn,
                                 request: Request):
     user = _auth_user(request) or {}
     detail = _video_call(lambda: video_page.project_detail(user, pid))
-    if any(s.get("model") != "muse" for s in detail["segments"]
-           if s.get("status") not in ("generating", "queued", "unknown")
-           and (not body.only_missing or s.get("status") != "succeeded")):
+    if any(s.get("status") not in ("generating", "queued", "unknown")
+           and (not body.only_missing or s.get("status") != "succeeded")
+           for s in detail["segments"]):
         _require_paid(request)
     return _video_call(lambda: video_page.generate_all(
         user, pid, confirm=body.confirm, only_missing=body.only_missing))
@@ -3696,9 +3700,7 @@ def video_segment_generate(pid: str, sid: str, body: VideoGenerateIn,
     seg = next((s for s in detail["segments"] if s["id"] == sid), None)
     if not seg:
         raise HTTPException(404, "段不存在")
-    model = (body.model or seg.get("model") or "muse").lower()
-    if model not in ("muse",) and seg.get("status") not in (
-            "generating", "queued", "unknown"):
+    if seg.get("status") not in ("generating", "queued", "unknown"):
         _require_paid(request)
     return _video_call(lambda: video_page.generate_segment(
         user, pid, sid, confirm=body.confirm, model=body.model,

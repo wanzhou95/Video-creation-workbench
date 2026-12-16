@@ -61,11 +61,15 @@ def test_video_route_same_shell_and_api_401(env):
     assert "if (SHORT_MODE || VIDEO_MODE) return;" in ADAPTER
     assert "body.video-mode .nav-item:not([data-video-nav])" in INDEX
     assert "body.video-mode .sidebar-foot" in INDEX
-    # 三块常显：无项目时②③禁用空状态，不整块消失
-    assert "if (!proj) { body.innerHTML = h; bindVideoPage(); return; }" \
-        not in ADAPTER
-    assert "② 项目图片" in ADAPTER and "③ 视频生成" in ADAPTER
-    assert "先新建/选择项目后可用" in ADAPTER
+    # 左侧项目列表 + 右侧详情（图片/生成/已生成视频），无项目空状态引导
+    assert "项目列表" in ADAPTER and "data-vp-proj" in ADAPTER
+    assert "项目图片" in ADAPTER and "已生成视频 / 段列表" in ADAPTER
+    assert "先新建一个项目" in ADAPTER
+    assert "localStorage.getItem('vpPid')" in ADAPTER
+    assert "localStorage.setItem('vpPid', VP.pid)" in ADAPTER
+    # 模型下拉只剩 Seedance 2.5（Ciyuan）
+    assert "VP.models['seedance-2.5']" in ADAPTER
+    assert "localStorage.getItem('vpModel')" not in ADAPTER
 
 
 def test_project_crud_isolation_and_soft_delete(env):
@@ -161,7 +165,7 @@ def test_preview_price_refs_and_paid_gate(env, monkeypatch):
         f"/api/video/projects/{pid}/segments/{seg['id']}/generate",
         json={"confirm": False})
     assert r.status_code == 400 and "confirm" in r.json()["detail"]
-    # 付费禁用账号：付费模型 403，Muse 仍可用
+    # 付费禁用账号：Seedance 2.5 生成 403（/video 无免费模型）
     rec = users.get_user("alice")
     users.set_paid_enabled("alice", False)
     assert rec is not None
@@ -171,43 +175,60 @@ def test_preview_price_refs_and_paid_gate(env, monkeypatch):
     assert r.status_code == 403
 
 
-def test_muse_segment_task_and_sync(env):
+def test_only_seedance25_and_legacy_draft_migration(env, monkeypatch):
     client, vp = env
     login(client, "alice")
+    # 模型接口只剩 Seedance 2.5（Ciyuan），分辨率 480/720
+    models = client.get("/api/video/models").json()["models"]
+    assert list(models) == ["seedance-2.5"]
+    assert models["seedance-2.5"]["resolutions"] == ["480P", "720P"]
     pid = make_project(client)
     upload(client, pid)
-    seg = client.post(f"/api/video/projects/{pid}/segments", json={
-        "prompt": "上传素材：图1=C01\n图1掀桌", "model": "muse",
+    # 其他模型预览/建段/批量一律明确拒绝
+    for bad in ("muse", "wan3", "minimax-h3", "seedance"):
+        r = client.post(f"/api/video/projects/{pid}/segments/preview", json={
+            "prompt": "图1=C01 走进房间", "model": bad,
+            "duration": 10, "resolution": "480P"})
+        assert r.status_code == 400 and "只支持" in r.json()["detail"], bad
+        r = client.post(f"/api/video/projects/{pid}/segments", json={
+            "prompt": "图1=C01 走进房间", "model": bad,
+            "duration": 10, "resolution": "480P"})
+        assert r.status_code == 400, bad
+    # 720P 价格联动：10s × 0.31
+    pv = client.post(f"/api/video/projects/{pid}/segments/preview", json={
+        "prompt": "图1=C01 走进房间", "model": "seedance-2.5",
         "duration": 10, "resolution": "720P"}).json()
-    r = client.post(
-        f"/api/video/projects/{pid}/segments/{seg['id']}/generate",
-        json={"confirm": True})
-    assert r.status_code == 202, r.text
-    seg = r.json()
-    assert seg["status"] == "generating" and seg["task_id"]
-    # 生成中重复提交 409 防重复
-    r = client.post(
-        f"/api/video/projects/{pid}/segments/{seg['id']}/generate",
-        json={"confirm": True})
-    assert r.status_code == 409
-    # 模拟巡检回写：成片落盘 + 任务 written_back → 段已完成可下载
-    from app.config import settings
-    home = settings.app_data_dir / "video_projects" / pid
-    out = home / seg["output"]
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(b"fake-mp4")
-    task_f = home / ".muse-tasks" / f"{seg['task_id']}.json"
-    task = json.loads(task_f.read_text(encoding="utf-8"))
-    assert task["project"] == "__video__"
-    assert task["references"][0]["path"].endswith("images/C01_张佳琳.jpg")
-    task["status"] = "written_back"
-    task_f.write_text(json.dumps(task, ensure_ascii=False),
-                      encoding="utf-8")
+    assert pv["estimated_cost"] == 3.1
+    # 旧模型草稿：明示 legacy，不迁移直接生成被拒，确认迁移后才跑
+    user = {"username": "alice", "role": "user"}
+    seg = vp.create_segment(user, pid, prompt="图1=C01 掀桌",
+                            model="seedance-2.5", duration=10,
+                            resolution="480P")
+    vp._update_segment(pid, seg["id"], model="muse", estimated_cost=0)
     detail = client.get(f"/api/video/projects/{pid}").json()
-    assert detail["segments"][0]["status"] == "succeeded"
-    assert client.get(
-        f"/api/video/projects/{pid}/segments/{seg['id']}/file"
-    ).status_code == 200
+    old = detail["segments"][0]
+    assert old["legacy_model"] is True and "旧模型段" in old["model_notice"]
+    with pytest.raises(ValueError, match="只支持"):
+        vp.generate_segment(user, pid, seg["id"], confirm=True)
+    def fake_run(pid_, seg_, out, client=None):
+        assert seg_["model"] == "seedance-2.5"
+        out.write_bytes(b"fake-mp4")
+    monkeypatch.setattr(vp, "_run_paid", fake_run)
+    out = vp.generate_segment(user, pid, seg["id"], confirm=True,
+                              model="seedance-2.5")
+    assert out["model"] == "seedance-2.5" and out["legacy_model"] is False
+    for _ in range(50):
+        cur = vp.project_detail(user, pid)["segments"][0]
+        if cur["status"] == "succeeded":
+            break
+        import time
+        time.sleep(0.1)
+    assert cur["status"] == "succeeded" and cur["has_output"] is True
+    # 已完成旧模型段不受影响：成片仍可下载，提示重生才迁移
+    vp._update_segment(pid, seg["id"], model="wan3")
+    cur = vp.project_detail(user, pid)["segments"][0]
+    assert cur["status"] == "succeeded" and cur["has_output"] is True
+    assert "已完成成片不受影响" in cur["model_notice"]
 
 
 def test_paid_generate_persists_provider_id_and_recovers(env, monkeypatch):
@@ -237,12 +258,12 @@ def test_paid_generate_persists_provider_id_and_recovers(env, monkeypatch):
     assert cur["status"] == "succeeded"
     assert cur["provider_task_id"] == "XM-123" and cur["charged"] is True
     # 重启恢复：generating+平台 id 只轮询；无 id 标 unknown 拦截
-    seg2 = vp.create_segment(user, pid, prompt="第二段", model="wan3",
+    seg2 = vp.create_segment(user, pid, prompt="第二段", model="seedance-2.5",
                              duration=10, resolution="720P")
     vp._update_segment(pid, seg2["id"], status="generating",
                        provider_task_id="task-9",
                        output=f"videos/{seg2['id']}_v1.mp4", version=1)
-    seg3 = vp.create_segment(user, pid, prompt="第三段", model="wan3",
+    seg3 = vp.create_segment(user, pid, prompt="第三段", model="seedance-2.5",
                              duration=10, resolution="720P")
     vp._update_segment(pid, seg3["id"], status="generating",
                        output=f"videos/{seg3['id']}_v1.mp4", version=1)
@@ -295,7 +316,7 @@ def test_batch_parse_plain_text_segments(env):
     assert first["status"] == "draft"
     # 解析不到段明确报错带诊断
     r = client.post(f"/api/video/projects/{pid}/segments/batch-parse",
-                    json={"text": "随便写点什么", "model": "muse"})
+                    json={"text": "随便写点什么", "model": "seedance-2.5"})
     assert r.status_code == 400 and "解析不到段落" in r.json()["detail"]
 
 

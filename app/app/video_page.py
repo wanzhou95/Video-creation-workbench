@@ -35,6 +35,8 @@ _LOCK = threading.Lock()
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 ASPECTS = create_video.ASPECTS
 ACTIVE = ("queued", "generating")
+MODEL = "seedance-2.5"   # /video 只用 Seedance 2.5（Ciyuan），用户 2026-12-16 定版
+MODEL_LABEL = "Seedance 2.5（Ciyuan）"
 
 
 class NotFoundError(ValueError):
@@ -361,22 +363,24 @@ def match_refs(prompt: str, images: list[str]) -> dict:
 
 # ------------------------------------------------------------------ 预览/校验
 def _model_key(model: str) -> str:
-    key = (model or "muse").strip().lower()
-    return "minimax-h3" if key == "h3" else key
+    key = (model or MODEL).strip().lower()
+    if key != MODEL:
+        raise ValueError(
+            f"/video 只支持 {MODEL_LABEL}，不支持模型 {key}；"
+            "旧模型草稿段请点「编辑」保存或生成时确认迁移到 "
+            f"{MODEL_LABEL}，不会静默换模型扣费")
+    return MODEL
 
 
 def preview(user: dict, pid: str, *, prompt: str, model: str,
             duration: float, resolution: str, aspect: str = "") -> dict:
     meta = get_project(user, pid)
     model = _model_key(model)
-    spec = create_video.CREATE_MODELS.get(model)
-    if not spec:
-        raise ValueError(f"未知视频模型: {model}"
-                         f"（可用: {', '.join(create_video.CREATE_MODELS)}）")
+    spec = create_video.CREATE_MODELS[model]
     aspect = aspect or meta.get("aspect") or "9:16"
     if aspect not in ASPECTS:
         raise ValueError(f"不支持的比例: {aspect}")
-    if model == "seedance-2.5" and aspect not in product_drama.CIYUAN_ASPECTS:
+    if aspect not in product_drama.CIYUAN_ASPECTS:
         raise ValueError(f"Seedance 2.5（Ciyuan）不支持比例 {aspect}"
                          f"（可用: {'/'.join(product_drama.CIYUAN_ASPECTS)}）")
     res = (resolution or "720P").upper()
@@ -390,26 +394,14 @@ def preview(user: dict, pid: str, *, prompt: str, model: str,
     images = [f.name for f in _image_files(pid)]
     matched = match_refs(prompt, images)
     refs, warnings = matched["refs"], list(matched["warnings"])
-    if model == "minimax-h3" and len(refs) > 1:
-        warnings.append(f"H3 只支持首帧驱动：只挂图1（{refs[0]}），"
-                        f"其余 {len(refs) - 1} 张不传入，"
-                        "人物一致性靠提示词文字")
-        refs = refs[:1]
-    elif len(refs) > spec["ref_image_max"]:
+    if len(refs) > spec["ref_image_max"]:
         warnings.append(f"参考图 {len(refs)} 张超 {spec['label']} 上限 "
                         f"{spec['ref_image_max']} 张，超出的不传入: "
                         + "、".join(refs[spec["ref_image_max"]:]))
         refs = refs[:spec["ref_image_max"]]
-    if model == "muse":
-        unit, cost, estimated = 0.0, 0.0, False
-    elif model == "minimax-h3":
-        from .media import price_for
-        unit = price_for(settings.minimax_video_model or "MiniMax-H3", res)
-        cost, estimated = round(unit * dur, 2), True
-    else:
-        price = product_drama.segment_price(model, dur, res)
-        unit, cost, estimated = (price["unit_price_per_second"],
-                                 price["cost"], price["estimated"])
+    price = product_drama.segment_price(model, dur, res)
+    unit, cost, estimated = (price["unit_price_per_second"],
+                             price["cost"], price["estimated"])
     ready, hint = create_video._ready(model)
     return {"model": model, "label": spec["label"], "duration": dur,
             "resolution": res, "aspect": aspect, "refs": refs,
@@ -429,6 +421,16 @@ def _seg_view(pid: str, seg: dict) -> dict:
         if started and seg.get("status") in ACTIVE else 0
     seg["has_output"] = bool(seg.get("output")) and \
         (_proj_dir(pid) / seg["output"]).is_file()
+    seg["legacy_model"] = seg.get("model") != MODEL
+    if seg["legacy_model"]:
+        seg["model_notice"] = (
+            f"旧模型段（{seg.get('model')}）：/video 现在只用 {MODEL_LABEL}。"
+            + ("已完成成片不受影响；重新生成前会先确认迁移并按新模型计费。"
+               if seg.get("status") == "succeeded" else
+               "点「编辑」保存或生成时确认迁移后才会按新模型计费，"
+               "不会静默换模型。"))
+    else:
+        seg["model_notice"] = ""
     return seg
 
 
@@ -439,7 +441,7 @@ def project_detail(user: dict, pid: str) -> dict:
 
 
 def create_segment(user: dict, pid: str, *, prompt: str, title: str = "",
-                   model: str = "muse", duration: float = 10,
+                   model: str = MODEL, duration: float = 10,
                    resolution: str = "720P", aspect: str = "") -> dict:
     if not (prompt or "").strip():
         raise ValueError("先粘贴本段提示词")
@@ -506,7 +508,7 @@ def delete_segment(user: dict, pid: str, sid: str) -> dict:
     return {"ok": True, "id": sid}
 
 
-def batch_parse(user: dict, pid: str, *, text: str, model: str = "muse",
+def batch_parse(user: dict, pid: str, *, text: str, model: str = MODEL,
                 resolution: str = "720P", aspect: str = "") -> dict:
     """整份段提示词自动拆段（复用③解析器，含纯文本格式）→ 逐段建草稿。"""
     get_project(user, pid)
@@ -816,7 +818,7 @@ def generate_segment(user: dict, pid: str, sid: str, *,
                          "，先上传项目图片或改提示词")
     if not pv["ready"]:
         raise ValueError(pv["hint"])
-    if seg["model"] != "muse" and not confirm:
+    if not confirm:
         raise ValueError("花钱闸门：必须显式 confirm=true 才会发起计费调用")
     out, version = _next_output(pid, seg)
     seg = _update_segment(
@@ -826,10 +828,6 @@ def generate_segment(user: dict, pid: str, sid: str, *,
         error="", provider_task_id="", provider_status="", phase="queued",
         charged=False, refund_state="", task_id="",
         started_at=time.time())
-    if seg["model"] == "muse":
-        task = _create_muse_task(pid, seg, out)
-        return _seg_view(pid, _update_segment(
-            pid, sid, task_id=task["task_id"], phase="muse_queue"))
     threading.Thread(target=_finish,
                      args=(pid, sid, lambda: _run_paid(pid, seg, out)),
                      daemon=True).start()
@@ -846,14 +844,16 @@ def generate_all(user: dict, pid: str, *, confirm: bool = False,
     if not segs:
         raise ValueError("没有可生成的段（先添加段提示词，"
                          "或取消「只生成未完成」）")
-    paid = [s for s in segs if s.get("model") != "muse"]
-    if paid and not confirm:
+    if segs and not confirm:
         raise ValueError("花钱闸门：必须显式 confirm=true 才会发起计费调用")
     total = 0.0
     for s in segs:
-        pv = preview(user, pid, prompt=s["prompt"], model=s["model"],
-                     duration=s["duration"], resolution=s["resolution"],
-                     aspect=s["aspect"])
+        try:
+            pv = preview(user, pid, prompt=s["prompt"], model=s["model"],
+                         duration=s["duration"], resolution=s["resolution"],
+                         aspect=s["aspect"])
+        except ValueError as e:
+            raise ValueError(f"段「{s.get('title') or s['id']}」: {e}")
         if pv["missing"]:
             raise ValueError(f"段「{s.get('title') or s['id']}」缺图: "
                              + "、".join(pv["missing"]))
