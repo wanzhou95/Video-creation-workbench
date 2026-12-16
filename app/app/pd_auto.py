@@ -45,11 +45,11 @@ class AutoError(ValueError):
 
 
 def _resolution(p, model: str) -> str:
-    """⑤自动化分辨率：取项目已存档位，旧档位与模型不兼容回落 720P。"""
+    """⑤自动化分辨率：已存档位优先；未存/不兼容用模型默认（2.5 为 480P）。"""
     cfg = p.product_drama() or {}
-    res = str(cfg.get("resolution") or "720P").upper()
+    res = str(cfg.get("resolution") or "").upper()
     spec = pd.VIDEO_MODELS.get(model) or {}
-    return res if res in spec.get("resolutions", []) else "720P"
+    return res if res in spec.get("resolutions", []) else pd.default_resolution(model)
 
 
 def _key(p, ep: str) -> str:

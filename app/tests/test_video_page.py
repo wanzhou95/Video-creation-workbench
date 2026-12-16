@@ -57,10 +57,10 @@ def test_video_route_same_shell_and_api_401(env):
     assert "const VIDEO_MODE = /^\\/video\\/?$/.test(location.pathname);" \
         in ADAPTER
     assert "if (VIDEO_MODE) { videoLanding(); return; }" in ADAPTER
-    # /video 左栏只留视频生成：节点/Muse 入口不建、CSS 兜底隐藏其余导航
+    # /video 去掉最左应用导航列：节点/Muse 入口不建、CSS 隐藏整列
     assert "if (SHORT_MODE || VIDEO_MODE) return;" in ADAPTER
-    assert "body.video-mode .nav-item:not([data-video-nav])" in INDEX
-    assert "body.video-mode .sidebar-foot" in INDEX
+    assert "body.video-mode .sidebar" in INDEX
+    assert "data-video-nav" not in ADAPTER
     # 左侧项目列表 + 右侧详情（图片/生成/已生成视频），无项目空状态引导
     assert "项目列表" in ADAPTER and "data-vp-proj" in ADAPTER
     assert "项目图片" in ADAPTER and "已生成视频 / 段列表" in ADAPTER
@@ -156,6 +156,15 @@ def test_preview_price_refs_and_paid_gate(env, monkeypatch):
     pv = r.json()
     assert pv["refs"] == ["C01_张佳琳.jpg"]
     assert pv["estimated_cost"] == 2.13      # 11.8s × 0.18 向上取整
+    # 不传分辨率默认 480P；手动 720P 保留
+    pv = client.post(f"/api/video/projects/{pid}/segments/preview", json={
+        "prompt": "图1=C01 走进房间", "model": "seedance-2.5",
+        "duration": 10}).json()
+    assert pv["resolution"] == "480P" and pv["estimated_cost"] == 1.8
+    seg720 = client.post(f"/api/video/projects/{pid}/segments", json={
+        "prompt": "图1=C01 走进房间", "model": "seedance-2.5",
+        "duration": 10, "resolution": "720P"}).json()
+    assert seg720["resolution"] == "720P"
     assert pv["paid_allowed"] is True
     # 建段草稿 + 未 confirm 付费生成被闸门拦
     seg = client.post(f"/api/video/projects/{pid}/segments", json={
@@ -277,7 +286,7 @@ def test_paid_generate_persists_provider_id_and_recovers(env, monkeypatch):
     for _ in range(50):
         segs = {s["id"]: s
                 for s in vp.project_detail(user, pid)["segments"]}
-        if segs[seg2["id"]]["status"] == "succeeded":
+        if segs.get(seg2["id"], {}).get("status") == "succeeded":
             break
         import time
         time.sleep(0.1)
@@ -306,12 +315,12 @@ def test_batch_parse_plain_text_segments(env):
         "上传素材：图 1 = C01\n"
         "分镜1（0-10s）：图1站着不动\n")
     r = client.post(f"/api/video/projects/{pid}/segments/batch-parse", json={
-        "text": text, "model": "seedance-2.5", "resolution": "480P"})
+        "text": text, "model": "seedance-2.5"})
     assert r.status_code == 200, r.text
     body = r.json()
     assert len(body["created"]) == 2 and body["errors"] == []
     first = body["created"][0]
-    assert first["duration"] == 11.8
+    assert first["duration"] == 11.8 and first["resolution"] == "480P"
     assert first["refs"] == ["S01_麻将室.jpg", "C01_张佳琳.jpg"]
     assert first["status"] == "draft"
     # 解析不到段明确报错带诊断
@@ -328,3 +337,8 @@ def test_frontend_video_controls_present():
         assert marker in ADAPTER, marker
     # 轮询只重绘段列表（不整页闪）
     assert "paintVideoSegments();   // 只重绘段列表" in ADAPTER
+    # 默认 480P；去掉最左应用导航列，项目列表即左列，退出走顶部头像
+    assert "localStorage.getItem('vpResolution') || '480P'" in ADAPTER
+    assert "body.video-mode .sidebar" in INDEX
+    assert "data-video-nav" not in ADAPTER
+    assert 'id="accountAvatar"' in INDEX

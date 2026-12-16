@@ -46,22 +46,22 @@ def env(tmp_path, monkeypatch):
 
 def test_480_price_and_persistence(env):
     c, _ = env
-    # 默认 720P：11.8s × 0.31 = 3.66
-    d = c.get(f"{BASE}/segments").json()
-    assert d["resolution"] == "720P"
-    assert d["resolutions"] == ["480P", "720P"]
-    assert d["price_per_second"] == {"480P": 0.18, "720P": 0.31}
-    assert d["segments"][0]["price"]["cost"] == 3.66
-    # 切 480P 持久化：11.8 × 0.18 = 2.124 → Ciyuan 向上取整 2.13
-    r = c.put(f"{BASE}/settings", json={"resolution": "480P"})
-    assert r.status_code == 200, r.text
-    assert r.json()["settings"]["resolution"] == "480P"
+    # Seedance 2.5 无保存选择时默认 480P：11.8 × 0.18 → 向上取整 2.13
     d = c.get(f"{BASE}/segments").json()
     assert d["resolution"] == "480P"
+    assert d["resolutions"] == ["480P", "720P"]
+    assert d["price_per_second"] == {"480P": 0.18, "720P": 0.31}
     assert d["segments"][0]["price"]["cost"] == 2.13
     assert d["preview_total_cost"] == round(2.13 * len(d["segments"]), 2)
-    # settings GET 回显已存档位（刷新不丢）
     assert c.get(f"{BASE}/settings").json()["resolution"] == "480P"
+    # 手动切 720P 持久化保留：11.8s × 0.31 = 3.66
+    r = c.put(f"{BASE}/settings", json={"resolution": "720P"})
+    assert r.status_code == 200, r.text
+    assert r.json()["settings"]["resolution"] == "720P"
+    d = c.get(f"{BASE}/segments").json()
+    assert d["resolution"] == "720P"
+    assert d["segments"][0]["price"]["cost"] == 3.66
+    assert c.get(f"{BASE}/settings").json()["resolution"] == "720P"
 
 
 def test_unsupported_resolution_rejected(env):
@@ -82,9 +82,9 @@ def test_model_switch_resets_unsupported_resolution(env):
                  ).status_code == 200
     r = c.put(f"{BASE}/settings", json={"target_model": "seedance-2.5"})
     assert r.status_code == 200, r.text
-    assert r.json()["settings"]["resolution"] == "720P"
+    assert r.json()["settings"]["resolution"] == "480P"
     d = c.get(f"{BASE}/segments").json()
-    assert d["resolutions"] == ["480P", "720P"] and d["resolution"] == "720P"
+    assert d["resolutions"] == ["480P", "720P"] and d["resolution"] == "480P"
 
 
 def test_generate_passes_resolution(env, monkeypatch):

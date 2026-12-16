@@ -43,6 +43,7 @@ for _k in ("wan3", "happywan", "seedance", "seedance-2.5"):
         "duration_min": _s["duration_min"], "duration_max": _s["duration_max"],
         "ref_image_max": _s["ref_image_max"], "modes": list(MODES),
         "resolutions": _s["resolutions"],
+        "default_resolution": _s.get("default_resolution", "720P"),
         "price_per_second": _s["price_per_second"],
         "price_estimated": _s["price_estimated"],
     }
@@ -167,7 +168,7 @@ def validate(*, prompt: str, model: str, mode: str, duration: float,
     if model == "seedance-2.5" and aspect not in product_drama.CIYUAN_ASPECTS:
         raise ValueError(f"Seedance 2.5（Ciyuan）不支持比例 {aspect}"
                          f"（可用: {'/'.join(product_drama.CIYUAN_ASPECTS)}）")
-    res = (resolution or "720P").upper()
+    res = (resolution or spec.get("default_resolution") or "720P").upper()
     if res not in spec["resolutions"]:
         raise ValueError(f"{spec['label']} 不支持分辨率 {resolution}（可用: {spec['resolutions']}）")
     dur = int(round(float(duration or 0)))

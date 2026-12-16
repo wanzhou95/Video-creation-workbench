@@ -383,7 +383,7 @@ def preview(user: dict, pid: str, *, prompt: str, model: str,
     if aspect not in product_drama.CIYUAN_ASPECTS:
         raise ValueError(f"Seedance 2.5（Ciyuan）不支持比例 {aspect}"
                          f"（可用: {'/'.join(product_drama.CIYUAN_ASPECTS)}）")
-    res = (resolution or "720P").upper()
+    res = (resolution or product_drama.default_resolution(model)).upper()
     if res not in spec["resolutions"]:
         raise ValueError(f"{spec['label']} 不支持分辨率 {resolution}"
                          f"（可用: {spec['resolutions']}）")
@@ -442,7 +442,7 @@ def project_detail(user: dict, pid: str) -> dict:
 
 def create_segment(user: dict, pid: str, *, prompt: str, title: str = "",
                    model: str = MODEL, duration: float = 10,
-                   resolution: str = "720P", aspect: str = "") -> dict:
+                   resolution: str = "", aspect: str = "") -> dict:
     if not (prompt or "").strip():
         raise ValueError("先粘贴本段提示词")
     pv = preview(user, pid, prompt=prompt, model=model, duration=duration,
@@ -509,7 +509,7 @@ def delete_segment(user: dict, pid: str, sid: str) -> dict:
 
 
 def batch_parse(user: dict, pid: str, *, text: str, model: str = MODEL,
-                resolution: str = "720P", aspect: str = "") -> dict:
+                resolution: str = "", aspect: str = "") -> dict:
     """整份段提示词自动拆段（复用③解析器，含纯文本格式）→ 逐段建草稿。"""
     get_project(user, pid)
     parsed = product_drama.parse_segment_prompts(text or "")

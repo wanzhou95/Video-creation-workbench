@@ -36,6 +36,19 @@ def test_preview_empty_prompt_still_prices():
                                     aspect="16:9", image_count=0)
     assert pi["estimated_cost"] == pytest.approx(0.12)
 
+def test_seedance25_default_480_manual_720_kept():
+    p = create_video.preview(prompt="", model="seedance-2.5",
+                             mode="text_to_video", duration=10,
+                             aspect="16:9", resolution="", image_count=0)
+    assert p["resolution"] == "480P" and p["estimated_cost"] == pytest.approx(1.8)
+    p = create_video.preview(prompt="", model="seedance-2.5",
+                             mode="text_to_video", duration=10,
+                             aspect="16:9", resolution="720P", image_count=0)
+    assert p["resolution"] == "720P" and p["estimated_cost"] == pytest.approx(3.1)
+    assert "cvResolutionChoice" in ADAPTER
+    assert "default_resolution: '480P'" in ADAPTER
+
+
 def test_create_still_requires_prompt():
     with pytest.raises(ValueError):
         create_video.validate(prompt="", model="muse", mode="text_to_video",

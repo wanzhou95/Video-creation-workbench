@@ -2098,12 +2098,14 @@ def get_style_detect(pid: str, file: str):
 
 def _pd_resolution(model: str, resolution: str | None = None,
                    cfg: dict | None = None) -> str:
-    """⑤分辨率档位校验：显式传参 > 项目已存档位 > 720P；
-    不支持档位明确报错，不静默改档（计费预览与实际提交同档）。"""
+    """⑤分辨率档位校验：显式传参 > 项目已存档位 > 模型默认（2.5 为 480P）；
+    显式不支持档位明确报错（计费预览与实际提交同档）。"""
     spec = product_drama.VIDEO_MODELS.get(model or "")
     if not spec:
         raise ValueError(f"未知目标视频模型: {model}")
-    res = str(resolution or (cfg or {}).get("resolution") or "720P").upper()
+    saved = str((cfg or {}).get("resolution") or "").upper()
+    res = str(resolution or (saved if saved in spec["resolutions"] else "")
+              or product_drama.default_resolution(model)).upper()
     if res not in spec["resolutions"]:
         raise ValueError(
             f"{spec['label']} 不支持分辨率 {res}（可用: "
@@ -2134,7 +2136,7 @@ def product_drama_settings(pid: str):
     try:
         resolution = _pd_resolution(model, cfg=cfg)
     except ValueError:
-        resolution = "720P"
+        resolution = product_drama.default_resolution(model)
     return {"settings": cfg, "models": product_drama.VIDEO_MODELS,
             "resolution": resolution,
             "plan": product_drama.plan_segments(target, model),
@@ -2160,11 +2162,11 @@ def product_drama_settings_put(pid: str, body: ProductDramaIn):
         except ValueError as e:
             raise HTTPException(400, str(e))
     elif body.target_model and str(
-            old_cfg.get("resolution") or "720P").upper() not in \
+            old_cfg.get("resolution") or "").upper() not in \
             product_drama.VIDEO_MODELS[eff_model]["resolutions"]:
-        # 切模型后旧档位不支持（如 1080P→Seedance2.5）：回落 720P 并落盘，
-        # 页面选择器据 settings 显示，不静默按旧档计费
-        data["resolution"] = "720P"
+        # 切模型后旧档位不支持/未存档位（如 1080P→Seedance2.5）：回落模型默认
+        # （2.5 为 480P）并落盘，页面选择器据 settings 显示
+        data["resolution"] = product_drama.default_resolution(eff_model)
     cfg = p.set_product_drama(data)
     if body.target_model and body.target_model != old_model:
         # ①③改目标模型 = 选付费通道：同步 api 套与顶部选择器（双向一致）；
@@ -2453,7 +2455,7 @@ def _recover_segment_jobs() -> None:
                         job.get("episode") or "EP001", job["segment"],
                         model=job.get("model") or "seedance-2.5",
                         provider_task_id=job["provider_task_id"],
-                        resolution=job.get("resolution") or "720P",
+                        resolution=job.get("resolution") or None,
                         progress_cb=lambda **kw: JOBS[jid].update(**kw))
                     JOBS[jid].update(status="done", ok=True, result=res,
                                      phase="recovered", finished=time.time())
@@ -2963,7 +2965,7 @@ class CreatePreviewIn(BaseModel):
     mode: str = "text_to_video"
     duration: float = 10
     aspect: str = "16:9"
-    resolution: str = "720P"
+    resolution: str = ""
     image_count: int = 0
 
 
@@ -2994,7 +2996,7 @@ def create_video_records(request: Request, kind: str = ""):
 async def create_video_create(request: Request, prompt: str = Form(""),
                               model: str = Form("muse"), mode: str = Form("text_to_video"),
                               duration: float = Form(10), aspect: str = Form("16:9"),
-                              resolution: str = Form("720P"),
+                              resolution: str = Form(""),
                               files: list[UploadFile] = File(default=[])):
     if model != "muse":
         _require_paid(request)  # 付费模型不建记录、不落上传图
@@ -3516,7 +3518,7 @@ class VideoSegmentIn(BaseModel):
     title: str = ""
     model: str = "seedance-2.5"
     duration: float = 10
-    resolution: str = "720P"
+    resolution: str = ""
     aspect: str = ""
 
 
@@ -3540,7 +3542,7 @@ class VideoGenerateIn(BaseModel):
 class VideoBatchIn(BaseModel):
     text: str = ""
     model: str = "seedance-2.5"
-    resolution: str = "720P"
+    resolution: str = ""
     aspect: str = ""
 
 
