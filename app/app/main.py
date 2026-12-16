@@ -2344,6 +2344,18 @@ def _asset_channel_meta(status: dict, suite: str, provider, model):
     return provider or "", model or "", provider or "生图模型", 0
 
 
+def _require_studio_image_channel(scene, suite, provider, model):
+    """商品短剧工作室④生图只保留 Seedream + Muse（2026-12-17）：
+    scene=studio 且付费通道不是火山 Seedream 时明确拒绝，不静默换
+    通道计费；节点工作台等其他入口不带 scene，不受影响。"""
+    if scene == "studio" and suite != "muse" and provider \
+            and provider != "volcengine":
+        raise HTTPException(
+            400, "商品短剧工作室生图只保留火山 Seedream 与 Muse 队列，"
+                 f"已移除的模型（{provider}/{model or ''}）不能在这里使用，"
+                 "请在确认框换 Seedream 或 Muse ¥0")
+
+
 def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
                        provider, model, confirm: bool, status: dict) -> dict:
     """批量缺图后台逐张生成：子 job 先排队落库，进度/取消/失败继续，
@@ -2497,6 +2509,7 @@ class ProductAssetsIn(BaseModel):
     files: list[str] | None = None
     provider: str | None = None
     model: str | None = None
+    scene: str = ""  # studio=商品短剧工作室（生图只留 Seedream/Muse）
 
 
 @app.get("/api/projects/{pid}/product-drama/assets")
@@ -2609,6 +2622,7 @@ def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Requ
     Muse 逐张建队列任务；单张失败继续，余额不足停批。"""
     p = _project(pid)
     suite = node_layer.effective_suite(p, ep, body.suite)
+    _require_studio_image_channel(body.scene, suite, body.provider, body.model)
     try:
         status = product_drama.assets_status(p, ep)
     except Exception as e:  # noqa: BLE001
@@ -3292,6 +3306,7 @@ class ProductCustomAssetIn(BaseModel):
     confirm: bool = False
     provider: str | None = None
     model: str | None = None
+    scene: str = ""  # studio=商品短剧工作室（生图只留 Seedream/Muse）
     aspect: str = ""
     reference_path: str = ""
     preview: bool = False
@@ -3304,6 +3319,9 @@ def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Re
     卡片显示排队/生成中/失败，刷新可恢复（Muse 建队列任务等待回写）。"""
     p = _project(pid)
     suite = node_layer.effective_suite(p, ep, body.suite)
+    if body.kind != "product":
+        _require_studio_image_channel(
+            body.scene, suite, body.provider, body.model)
     if not body.preview and body.kind != "product" and suite != "muse":
         _require_paid(request)
         if not body.confirm:

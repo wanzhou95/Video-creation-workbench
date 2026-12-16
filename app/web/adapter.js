@@ -341,6 +341,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         note: '¥0 建队列任务，巡检生成回写' },
     ];
   };
+  /* 商品短剧工作室④只保留 Seedream + Muse（用户 2026-12-17）；
+     节点工作台/创作页等其他入口仍用全量 pdImageChannels，不受影响。 */
+  const pdStudioChannels = d => pdImageChannels(d).filter(c =>
+    c.provider === 'volcengine' || c.provider === 'muse');
+  const pdStudioSavedNote = channels => {
+    const saved = pdChannelSaved();
+    return (saved && !channels.some(c => c.value === saved))
+      ? ' · 原记住的生图模型已不在工作室选项内（只保留 Seedream / Muse），已回退默认'
+      : '';
+  };
   const pdChannelSaved = () => {
     try { return localStorage.getItem(PD_CHANNEL_KEY) || ''; } catch (e) { return ''; }
   };
@@ -6658,7 +6668,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           const restore = () => { btn.disabled = false; btn.textContent = label0; };
           btn.disabled = true;
           try {
-            const channels = pdImageChannels(d);
+            const channels = pdStudioChannels(d);
             const needsRef = kind === 'product_use' ||
               String(a.prompt_note || '').includes('生成参考');
             const def = pdDefaultChannel(channels, d.paid_allowed, needsRef);
@@ -6667,6 +6677,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (a.exists ? ' · 覆盖旧图，旧图备份到设定图/历史/' : '') +
               (kind === 'product_use' ? ' · 以商品原图为参考，包装不改' : '') +
               (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '') +
+              pdStudioSavedNote(channels) +
               (a.prompt_note ? ' · ⚠ ' + a.prompt_note : ' · 提示词已按人物表+③段提示词总结，可改');
             const v = await appForm({
               title: (a.exists ? '重新生成设定图' : '生成设定图'), icon: '🖼',
@@ -6675,7 +6686,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               fields: [
                 { key: 'channel', label: '生图模型', type: 'select', value: def.value,
                   options: pdChannelOptions(channels, d.paid_allowed, needsRef),
-                  hint: '默认火山 Seedream；火山欠费时可换 Muse ¥0 或其他通道，选择会记住' },
+                  hint: '工作室只保留 Seedream / Muse；火山欠费时可换 Muse ¥0，选择会记住' },
                 { key: 'prompt', label: '设定提示词（可改）', type: 'textarea', value: a.prompt || '' },
                 { key: 'instruction', label: '修改意见（可选，最高优先级）', type: 'textarea',
                   placeholder: '如：不要有人物 / 换成夜景 / 服装改红色' },
@@ -6690,7 +6701,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             btn.textContent = chan.provider === 'muse' ? '建任务中…' : '生成中…';
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/custom?ep=${ep}`,
               { method: 'POST', body: JSON.stringify({ kind, name, file_id: file, prompt,
-                  confirm: chan.provider !== 'muse', ...pdChannelBody(chan) }) });
+                  confirm: chan.provider !== 'muse', scene: 'studio', ...pdChannelBody(chan) }) });
             notify(r.suite === 'muse'
               ? '已提交 Muse 设定图生成，卡片显示排队/等待回写，巡检回写后回④确认登记'
               : '已提交生成 ' + r.file + '（' + (r.model_label || '') + '），卡片显示生成中与已用时，不要重复点');
@@ -6732,12 +6743,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               msg: '还缺商品图：产品图必须用上传原图不 AI 重画。先去①剧本来源上传商品图，再回④生成设定图。' });
           }
           const billable = d.missing.filter(a => a.kind !== 'product');
-          const channels = pdImageChannels(d);
+          const channels = pdStudioChannels(d);
           const needsRef = billable.some(a => a.kind === 'product_use' ||
             String(a.prompt_note || '').includes('生成参考'));
           const def = pdDefaultChannel(channels, d.paid_allowed, needsRef);
           const subOf = c => `生成全部缺图 ${d.missing.length} 张（其中计费 ${billable.length} 张）· ` +
             pdChannelCostText(c, billable.length) + (c.note ? ' · ' + c.note : '') +
+            pdStudioSavedNote(channels) +
             (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '');
           const v = await appForm({
             title: '生成全部缺图', icon: '🖼', sub: subOf(def),
@@ -6745,7 +6757,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             fields: [{ key: 'channel', label: '生图模型（整批统一）', type: 'select',
               value: def.value,
               options: pdChannelOptions(channels, d.paid_allowed, needsRef),
-              hint: '默认火山 Seedream；火山欠费时可换 Muse ¥0 或其他通道，选择会记住' }],
+              hint: '工作室只保留 Seedream / Muse；火山欠费时可换 Muse ¥0，选择会记住' }],
             onOpen: helpers => pdBindChannelForm(helpers, channels, billable.length, subOf),
           });
           if (!v) return;
@@ -6755,7 +6767,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/generate?ep=${ep}`,
               { method: 'POST', body: JSON.stringify({ confirm: chan.provider !== 'muse',
-                  ...pdChannelBody(chan) }) });
+                  scene: 'studio', ...pdChannelBody(chan) }) });
             notify('批量生成已提交（共 ' + r.total + ' 张 · ' +
               (r.model_label || '') + '），看④顶部进度面板 x/N 与当前张，可取消未开始的');
             await reload();

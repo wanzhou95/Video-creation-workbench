@@ -153,3 +153,37 @@ def test_frontend_channel_select_wiring():
                   "可在确认框换 Muse ¥0 或其他生图模型重试",
                   "pdBindChannelForm", "id=\"pdChannel\""):
         assert token in adapter, token
+
+
+def test_studio_channels_only_seedream_and_muse():
+    # 工作室④下拉只留 Seedream + Muse；全量清单（节点等入口）不变
+    providers = [c["provider"] for c in media.image_channels()]
+    assert "minimax" in providers and "siliconflow" in providers
+    studio = [p for p in providers if p in ("volcengine", "muse")]
+    assert studio == ["volcengine", "muse"]
+    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js") \
+        .read_text(encoding="utf-8")
+    # 工作室单张+批量两处走过滤清单，节点入口仍走全量
+    assert adapter.count("const channels = pdStudioChannels(d);") == 2
+    assert "pdImageChannels(d)" in adapter
+    assert adapter.count("scene: 'studio'") == 2
+    assert "工作室只保留 Seedream / Muse" in adapter
+    # 旧记住的已移除模型：不在过滤清单里 -> pdDefaultChannel 回退
+    # Seedream，确认框副标题明示（pdStudioSavedNote）
+    assert "pdStudioSavedNote" in adapter
+    assert "已不在工作室选项内" in adapter
+
+
+def test_backend_rejects_removed_model_in_studio_scene():
+    main = (Path(__file__).resolve().parent.parent / "app" / "main.py") \
+        .read_text(encoding="utf-8")
+    assert "def _require_studio_image_channel" in main
+    assert main.count("scene: str = \"\"") == 2
+    seg = main.split('"/api/projects/{pid}/product-drama/assets/generate"')[1][:1200]
+    assert "_require_studio_image_channel(body.scene" in seg
+    seg2 = main.split('"/api/projects/{pid}/product-drama/assets/custom"')[1][:1200]
+    assert "_require_studio_image_channel(" in seg2
+    helper = main.split("def _require_studio_image_channel")[1][:900]
+    assert 'scene == "studio"' in helper
+    assert 'provider != "volcengine"' in helper
+    assert "只保留火山 Seedream 与 Muse" in helper
