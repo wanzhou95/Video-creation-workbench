@@ -77,7 +77,7 @@ VIDEO_MODELS: dict[str, dict] = {
         "model_id": "FY-seedance2.5-flash", "prime_model_id": "",
         "duration_min": 4, "duration_max": 30, "segment_seconds": 11.8,
         "ref_image_max": 10, "ref_word": "图片", "native_audio": True,
-        "resolutions": ["480P", "720P"],
+        "resolutions": ["480P", "720P"], "default_resolution": "480P",
         "price_per_second": {"480P": 0.18, "720P": 0.31},
         "price_estimated": False, "return_last_frame": False,
         "price_note": "Ciyuan 积分≈元，按秒扣积分（失败自动退）",
@@ -100,6 +100,13 @@ def model_spec(model: str) -> dict:
     if not spec:
         raise ValueError(f"未知目标视频模型: {model}（可用: {', '.join(VIDEO_MODELS)}）")
     return spec
+
+
+def default_resolution(model: str) -> str:
+    """模型默认分辨率：Seedance 2.5 默认 480P 省积分，其余 720P。"""
+    spec = model_spec(model)
+    res = str(spec.get("default_resolution") or "720P").upper()
+    return res if res in spec["resolutions"] else spec["resolutions"][0]
 
 
 def plan_segments(target_seconds: float, model: str = "wan3",
@@ -127,9 +134,10 @@ def plan_segments(target_seconds: float, model: str = "wan3",
             "total_seconds": round(sum(durations), 1)}
 
 
-def segment_price(model: str, duration: float, resolution: str = "720P") -> dict:
+def segment_price(model: str, duration: float,
+                  resolution: str | None = None) -> dict:
     spec = model_spec(model)
-    res = (resolution or "720P").upper()
+    res = (resolution or default_resolution(model)).upper()
     unit = spec["price_per_second"].get(res)
     if unit is None:
         raise ValueError(f"{spec['label']} 不支持分辨率 {resolution}（可用: {spec['resolutions']}）")
@@ -166,13 +174,23 @@ _UPLOAD_ITEM = re.compile(
     r"(?:图|图片)\s*(\d+)\s*=\s*`?([^\s`、，,（(]+)`?"
     r"\s*(?:[（(]([^）)]*)[）)])?")
 _SHOT_LINE = re.compile(r"分镜\s*(\d+)\s*[（(]\s*([\d.]+)\s*[-–~]\s*([\d.]+)\s*s\s*[）)]\s*[:：]\s*(.*)")
+# ④ 裸段标题格式（2026-12-16 用户实测）：单独一行「段1」，随后
+# 「场景：…」「人物：…」「站位：…」「参考图：场景【04_店堂】｜
+# 角色【林挽清_果坊、林父】」「镜号1（2.5s）：…」共 N 镜。
+# 整行仅段号±上/下才算标题，防正文「段1里他说…」误匹配。
+_SEG_HEAD_BARE = re.compile(r"^段\s*(\d+)\s*(上|下)?\s*$", re.M)
+_MIRROR_SHOT = re.compile(
+    r"镜号\s*(\d+)\s*[（(]\s*([\d.]+)\s*s\s*[）)]\s*[:：]\s*(.*)")
+_REF_LINE = re.compile(r"^参考图\s*[:：]\s*(.+)$", re.M)
+_REF_GROUP = re.compile(r"(场景|角色|人物|道具|产品)\s*【([^】]+)】")
 _CODE_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.S)
 _IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 _LOOK_SUFFIX = ("前期", "后期", "初期", "中期", "末期")
 SEGMENT_FORMAT_HINT = (
     "支持段标题格式：「## 段 N｜场 M｜场景 · 标题」、"
     "「## 场 M｜场景名」+「### 段 N｜标题」，或纯文本粘贴格式"
-    "「场 M｜场景名」+「段 N｜标题」（段 N 上/下亦可）")
+    "「场 M｜场景名」+「段 N｜标题」（段 N 上/下亦可），或单独一行"
+    "「段N」+场景/人物/参考图/镜号行")
 
 
 def _segment_parse_diagnosis(text: str) -> str:
@@ -229,8 +247,12 @@ def parse_segment_prompts(text: str) -> dict:
     # 段正文截到下一个场/段标题为止（场标题不混进上一段正文）
     events = [(h.start(), "scene", h) for h in _PD_SCENE_HEAD.finditer(text)]
     events += [(h.start(), "seg", h) for h in _SEG_HEAD.finditer(text)]
+    events += [(h.start(), "seg_bare", h)
+               for h in _SEG_HEAD_BARE.finditer(text)]
     events.sort(key=lambda x: x[0])
     segments = []
+    _ref_files: dict[str, dict] = {}   # 参考图行资产名→文件/编码（跨段稳定）
+    _ref_counters = {"scene": 0, "character": 0, "prop": 0}
     cur_scene_no: int | None = None
     cur_scene = ""
     for i, (pos, kind, h) in enumerate(events):
@@ -257,9 +279,17 @@ def parse_segment_prompts(text: str) -> dict:
             prompt = "\n".join(keep).strip()
         declared = int(h.group(1))
         part = h.group(2) or ""
-        seg_scene_no = int(h.group(3)) if h.group(3) else cur_scene_no
-        raw_title = h.group(4).strip()
-        if cur_scene:
+        if kind == "seg_bare":
+            seg_scene_no = cur_scene_no
+            sm = re.search(r"^场景\s*[:：]\s*(.+)$", body, re.M)
+            raw_title = sm.group(1).strip() if sm else f"段{declared}{part}"
+        else:
+            seg_scene_no = int(h.group(3)) if h.group(3) else cur_scene_no
+            raw_title = h.group(4).strip()
+        if kind == "seg_bare":
+            scene = raw_title
+            title = raw_title
+        elif cur_scene:
             # 场/段层级：场景取场标题，段标题里的「·」是标题本身
             scene = cur_scene
             title = f"{cur_scene} · {raw_title}"
@@ -289,16 +319,72 @@ def parse_segment_prompts(text: str) -> dict:
                         uname = code
                 uploads.append({"n": int(n), "file": fname, "code": code,
                                 "name": uname})
+        ref_declared = False
+        if not uploads:
+            rm = _REF_LINE.search(body)
+            groups = _REF_GROUP.findall(rm.group(1)) if rm else []
+            if not groups:
+                pm = re.search(r"^人物\s*[:：]\s*(.+)$", body, re.M)
+                if pm:
+                    groups = [("角色", pm.group(1))]
+            kind_map = {"场景": "scene", "角色": "character",
+                        "人物": "character", "道具": "prop",
+                        "产品": "product"}
+            for gname, names in groups:
+                for raw_name in re.split(r"[、，,]", names):
+                    nm = raw_name.strip().strip("【】")
+                    if not nm:
+                        continue
+                    ref_declared = True
+                    if nm in _ref_files:
+                        ent = dict(_ref_files[nm])
+                    else:
+                        k = kind_map[gname]
+                        dm = re.match(r"^(\d+)[_-](.+)$", nm)
+                        if k == "scene":
+                            num = int(dm.group(1)) if dm else \
+                                _ref_counters["scene"] + 1
+                            _ref_counters["scene"] = max(
+                                _ref_counters["scene"], num)
+                            base = dm.group(2) if dm else nm
+                            ent = {"file": f"s{num:02d}_{base}.jpg",
+                                   "code": f"S{num:02d}", "name": base}
+                        elif k == "product":
+                            ent = {"file": "P00.jpg", "code": "P00",
+                                   "name": nm}
+                        elif k == "character":
+                            _ref_counters["character"] += 1
+                            code = f"C{_ref_counters['character']:02d}"
+                            ent = {"file": f"{code}_{nm}.jpg",
+                                   "code": code, "name": nm}
+                        else:
+                            _ref_counters["prop"] += 1
+                            code = f"P{_ref_counters['prop']:02d}"
+                            ent = {"file": f"{code}_{nm}.jpg",
+                                   "code": code, "name": nm}
+                        _ref_files[nm] = ent
+                    uploads.append({"n": len(uploads) + 1, **ent})
         shots = [{"n": int(n), "start": float(a), "end": float(b),
                   "text": t.strip()}
                  for n, a, b, t in _SHOT_LINE.findall(prompt)]
+        if not shots:
+            # 镜号N（Xs）：单镜时长，累加成起止时间轴
+            acc = 0.0
+            for n, dur, t in _MIRROR_SHOT.findall(prompt):
+                d = float(dur)
+                shots.append({"n": int(n), "start": round(acc, 1),
+                              "end": round(acc + d, 1), "text": t.strip()})
+                acc += d
         duration = round(max((s["end"] for s in shots), default=0.0), 1)
+        if not duration and kind == "seg_bare":
+            duration = 11.8  # 无镜号时长回退默认段长
         segments.append({
             "index": len(segments) + 1, "declared_index": declared,
             "part": part, "label": f"段{declared}{part}",
             "scene_no": seg_scene_no,
             "title": title, "scene": scene, "uploads": uploads,
             "prompt": prompt, "shots": shots, "duration": duration,
+            "ref_declared": ref_declared,
         })
     # 人物名归一化 + 造型变体：清单括号名常带描述后缀（「张佳琳
     # 前期人物图，三视图+人脸同图」「万鑫人物图」），不剥掉就匹配
@@ -388,6 +474,8 @@ def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
             errors.append(f"{tag}: 段时长 {s['duration']}s 不在 {spec['label']} "
                           f"{spec['duration_min']}–{spec['duration_max']}s 范围")
         word = spec["ref_word"]
+        if s.get("ref_declared"):
+            continue
         for u in s["uploads"]:
             if f"{word}{u['n']}" not in s["prompt"] and f"{word} {u['n']}" not in s["prompt"]:
                 errors.append(f"{tag}: 提示词未引用{word}{u['n']}（{u['name']}）")
@@ -404,9 +492,9 @@ def asset_kind(filename: str, name: str = "") -> str:
         return "product_use"
     if stem.startswith("_ref_product") or "包装" in name or "产品" in name:
         return "product"
-    if re.match(r"s\d+_", stem) or re.match(r"S\d+$", stem):
+    if re.match(r"[sS]\d+_", stem) or re.match(r"S\d+$", stem):
         return "scene"
-    if re.match(r"\d+_", stem) or re.match(r"C\d+$", stem):
+    if re.match(r"\d+_", stem) or re.match(r"C\d+(_|$)", stem):
         return "character"
     if stem == "P00":
         return "product"
@@ -2663,11 +2751,12 @@ def select_segment_version(p, ep: str, index: int, version: int) -> dict:
 
 
 def segments_status(p, ep: str = "EP001", *, model: str | None = None,
-                    resolution: str = "720P") -> dict:
+                    resolution: str | None = None) -> dict:
     """段卡片数据源：提示词/按序图片/缺图/版本/选版/单段与总价预览。"""
     cfg = p.product_drama() or {}
     model = model or str(cfg.get("target_model") or "wan3")
     spec = model_spec(model)
+    resolution = (resolution or default_resolution(model)).upper()
     parsed = load_segments(p.root, ep)
     home = asset_home(p.root, ep)
     reg = _load_seg_registry(p.root, ep)
@@ -2817,7 +2906,7 @@ def ciyuan_payload(prompt: str, image_paths: list[Path], *, duration: float,
     if ratio not in CIYUAN_ASPECTS:
         raise ValueError(f"Seedance 2.5（Ciyuan）不支持比例 {ratio}"
                          f"（可用: {'/'.join(CIYUAN_ASPECTS)}）")
-    res = (resolution or "720P").lower()
+    res = (resolution or "480P").lower()
     if res not in ("480p", "720p"):
         raise ValueError(f"Seedance 2.5（Ciyuan）不支持分辨率 {resolution}（可用: 480P/720P）")
     if len(image_paths) > 10:
@@ -2961,12 +3050,14 @@ def _poll_and_download(client, *, poll_url: str, headers: dict, out: Path,
     raise ValueError("视频任务轮询超时")
 
 
-def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "720P",
+def run_segment_api(p, ep: str, index: int, *, model: str,
+                    resolution: str | None = None,
                     instruction: str = "", client=None, progress_cb=None) -> dict:
     """API 套单段生成（调用方已过 confirm 门禁）：提交→轮询→下载→登记版本。"""
     import httpx
     from . import media, nodes
     from .config import settings
+    resolution = (resolution or default_resolution(model)).upper()
     status = segments_status(p, ep, model=model, resolution=resolution)
     seg = next((s for s in status["segments"] if s["index"] == index), None)
     if not seg:
@@ -3106,7 +3197,7 @@ def run_segment_api(p, ep: str, index: int, *, model: str, resolution: str = "72
 
 
 def resume_segment_api(p, ep: str, index: int, *, model: str,
-                       provider_task_id: str, resolution: str = "720P",
+                       provider_task_id: str, resolution: str | None = None,
                        client=None, progress_cb=None) -> dict:
     """服务重启恢复：只轮询已提交的平台任务并登记版本，绝不重新提交计费。"""
     import httpx
@@ -3114,6 +3205,7 @@ def resume_segment_api(p, ep: str, index: int, *, model: str,
     from .config import settings
     if not provider_task_id:
         raise ValueError("无平台任务 id，无法恢复轮询（状态不明，勿重新生成）")
+    resolution = (resolution or default_resolution(model)).upper()
     status = segments_status(p, ep, model=model, resolution=resolution)
     seg = next((s for s in status["segments"] if s["index"] == index), None)
     if not seg:

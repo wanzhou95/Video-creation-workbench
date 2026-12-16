@@ -1738,7 +1738,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   let CV = { models: null, imageModels: null, kind: 'video', files: [], timer: null, bound: false,
     duration: 10, modelsLoaded: false, imageModelsLoaded: false, loadError: '',
     // 手动选过的通道按图片/视频分别记（localStorage 持久化）：切类型/刷新/模型列表重填都不许覆盖
-    chosen: (() => { try { return JSON.parse(localStorage.getItem('cvModelChoice') || '{}') || {}; } catch (e) { return {}; } })() };
+    chosen: (() => { try { return JSON.parse(localStorage.getItem('cvModelChoice') || '{}') || {}; } catch (e) { return {}; } })(),
+    // 手动选过的分辨率按模型记：Seedance 2.5 无记录默认 480P，手动 720P 保留
+    resChosen: (() => { try { return JSON.parse(localStorage.getItem('cvResolutionChoice') || '{}') || {}; } catch (e) { return {}; } })() };
+  function cvRememberResolution() {
+    const sel = cvEl('cvModel'), res = cvEl('cvResolution');
+    if (!sel || !res || CV.kind !== 'video') return;
+    CV.resChosen[sel.value] = res.value;
+    try { localStorage.setItem('cvResolutionChoice', JSON.stringify(CV.resChosen)); } catch (e) {}
+  }
   function cvRememberModel() {
     const sel = cvEl('cvModel');
     if (!sel || !sel.value) return;
@@ -1751,7 +1759,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     wan3: { label: 'Wan3.0（万相）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 2, duration_max: 30, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
     happywan: { label: 'HappyWan', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 2, duration_max: 45, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
     seedance: { label: 'Seedance 2.0（火山方舟）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 15, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
-    'seedance-2.5': { label: 'Seedance 2.5（Ciyuan）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 30, resolutions: ['480P','720P'], ready: false, hint: '模型状态加载中…' },
+    'seedance-2.5': { label: 'Seedance 2.5（Ciyuan）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 30, resolutions: ['480P','720P'], default_resolution: '480P', ready: false, hint: '模型状态加载中…' },
     'minimax-h3': { label: 'MiniMax H3', modes: ['text_to_video','first_frame'], duration_min: 4, duration_max: 15, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' } };
   const CV_FALLBACK_IMAGE_MODELS = {
     muse: { label: 'Muse · ¥0 半自动', modes: ['text_to_image','reference_image'], ready: true, hint: '建队列任务，巡检自动生成回写' },
@@ -1819,10 +1827,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       modeSel.value = (spec.modes || ['text_to_video'])[0];
     }
     cvPaintDuration();  // 预设档位按模型范围过滤，当前值自动夹紧
-    const res = cvEl('cvResolution'), keepR = res.value;
-    res.innerHTML = (spec.resolutions || ['720P'])
-      .map(r => `<option>${r}</option>`).join('');
-    res.value = (spec.resolutions || []).includes(keepR) ? keepR : ((spec.resolutions || ['720P']).includes('720P') ? '720P' : (spec.resolutions || ['720P'])[0]);
+    const res = cvEl('cvResolution');
+    const resolutions = spec.resolutions || ['720P'];
+    const savedR = CV.resChosen[cvEl('cvModel').value];
+    const defaultR = spec.default_resolution ||
+      (cvEl('cvModel').value === 'seedance-2.5' ? '480P' : '720P');
+    res.innerHTML = resolutions.map(r => `<option>${r}</option>`).join('');
+    res.value = resolutions.includes(savedR) ? savedR
+      : (resolutions.includes(defaultR) ? defaultR : resolutions[0]);
     const hint = cvEl('cvHint');
     const hintText = [CV.loadError,
       PAID_ENABLED ? '' : '该账号未开通付费功能：付费模型已禁用，Muse ¥0 仍可用，请联系管理员开通',
@@ -1955,6 +1967,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       if (r.duration) cvSetDuration(r.duration);
       if ([...cvEl('cvResolution').options].some(o => o.value === r.resolution)) {
         cvEl('cvResolution').value = r.resolution;
+        cvRememberResolution();
       }
       cvPreview();
       cvEl('mainInput').focus();
@@ -2070,7 +2083,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     ['cvModel', 'cvMode', 'cvAspect', 'cvResolution'].forEach(id =>
       cvEl(id).addEventListener('change', () => {
         if (id === 'cvModel') { cvRememberModel(); cvSyncOptions(); }
-        else cvPreview();
+        else { if (id === 'cvResolution') cvRememberResolution(); cvPreview(); }
       }));
     cvEl('cvDuration').addEventListener('click', e => {
       const preset = e.target.closest('[data-cdur-preset]');
@@ -2683,7 +2696,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             '" data-ndoc="' + esc(t.name) + '">' + esc(t.name) + '</button>').join('') + '</div></details>' : '';
       return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
         d.texts.map(docBtn).join('') + '</div>' + otherHtml + stageGenBar + emptyHint +
-        '<textarea id="nodeText" placeholder="点击这里粘贴全部内容，保存后即可进下一步" style="width:100%;min-height:420px;max-height:70vh;overflow:auto;font-family:ui-monospace,Consolas,monospace;white-space:pre;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:12px">' +
+        '<textarea id="nodeText" placeholder="点击这里粘贴全部内容，保存后即可进下一步" style="width:100%;box-sizing:border-box;min-height:420px;max-height:70vh;overflow-y:auto;overflow-x:hidden;font-family:ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:12px 14px">' +
         esc(doc.content) + '</textarea>' +
         '<div style="margin-top:8px"><button class="btn btn-primary btn-sm" id="nodeTextSave">保存回 ' + esc(doc.name) + '</button>' +
         '<span id="nodeMsg" style="margin-left:10px;color:var(--txt2);font-size:12px"></span></div>';
@@ -5476,7 +5489,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     return Object.keys(models).map(k =>
       `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(models[k].label)} · ` +
       `段${models[k].segment_seconds}s · 参考图≤${models[k].ref_image_max} · ` +
-      `720P ¥${models[k].price_per_second['720P']}/s${models[k].price_estimated ? '（估算）' : ''}</option>`).join('');
+      `${models[k].default_resolution || '720P'} ¥${models[k].price_per_second[models[k].default_resolution || '720P']}/s${models[k].price_estimated ? '（估算）' : ''}</option>`).join('');
   }
   function pdPlanText(mins, models, modelKey) {
     const spec = (models || {})[modelKey] || {};
@@ -5684,9 +5697,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
      下游靠 mtime 标过期）；③保存前用上传预览解析校验，0 段警告确认；
      空内容拦截不存空文档。保存不计费、不触发生成，付费禁用账号可用。 */
   function bindPdDocEditor(root, ep) {
-    const panel = root.querySelector('[data-pd-doc-panel]');
+    const panel = (root.matches && root.matches('[data-pd-doc-panel]'))
+      ? root : root.querySelector('[data-pd-doc-panel]');
     if (!panel || panel.dataset.pdDocBound) return;
-    panel.dataset.pdDocBound = '1';
     const doc = panel.dataset.pdDocPanel;
     const view = panel.querySelector('[data-pd-doc-view]');
     const editor = panel.querySelector('[data-pd-doc-editor]');
@@ -5695,8 +5708,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const cancelBtn = panel.querySelector('[data-pd-doc-cancel]');
     const status = panel.querySelector('[data-pd-doc-status]');
     if (!view || !editor || !ta || !saveBtn || !cancelBtn) return;
+    panel.dataset.pdDocBound = '1';  // 元素齐了才算绑好，缺元素不占位锁死
     const syncState = () => {
       if (!_pdDocEdit || _pdDocEdit.doc !== doc) return;
+      _pdDocEdit.current = ta.value;
       _pdDocEdit.dirty = ta.value !== _pdDocEdit.original;
       saveBtn.disabled = !_pdDocEdit.dirty;
       if (status) status.textContent = _pdDocEdit.dirty
@@ -5710,28 +5725,53 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         if (b.tagName === 'BUTTON') b.style.display = '';
       });
     };
-    const enterEdit = async () => {
-      if (_pdDocEdit && _pdDocEdit.doc === doc) { ta.focus(); return; }
-      // 拉全文 + 最新 mtime 再进编辑（只读区只显示前 12000 字，不能拿截断版改）
-      let content = (window.__REAL__ && window.__REAL__.docs || {})[doc] || '';
-      let mtime = ((window.__REAL__ && window.__REAL__.doc_mtimes) || {})[doc] || 0;
-      try {
-        const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
-          '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
-        content = fresh.content || ''; mtime = fresh.mtime || 0;
-      } catch (e) { /* 拉不到就用内存快照，保存时 mtime 冲突会拦截 */ }
-      _pdDocEdit = { doc, original: content, mtime, dirty: false, promptedMtime: null };
-      ta.value = content;
+    const showEditor = () => {
       view.style.display = 'none';
       panel.querySelectorAll('button[data-pd-doc-edit]').forEach(b => { b.style.display = 'none'; });
       editor.style.display = '';
       syncState();
       ta.focus();
+    };
+    const enterEdit = async () => {
+      if (_pdDocEdit && _pdDocEdit.doc === doc) {
+        // 重渲染后编辑器被重置为隐藏、编辑态还在：恢复显示（含未保存内容），
+        // 不能只 focus 隐藏文本域让点击看起来没反应
+        if (editor.style.display === 'none') {
+          if (!ta.value) ta.value = _pdDocEdit.current != null
+            ? _pdDocEdit.current : _pdDocEdit.original;
+          showEditor();
+        } else ta.focus();
+        return;
+      }
+      // 先用内存快照立刻打开编辑器给可见反馈，再后台拉全文校准；
+      // 接口慢/挂时点击也不能毫无反应
+      let content = (window.__REAL__ && window.__REAL__.docs || {})[doc] || '';
+      let mtime = ((window.__REAL__ && window.__REAL__.doc_mtimes) || {})[doc] || 0;
+      _pdDocEdit = { doc, original: content, current: content, mtime,
+        dirty: false, promptedMtime: null };
+      ta.value = content;
+      showEditor();
       if (!content) notify('直接粘贴全部内容，保存后即可进下一步');
+      try {
+        const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
+        // 拉全文期间用户已开始改：不覆盖输入，只校准 mtime 基线
+        if (_pdDocEdit && _pdDocEdit.doc === doc && !_pdDocEdit.dirty) {
+          _pdDocEdit.original = fresh.content || '';
+          _pdDocEdit.current = _pdDocEdit.original;
+          _pdDocEdit.mtime = fresh.mtime || 0;
+          ta.value = _pdDocEdit.original;
+          syncState();
+        } else if (_pdDocEdit && _pdDocEdit.doc === doc) {
+          _pdDocEdit.mtime = fresh.mtime || 0;
+        }
+      } catch (e) { /* 拉不到就用内存快照，保存时 mtime 冲突会拦截 */ }
     };
     panel.querySelectorAll('[data-pd-doc-edit]').forEach(el => {
       el.addEventListener('click', enterEdit);
     });
+    panel.__pdEnterEdit = enterEdit;
+    if (_pdDocEdit && _pdDocEdit.doc === doc) enterEdit();  // 重渲染后恢复编辑态
     ta.addEventListener('input', syncState);
     cancelBtn.onclick = async () => {
       if (_pdDocEdit && _pdDocEdit.dirty) {
@@ -5818,6 +5858,27 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         if (_pdDocEdit && _pdDocEdit.dirty) { e.preventDefault(); e.returnValue = ''; }
       });
     }
+  }
+
+  /* 文档/人物表编辑入口兜底委托：enhance 幂等 guard 或接线时序漏绑时，
+     点击仍能进编辑（已绑面板走自身监听，不重复触发）。 */
+  if (!window.__pdDocDelegated) {
+    window.__pdDocDelegated = true;
+    document.addEventListener('click', (e) => {
+      const el = e.target.closest && e.target.closest('[data-pd-doc-edit]');
+      if (el) {
+        const panel = el.closest('[data-pd-doc-panel]');
+        if (panel && !panel.__pdEnterEdit) {
+          bindPdDocEditor(panel, (META && META.episode) || 'EP001');
+          if (panel.__pdEnterEdit) panel.__pdEnterEdit();
+        }
+        return;
+      }
+      const ct = e.target.closest && e.target.closest('[data-char-table-open]');
+      if (ct && !ct.dataset.ctOpenBound && PID) {
+        openCharacterTable((META && META.episode) || 'EP001', reload);
+      }
+    });
   }
 
   async function bindProductDrama(root) {
@@ -8020,37 +8081,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (!VIDEO_MODE) return;
     document.title = '视频生成';
     document.body.classList.add('video-mode');
-    const logoTxt = document.querySelector('.logo .txt');
-    if (logoTxt) logoTxt.textContent = '视频生成';
-    document.querySelectorAll('.nav-item').forEach(n => {
-      if (!n.dataset.videoNav) n.style.display = 'none';
-    });
-    document.querySelectorAll('.sidebar .nav-sep').forEach(n => {
-      n.style.display = 'none';
-    });
-    const nav = document.querySelector('.sidebar nav') ||
-      document.querySelector('.sidebar');
-    if (nav && !nav.querySelector('[data-video-nav]')) {
-      const item = document.createElement('div');
-      item.className = 'nav-item active';
-      item.dataset.videoNav = '1';
-      item.innerHTML = '<span class="ico">🎬</span><span class="lbl">视频生成</span>';
-      const logo = nav.querySelector('.logo');
-      if (logo) logo.after(item); else nav.prepend(item);
-    }
-    const tabs = document.querySelector('.tabbar .tabs');
-    if (tabs && !tabs.querySelector('[data-video-tab]')) {
-      tabs.querySelectorAll('.tab').forEach(t => { t.style.display = 'none'; });
-      const t = document.createElement('div');
-      t.className = 'tab active'; t.dataset.videoTab = '1';
-      t.innerHTML = '<span class="ti">🎬</span>视频生成';
-      tabs.appendChild(t);
-    }
+    // 去掉最左应用导航列：项目列表即左列；账号/退出走顶部右头像菜单
+    const sidebar = document.querySelector('.sidebar');
+    if (sidebar) sidebar.style.display = 'none';
+    const tabbar = document.querySelector('.tabbar');
+    if (tabbar) tabbar.style.display = 'none';
     if (!document.getElementById('page-video')) {
       const sec = document.createElement('section');
       sec.className = 'page active';
       sec.id = 'page-video';
-      sec.innerHTML = '<div id="videoBody" style="max-width:1280px;' +
+      sec.innerHTML = '<div id="videoBody" style="max-width:none;width:100%;box-sizing:border-box;' +
         'margin:0 auto;padding:14px 18px 48px"></div>';
       const content = document.getElementById('content') || document.body;
       content.appendChild(sec);
@@ -8097,10 +8137,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   }
   function vpResOptions(model, sel) {
     const spec = VP.models[model] || {};
-    return (spec.resolutions || ['720P']).map(r => {
+    return (spec.resolutions || ['480P', '720P']).map(r => {
       const unit = (spec.price_per_second || {})[r];
       const price = unit != null ? vpMoney(unit) + '/秒' : '';
-      return '<option value="' + r + '"' + (r === sel ? ' selected' : '') +
+      return '<option value="' + r + '"' + (r === (sel || '480P') ? ' selected' : '') +
         '>' + r + (price ? ' · ' + price : '') + '</option>';
     }).join('');
   }
@@ -8114,7 +8154,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (!body) return;
     const proj = VP.detail && VP.detail.project;
     const model = 'seedance-2.5';
-    const res = localStorage.getItem('vpResolution') || '720P';
+    const res = localStorage.getItem('vpResolution') || '480P';
     const aspect = (proj && proj.aspect) || '9:16';
     let h = '<h2 style="margin:4px 0 4px">🎬 视频生成</h2>' +
       '<div style="color:var(--txt2);font-size:13px;margin-bottom:16px">' +

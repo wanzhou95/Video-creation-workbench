@@ -563,15 +563,14 @@ body.short-mode .tabbar{height:64px}
 body.short-mode .tabbar .tab{font-size:12px;gap:3px}
 body.short-mode .tabbar .tab .ti{font-size:21px}
 body.short-mode .tabbar .tab.active{font-weight:700}
-/* /video 专用：左栏只留视频生成、隐藏我的空间/门禁，按钮放大同 /short 口径 */
-body.video-mode .nav-item:not([data-video-nav]),body.video-mode .sidebar .nav-sep,body.video-mode .sidebar-foot,body.video-mode .topbar .iconbtn,body.video-mode .proj-chip{display:none!important}
+/* /video 专用：去掉最左应用导航列，项目列表即左列、主区占满；账号/退出在顶部头像菜单 */
+body.video-mode .sidebar,body.video-mode .tabbar,body.video-mode .topbar .iconbtn,body.video-mode .proj-chip{display:none!important}
+body.video-mode .main{width:100%}
 body.video-mode .btn{padding:13px 22px;font-size:15.5px;font-weight:700;min-height:46px;border-radius:12px;gap:7px}
 body.video-mode .btn-sm{padding:10px 17px;font-size:14.5px;min-height:42px;border-radius:11px}
 body.video-mode .btn-primary{border:1px solid rgba(255,255,255,.35);box-shadow:0 4px 16px rgba(79,124,255,.35)}
 body.video-mode .btn-ghost{background:var(--panel3);border:1.5px solid var(--line2);color:#fff}
 body.video-mode .btn:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
-body.video-mode .nav-item{padding:12px 14px;font-size:15px;min-height:46px;border-radius:11px}
-body.video-mode .nav-item.active{font-weight:700}
 body.video-mode select.select,body.video-mode .select{min-height:44px;font-size:14.5px;padding:11px 34px 11px 13px;border:1.5px solid var(--line2)}
 body.video-mode input.input{min-height:44px;font-size:14.5px}
 body.video-mode input[type=file]::file-selector-button{padding:10px 16px;font-size:14px;font-weight:700;min-height:42px;border-radius:10px;border:1.5px solid var(--line2);background:var(--panel3);color:#fff;cursor:pointer;margin-right:10px}
@@ -1133,8 +1132,8 @@ function pdDocPanel(title, doc, emptyHint){
   const editor = '<div data-pd-doc-editor style="display:none">'+
     '<textarea class="input" data-pd-doc-text spellcheck="false" '+
     'placeholder="点击这里粘贴全部'+title+'，保存后即可进下一步" '+
-    'style="width:100%;box-sizing:border-box;min-height:420px;max-height:70vh;overflow:auto;'+
-    'font-family:ui-monospace,Consolas,monospace;font-size:13px;line-height:1.7;white-space:pre"></textarea>'+
+    'style="width:100%;box-sizing:border-box;min-height:420px;max-height:70vh;overflow-y:auto;overflow-x:hidden;padding:12px 14px;'+
+    'font-family:ui-monospace,Consolas,monospace;font-size:13px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word"></textarea>'+
     '<div class="btn-row" style="align-items:center">'+
     '<button class="btn btn-primary btn-sm" data-pd-doc-save disabled>保存'+title+'</button>'+
     '<button class="btn btn-ghost btn-sm" data-pd-doc-cancel>取消</button>'+

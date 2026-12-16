@@ -85,3 +85,43 @@ def test_frontend_save_and_upload_show_diagnosis():
     js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
           ).read_text(encoding="utf-8")
     assert "pv.diagnosis" in js and "解析不到段落" in js
+
+
+BARE = """段1
+场景：白天｜小店·店堂（报恩与试吃）｜小店：木格花窗、店招、货架、茶台
+人物：阿青、阿蓝、老爷子
+站位：店堂柜台后
+参考图：场景【04_小店店堂】｜角色【阿青_店里、阿蓝、老爷子】
+镜号1（2.5s）：【近景】阿青在柜台后开口，镜头缓慢推近。
+镜号2（2.5s）：【特写】阿青继续说配比。
+镜号3（2s）：【过肩中景】阿青开口。
+镜号4（3s）：特写：阿青捏起一片陈皮。
+镜号5（2.5s）：【特写】阿青介绍果肉。
+镜号6（2s）：【双人中景】阿青与阿蓝对视。
+段2
+场景：夜晚｜小店门口
+人物：阿青
+参考图：场景【05_小店门口】｜角色【阿青_店里】
+镜号1（5s）：【全景】阿青关门。
+正文里提到段1的台词不算新段标题。
+"""
+
+
+def test_bare_segment_head_mirror_shots_and_ref_line():
+    r = pd.parse_segment_prompts(BARE)
+    assert len(r["segments"]) == 2
+    s1, s2 = r["segments"]
+    assert s1["label"] == "段1" and s1["duration"] == 14.5
+    assert len(s1["shots"]) == 6
+    assert s1["shots"][0]["start"] == 0 and s1["shots"][-1]["end"] == 14.5
+    assert [u["file"] for u in s1["uploads"]] == [
+        "s04_小店店堂.jpg", "C01_阿青_店里.jpg", "C02_阿蓝.jpg",
+        "C03_老爷子.jpg"]
+    assert [pd.asset_kind(u["file"], u["name"]) for u in s1["uploads"]] == [
+        "scene", "character", "character", "character"]
+    # 同名资产跨段同文件，场景编号递进
+    assert s2["uploads"][0]["file"] == "s05_小店门口.jpg"
+    assert s2["uploads"][1]["file"] == "C01_阿青_店里.jpg"
+    assert s2["duration"] == 5.0
+    assert pd.validate_segments(r, "seedance-2.5") == []
+    assert {a["kind"] for a in pd.extract_assets(r)} == {"scene", "character"}

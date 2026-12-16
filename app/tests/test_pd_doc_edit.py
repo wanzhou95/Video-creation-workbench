@@ -165,3 +165,13 @@ def test_frontend_click_edit_wiring():
     assert "已更新" in js and "载入新版" in js and "保留编辑" in js
     # 节点文本空状态粘贴提示 + 空保存拦截同口径
     assert "点击这里粘贴全部内容，保存后即可进下一步" in js
+    # /short 点击无反应回归：先开编辑器再后台拉全文、重渲染恢复编辑态、
+    # 漏绑时全局委托兜底（文档+人物表）、缺元素不占位锁死
+    assert "先用内存快照立刻打开编辑器" in js
+    assert "重渲染后恢复编辑态" in js and "__pdEnterEdit" in js
+    assert "__pdDocDelegated" in js and "data-char-table-open" in js
+    assert "元素齐了才算绑好" in js
+    # 编辑框自动换行不横向截断（①②③面板+节点文本同口径）
+    assert "white-space:pre-wrap;overflow-wrap:anywhere" in html
+    assert "white-space:pre-wrap;overflow-wrap:anywhere" in js
+    assert "white-space:pre\">" not in html
