@@ -2254,7 +2254,11 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
             from . import product_drama as _pd
             _model = str((p.product_drama() or {}).get("target_model") or "wan3")
             _parsed = _pd.parse_segment_prompts(f.read_text(encoding="utf-8", errors="replace"))
-            errs = errs + _pd.validate_segments(_parsed, _model)
+            _chars = _pd.load_character_table(p.root, ep)["characters"]
+            _strict = not (instr or "").lstrip().startswith("续写补齐")
+            errs = errs + _pd.validate_segments(
+                _parsed, _model, require_mounts=_strict,
+                require_segment_negative=_strict, characters=_chars)
         if errs:
             raise NodeError("checker 软门禁未通过，修正回写后再确认：" + "；".join(errs))
         return

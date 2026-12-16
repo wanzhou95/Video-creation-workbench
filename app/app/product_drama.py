@@ -36,7 +36,8 @@ VIDEO_MODELS: dict[str, dict] = {
         "label": "Wan3.0（万相）", "provider": "dashscope",
         "model_id": "wan3.0-video", "prime_model_id": "wan3.0-video-prime",
         "duration_min": 2, "duration_max": 30, "segment_seconds": 12,
-        "ref_image_max": 10, "ref_word": "图", "native_audio": True,
+        "ref_image_max": 10, "ref_video_max": 5, "ref_audio_max": 5,
+        "ref_word": "图", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
         "price_per_second": {"480P": 0.3, "720P": 0.6, "1080P": 1.2},
         "price_estimated": False, "return_last_frame": False,
@@ -45,7 +46,7 @@ VIDEO_MODELS: dict[str, dict] = {
         "label": "HappyWan", "provider": "dashscope",
         "model_id": "happywan", "prime_model_id": "happywan-prime",
         "duration_min": 2, "duration_max": 45, "segment_seconds": 12,
-        "ref_image_max": 50, "ref_word": "图", "native_audio": True,
+        "ref_image_max": 50, "ref_video_max": 5, "ref_audio_max": 5, "ref_word": "图", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
         "price_per_second": {"480P": 0.3, "720P": 0.6, "1080P": 1.2},
         "price_estimated": False, "return_last_frame": True,
@@ -54,7 +55,7 @@ VIDEO_MODELS: dict[str, dict] = {
         "label": "Seedance 2.0（火山方舟）", "provider": "ark",
         "model_id": "doubao-seedance-2-0-260128", "prime_model_id": "",
         "duration_min": 4, "duration_max": 15, "segment_seconds": 12,
-        "ref_image_max": 9, "ref_word": "图片", "native_audio": True,
+        "ref_image_max": 9, "ref_video_max": 5, "ref_audio_max": 5, "ref_word": "图片", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
         "price_per_second": {"480P": 0.46, "720P": 0.99, "1080P": 2.48},
         "price_estimated": True, "return_last_frame": True,
@@ -63,7 +64,7 @@ VIDEO_MODELS: dict[str, dict] = {
         "label": "MiniMax H3", "provider": "minimax",
         "model_id": "MiniMax-H3", "prime_model_id": "",
         "duration_min": 4, "duration_max": 15, "segment_seconds": 12,
-        "ref_image_max": 1, "ref_word": "图", "native_audio": True,
+        "ref_image_max": 1, "ref_video_max": 0, "ref_audio_max": 0, "ref_word": "图", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
         # H3 仅文生/首帧（能力矩阵已确认），段生产只挂图1场景首帧；
         # 单价按 media 登记值（Lite 480P 0.16 / H3 0.50）估算，预览标注估算。
@@ -77,7 +78,7 @@ VIDEO_MODELS: dict[str, dict] = {
         "label": "Seedance 2.5（Ciyuan）", "provider": "ciyuan",
         "model_id": "FY-seedance2.5-flash", "prime_model_id": "",
         "duration_min": 4, "duration_max": 30, "segment_seconds": 12,
-        "ref_image_max": 10, "ref_word": "图片", "native_audio": True,
+        "ref_image_max": 10, "ref_video_max": 5, "ref_audio_max": 5, "ref_word": "图片", "native_audio": True,
         "resolutions": ["480P", "720P"], "default_resolution": "480P",
         "price_per_second": {"480P": 0.18, "720P": 0.31},
         "price_estimated": False, "return_last_frame": False,
@@ -107,6 +108,25 @@ SEGMENT_NEGATIVE_CN = (
     "不要字幕、水印、logo、品牌字样、变脸、多指、肢体扭曲、"
     "人物换装、场景跳变、慢动作、多余文字"
 )
+# ③参考素材硬上限（2026-12-17 用户按接口截图定）：单段图片≤10、
+# 视频≤5、音频≤5，生成时就限制，不能等视频接口报错。模型上限
+# 更低时取交集（Seedance 2.0 图片 9、H3 首帧 1）；HappyWan 接口
+# 虽支持 50 张，③口径仍封顶 10 张保生成稳定。
+REF_IMAGE_HARD_MAX = 10
+REF_VIDEO_HARD_MAX = 5
+REF_AUDIO_HARD_MAX = 5
+LOOK_TAGS = ("童年", "少年", "青年", "中年", "老年", "伪装",
+             "前期", "后期", "初期", "中期", "末期")
+
+
+def ref_limits(model: str) -> dict:
+    """单段参考素材上限：③硬上限与模型接口上限取交集。"""
+    spec = model_spec(model)
+    return {"image": min(REF_IMAGE_HARD_MAX, int(spec["ref_image_max"])),
+            "video": min(REF_VIDEO_HARD_MAX,
+                         int(spec.get("ref_video_max", REF_VIDEO_HARD_MAX))),
+            "audio": min(REF_AUDIO_HARD_MAX,
+                         int(spec.get("ref_audio_max", REF_AUDIO_HARD_MAX)))}
 
 
 def prompt_with_negatives(prompt: str, universal: str = "") -> str:
@@ -250,7 +270,7 @@ _REF_LINE = re.compile(r"^参考图\s*[:：]\s*(.+)$", re.M)
 _REF_GROUP = re.compile(r"(场景|角色|人物|道具|产品)\s*【([^】]+)】")
 _CODE_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.S)
 _IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp")
-_LOOK_SUFFIX = ("前期", "后期", "初期", "中期", "末期")
+_LOOK_SUFFIX = LOOK_TAGS
 SEGMENT_FORMAT_HINT = (
     "支持段标题格式：「## 段 N｜场 M｜场景 · 标题」、"
     "「## 场 M｜场景名」+「### 段 N｜标题」，或纯文本粘贴格式"
@@ -467,6 +487,14 @@ def parse_segment_prompts(text: str) -> dict:
             # 无镜号时长：小节标题「约Xs」优先，否则回退默认段长
             duration = float(h.group(4)) if kind == "seg_xiaojie" \
                 and h.group(4) else SEGMENT_DEFAULT_SECONDS
+        _up_text = um.group(1) if um else ""
+        _ref_counts = {
+            "image": len(uploads),
+            "video": len(re.findall(r"(?:视频|Video)\s*\d+\s*=", _up_text))
+                     + len(re.findall(r"\.(?:mp4|mov|webm)\b", _up_text, re.I)),
+            "audio": len(re.findall(r"(?:音频|Audio)\s*\d+\s*=", _up_text))
+                     + len(re.findall(r"\.(?:wav|mp3|m4a)\b", _up_text, re.I)),
+        }
         _neg_m = re.search(r"(?m)^\s*负向(?:清单)?\s*[:：]\s*(.+)$", prompt)
         seg_negative = _neg_m.group(1).strip() if _neg_m else ""
         segments.append({
@@ -481,7 +509,7 @@ def parse_segment_prompts(text: str) -> dict:
             # ⑤提交时 prompt_with_negatives 自动补齐，不阻断生成
             "negative": seg_negative or SEGMENT_NEGATIVE_CN,
             "negative_missing": not seg_negative,
-            "ref_declared": ref_declared,
+            "ref_declared": ref_declared, "ref_counts": _ref_counts,
         })
     # 人物名归一化 + 造型变体：清单括号名常带描述后缀（「张佳琳
     # 前期人物图，三视图+人脸同图」「万鑫人物图」），不剥掉就匹配
@@ -516,6 +544,327 @@ def parse_segment_prompts(text: str) -> dict:
             "diagnosis": "" if segments else _segment_parse_diagnosis(text),
             "placeholder_count": len(PLACEHOLDER_RE.findall(text or "")),
             "total_seconds": round(sum(s["duration"] for s in segments), 1)}
+
+
+# ------------------------------------------------------------ 出镜必挂校验
+# 根因（2026-12-17 用户核查）：③规则从未写死「分镜出镜人物必须挂
+# 设定图」，也无自动核对——铜鱼旧版 54 段漏挂 5 段（段52 许助理
+# 主出镜、段2 童年小满、段28/42 宋屿反应镜头、段3 秀英背景），
+# 反应镜头/段尾入场人物最容易漏，生成时脸靠模型猜必换脸。
+# 口径：分镜里每个出镜具名人物（含反应/背景/段尾入场）必须挂对应
+# 造型阶段设定图；台词引文里仅提及不出镜不挂；无名群演不在人物
+# 表/资产名册里天然不挂；错造型阶段算漏挂。场景/关键道具实物
+# 出镜同理。单段参考图≤10（视频/音频≤5）与必挂冲突时优先主出镜
+# 人物+场景+产品，反应/背景/小道具取舍并在报告明示。
+_GENERIC_ASSET_NAMES = {"产品", "产品包装", "包装", "场景首帧", "场景",
+                        "人物", "角色", "道具", "产品图", "使用图"}
+
+
+def _visible_shot_text(seg: dict) -> list[str]:
+    """每镜可见画面文本：去台词引文（仅提及不算出镜）。"""
+    texts = [s.get("text") or "" for s in seg.get("shots") or []]
+    if not texts:
+        keep = []
+        for ln in (seg.get("prompt") or "").splitlines():
+            t = ln.strip()
+            if not t or re.match(r"(负向|音效|风格|上传素材|参考图|素材职责)",
+                                 t):
+                continue
+            keep.append(t)
+        texts = keep
+    out = []
+    for t in texts:
+        t = re.sub(r"[“「『{][^”」』}]*[”」』}]", "", t)
+        t = re.sub(r'"[^"]*"', "", t)
+        out.append(t)
+    return out
+
+
+def _alias_visible(text: str, alias: str) -> bool:
+    """别名在画面文本里真出镜（排除提到/想起/名字/档案等提及）。"""
+    if not alias or alias not in text:
+        return False
+    t = re.sub(r"(?:提到|想起|听说|念起|关于|提起)\s*" + re.escape(alias),
+               "", text)
+    t = re.sub(re.escape(alias) + r"\s*的(?:名字|档案|招牌|传闻|故事|照片)",
+               "", t)
+    return alias in t
+
+
+def segment_mount_report(parsed: dict, characters: dict | None = None,
+                         model: str = "wan3") -> dict:
+    """逐段核对出镜必挂 + 参考素材上限。纯逻辑不改文档。
+
+    characters=人物表 {名: info}（可空，名册再并入全片人物资产）；
+    返回逐段 missing/over_limit 与汇总清单。旧文档只报告不阻断，
+    是否拦截由调用方按新生成/⑤提交口径决定。
+    """
+    from . import pd_looks as _looks
+    limits = ref_limits(model)
+    segs = parsed.get("segments") or []
+    # 人物名册：人物表 + 全片人物资产（别名=全名+末两字简称，唯一才用）
+    roster: dict[str, dict] = {}
+    for name in (characters or {}):
+        if name:
+            roster[name] = {"name": name, "looks": set(), "assets": {}}
+    asset_by_key: dict[tuple, dict] = {}
+    prop_assets: dict[str, dict] = {}
+    for s in segs:
+        for u in s.get("uploads") or []:
+            kind = asset_kind(u.get("source") or u["file"], u["name"])
+            if kind == "character":
+                base = u.get("character") or _looks.normalize_character_name(
+                    u["name"], u["file"])[0]
+                if not base:
+                    continue
+                ent = roster.setdefault(
+                    base, {"name": base, "looks": set(), "assets": {}})
+                tag = u.get("look_tag") or ""
+                if tag:
+                    ent["looks"].add(tag)
+                ent["assets"].setdefault(tag, u)
+                asset_by_key[(base, tag)] = u
+            elif kind in ("prop", "product", "product_use"):
+                nm = re.sub(r"(使用图|设定图|参考图|图)$", "",
+                            (u.get("name") or "").strip())
+                if len(nm) >= 2 and nm not in _GENERIC_ASSET_NAMES:
+                    prop_assets.setdefault(nm, {**u, "kind": kind})
+    for name, info in (characters or {}).items():
+        if name in roster:
+            for lk in (info or {}).get("looks") or []:
+                tag = _looks.look_tag(lk.get("label") or "")
+                if tag:
+                    roster[name]["looks"].add(tag)
+    alias_owner: dict[str, str] = {}
+    _title_words = {"助理", "老师", "医生", "护士", "经理", "老板",
+                    "师傅", "先生", "小姐", "阿姨", "叔叔", "哥哥",
+                    "姐姐", "弟弟", "妹妹", "妈妈", "爸爸"}
+    for name in roster:
+        cands = [name] + ([name[-2:]] if len(name) >= 3
+                          and name[-2:] not in _title_words else [])
+        for a in cands:
+            if a in alias_owner and alias_owner[a] != name:
+                alias_owner[a] = ""      # 简称撞名不用，防误报
+            else:
+                alias_owner.setdefault(a, name)
+    per_seg: dict[int, dict] = {}
+    flat: list[dict] = []
+    over_segs: list[dict] = []
+    for s in segs:
+        label = s.get("label") or f"段{s['index']}"
+        uploads = s.get("uploads") or []
+        counts = dict(s.get("ref_counts") or {"image": len(uploads),
+                                              "video": 0, "audio": 0})
+        counts["image"] = len(uploads)
+        over = {k: {"count": counts.get(k, 0), "limit": limits[k]}
+                for k in limits if counts.get(k, 0) > limits[k]}
+        mounted_chars: dict[str, list[str]] = {}
+        mounted_files = set()
+        has_scene = False
+        for u in uploads:
+            mounted_files.add(u["file"])
+            kind = asset_kind(u.get("source") or u["file"], u["name"])
+            if kind == "scene":
+                has_scene = True
+            elif kind == "character":
+                base = u.get("character") or _looks.normalize_character_name(
+                    u["name"], u["file"])[0]
+                mounted_chars.setdefault(base, []).append(
+                    u.get("look_tag") or "")
+        texts = _visible_shot_text(s)
+        joined = "\n".join(texts)
+        missing: list[dict] = []
+        for name, ent in roster.items():
+            aliases = [a for a, o in alias_owner.items()
+                       if o == name and a]
+            hit_shots = [i for i, t in enumerate(texts)
+                         if any(_alias_visible(t, a) for a in aliases)]
+            if not hit_shots:
+                continue
+            # 造型阶段：别名+阶段词 / 阶段词+别名 / 「名造型：阶段」
+            required = ""
+            for tag in LOOK_TAGS:
+                if any(re.search(re.escape(a) + r"\s*" + tag, joined)
+                       or re.search(tag + r"\s*" + re.escape(a), joined)
+                       or re.search(re.escape(a) + r"造型\s*[:：]\s*" + tag,
+                                    joined) for a in aliases):
+                    required = tag
+                    break
+            mounted_tags = mounted_chars.get(name)
+            if mounted_tags is not None and (
+                    not required or required in mounted_tags
+                    or (not any(mounted_tags) and len(ent["looks"]) <= 1)):
+                continue
+            speaking = any(re.search(re.escape(a) + r"\s*(?:说|喊|问|答|道)",
+                                     joined) for a in aliases)
+            main = (speaking or len(hit_shots) >= 2 or hit_shots[0] <= 1
+                    or "特写" in joined)
+            known = (asset_by_key.get((name, required))
+                     or next(iter(ent["assets"].values()), None))
+            missing.append({
+                "segment": s["index"], "label": label, "kind": "character",
+                "name": name, "look": required,
+                "priority": "main" if main else "reaction",
+                "reason": ("错造型阶段：出镜需「%s」造型，挂的是「%s」"
+                           % (required, "、".join(t or "无阶段"
+                                                  for t in mounted_tags))
+                           if mounted_tags is not None
+                           else "出镜未挂设定图"
+                           + ("（反应/背景镜头）" if not main else "")),
+                "wrong_look": mounted_tags is not None,
+                "asset_file": (known or {}).get("file", ""),
+                "asset_name": (known or {}).get("name", name + required),
+                "tradeoff": len(uploads) >= limits["image"] and not main,
+            })
+        if not has_scene and uploads:
+            missing.append({
+                "segment": s["index"], "label": label, "kind": "scene",
+                "name": s.get("scene") or "场景", "look": "",
+                "priority": "main", "reason": "未挂场景首帧图",
+                "wrong_look": False, "asset_file": "",
+                "asset_name": s.get("scene") or "场景",
+                "tradeoff": False})
+        for nm, u in prop_assets.items():
+            if u["file"] in mounted_files or nm not in joined:
+                continue
+            if not _alias_visible(joined, nm):
+                continue
+            is_product = u["kind"] in ("product", "product_use")
+            missing.append({
+                "segment": s["index"], "label": label,
+                "kind": u["kind"], "name": nm, "look": "",
+                "priority": "main" if is_product else "prop",
+                "reason": "实物出镜未挂图" + ("（小物）" if not is_product
+                                             else ""),
+                "wrong_look": False, "asset_file": u["file"],
+                "asset_name": u.get("name") or nm,
+                "tradeoff": len(uploads) >= limits["image"]
+                            and not is_product})
+        order = {"main": 0, "reaction": 1, "prop": 2}
+        missing.sort(key=lambda x: order.get(x["priority"], 9))
+        per_seg[s["index"]] = {"missing": missing,
+                               "over_limit": over or None,
+                               "ref_counts": counts,
+                               "ref_limits": limits}
+        flat += missing
+        if over:
+            over_segs.append({"segment": s["index"], "label": label,
+                              "over_limit": over, "ref_counts": counts})
+    return {"segments": per_seg, "missing_items": flat,
+            "missing_count": len({x["segment"] for x in flat}),
+            "missing_item_count": len(flat),
+            "over_limit_segments": over_segs,
+            "tradeoff_items": [x for x in flat if x.get("tradeoff")],
+            "ref_limits": limits}
+
+
+def fix_segment_mounts(p, ep: str = "EP001",
+                       model: str | None = None) -> dict:
+    """一键补挂（用户点击才执行）：把漏挂的已知资产追加进对应段
+    上传素材清单并补引用句；错造型换成正确造型资产。旧版先备份
+    历史/；超 10 张上限的低优先级项不补、列入取舍清单明示；
+    资产全片无先例（不知文件名）的不编造、列入 skipped。"""
+    cfg = p.product_drama() or {}
+    model = model or str(cfg.get("target_model") or "wan3")
+    if model not in VIDEO_MODELS:
+        model = "wan3"
+    f = _prompts_path(p.root, ep)
+    if not f.is_file():
+        raise ValueError("还没有视频提示词.md，无可补挂")
+    text = f.read_text(encoding="utf-8", errors="replace")
+    parsed = parse_segment_prompts(text)
+    characters = load_character_table(p.root, ep)["characters"]
+    report = segment_mount_report(parsed, characters, model)
+    if not report["missing_items"]:
+        return {"fixed": [], "skipped": [], "tradeoff": [],
+                "backup": "", "report": report}
+    limits = report["ref_limits"]
+    events = [(h.start(), "scene", h) for h in _PD_SCENE_HEAD.finditer(text)]
+    events += [(h.start(), "seg", h) for h in _SEG_HEAD.finditer(text)]
+    events += [(h.start(), "seg", h) for h in _SEG_HEAD_BARE.finditer(text)]
+    events += [(h.start(), "seg", h)
+               for h in _SEG_HEAD_XIAOJIE.finditer(text)]
+    events.sort(key=lambda x: x[0])
+    seg_events = [(i, pos, h) for i, (pos, kind, h) in enumerate(events)
+                  if kind == "seg"]
+    fixed, skipped, tradeoff = [], [], []
+    # 倒序改段块，前面段的偏移不受影响
+    for order_idx in range(len(seg_events) - 1, -1, -1):
+        i, pos, h = seg_events[order_idx]
+        seg = parsed["segments"][order_idx] \
+            if order_idx < len(parsed["segments"]) else None
+        if not seg:
+            continue
+        items = report["segments"].get(seg["index"], {}).get("missing") or []
+        if not items:
+            continue
+        end = events[i + 1][0] if i + 1 < len(events) else len(text)
+        block = text[pos:end]
+        um = _UPLOAD_LINE.search(block)
+        if not um:
+            skipped += [{**x, "skip_reason": "本段无上传素材清单行，"
+                         "请在③编辑里手动补挂"} for x in items]
+            continue
+        word = "图片" if "图片" in um.group(1) else "图"
+        cur = len(seg.get("uploads") or [])
+        adds, refs = [], []
+        for x in items:
+            if not x.get("asset_file"):
+                skipped.append({**x, "skip_reason":
+                                "全片无此资产先例，不知文件名，"
+                                "请在③编辑里手动补挂"})
+                continue
+            if x.get("wrong_look"):
+                wrong = next((u for u in seg["uploads"]
+                              if (u.get("character") or "") == x["name"]),
+                             None)
+                if wrong and wrong["file"] != x["asset_file"]:
+                    block = block.replace(f"`{wrong['file']}`",
+                                          f"`{x['asset_file']}`", 1)
+                    block = block.replace(f"（{wrong['name']}）",
+                                          f"（{x['asset_name']}）", 1)
+                    fixed.append(x)
+                else:
+                    skipped.append({**x, "skip_reason":
+                                    "正确造型资产与已挂相同，"
+                                    "请核对造型阶段"})
+                continue
+            if cur + len(adds) >= limits["image"]:
+                tradeoff.append({**x, "skip_reason":
+                                 f"本段已挂 {cur + len(adds)} 张达上限 "
+                                 f"{limits['image']}，优先主出镜人物+场景"
+                                 "+产品，此项取舍不补（拆段或减挂后可补）"})
+                continue
+            n = cur + len(adds) + 1
+            adds.append(f"{word} {n} = `{x['asset_file']}`"
+                        f"（{x['asset_name']}）")
+            kind_txt = {"character": "人物形象", "scene": "场景"}.get(
+                x["kind"], "道具")
+            refs.append(f"{kind_txt}参考{word}{n}（{x['asset_name']}）。")
+            fixed.append(x)
+        if adds:
+            line = um.group(0).rstrip()
+            block = block.replace(um.group(0),
+                                  line + "、" + "、".join(adds), 1)
+            ref_txt = "".join(refs)
+            shot_m = re.search(r"(?m)^分镜\s*1\s*[（(]|^镜号\s*1\s*[（(]",
+                               block)
+            if shot_m:
+                block = (block[:shot_m.start()] + ref_txt + "\n"
+                         + block[shot_m.start():])
+            else:
+                um2 = _UPLOAD_LINE.search(block)
+                at = um2.end() if um2 else 0
+                block = block[:at] + "\n" + ref_txt + block[at:]
+        text = text[:pos] + block + text[end:]
+    backup = ""
+    if fixed:
+        backup = _backup_doc_version(p, f)
+        f.write_text(text, encoding="utf-8")
+    after = segment_mount_report(parse_segment_prompts(text),
+                                 characters, model)
+    return {"fixed": fixed, "skipped": skipped, "tradeoff": tradeoff,
+            "backup": backup, "report": after}
 
 
 # 生成占位行两种措辞都认：旧「[N 字符已写入…不要重复重写]」与
@@ -556,14 +905,16 @@ def cleanup_placeholder_doc(p, ep: str, filename: str) -> dict:
 
 
 def segment_completeness(parsed: dict, target_seconds: float,
-                         model: str = "wan3") -> dict:
+                         model: str = "wan3",
+                         characters: dict | None = None) -> dict:
     """③完整性对照：按总时长对齐判定，不再按固定段数×11.8 误判。
 
     唯一段号计数（重复不充数）；段号有缺口按缺口续写；无缺口但
     总时长不足时，按剩余时长规划续写段数（平均约 12s/段、单段
     5–28s 与模型范围取交集）；总时长达到目标（容差内）即完整，
     段数多于估算不算超额。每段负向缺失只标记（⑤提交自动补齐），
-    不阻断完整性。
+    不阻断完整性。出镜漏挂/参考超限同样进报告：漏挂旧文档只提示
+    不阻断（横幅明示清单+一键补挂），超限⑤提交拦截。
     """
     plan = plan_segments(target_seconds, model)
     lo, hi = plan["duration_min"], plan["duration_max"]
@@ -608,6 +959,8 @@ def segment_completeness(parsed: dict, target_seconds: float,
                     if not (lo <= float(s.get("duration") or 0) <= hi)]
     complete = (actual > 0 and not dup_keys and not gaps
                 and total >= target - tolerance and placeholders == 0)
+    mount = segment_mount_report(
+        {"segments": list(latest.values())}, characters, model)
     target_count = actual + len(missing_segments) if actual else plan["count"]
     return {"target_count": target_count, "actual_count": actual,
             "entry_count": len(segs),
@@ -622,6 +975,12 @@ def segment_completeness(parsed: dict, target_seconds: float,
             "negative_missing_segments": negative_missing,
             "negative_missing_count": len(negative_missing),
             "duration_out_of_range": out_of_range,
+            "mount_missing_count": mount["missing_count"],
+            "mount_missing_item_count": mount["missing_item_count"],
+            "mount_missing_items": mount["missing_items"],
+            "mount_tradeoff_items": mount["tradeoff_items"],
+            "ref_over_limit_segments": mount["over_limit_segments"],
+            "ref_limits": mount["ref_limits"],
             "placeholder_count": placeholders, "complete": complete}
 
 
@@ -676,7 +1035,9 @@ def cleanup_duplicate_segments(p, ep: str = "EP001",
 
 def validate_segments(parsed: dict, model: str = "wan3", *,
                       require_segment_negative: bool = False,
-                      strict_duration_range: bool = False) -> list[str]:
+                      strict_duration_range: bool = False,
+                      require_mounts: bool = False,
+                      characters: dict | None = None) -> list[str]:
     """段提示词硬校验：编号连续、上传素材编号连续且不超模型参考图上限、
     分镜时间戳首尾相接、段时长在模型范围内、引用词与模型一致。
 
@@ -684,6 +1045,10 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
     交集；默认只查模型 API 范围，旧文档（如 11.8s/4s 段）不受影响。
     require_segment_negative=True 时每段代码块必须带「负向：」行；
     默认缺失只在完整性里标记、⑤提交自动补齐，不阻断旧文档。
+    require_mounts=True（新生成）出镜漏挂/错造型报错打回修正；
+    默认漏挂只进完整性报告提示，旧文档不阻断⑤生成。参考素材
+    超限（图片≤10/视频≤5/音频≤5 与模型上限取交集）恒报错：
+    ③生成时就限制，⑤提交前拦截，不等接口报错。
     """
     spec = model_spec(model)
     errors: list[str] = []
@@ -714,9 +1079,17 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
         ns = [u["n"] for u in s["uploads"]]
         if ns != list(range(1, len(ns) + 1)):
             errors.append(f"{tag}: 上传素材图号不连续 {ns}")
-        if len(s["uploads"]) > spec["ref_image_max"]:
-            errors.append(f"{tag}: 参考图 {len(s['uploads'])} 张超 {spec['label']} 上限 "
-                          f"{spec['ref_image_max']} 张")
+        _limits = ref_limits(model)
+        _counts = dict(s.get("ref_counts") or {})
+        _counts["image"] = len(s["uploads"])
+        for _k, _unit in (("image", "张"), ("video", "条"), ("audio", "条")):
+            if _counts.get(_k, 0) > _limits[_k]:
+                errors.append(
+                    f"{tag}: 参考{'图' if _k == 'image' else '视频' if _k == 'video' else '音频'} "
+                    f"{_counts[_k]} {_unit}超上限 {_limits[_k]} {_unit}"
+                    f"（{spec['label']}；③单段图片≤10/视频≤5/音频≤5，"
+                    "请拆段或减挂：优先主出镜人物+场景+产品，"
+                    "反应/背景人物与小道具先取舍）")
         files = [u["file"] for u in s["uploads"]]
         if len(set(files)) != len(files):
             errors.append(f"{tag}: 上传素材文件名重复")
@@ -752,6 +1125,17 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
             if not re.search(r"(?:@\s*)?(?:图片|图)\s*" + str(u["n"])
                              + r"(?!\d)", s["prompt"]):
                 errors.append(f"{tag}: 提示词未引用{word}{u['n']}（{u['name']}）")
+    if require_mounts:
+        mount = segment_mount_report(parsed, characters, model)
+        for x in mount["missing_items"]:
+            if x.get("tradeoff"):
+                continue    # 已达上限的低优先级取舍已明示，不打回
+            errors.append(
+                f"{x['label']}: 出镜漏挂「{x['name']}"
+                f"{x.get('look') or ''}」{x['reason']}，"
+                "每段分镜出镜具名人物（含反应/背景/段尾入场）必须挂"
+                "对应造型阶段设定图，场景/关键道具实物出镜同理；"
+                "台词仅提及不挂、无名群演不挂")
     return errors
 
 
@@ -825,6 +1209,7 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
     """③段提示词生成硬格式（两套共用注入；按目标模型渲染引用词/上限/段长）。"""
     spec = model_spec(model)
     plan = plan_segments(target_seconds, model)
+    limits = ref_limits(model)
     word = spec["ref_word"]
     upload_example = (
         f"**上传素材**：{word} 1 = `s1_<场景名>.jpg`（场景首帧；H3 只支持首帧驱动，"
@@ -849,7 +1234,7 @@ API 上限 4–30 秒，留余量不贴边）。段头必须标本段秒数与�
 每段格式（段号从 1 连续；段头秒数=本段生成时长，起止时间码按各段时长累加）：
 ## 段 1｜场 1｜<场景名> · <本段标题>｜0:00–0:12｜12s｜6分镜
 {upload_example}
-（参考图每段最多 {spec['ref_image_max']} 张；{word}1 固定场景首帧，其后按出场顺序排人物/道具/产品；
+（参考素材每段硬上限：图片最多 {limits['image']} 张、视频 {limits['video']} 条、音频 {limits['audio']} 条，生成时就数清、绝不写需要超限的段；{word}1 固定场景首帧，其后按出场顺序排人物/道具/产品；
 产品段把产品图排入清单，文件名 `_ref_product.png`（<产品名>包装），包装以用户上传原图为准不重画）
 
 ```
@@ -875,7 +1260,15 @@ API 上限 4–30 秒，留余量不贴边）。段头必须标本段秒数与�
    分镜时间戳首尾相接不重叠、覆盖整段，6 个分镜时间预算随段时长等比缩放；
    每镜只承载一个动作或一句台词，台词写法 人物说："…"，单句尽量 ≤20 字，
    说话人必须与画面人物一致；长段台词量随之增加，短段不硬塞。
-2. 上传素材清单里每张图必须在代码块中被引用（{word}N），引用顺序与清单一致；
+2. 出镜必挂：每段分镜里每个出镜具名人物（含反应镜头、背景、段尾新入场）
+   必须挂对应造型阶段的人物设定图（童年/前期/后期/伪装等按剧情阶段选，
+   错阶段算漏挂）；台词里仅提及不出镜的人不挂，无名群演不挂。场景首帧
+   每段必挂，关键道具/产品实物出镜（尤其特写）必挂。写每段前先列本段
+   出镜名单逐个对清单，反应镜头里的人最容易漏、逐镜核对。
+   参考素材硬上限图片 {limits['image']} 张/视频 {limits['video']} 条/音频 {limits['audio']} 条：
+   出镜必挂与上限冲突时优先主出镜人物+场景+产品，反应/背景人物与小道具
+   取舍（或拆段），不得生成需要 {limits['image'] + 1} 张图的段。
+   上传素材清单里每张图必须在代码块中被引用（{word}N），引用顺序与清单一致；
    同一素材全片文件名不变（场景 s<场号>_<场景名>.jpg、道具 <名>.jpg）。
    人物按造型拆图：每套造型一张人物图，图内三视图全身（锁服装）+人脸近景（锁脸），
    文件名 01_<名>_<造型>.jpg（单造型 01_<名>.jpg）；
@@ -885,7 +1278,9 @@ API 上限 4–30 秒，留余量不贴边）。段头必须标本段秒数与�
    连贯性靠场景首帧图 + 人物图（三视图+人脸同图）+ 提示词写清承接状态与当前造型服装。
 4. 产品信息（名称/卖点/价格）逐字来自用户输入，不编造功效与价格；
    画面内不生成字幕/水印/品牌字样（包装文字以原图为准）。
-5. 写完自检：段号连续、每段上传素材图号连续、参考图不超 {spec['ref_image_max']} 张、
+5. 写完自检：段号连续、每段上传素材图号连续、参考图不超 {limits['image']} 张
+   （视频≤{limits['video']} 条/音频≤{limits['audio']} 条）、逐段出镜名单与挂载清单
+   一一对应无漏挂无错造型、
    分镜时间戳相接、每段时长在 {plan['duration_min']:g}–{plan['duration_max']:g} 秒内、每段代码块末尾有「负向：」行、
    各段时长累加≈目标总时长；不合格逐段修正后再回写。
 6. 长文档分批写：每次 write_file 最多写 6 段，第一批 overwrite、后续 append，
@@ -1142,14 +1537,15 @@ def _split_looks(look: str) -> list[dict]:
     text = (look or "").strip()
     if not text:
         return []
-    parts = re.split(r"(?=(?:前期|后期|造型\s*[一二三四五六七八九十\d]+|"
+    parts = re.split(r"(?=(?:童年|少年|青年|中年|老年|伪装|前期|后期|"
+                     r"造型\s*[一二三四五六七八九十\d]+|"
                      r"初期|中期|末期)\s*[（(：:])", text)
     looks = []
     for part in parts:
         part = part.strip(" ；;，,")
         if not part:
             continue
-        m = re.match(r"(前期|后期|初期|中期|末期|造型\s*[一二三四五六七八九十\d]+)"
+        m = re.match(r"(童年|少年|青年|中年|老年|伪装|前期|后期|初期|中期|末期|造型\s*[一二三四五六七八九十\d]+)"
                      r"\s*(?:[（(]([^）)]*)[）)])?\s*[：:]?\s*(.*)$", part, re.S)
         if m and (m.group(3) or m.group(2)):
             label = m.group(1) + (f"（{m.group(2)}）" if m.group(2) else "")
@@ -2923,7 +3319,9 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
     parsed = parse_segment_prompts(text)
     assets = extract_assets(parsed)
     f = _prompts_path(p.root, ep)
-    errors = validate_segments(parsed, model)
+    _chars0 = load_character_table(p.root, ep)["characters"]
+    errors = validate_segments(parsed, model, characters=_chars0)
+    _mount = segment_mount_report(parsed, _chars0, model)
     # 导入后旧图去向预览：未被新③引用的设定图转入④未引用折叠区
     from . import pd_looks as _looks2
     _chars = load_character_table(p.root, ep)["characters"]
@@ -2954,6 +3352,9 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
             a.get("file_count", 1) for a in _orphans_after),
         "unreferenced_after_files": [a["file"] for a in _orphans_after],
         "errors": errors,
+        "mount_missing_count": _mount["missing_count"],
+        "mount_missing_items": _mount["missing_items"],
+        "ref_over_limit_segments": _mount["over_limit_segments"],
         "diagnosis": parsed.get("diagnosis") or "",
         "can_import": bool(parsed["segments"]),
         "existing": f.is_file(),
@@ -3186,6 +3587,8 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
     dl_selected, dl_missing = [], []
     from . import pd_looks as _looks
     characters = load_character_table(p.root, ep)["characters"]
+    mount = segment_mount_report(parsed, characters, model)
+    limits = mount["ref_limits"]
     for s in parsed["segments"]:
         uploads = []
         for u in s["uploads"]:
@@ -3199,7 +3602,7 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
         resolved = _looks.resolve_segment_refs(
             s, home=home, project_root=p.root, characters=characters,
             asset_kind_fn=asset_kind,
-            max_refs=spec["ref_image_max"] if model != "h3" else 0)
+            max_refs=limits["image"] if model != "h3" else 0)
         missing = resolved["missing"]
         if model == "h3":
             scene_refs = [r for r in resolved["refs"] if r["kind"] == "scene"]
@@ -3227,7 +3630,12 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
             dl_selected.append(s["index"])
         else:
             dl_missing.append(s["index"])
+        _m = mount["segments"].get(s["index"], {})
         segments.append({**s, "uploads": uploads, "missing": missing,
+                         "mount_missing": _m.get("missing") or [],
+                         "ref_over_limit": _m.get("over_limit"),
+                         "ref_counts": _m.get("ref_counts") or {},
+                         "ref_limits": limits,
                          "refs": resolved["refs"],
                          "dropped_refs": [d["file"]
                                           for d in resolved["dropped"]],
@@ -3242,8 +3650,15 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
             "total_seconds": parsed["total_seconds"],
             "completeness": segment_completeness(
                 parsed, float(cfg.get("target_seconds")
-                              or DEFAULT_TARGET_SECONDS), model),
-            "errors": validate_segments(parsed, model) if segments else [],
+                              or DEFAULT_TARGET_SECONDS), model,
+                characters=characters),
+            "mount_missing_count": mount["missing_count"],
+            "mount_missing_items": mount["missing_items"],
+            "ref_over_limit_segments": mount["over_limit_segments"],
+            "ref_limits": limits,
+            "errors": validate_segments(parsed, model,
+                                        characters=characters)
+                      if segments else [],
             "preview_total_cost": round(total, 2),
             "price_estimated": spec["price_estimated"],
             "splice": ({"path": splice_file.relative_to(p.root).as_posix(),
@@ -3582,6 +3997,12 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     seg = next((s for s in status["segments"] if s["index"] == index), None)
     if not seg:
         raise ValueError(f"段{index} 不存在：还缺③段提示词，先去③生成段提示词")
+    if seg.get("ref_over_limit"):
+        raise ValueError(
+            f"段{index} 参考素材超限 {seg.get('ref_counts')}，上限 "
+            f"{seg.get('ref_limits')}（图片≤10/视频≤5/音频≤5），"
+            "提交已拦截不扣费：回③拆段或减挂（优先主出镜人物+场景"
+            "+产品，反应/背景人物与小道具先取舍）后再生成")
     if seg["missing"]:
         raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     spec = model_spec(model)
@@ -3800,6 +4221,11 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "") -
     seg = next((s for s in status["segments"] if s["index"] == index), None)
     if not seg:
         raise ValueError(f"段{index} 不存在：还缺③段提示词，先去③生成段提示词")
+    if seg.get("ref_over_limit"):
+        raise ValueError(
+            f"段{index} 参考素材超限 {seg.get('ref_counts')}，上限 "
+            f"{seg.get('ref_limits')}（图片≤10/视频≤5/音频≤5），"
+            "建任务已拦截：回③拆段或减挂后再生成")
     if seg["missing"]:
         raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     from . import pd_looks as _looks

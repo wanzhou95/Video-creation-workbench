@@ -2187,7 +2187,9 @@ def product_drama_settings(pid: str):
             "resolution": resolution,
             "plan": product_drama.plan_segments(target, model),
             "completeness": product_drama.segment_completeness(
-                product_drama.load_segments(p.root, "EP001"), target, model),
+                product_drama.load_segments(p.root, "EP001"), target, model,
+                characters=product_drama.load_character_table(
+                    p.root, "EP001")["characters"]),
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
             "llm_model": settings.text_model_label()}
@@ -2982,6 +2984,12 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
         seg = next((x for x in status["segments"] if x["index"] == index), None)
         if not seg:
             raise HTTPException(404, f"段{index} 不存在")
+        if seg.get("ref_over_limit"):
+            raise HTTPException(
+                400, f"段{index} 参考素材超限 {seg.get('ref_counts')}，"
+                     f"上限 {seg.get('ref_limits')}（图片≤10/视频≤5/"
+                     "音频≤5），提交已拦截不扣费：回③拆段或减挂"
+                     "（优先主出镜人物+场景+产品，反应/小道具先取舍）")
         if seg["missing"]:
             raise HTTPException(400, f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     except ValueError as e:
@@ -3032,14 +3040,28 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
     except ValueError as e:
         raise HTTPException(400, str(e))
     todo = [x for x in status["segments"] if not x["missing"]
+            and not x.get("ref_over_limit")
             and (not body.only_missing or not x["versions"])]
     skipped = [{"index": x["index"], "missing": x["missing"]}
                for x in status["segments"] if x["missing"]]
+    skipped += [{"index": x["index"], "missing": [],
+                 "ref_over_limit": x.get("ref_over_limit"),
+                 "ref_counts": x.get("ref_counts"),
+                 "reason": "参考素材超限（图片≤10/视频≤5/音频≤5），"
+                           "已拦截不提交不扣费，回③拆段或减挂"}
+                for x in status["segments"] if x.get("ref_over_limit")]
     # 生成时校验前置：无段/全缺图先拦并指明去哪步补，不建任务不计费
     if not status["segments"]:
         raise HTTPException(400, "还缺③段提示词：先去③生成段提示词，再生成段视频")
     if not todo and skipped:
+        over = [x["index"] for x in skipped if x.get("ref_over_limit")]
         miss = sorted({m for x in skipped for m in x["missing"]})
+        if over and not miss:
+            raise HTTPException(
+                400, f"段{'、'.join(map(str, over))} 参考素材超限"
+                     "（图片≤10/视频≤5/音频≤5），提交已拦截不扣费："
+                     "回③拆段或减挂（优先主出镜人物+场景+产品，"
+                     "反应/小道具先取舍）后再一键生成")
         raise HTTPException(
             400, f"所有段都缺设定图（{'、'.join(miss)}）：先去④设定图补齐，再一键生成")
     if not todo:
@@ -3429,6 +3451,19 @@ def product_drama_segment_prompts_cleanup(pid: str, ep: str = "EP001",
     try:
         return product_drama.cleanup_duplicate_segments(
             _project(pid), ep, expected_mtime=expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/segment-prompts/fix-mounts")
+def product_drama_segment_prompts_fix_mounts(pid: str, ep: str = "EP001"):
+    """③一键补挂出镜漏挂（页面确认后）：已知资产追加进段清单+引用句，
+    错造型换正确资产，旧版备份 历史/；超 10 张的低优先级项取舍
+    明示不补。不计费、不触发任何生成；不点则旧文档原样、⑤照常。"""
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再补挂")
+    try:
+        return product_drama.fix_segment_mounts(_project(pid), ep)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

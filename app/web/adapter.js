@@ -1010,7 +1010,18 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     }, 5000);
   };
   const segMissingHtml = (s, btnHtml) => {
-    const warn = (s.ref_warnings || []).map(w =>
+    const mountWarn = (s.mount_missing || []).length
+      ? '<div style="font-size:12px;color:#e8c476" title="' +
+        esc((s.mount_missing || []).map(x => x.name + (x.look || '') +
+          '：' + x.reason).join('；')) + '">⚠ 出镜漏挂 ' +
+        esc((s.mount_missing || []).map(x => x.name + (x.look || ''))
+          .join('、')) + '（不阻断生成，脸可能不一致；回③一键补挂）</div>'
+      : '';
+    const overWarn = s.ref_over_limit
+      ? '<div style="font-size:12px;color:#ff8a8e">⛔ 参考素材超限 ' +
+        esc(JSON.stringify(s.ref_counts || {})) + '，上限图片≤10/视频≤5/音频≤5，' +
+        '提交会被拦截：回③拆段或减挂</div>' : '';
+    const warn = mountWarn + overWarn + (s.ref_warnings || []).map(w =>
       '<div style="font-size:12px;color:#e8c476" title="' + esc(w) + '">⚠ ' +
       esc(w.length > 60 ? w.slice(0, 60) + '…' : w) + '</div>').join('');
     if (!(s.missing && s.missing.length)) return warn;
@@ -5907,7 +5918,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   function pdModelOptions(models, cur) {
     return Object.keys(models).map(k =>
       `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(models[k].label)} · ` +
-      `段长5–${Math.min(28, models[k].duration_max || 28)}s·默认约12s · 参考图≤${models[k].ref_image_max} · ` +
+      `段长5–${Math.min(28, models[k].duration_max || 28)}s·默认约12s · 参考图≤${Math.min(10, models[k].ref_image_max)}·视频/音频≤5 · ` +
       `${models[k].default_resolution || '720P'} ¥${models[k].price_per_second[models[k].default_resolution || '720P']}/s${models[k].price_estimated ? '（估算）' : ''}</option>`).join('');
   }
   function pdMissingText(c) {
@@ -5928,6 +5939,19 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       ? '，含 ' + c.placeholder_count + ' 行生成占位符' : '';
     const negTxt = c.negative_missing_count
       ? '，' + c.negative_missing_count + ' 段缺每段负向（⑤提交自动补齐）' : '';
+    const mountItems = c.mount_missing_items || [];
+    const mountTxt = mountItems.length
+      ? '，⚠ ' + c.mount_missing_count + ' 段出镜漏挂（' +
+        mountItems.slice(0, 8).map(x => x.label + ' ' + x.name +
+          (x.look || '')).join('、') +
+        (mountItems.length > 8 ? ' 等' + mountItems.length + '处' : '') +
+        '；不阻断⑤生成，脸可能不一致）' +
+        ' <button class="btn btn-ghost btn-sm" id="pdFixMounts">一键补挂</button>'
+      : '';
+    const overTxt = (c.ref_over_limit_segments || []).length
+      ? '，⛔ ' + c.ref_over_limit_segments.map(x => x.label).join('、') +
+        ' 参考素材超限（图片≤10/视频≤5/音频≤5，⑤提交拦截，请拆段或减挂）'
+      : '';
     if (runningStage === 'segment-prompts') {
       return box('⏳ 段提示词生成中：唯一段号已有 ' + c.actual_count +
         '/目标 ' + c.target_count + ' 段 · ' + c.total_seconds + 's/' +
@@ -5935,8 +5959,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
         '生成结束后按唯一段号重算；重复段会被系统自动清理，不用现在处理</div>');
     }
-    if (c.complete) return '<div class="hint" style="margin-top:6px;color:#7ee2a0">✅ 总时长完整：' +
-      c.actual_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds + 's' + negTxt + '</div>';
+    if (c.complete && !mountTxt && !overTxt)
+      return '<div class="hint" style="margin-top:6px;color:#7ee2a0">✅ 总时长完整：' +
+        c.actual_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds + 's' + negTxt + '</div>';
+    if (c.complete) return box('✅ 总时长完整：' + c.actual_count + ' 段 · ' +
+      c.total_seconds + 's/' + c.target_seconds + 's' + negTxt + mountTxt + overTxt +
+      '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
+      '漏挂可一键补挂（旧版备份历史/，不计费）或忽略直接去⑤生成；' +
+      '超限段⑤提交会被拦截，须回③拆段或减挂</div>');
     const needCleanup = !!(c.duplicate_count || c.placeholder_count);
     const cleanupBtn = needCleanup
       ? ' <button class="btn btn-ghost btn-sm" id="pdCleanupSegs">' +
@@ -5945,7 +5975,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (!c.missing_count && needCleanup && !c.over_count) {
       return box('⚠ 段数已齐：唯一段号 ' + c.actual_count + '/目标 ' +
         c.target_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds +
-        's' + dupTxt + phTxt + cleanupBtn +
+        's' + dupTxt + phTxt + mountTxt + overTxt + cleanupBtn +
         '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
         '只清理占位行/重复条目，已有段正文原样保留，旧版先备份到历史/，不计费</div>');
     }
@@ -5965,7 +5995,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       's，还差约 ' + (c.remaining_seconds || 0) + 's，续写约 ' +
       c.missing_count + ' 段（' + pdMissingText(c) + '，单段 ' +
       (c.duration_min || 5) + '–' + (c.duration_max || 28) + 's 按剧情变）' +
-      dupTxt + phTxt + negTxt +
+      dupTxt + phTxt + negTxt + mountTxt + overTxt +
       ' <button class="btn btn-primary btn-sm" id="pdContinueSegs">' +
       contLabel + '</button>' + cleanupBtn +
       '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
@@ -6568,6 +6598,30 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           try { await doCleanupSegs(); await reload(); }
           catch (e) { notify('清理失败：' + e.message); cleanupBtn.disabled = false; }
         };
+        const fixMountsBtn = root.querySelector('#pdFixMounts');
+        if (fixMountsBtn) fixMountsBtn.onclick = async () => {
+          const c = d.completeness || {};
+          const items = c.mount_missing_items || [];
+          const ok = await appConfirm({ icon: '🧩', title: '一键补挂出镜漏挂',
+            message: '把漏挂的已知资产追加进对应段上传素材清单并补引用句' +
+              '（' + items.slice(0, 10).map(x => x.label + ' ' + x.name +
+                (x.look || '')).join('、') + '）；错造型换正确资产。' +
+              '旧版先备份到历史/，不计费、不触发任何生成。' +
+              '超 10 张上限的低优先级项会取舍不补并明示。' +
+              '不想改旧文档可取消，⑤仍可照常生成（脸可能不一致）。',
+            okText: '确认补挂', cancelText: '忽略，先不补' });
+          if (!ok) return;
+          fixMountsBtn.disabled = true;
+          try {
+            const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segment-prompts/fix-mounts?ep=${encodeURIComponent(ep)}`,
+              { method: 'POST', body: '{}' });
+            notify('已补挂 ' + (r.fixed || []).length + ' 处' +
+              ((r.tradeoff || []).length ? '，取舍未补 ' + r.tradeoff.length + ' 处（达10张上限）' : '') +
+              ((r.skipped || []).length ? '，跳过 ' + r.skipped.length + ' 处（无资产先例/无清单行）' : '') +
+              (r.backup ? '；旧版已备份 ' + r.backup : ''));
+            await reload();
+          } catch (e) { notify('补挂失败：' + e.message); fixMountsBtn.disabled = false; }
+        };
         const contBtn = root.querySelector('#pdContinueSegs');
         if (contBtn) contBtn.onclick = async () => {
           const c = d.completeness || {};
@@ -6864,13 +6918,23 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           b.onclick = async () => {
             const idx = Number(b.dataset.seg);
             const seg = d.segments.find(x => x.index === idx);
+            if (seg && seg.ref_over_limit) {
+              return showPrereqDialog({ studio: 'product', step: 3, stepLabel: '③段提示词',
+                msg: `段${idx} 参考素材超限（图片≤10/视频≤5/音频≤5），提交会被拦截不扣费。回③拆段或减挂（优先主出镜人物+场景+产品，反应/小道具先取舍）后再生成。` });
+            }
             if (seg && seg.missing.length) {
               return showPrereqDialog({ studio: 'product', step: 4, stepLabel: '④设定图',
                 msg: `段${idx} 还缺设定图：${seg.missing.join('、')}。先去④设定图补齐，再回来生成本段。` });
             }
+            const mountWarn = seg && (seg.mount_missing || []).length
+              ? '\n⚠ 本段出镜漏挂：' + seg.mount_missing.map(x => x.name + (x.look || '')).join('、') +
+                '（不阻断生成，脸可能不一致；可先回③一键补挂）' : '';
             if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
               message: `API 套生成段${idx}：${d.model_label} · ${d.resolution} · ${seg.duration}s · ¥${seg.price.cost}` +
-                (seg.price.duration_note ? '\n' + seg.price.duration_note : '') }))) return;
+                (seg.price.duration_note ? '\n' + seg.price.duration_note : '') + mountWarn }))) return;
+            if (isMuse && mountWarn && !(await appConfirm({ icon: '⚠', title: '出镜漏挂提示',
+              okText: '照常建任务', cancelText: '先去补挂',
+              message: '段' + idx + mountWarn }))) return;
             b.disabled = true;
             try {
               const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/${idx}/generate?ep=${ep}`,
@@ -6932,15 +6996,25 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           };
         });
         box.querySelector('#pdGenAll').onclick = async (ev) => {
-          const runnable = d.segments.filter(s => !s.missing.length);
+          const runnable = d.segments.filter(s => !s.missing.length && !s.ref_over_limit);
+          const overSegs = d.segments.filter(s => s.ref_over_limit);
+          const mountSegs = d.segments.filter(s => (s.mount_missing || []).length);
           if (!runnable.length) {
             const missNames = [...new Set(d.segments.flatMap(s => s.missing))];
             return showPrereqDialog({ studio: 'product', step: 4, stepLabel: '④设定图',
               msg: '所有段都缺设定图（' + listSummaryText(missNames, '张') + '）：先去④设定图补齐，再回来一键生成。' });
           }
           const skippedN = d.segments.length - runnable.length;
+          const batchWarn = (overSegs.length
+              ? '\n⛔ 超限段 ' + overSegs.map(s => s.index).join('、') +
+                ' 参考素材超图片≤10/视频≤5/音频≤5，将拦截跳过不扣费，回③拆段或减挂' : '') +
+            (mountSegs.length
+              ? '\n⚠ ' + mountSegs.length + ' 段出镜漏挂（不阻断生成，脸可能不一致；可先回③一键补挂）' : '');
           if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-            message: `API 套一键生成全部可生成段${skippedN ? `（${skippedN} 段缺图将跳过）` : ''}\n${d.model_label} · ${d.resolution}\n预览总价 ¥${d.preview_total_cost}` }))) return;
+            message: `API 套一键生成全部可生成段${skippedN ? `（${skippedN} 段缺图/超限将跳过）` : ''}\n${d.model_label} · ${d.resolution}\n预览总价 ¥${d.preview_total_cost}` + batchWarn }))) return;
+          if (isMuse && batchWarn && !(await appConfirm({ icon: '⚠', title: '漏挂/超限提示',
+            okText: '照常建任务', cancelText: '先处理',
+            message: batchWarn.trim() }))) return;
           ev.target.disabled = true;
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/generate-all?ep=${ep}`,
