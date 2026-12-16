@@ -3396,6 +3396,58 @@ def build_selected_zip(p, ep: str = "EP001") -> tuple[Path, str, dict]:
     return tmp_path, zip_name, plan
 
 
+def build_assets_zip(p, ep: str = "EP001") -> tuple[Path, str, dict]:
+    """打包④全部已就绪设定图为 zip（zip 内文件名=卡片显示文件名）。
+
+    附清单.txt（文件名/类别/名称/引用段 + 缺图名单）；缺图不进包。
+    无已就绪图明确报错。临时文件由调用方在响应结束后清理。
+    """
+    status = assets_status(p, ep)
+    kind_label = {"character": "人物", "scene": "场景首帧", "prop": "道具",
+                  "product": "产品图（原图）", "product_use": "产品使用图"}
+    items, missing, seen = [], [], set()
+    for a in status["assets"]:
+        f = p.root / a["path"] if a.get("path") else None
+        if a.get("exists") and f is not None and f.is_file():
+            if a["file"] not in seen:  # 同名多卡只打包一份
+                seen.add(a["file"])
+                items.append({"file": f, "name": a["file"],
+                              "kind": kind_label.get(a.get("kind"), a.get("kind") or ""),
+                              "label": a.get("group") or a.get("name") or "",
+                              "segments": a.get("segments") or []})
+        else:
+            missing.append(a["file"])
+    if not items:
+        raise ValueError("还没有已就绪设定图：先在④生成或上传设定图，"
+                         "再批量下载")
+    title = _safe_name_part(_project_title(p), _safe_name_part(p.root.name, "项目"))
+    zip_name = f"{title}_{_safe_name_part(ep, 'EP001')}_设定图.zip"
+    lines = [f"{title} {ep} 设定图清单",
+             f"共 {len(status['assets'])} 张，本包 {len(items)} 张"
+             + (f"，缺图未打包：{'、'.join(missing)}" if missing else ""),
+             "zip 内文件名与④卡片显示文件名一致，可按同名批量上传回项目。",
+             "", "文件名\t类别\t名称\t引用段"]
+    for it in items:
+        lines.append(f"{it['name']}\t{it['kind']}\t{it['label']}\t"
+                     + "、".join(str(s) for s in it["segments"]))
+    with tempfile.NamedTemporaryFile(
+            prefix="aivideo-assets-", suffix=".zip", delete=False) as fh:
+        tmp_path = Path(fh.name)
+    try:
+        with zipfile.ZipFile(tmp_path, "w",
+                             compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("清单.txt",
+                        ("\n".join(lines) + "\n").encode("utf-8-sig"))
+            for it in items:
+                zf.write(it["file"], arcname=it["name"])
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    plan = {"items": [it["name"] for it in items], "missing": missing,
+            "total": len(status["assets"])}
+    return tmp_path, zip_name, plan
+
+
 def splice_segments(p, ep: str = "EP001", *, runner=None) -> dict:
     """按段序拼接选定版成片（统一转码归一化画幅，缺段报错不拼残片）。"""
     from . import nodes

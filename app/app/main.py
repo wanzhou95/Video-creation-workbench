@@ -2230,6 +2230,24 @@ def product_drama_assets(pid: str, ep: str = "EP001", request: Request = None):
     return out
 
 
+@app.get("/api/projects/{pid}/product-drama/assets/download-zip")
+def product_drama_assets_download_zip(pid: str, ep: str = "EP001"):
+    """批量下载④全部已就绪设定图 zip（内含文件名=卡片显示名+清单）。
+
+    下载不计费，付费禁用账号也可用；账号隔离由中间件按 pid 校验
+    （普通账号只能下自己项目，admin 全部）；无已就绪图 400 明示。
+    临时 zip 在响应结束后清理。
+    """
+    try:
+        tmp_path, zip_name, _plan = product_drama.build_assets_zip(
+            _project(pid), ep)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return FileResponse(
+        tmp_path, media_type="application/zip", filename=zip_name,
+        background=BackgroundTask(lambda: tmp_path.unlink(missing_ok=True)))
+
+
 class ProductAssetsCleanupIn(BaseModel):
     files: list[str] | None = None
     all: bool = False

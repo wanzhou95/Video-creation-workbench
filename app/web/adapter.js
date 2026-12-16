@@ -156,6 +156,25 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     (r.unmatched.length ? '；文件名与设定图清单对不上未上传 ' + r.unmatched.length +
       ' 张（' + r.unmatched.join('、') + '），请改成清单里的同名文件再传' : '') +
     (r.failed.length ? '；失败 ' + r.failed.length + ' 张（' + r.failed.join('；') + '）' : '');
+  /* ④设定图下载（工作室/节点//short 同源）：单张走文件接口
+     download=1&dl_name=卡片显示文件名，后端 Content-Disposition 原名；
+     缺图卡不渲染下载。批量打包已就绪图 zip（内含同名+清单），
+     无已就绪时禁用并明示原因。 */
+  const pdAssetDownloadBtn = a => (a.exists && a.path)
+    ? '<a class="btn btn-ghost btn-sm" style="flex:1 1 100%;padding-left:4px;padding-right:4px;text-align:center" href="/api/projects/' +
+      encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
+      '&download=1&dl_name=' + encodeURIComponent(a.file) + '" download title="' +
+      esc('下载 ' + a.file + '（文件名与卡片显示一致）') + '">⬇ 下载</a>'
+    : '';
+  const pdAssetsDownloadZipBtn = (d, ep) => {
+    const ready = (d.assets || []).filter(a => a.exists && a.path).length;
+    return ready
+      ? '<a class="btn btn-ghost btn-sm" href="/api/projects/' + encodeURIComponent(PID) +
+        '/product-drama/assets/download-zip?ep=' + encodeURIComponent(ep) +
+        '" download title="打包下载全部已就绪设定图，zip 内文件名与卡片显示一致，附清单">⬇ 批量下载已就绪图（' +
+        ready + ' 张）</a>'
+      : '<button class="btn btn-ghost btn-sm" disabled title="还没有已就绪设定图：先生成或上传设定图，再批量下载">⬇ 批量下载已就绪图</button>';
+  };
   /* ④设定图生图模型选择（工作室单张/批量、节点单张/批量共用）：
      通道清单来自后端 image_channels（单价/已配置/参考图能力），
      默认火山 Seedream，手动选择记 localStorage 下次沿用；
@@ -3324,7 +3343,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             ' 张，已就绪 ' + (d.assets.length - d.missing.length) + '，缺 ' + d.missing.length +
             (d.missing.length ? ' <button class="btn btn-primary btn-sm" id="nodePdGenMissing">在本页生成全部缺图</button>' : '') +
             ' <label class="btn btn-ghost btn-sm" title="多选图片，按文件名与设定图清单同名匹配上传；对不上的会列出来提醒">批量上传（按同名匹配）' +
-            '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="nodePdBatchUpload"></label></p>' +
+            '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="nodePdBatchUpload"></label> ' +
+            pdAssetsDownloadZipBtn(d, ep) + '</p>' +
             '<div style="display:flex;flex-wrap:wrap;gap:12px">' + d.assets.map(a =>
               '<div style="width:150px;display:flex;flex-direction:column;gap:5px">' + (a.exists
                 ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
@@ -3341,14 +3361,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
               (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
               truncLine('请上传同名文件：' + a.file, ';color:#e8c476') + '</div>' +
-              '<div style="display:flex;gap:4px;margin-top:auto">' +
+              '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
                 ? '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
                 : '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
                   '|' + esc(a.name) + '">' + (a.exists ? '改提示词重生' : '传提示词生成') + '</button>') +
               '<label class="btn btn-ghost btn-sm" title="' + esc('请上传同名文件：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
-              'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '"></label></div></div>').join('') + '</div>' +
+              'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '"></label>' +
+              pdAssetDownloadBtn(a) + '</div></div>').join('') + '</div>' +
             pdUnreferencedHtml(d);
           bindCharTableGen(pdBox, ep, async () => openNodeWorkbench());
           bindPdUnreferenced(pdBox, d, ep, async () => openNodeWorkbench());
@@ -6090,7 +6111,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           charTableBanner(d) +
           `<div class="hint">共 ${d.assets.length} 张设定图，已就绪 ${d.assets.length - d.missing.length} 张，缺 ${d.missing.length} 张` +
           ' <label class="btn btn-ghost btn-sm" title="多选图片，按文件名与设定图清单同名匹配上传；对不上的会列出来提醒">批量上传（按同名匹配）' +
-          '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="pdBatchUpload"></label></div>' +
+          '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="pdBatchUpload"></label> ' +
+          pdAssetsDownloadZipBtn(d, ep) + '</div>' +
           '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
           d.assets.map(a => {
             const img = a.exists
@@ -6103,13 +6125,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
               (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
               `${truncLine('请上传同名文件：' + a.file, ';color:#e8c476')}</div>` +
-              '<div style="display:flex;gap:4px;margin-top:auto">' +
+              '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
                 ? '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
                 : `<button class="btn btn-primary btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-studio-gen="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}">${a.exists ? '重新生成' : '生成图片'}</button>`) +
               `<label class="btn btn-ghost btn-sm" title="${esc('请上传同名文件：' + a.file)}" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">` +
               `${a.exists ? '上传替换' : '上传图片'}` +
-              `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}"></label></div></div>`;
+              `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}"></label>` +
+              pdAssetDownloadBtn(a) + '</div></div>';
           }).join('') + '</div>' +
           (d.missing.length
             ? '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAssets">生成全部缺图</button>' +
