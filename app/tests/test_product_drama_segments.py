@@ -50,7 +50,8 @@ No subtitles, no watermark
 
 def test_plan_10min_wan():
     plan = pd.plan_segments(600, "wan3")
-    assert plan["count"] == 51
+    assert plan["count"] == 50  # 平均约 12s/段估算，单段 5–28s 可变
+    assert plan["duration_min"] == 5 and plan["duration_max"] == 28
     assert abs(plan["total_seconds"] - 600) < 12
     lo, hi = plan["ad_segment_range"]
     assert 0.55 <= lo / plan["count"] <= 0.65

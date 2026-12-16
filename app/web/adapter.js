@@ -5897,7 +5897,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   function pdModelOptions(models, cur) {
     return Object.keys(models).map(k =>
       `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(models[k].label)} · ` +
-      `段${models[k].segment_seconds}s · 参考图≤${models[k].ref_image_max} · ` +
+      `段长5–${Math.min(28, models[k].duration_max || 28)}s·默认约12s · 参考图≤${models[k].ref_image_max} · ` +
       `${models[k].default_resolution || '720P'} ¥${models[k].price_per_second[models[k].default_resolution || '720P']}/s${models[k].price_estimated ? '（估算）' : ''}</option>`).join('');
   }
   function pdMissingText(c) {
@@ -5916,6 +5916,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         '（共 ' + c.entry_count + ' 条）' : '';
     const phTxt = c.placeholder_count
       ? '，含 ' + c.placeholder_count + ' 行生成占位符' : '';
+    const negTxt = c.negative_missing_count
+      ? '，' + c.negative_missing_count + ' 段缺每段负向（⑤提交自动补齐）' : '';
     if (runningStage === 'segment-prompts') {
       return box('⏳ 段提示词生成中：唯一段号已有 ' + c.actual_count +
         '/目标 ' + c.target_count + ' 段 · ' + c.total_seconds + 's/' +
@@ -5923,8 +5925,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
         '生成结束后按唯一段号重算；重复段会被系统自动清理，不用现在处理</div>');
     }
-    if (c.complete) return '<div class="hint" style="margin-top:6px;color:#7ee2a0">✅ 段数完整：' +
-      c.actual_count + '/' + c.target_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds + 's</div>';
+    if (c.complete) return '<div class="hint" style="margin-top:6px;color:#7ee2a0">✅ 总时长完整：' +
+      c.actual_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds + 's' + negTxt + '</div>';
     const needCleanup = !!(c.duplicate_count || c.placeholder_count);
     const cleanupBtn = needCleanup
       ? ' <button class="btn btn-ghost btn-sm" id="pdCleanupSegs">' +
@@ -5946,12 +5948,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         '超额不续写；要减段请编辑③删除多余段，或重新生成本步</div>');
     }
     const contLabel = needCleanup
-      ? '清理重复并续写补齐到 ' + c.target_count + ' 段'
-      : '续写补齐到 ' + c.target_count + ' 段';
-    return box('⚠ 段数不足：唯一段号已有 ' + c.actual_count + '/目标 ' +
-      c.target_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds +
-      's，还缺 ' + c.missing_count + ' 段（' + pdMissingText(c) + '）' +
-      dupTxt + phTxt +
+      ? '清理重复并续写补齐总时长'
+      : '续写补齐总时长';
+    return box('⚠ 总时长不足：唯一段号已有 ' + c.actual_count +
+      ' 段 · ' + c.total_seconds + 's/' + c.target_seconds +
+      's，还差约 ' + (c.remaining_seconds || 0) + 's，续写约 ' +
+      c.missing_count + ' 段（' + pdMissingText(c) + '，单段 ' +
+      (c.duration_min || 5) + '–' + (c.duration_max || 28) + 's 按剧情变）' +
+      dupTxt + phTxt + negTxt +
       ' <button class="btn btn-primary btn-sm" id="pdContinueSegs">' +
       contLabel + '</button>' + cleanupBtn +
       '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
@@ -5960,11 +5964,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   }
   function pdPlanText(mins, models, modelKey) {
     const spec = (models || {})[modelKey] || {};
-    const seg = spec.segment_seconds || 11.8;
-    const target = Math.max(mins * 60, seg);
+    const seg = spec.segment_seconds || 12;
+    const hi = Math.min(28, spec.duration_max || 28);
+    const target = Math.max(mins * 60, 5);
     const count = Math.max(1, Math.ceil(target / seg));
     const ad0 = Math.floor(count * 0.6) + 1, ad1 = Math.max(ad0, Math.ceil(count * 0.7));
-    return '规划：约 ' + count + ' 段 × ' + seg + 's，广告段约第 ' + ad0 + '–' + ad1 + ' 段';
+    return '规划：约 ' + count + ' 段（单段5–' + hi + 's按剧情变、默认约12s，总时长对齐），广告段约第 ' + ad0 + '–' + ad1 + ' 段';
   }
   function pdLoadError(root, box, e) {
     // 加载失败不再无限「加载中」：可见错误 + 重试（清元素标记后重绑）
@@ -6526,7 +6531,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         root.querySelector('#pdModelBox').innerHTML =
           '<div class="field-label">目标视频模型（换模型需重新生成本步）</div>' +
           `<select class="select" id="pdModel3">${pdModelOptions(d.models, cfg.target_model || 'wan3')}</select>` +
-          `<div class="hint" style="margin-top:6px">规划：约 ${d.plan.count} 段 × ${d.plan.segment_seconds}s ≈ ${d.plan.total_seconds}s，` +
+          `<div class="hint" style="margin-top:6px">规划：约 ${d.plan.count} 段（单段${d.plan.duration_min}–${d.plan.duration_max}s按剧情变、默认约12s）≈ ${d.plan.total_seconds}s，` +
           `广告段约第 ${d.plan.ad_segment_range[0]}–${d.plan.ad_segment_range[1]} 段</div>` +
           pdCompletenessHtml(d.completeness, d.running_stage);
         const doCleanupSegs = async () => {
@@ -6559,8 +6564,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           if (c.duplicate_count || c.placeholder_count) {
             const ok = await appConfirm({ icon: '🧹', title: '清理重复并续写补齐',
               message: '先清理重复段/占位行（旧版备份到历史/，每段号保留最新版），' +
-                '再只续写缺失的 ' + pdMissingText(c) + ' 到 ' + c.target_count +
-                ' 段。续写走文本模型确认框计费（Muse 套 ¥0）。',
+                '再只续写缺失的 ' + pdMissingText(c) + ' 补齐总时长' +
+                '（还差约 ' + (c.remaining_seconds || 0) + 's）。续写走文本模型确认框计费（Muse 套 ¥0）。',
               okText: '清理并续写', cancelText: '取消' });
             if (!ok) return;
             contBtn.disabled = true;
@@ -6569,11 +6574,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             contBtn.disabled = false;
           }
           await runStage('segment-prompts', '段提示词续写补齐', contBtn, { ep,
-            instruction: '续写补齐：唯一段号已有 ' + c.actual_count + '/目标 ' +
-              c.target_count + ' 段（' + c.total_seconds + 's/' + c.target_seconds +
-              's），只 append 缺失的 ' + pdMissingText(c) +
+            instruction: '续写补齐：唯一段号已有 ' + c.actual_count +
+              ' 段（' + c.total_seconds + 's/' + c.target_seconds +
+              's，还差约 ' + (c.remaining_seconds || 0) + 's），只 append 缺失的 ' +
+              pdMissingText(c) +
               '，已存在的段号禁止重写/重复追加，按剧本后续场次每批最多 6 段，' +
-              '素材文件名与已有段一致' });
+              '单段5–28s按剧情变（默认约12s）、段头标秒数+起止时间码、' +
+              '每段代码块末尾带负向行，素材文件名与已有段一致' });
         };
         root.querySelector('#pdModel3').onchange = async (ev) => {
           try { await pdSaveSettings({ target_model: ev.target.value });

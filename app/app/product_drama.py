@@ -35,7 +35,7 @@ VIDEO_MODELS: dict[str, dict] = {
     "wan3": {
         "label": "Wan3.0（万相）", "provider": "dashscope",
         "model_id": "wan3.0-video", "prime_model_id": "wan3.0-video-prime",
-        "duration_min": 2, "duration_max": 30, "segment_seconds": 11.8,
+        "duration_min": 2, "duration_max": 30, "segment_seconds": 12,
         "ref_image_max": 10, "ref_word": "图", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
         "price_per_second": {"480P": 0.3, "720P": 0.6, "1080P": 1.2},
@@ -44,7 +44,7 @@ VIDEO_MODELS: dict[str, dict] = {
     "happywan": {
         "label": "HappyWan", "provider": "dashscope",
         "model_id": "happywan", "prime_model_id": "happywan-prime",
-        "duration_min": 2, "duration_max": 45, "segment_seconds": 11.8,
+        "duration_min": 2, "duration_max": 45, "segment_seconds": 12,
         "ref_image_max": 50, "ref_word": "图", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
         "price_per_second": {"480P": 0.3, "720P": 0.6, "1080P": 1.2},
@@ -53,7 +53,7 @@ VIDEO_MODELS: dict[str, dict] = {
     "seedance": {
         "label": "Seedance 2.0（火山方舟）", "provider": "ark",
         "model_id": "doubao-seedance-2-0-260128", "prime_model_id": "",
-        "duration_min": 4, "duration_max": 15, "segment_seconds": 11.8,
+        "duration_min": 4, "duration_max": 15, "segment_seconds": 12,
         "ref_image_max": 9, "ref_word": "图片", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
         "price_per_second": {"480P": 0.46, "720P": 0.99, "1080P": 2.48},
@@ -62,7 +62,7 @@ VIDEO_MODELS: dict[str, dict] = {
     "h3": {
         "label": "MiniMax H3", "provider": "minimax",
         "model_id": "MiniMax-H3", "prime_model_id": "",
-        "duration_min": 4, "duration_max": 15, "segment_seconds": 11.8,
+        "duration_min": 4, "duration_max": 15, "segment_seconds": 12,
         "ref_image_max": 1, "ref_word": "图", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
         # H3 仅文生/首帧（能力矩阵已确认），段生产只挂图1场景首帧；
@@ -76,7 +76,7 @@ VIDEO_MODELS: dict[str, dict] = {
     "seedance-2.5": {
         "label": "Seedance 2.5（Ciyuan）", "provider": "ciyuan",
         "model_id": "FY-seedance2.5-flash", "prime_model_id": "",
-        "duration_min": 4, "duration_max": 30, "segment_seconds": 11.8,
+        "duration_min": 4, "duration_max": 30, "segment_seconds": 12,
         "ref_image_max": 10, "ref_word": "图片", "native_audio": True,
         "resolutions": ["480P", "720P"], "default_resolution": "480P",
         "price_per_second": {"480P": 0.18, "720P": 0.31},
@@ -92,8 +92,32 @@ UNIVERSAL_NEGATIVE = (
     "no clipping artifacts, no subtitles, no watermark, no brand logos, "
     "no text in frame, no low clarity, no noise, no childish cartoon look, "
     "no game-CG look, no exaggerated expressions, no slow motion, "
-    "no character position changes, no costume changes, no scale drift"
+    "no character position changes, no costume changes, no scale drift, "
+    "no modern objects in period scenes, no wrong-era props"
 )
+
+# ③段时长口径（2026-12-16 用户定）：默认约 12 秒、按剧情变，
+# 单段严格 5–28 秒（API 上限 4–30 秒，留余量）；模型上限更低时
+# 取交集（如 Seedance 2.0/H3 上限 15 秒）。总时长对齐项目目标，
+# 段数只是按平均段长推导的估算，不再固定 11.8 秒/固定段数。
+SEGMENT_DEFAULT_SECONDS = 12.0
+SEGMENT_DURATION_MIN = 5.0
+SEGMENT_DURATION_MAX = 28.0
+SEGMENT_NEGATIVE_CN = (
+    "不要字幕、水印、logo、品牌字样、变脸、多指、肢体扭曲、"
+    "人物换装、场景跳变、慢动作、多余文字"
+)
+
+
+def prompt_with_negatives(prompt: str, universal: str = "") -> str:
+    """⑤提交提示词必带负向：段内已有「负向：」行原样保留；
+    缺失（旧文档）自动补中文每段负向，再拼文首英文通用负向。"""
+    full = (prompt or "").strip()
+    if not re.search(r"(?m)^\s*负向(?:清单)?\s*[:：]", full):
+        full += f"\n负向：{SEGMENT_NEGATIVE_CN}"
+    if universal and universal not in full:
+        full += f"\n负向清单：{universal}"
+    return full
 
 
 def model_spec(model: str) -> dict:
@@ -101,6 +125,13 @@ def model_spec(model: str) -> dict:
     if not spec:
         raise ValueError(f"未知目标视频模型: {model}（可用: {', '.join(VIDEO_MODELS)}）")
     return spec
+
+
+def segment_duration_range(model: str) -> tuple[float, float]:
+    """新生成单段时长范围：5–28 秒与模型 API 范围取交集。"""
+    spec = model_spec(model)
+    return (max(SEGMENT_DURATION_MIN, float(spec["duration_min"])),
+            min(SEGMENT_DURATION_MAX, float(spec["duration_max"])))
 
 
 def default_resolution(model: str) -> str:
@@ -112,24 +143,29 @@ def default_resolution(model: str) -> str:
 
 def plan_segments(target_seconds: float, model: str = "wan3",
                   segment_seconds: float | None = None) -> dict:
-    """目标时长 → 段数规划：段长默认 11.8s（范本规格），末段可短但不低于模型下限。"""
-    spec = model_spec(model)
-    seg = float(segment_seconds or spec["segment_seconds"])
-    seg = min(max(seg, spec["duration_min"]), spec["duration_max"])
-    target = max(float(target_seconds or DEFAULT_TARGET_SECONDS), seg)
-    count = max(1, math.ceil(target / seg))
-    durations = [round(seg, 1)] * count
-    durations[-1] = round(target - seg * (count - 1), 1)
-    if durations[-1] < spec["duration_min"] and count > 1:
-        merged = durations[-2] + durations[-1]
-        if merged <= spec["duration_max"]:
-            durations = durations[:-2] + [round(merged, 1)]
-            count -= 1
-        else:
-            durations[-1] = float(spec["duration_min"])
+    """目标时长 → 段数估算：默认平均约 12s/段、单段 5–28s 按剧情变。
+
+    count 只是规划估算（总时长/平均段长），最终完整性按总时长对齐
+    判定，不要求恰好写满 count 段；durations 是等分参考，实际每段
+    按剧情在 duration_min–duration_max 内浮动。
+    """
+    lo, hi = segment_duration_range(model)
+    avg = float(segment_seconds or SEGMENT_DEFAULT_SECONDS)
+    avg = min(max(avg, lo), hi)
+    target = max(float(target_seconds or DEFAULT_TARGET_SECONDS), lo)
+    count = max(1, math.ceil(target / avg))
+    while target / count > hi:
+        count += 1
+    while count > 1 and target / count < lo:
+        count -= 1
+    base = round(target / count, 1)
+    durations = [base] * count
+    durations[-1] = round(target - base * (count - 1), 1)
     ad_start = math.floor(count * AD_WINDOW[0]) + 1
     ad_end = max(ad_start, math.ceil(count * AD_WINDOW[1]))
-    return {"model": model, "target_seconds": target, "segment_seconds": seg,
+    return {"model": model, "target_seconds": target, "segment_seconds": avg,
+            "average_seconds": round(target / count, 1),
+            "duration_min": lo, "duration_max": hi,
             "count": count, "durations": durations,
             "ad_segment_range": [ad_start, ad_end],
             "total_seconds": round(sum(durations), 1)}
@@ -430,7 +466,9 @@ def parse_segment_prompts(text: str) -> dict:
         if not duration and kind in ("seg_bare", "seg_xiaojie"):
             # 无镜号时长：小节标题「约Xs」优先，否则回退默认段长
             duration = float(h.group(4)) if kind == "seg_xiaojie" \
-                and h.group(4) else 11.8
+                and h.group(4) else SEGMENT_DEFAULT_SECONDS
+        _neg_m = re.search(r"(?m)^\s*负向(?:清单)?\s*[:：]\s*(.+)$", prompt)
+        seg_negative = _neg_m.group(1).strip() if _neg_m else ""
         segments.append({
             "index": len(segments) + 1, "declared_index": declared,
             "part": part,
@@ -439,6 +477,10 @@ def parse_segment_prompts(text: str) -> dict:
             "scene_no": seg_scene_no,
             "title": title, "scene": scene, "uploads": uploads,
             "prompt": prompt, "shots": shots, "duration": duration,
+            # 每段负向：文档写了用文档的；缺失（旧文档）标记出来，
+            # ⑤提交时 prompt_with_negatives 自动补齐，不阻断生成
+            "negative": seg_negative or SEGMENT_NEGATIVE_CN,
+            "negative_missing": not seg_negative,
             "ref_declared": ref_declared,
         })
     # 人物名归一化 + 造型变体：清单括号名常带描述后缀（「张佳琳
@@ -515,11 +557,16 @@ def cleanup_placeholder_doc(p, ep: str, filename: str) -> dict:
 
 def segment_completeness(parsed: dict, target_seconds: float,
                          model: str = "wan3") -> dict:
-    """③完整性对照：按唯一段号计数（重复条目不充数），缺口/重复/超额
-    分开明示。2026-12-16 实测：完整性打回后模型反复 append 段36–41，
-    条数涨到 81 而唯一段号只有 41，旧口径按条数报「已有81/54 还缺0」
-    一直挂着误导用户。total_seconds 只算每段号最新一版。"""
+    """③完整性对照：按总时长对齐判定，不再按固定段数×11.8 误判。
+
+    唯一段号计数（重复不充数）；段号有缺口按缺口续写；无缺口但
+    总时长不足时，按剩余时长规划续写段数（平均约 12s/段、单段
+    5–28s 与模型范围取交集）；总时长达到目标（容差内）即完整，
+    段数多于估算不算超额。每段负向缺失只标记（⑤提交自动补齐），
+    不阻断完整性。
+    """
     plan = plan_segments(target_seconds, model)
+    lo, hi = plan["duration_min"], plan["duration_max"]
     segs = parsed.get("segments") or []
     latest: dict[tuple, dict] = {}
     counts: dict[tuple, int] = {}
@@ -533,23 +580,48 @@ def segment_completeness(parsed: dict, target_seconds: float,
     total = round(sum(float(s.get("duration") or 0)
                       for s in latest.values()), 1)
     placeholders = int(parsed.get("placeholder_count") or 0)
-    # 缺失段号：从首个声明段号起的目标区间内没有的号（节选文档从
-    # 小节32 起时缺口按 32..32+目标-1 算，不误报 1–31）
+    target = plan["total_seconds"]
+    tolerance = min(SEGMENT_DURATION_MIN, max(1.0, target * 0.01))
+    remaining = round(max(0.0, target - total), 1)
     declared = sorted({n for n, _ in latest})
-    start = declared[0] if declared else 1
-    missing_segments = [n for n in range(start, start + plan["count"])
-                        if n not in declared]
-    complete = (actual >= plan["count"] and not dup_keys
-                and total >= plan["total_seconds"] - plan["segment_seconds"]
-                and placeholders == 0)
-    return {"target_count": plan["count"], "actual_count": actual,
+    gaps: list[int] = []
+    if declared:
+        gaps = [n for n in range(declared[0], declared[-1] + 1)
+                if n not in declared]
+    if gaps:
+        missing_segments = gaps
+    elif remaining > tolerance:
+        # 按剩余时长规划：平均约 12s 一段，且每段落在 lo–hi 内
+        n = max(math.ceil(remaining / hi),
+                math.ceil(remaining / SEGMENT_DEFAULT_SECONDS))
+        while n > 1 and remaining / n < lo:
+            n -= 1
+        start = (declared[-1] + 1) if declared else 1
+        missing_segments = list(range(start, start + n))
+    else:
+        missing_segments = []
+    negative_missing = [s.get("label") or f"段{s['index']}"
+                        for s in latest.values()
+                        if s.get("negative_missing")]
+    out_of_range = [s.get("label") or f"段{s['index']}"
+                    for s in latest.values()
+                    if not (lo <= float(s.get("duration") or 0) <= hi)]
+    complete = (actual > 0 and not dup_keys and not gaps
+                and total >= target - tolerance and placeholders == 0)
+    target_count = actual + len(missing_segments) if actual else plan["count"]
+    return {"target_count": target_count, "actual_count": actual,
             "entry_count": len(segs),
             "duplicate_segments": duplicate_segments,
             "duplicate_count": len(segs) - actual,
             "missing_segments": missing_segments,
             "missing_count": len(missing_segments),
-            "over_count": max(0, actual - plan["count"]),
-            "target_seconds": plan["total_seconds"], "total_seconds": total,
+            "over_count": 0,
+            "target_seconds": target, "total_seconds": total,
+            "remaining_seconds": remaining,
+            "duration_min": lo, "duration_max": hi,
+            "negative_missing_segments": negative_missing,
+            "negative_missing_count": len(negative_missing),
+            "duration_out_of_range": out_of_range,
             "placeholder_count": placeholders, "complete": complete}
 
 
@@ -602,9 +674,17 @@ def cleanup_duplicate_segments(p, ep: str = "EP001",
             "total_seconds": parsed["total_seconds"]}
 
 
-def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
+def validate_segments(parsed: dict, model: str = "wan3", *,
+                      require_segment_negative: bool = False,
+                      strict_duration_range: bool = False) -> list[str]:
     """段提示词硬校验：编号连续、上传素材编号连续且不超模型参考图上限、
-    分镜时间戳首尾相接、段时长在模型范围内、引用词与模型一致。"""
+    分镜时间戳首尾相接、段时长在模型范围内、引用词与模型一致。
+
+    strict_duration_range=True（新生成）单段严格 5–28s 与模型范围
+    交集；默认只查模型 API 范围，旧文档（如 11.8s/4s 段）不受影响。
+    require_segment_negative=True 时每段代码块必须带「负向：」行；
+    默认缺失只在完整性里标记、⑤提交自动补齐，不阻断旧文档。
+    """
     spec = model_spec(model)
     errors: list[str] = []
     segs = parsed.get("segments") or []
@@ -643,6 +723,8 @@ def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
         if not s["prompt"]:
             errors.append(f"{tag}: 缺提示词正文（代码块或纯文本正文）")
             continue
+        if require_segment_negative and s.get("negative_missing", True):
+            errors.append(f"{tag}: 缺每段负向行（代码块末尾须带「负向：…」）")
         if not s["shots"]:
             errors.append(f"{tag}: 提示词内无「分镜N（起-止s）」时间戳")
             continue
@@ -654,9 +736,13 @@ def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
             if sh["end"] <= sh["start"]:
                 errors.append(f"{tag}分镜{sh['n']}: 结束秒必须大于起始秒")
             prev_end = sh["end"]
-        if not (spec["duration_min"] <= s["duration"] <= spec["duration_max"]):
+        _lo, _hi = (segment_duration_range(model) if strict_duration_range
+                    else (spec["duration_min"], spec["duration_max"]))
+        if not (_lo <= s["duration"] <= _hi):
             errors.append(f"{tag}: 段时长 {s['duration']}s 不在 {spec['label']} "
-                          f"{spec['duration_min']}–{spec['duration_max']}s 范围")
+                          f"{_lo:g}–{_hi:g}s 范围"
+                          + ("（新生成单段严格 5–28s 按剧情变）"
+                             if strict_duration_range else ""))
         word = spec["ref_word"]
         if s.get("ref_declared"):
             continue
@@ -747,38 +833,48 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
         f"**上传素材**：{word} 1 = `s1_<场景名>.jpg`（场景首帧）、"
         f"{word} 2 = `01_<人物名>_前期.jpg`（<人物名>前期人物图，三视图+人脸同图）")
     return f"""# 【硬格式·段提示词】目标模型 {spec['label']}，逐段套用以下结构，写完自检
-全片约 {plan['count']} 段 × {plan['segment_seconds']} 秒 ≈ {plan['total_seconds']} 秒；
-广告/产品段落在第 {plan['ad_segment_range'][0]}–{plan['ad_segment_range'][1]} 段（全片 60%–70%），
+全片目标总时长约 {plan['total_seconds']} 秒，段数约 {plan['count']} 段（按平均约 12 秒估算，
+最终以总时长对齐为准，不固定段数）；单段时长按剧情变，严格 {plan['duration_min']:g}–{plan['duration_max']:g} 秒
+（默认约 12 秒，情绪/信息重段可拉长到 18–28 秒，收口/转场段可缩短到 5–8 秒；
+API 上限 4–30 秒，留余量不贴边）。段头必须标本段秒数与全片起止时间码。
+广告/产品段落在全片 60%–70% 时长处（约第 {plan['ad_segment_range'][0]}–{plan['ad_segment_range'][1]} 段），
 前面至少 2 处铺垫（人物职业/困境/道具伏笔与产品相关），广告段是剧情解法，之后剧情收尾。
 
-文件头先写通用负向词（每段生成都带入，模型无独立负向字段）：
+文件头先写英文通用负向词（每段生成都带入，模型无独立负向字段）：
 ## 通用负向词（每段都带）
 ```
 {UNIVERSAL_NEGATIVE}
 ```
 
-每段格式（段号从 1 连续）：
-## 段 1｜场 1｜<场景名> · <本段标题>
+每段格式（段号从 1 连续；段头秒数=本段生成时长，起止时间码按各段时长累加）：
+## 段 1｜场 1｜<场景名> · <本段标题>｜0:00–0:12｜12s｜6分镜
 {upload_example}
 （参考图每段最多 {spec['ref_image_max']} 张；{word}1 固定场景首帧，其后按出场顺序排人物/道具/产品；
 产品段把产品图排入清单，文件名 `_ref_product.png`（<产品名>包装），包装以用户上传原图为准不重画）
 
 ```
-<整体描述：写实电影感短剧，场景，时间光线，色调。{plan['segment_seconds']} 秒，六个分镜，节奏…>
+<整体描述：写实电影感短剧，场景，时间光线，色调。本段 12 秒，六个分镜，节奏…>
 {"人物形象靠文字描述锁定（外貌/服装/发型逐段一致），场景参考" + word + "1。" if model == "h3" else f"人物形象参考{word}2（<人物名>三视图+人脸锁脸锁服装），场景参考{word}1。<人物名>造型：前期（本段当前造型，与人物图文件名造型段一致）。"}
 分镜1（0-2s）：<景别，机位，画面动作，人物说："台词">
-分镜2（2-3.9s）：…
-分镜3（3.9-5.9s）：…
-分镜4（5.9-7.9s）：…
-分镜5（7.9-9.8s）：…
-分镜6（9.8-{plan['segment_seconds']}s）：…
+分镜2（2-4s）：…
+分镜3（4-6s）：…
+分镜4（6-8s）：…
+分镜5（8-10s）：…
+分镜6（10-12s）：…
 音效：<环境声/音效；BGM 说明>
 风格：<胶片/色调/景深/情绪>
+负向：{SEGMENT_NEGATIVE_CN}；再按本段时代/画风补充（如二十年前场景加「不要现代物件、不要错误年代道具」，
+古装加「不要现代服饰」）
 ```
+（分镜时间预算随本段时长等比缩放：6 个分镜均分本段秒数，如 18 秒段每镜 3 秒、
+6 秒段每镜 1 秒；长段多承载台词/动作，短段只承载一个节拍，不硬塞台词。
+每段代码块末尾必须带上面这行中文「负向：」，复制单段生成也自带约束。）
 
 硬规则：
-1. 分镜时间戳首尾相接不重叠、覆盖整段；每镜 1.8–2.2 秒、只承载一个动作或一句台词；
-   台词写法 人物说："…"，单句尽量 ≤20 字，说话人必须与画面人物一致。
+1. 单段时长严格 {plan['duration_min']:g}–{plan['duration_max']:g} 秒按剧情定（默认约 12 秒），段头标秒数+起止时间码；
+   分镜时间戳首尾相接不重叠、覆盖整段，6 个分镜时间预算随段时长等比缩放；
+   每镜只承载一个动作或一句台词，台词写法 人物说："…"，单句尽量 ≤20 字，
+   说话人必须与画面人物一致；长段台词量随之增加，短段不硬塞。
 2. 上传素材清单里每张图必须在代码块中被引用（{word}N），引用顺序与清单一致；
    同一素材全片文件名不变（场景 s<场号>_<场景名>.jpg、道具 <名>.jpg）。
    人物按造型拆图：每套造型一张人物图，图内三视图全身（锁服装）+人脸近景（锁脸），
@@ -790,10 +886,12 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
 4. 产品信息（名称/卖点/价格）逐字来自用户输入，不编造功效与价格；
    画面内不生成字幕/水印/品牌字样（包装文字以原图为准）。
 5. 写完自检：段号连续、每段上传素材图号连续、参考图不超 {spec['ref_image_max']} 张、
-   分镜时间戳相接、总时长≈目标时长；不合格逐段修正后再回写。
+   分镜时间戳相接、每段时长在 {plan['duration_min']:g}–{plan['duration_max']:g} 秒内、每段代码块末尾有「负向：」行、
+   各段时长累加≈目标总时长；不合格逐段修正后再回写。
 6. 长文档分批写：每次 write_file 最多写 6 段，第一批 overwrite、后续 append，
-   直到写满 {plan['count']} 段才结束；禁止把历史里的省略/占位说明当正文写入，
-   段数不足时系统会打回续写，不会标完成。
+   直到各段总时长对齐目标时长才结束（段数约 {plan['count']} 段供参考，不必恰好）；
+   禁止把历史里的省略/占位说明当正文写入，总时长不足时系统会按剩余时长打回续写，
+   不会标完成。
 """
 
 
@@ -3165,9 +3263,7 @@ def dashscope_payload(model: str, prompt: str, image_paths: list[Path], *,
                       negative: str = "") -> dict:
     """Wan3/HappyWan 同构 payload：media reference_image 数组，负向拼进提示词。"""
     spec = model_spec(model)
-    full = prompt.strip()
-    if negative and negative not in full:
-        full += f"\n负向清单：{negative}"
+    full = prompt_with_negatives(prompt, negative)
     return {
         "model": spec["model_id"],
         "input": {"prompt": full,
@@ -3184,9 +3280,7 @@ def seedance_payload(model: str, prompt: str, image_paths: list[Path], *,
                      negative: str = "") -> dict:
     """Seedance payload：content 数组，图片 role=reference_image。"""
     spec = model_spec(model)
-    full = prompt.strip()
-    if negative and negative not in full:
-        full += f"\n负向清单：{negative}"
+    full = prompt_with_negatives(prompt, negative)
     content = [{"type": "text", "text": full}]
     content += [{"type": "image_url", "image_url": {"url": _data_uri(p)},
                  "role": "reference_image"} for p in image_paths]
@@ -3233,9 +3327,7 @@ def ciyuan_payload(prompt: str, image_paths: list[Path], *, duration: float,
         raise ValueError(f"Seedance 2.5（Ciyuan）不支持分辨率 {resolution}（可用: 480P/720P）")
     if len(image_paths) > 10:
         raise ValueError(f"Seedance 2.5（Ciyuan）参考图上限 10 张，当前 {len(image_paths)} 张")
-    full = prompt.strip()
-    if negative and negative not in full:
-        full += f"\n负向清单：{negative}"
+    full = prompt_with_negatives(prompt, negative)
     body: dict = {"model": model_id or settings.ciyuanart_seedance_model,
                   "prompt": full,
                   "seconds": float(math.ceil(float(duration) - 1e-9)),
@@ -3489,8 +3581,7 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
         if instruction.strip():
             from .checker import video_instruction_block
             prompt_h3 = video_instruction_block(instruction.strip()) + "\n" + prompt_h3
-        if status["negative"]:
-            prompt_h3 += f"\n负向清单：{status['negative']}"
+        prompt_h3 = prompt_with_negatives(prompt_h3, status["negative"])
         first = seg["uploads"][0]["path"] if seg["uploads"] else None
         vspec = media.VideoJobSpec(
             prompt=prompt_h3, duration=int(round(seg["duration"])),
@@ -3700,8 +3791,7 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "") -
     from . import pd_looks as _looks
     prompt = _looks.rewrite_ref_numbers(seg["prompt"], seg.get("refs") or [],
                                         word="图")
-    if status["negative"]:
-        prompt += f"\n负向清单：{status['negative']}"
+    prompt = prompt_with_negatives(prompt, status["negative"])
     refs = [{"path": r["path"], "role": "reference_image",
              "label": f"图{r['n']} {r['name']}{r.get('role_label') or ''}"}
             for r in seg.get("refs") or []]

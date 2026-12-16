@@ -314,7 +314,7 @@ _STAGE_TASKS = {
     # --- M2 漫剧前置（民宿跳过 / 商品短剧可跳过或复用 develop）---
     "script-source": "任务：按简报的剧本来源写出《原剧本.md》：有参考视频解析（输入/参考视频/解析.md）时按解析材料还原完整剧本，目标时长以简报为准；无参考视频时根据灵感原创。约 10 分钟故事性短剧：文件头（剧名/目标时长/人物表/场景表/梗概）+ 场次正文（动作+台词），开场 30 秒立冲突。人物表（硬要求，Markdown 表格五列：人物 | 年龄 | 身份 | 造型 | 性格/功能）：每个出场人物一行。身份写清关系+职业+隐藏信息（如继承人隐瞒身份做普工、丈夫爱赌博、之子农村小学生），决定气质与服装档次；造型写到可直接生成人物图且带生活质感——服装款式颜色材质与状态（起球卫衣/洗得发白的校服/脏球鞋/袖口常卷起）、发型（低马尾/头发盘起）、妆容（几乎素颜/唇色转正红）、鞋、配饰标志物（粗金链/手机壳发黄/黑框眼镜+公文包/挂工牌+围裙袖套/脸蛋冻得通红），禁止「普通服装/日常打扮」空话；多造型分阶段标注场景（如前期（工厂/家里）…；后期（公司）…）每套写完整不混写；性格/功能先性格词再用「；」隔开剧情功能（如唯唯诺诺、老实本分；产品的制作人）。造型只写基础造型常态，场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白/哭花妆/临时披外套等单场状态留给正文与段提示词，否则人物图生成湿漉漉的样子）。人物表是④人物图生成依据，缺造型列视为不合格。简报含商品信息时只做剧情铺垫不写硬广。写完停下即可。",
     "product-implant": "任务：读《原剧本.md》与产品输入，写出植入版《剧本.md》：广告段落全片 60%–70%，前面至少 2 处铺垫，产品是剧情解法；原产品整体替换、介绍台词改写，卖点/价格逐字来自输入不编造；简报的剧本修改意见是最高优先级硬约束（改名全局一致）。文件头必须完整保留原剧本人物表（人物/年龄/身份/造型/性格功能五列，身份含关系与隐藏信息，造型含服装状态/发型/妆容/配饰标志物等生活质感细节，多造型分前期/后期标注场景，性格与剧情功能用「；」分开），不得删除或删减造型列、不得把造型改写成「普通服装」空话，造型只写基础造型常态、场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白等单场状态不写进人物表）；商品植入涉及人物（改名/换造型/新增人物）时同步更新人物表对应行。文件头后加植入说明（广告位置/铺垫点/卖点落点/意见落实）。写完停下即可。",
-    "segment-prompts": "任务：读植入版《剧本.md》，按简报注入的目标模型【硬格式·段提示词】写出《视频提示词.md》：通用负向词 + 逐段（上传素材清单图N=文件名 + 代码块整体描述/引用/六分镜时间戳台词/音效/风格）。台词逐字取自剧本，素材文件名全片一致，写完按硬格式自检清单逐段核对再结束。",
+    "segment-prompts": "任务：读植入版《剧本.md》，按简报注入的目标模型【硬格式·段提示词】写出《视频提示词.md》：文件头英文通用负向词 + 逐段（段头标本段秒数与起止时间码、上传素材清单图N=文件名 + 代码块整体描述/引用/六分镜时间戳台词/音效/风格/每段负向行）。单段时长按剧情变、严格 5–28 秒（默认约 12 秒），总时长对齐目标、段数不固定。台词逐字取自剧本，素材文件名全片一致，写完按硬格式自检清单逐段核对再结束。",
     "novel-analyze": "任务：分析小说/原著的改编可行性（triage.md）：给出核心看点、爽点梳理、主要改编难点、建议拆解区间。短篇直接快评，长篇先读前几章再给建议拆解范围。只读输入/ 下的原著文件，不要改写原文。",
     "develop": "任务：根据原著分析（若有）或创意点子，写出《creative-brief.md》：项目定位、核心看点、题材落位、核心冲突引擎、人物关系网、分集创意（每集一句话梗概）。轻量项目可合一简纲直接给方向，长篇连载建议写 episode-map.jsonl。写完停下即可。",
     # --- M1 民宿已有 / M2 漫剧共用 ---
@@ -381,7 +381,8 @@ def _history_args(tc) -> dict:
     return args
 
 
-def _stage_completeness(project: Project, ep: str, stage_id: str) -> list[str]:
+def _stage_completeness(project: Project, ep: str, stage_id: str,
+*, strict_duration: bool = False) -> list[str]:
     """①②③完整性校验：占位行/段数时长/场次覆盖不足返回错误打回续写。"""
     from . import product_drama as _pd
     cfg = project.product_drama() or {}
@@ -404,17 +405,18 @@ def _stage_completeness(project: Project, ep: str, stage_id: str) -> list[str]:
                 comp = _pd.segment_completeness(parsed, target, model)
             except ValueError:
                 pass
-        errs = _pd.validate_segments(parsed, model)
+        errs = _pd.validate_segments(
+            parsed, model, strict_duration_range=strict_duration)
         if not comp["complete"]:
             missing = comp["missing_segments"]
             miss_txt = (f"段{missing[0]}–{missing[-1]}" if len(missing) > 1
                         else (f"段{missing[0]}" if missing else "无"))
             errs.append(
-                f"段数不足：唯一段号已有 {comp['actual_count']}/目标 "
-                f"{comp['target_count']} 段、总时长 {comp['total_seconds']}s/"
-                f"目标 {comp['target_seconds']}s，还缺 {comp['missing_count']} "
-                f"段（{miss_txt}）。只用 append 每批最多 6 段续写这些缺失"
-                "段号，覆盖剧本后续场次；已存在的段号禁止重复追加，"
+                f"总时长不足：唯一段号已有 {comp['actual_count']} 段、"
+                f"总时长 {comp['total_seconds']}s/目标 "
+                f"{comp['target_seconds']}s，还差约 {comp['remaining_seconds']}s，"
+                f"按剩余时长续写约 {comp['missing_count']} 段（{miss_txt}，单段 "
+                f"{comp['duration_min']:g}–{comp['duration_max']:g}s 按剧情变、默认约 12s，段头标秒数+起止时间码，每段代码块末尾带负向行）。只用 append 每批最多 6 段续写这些缺失段号，覆盖剧本后续场次；已存在的段号禁止重复追加，"
                 "重复 append 会被系统拒绝")
         return errs
     if stage_id in ("script-source", "product-implant"):
@@ -486,7 +488,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         messages.append({"role": "user", "content":
                          "【续写补齐硬约束】只 append 文档里缺失的段号，"
                          "已存在的段号禁止重写/重复追加（系统会拒绝）；"
-                         "每批最多 6 段，写完缺失段号即停。"})
+                         "每批最多 6 段，按剩余总时长规划段数，单段 5–28 秒按剧情变（默认约 12 秒），段头标秒数+起止时间码，每段代码块末尾带负向行，总时长对齐目标即停。"})
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
     if client is None:
         from .config import settings as s
@@ -581,7 +583,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             res.log.append("用户指令未落实，转「待人工」")
             return res
         if not has_check_tool:
-            comp_errs = _stage_completeness(project, ep, stage_id)
+            comp_errs = _stage_completeness(project, ep, stage_id, strict_duration=not _continue_mode)
             if comp_errs:
                 res.check_output = "\n".join(comp_errs)
                 sig = res.check_output[:2000]
@@ -633,7 +635,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
 
     # 轮数刚好用尽但最后一次已通过：按通过收尾，不要误判「待人工」
     if not has_check_tool:
-        comp_errs = _stage_completeness(project, ep, stage_id)
+        comp_errs = _stage_completeness(project, ep, stage_id, strict_duration=not _continue_mode)
         if kit.wrote and not comp_errs:
             res.ok = True
         elif comp_errs:

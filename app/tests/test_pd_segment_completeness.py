@@ -33,10 +33,14 @@ def _doc(n, placeholder=False):
 
 
 def test_completeness_gap_23_of_54():
+    # 新口径按总时长对齐：23×11.8=271.4s，还差 358.6s，
+    # 按平均约 12s/段规划续写 30 段（段24–53），不再固定 54 段
     parsed = pd.parse_segment_prompts(_doc(23, placeholder=True))
     comp = pd.segment_completeness(parsed, 630, "seedance-2.5")
-    assert comp["target_count"] == 54 and comp["actual_count"] == 23
-    assert comp["missing_count"] == 31 and comp["complete"] is False
+    assert comp["target_count"] == 53 and comp["actual_count"] == 23
+    assert comp["missing_count"] == 30 and comp["complete"] is False
+    assert comp["remaining_seconds"] == 358.6
+    assert comp["missing_segments"] == list(range(24, 54))
     assert comp["placeholder_count"] == 1
     assert any("占位符" in e for e in pd.validate_segments(parsed, "seedance-2.5"))
 
@@ -63,7 +67,7 @@ def test_stage_completeness_segment_and_script(tmp_path):
     ep = p.ep_dir("EP001")
     (ep / "视频提示词.md").write_text(_doc(23, placeholder=True), encoding="utf-8")
     errs = _stage_completeness(p, "EP001", "segment-prompts")
-    assert any("23/目标 54" in e for e in errs)
+    assert any("总时长不足" in e and "358.6" in e for e in errs)
     (ep / "原剧本.md").write_text(
         "### 场 1｜街道｜0:00–0:48\n正文\n### 场 2｜店｜0:48–2:15\n正文\n",
         encoding="utf-8")
@@ -78,7 +82,7 @@ def test_frontend_completeness_wiring():
     js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
         encoding="utf-8")
     assert "pdCompletenessHtml" in js and "pdContinueSegs" in js
-    assert "续写补齐" in js and "段数不足" in js
+    assert "续写补齐" in js and "总时长不足" in js
 
 
 def test_completeness_counts_unique_not_entries():
