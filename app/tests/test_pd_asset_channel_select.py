@@ -135,9 +135,10 @@ def test_batch_gen_muse_channel_builds_tasks(tmp_path, monkeypatch):
 def test_endpoints_paid_gated_and_pass_channel():
     main = (Path(__file__).resolve().parent.parent / "app" / "main.py") \
         .read_text(encoding="utf-8")
-    seg = main.split('"/api/projects/{pid}/product-drama/assets/generate"')[1][:1600]
+    seg = main.split('"/api/projects/{pid}/product-drama/assets/generate"')[1][:2600]
     assert "_require_paid" in seg
-    assert "provider=body.provider" in seg and "model=body.model" in seg
+    # 批量后台 job：通道校验后整批共用 provider/model
+    assert "validate_image_channel" in seg and "_start_asset_batch" in seg
     seg2 = main.split('"/api/projects/{pid}/product-drama/assets/custom"')[1][:900]
     assert "_require_paid" in seg2
 

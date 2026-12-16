@@ -175,6 +175,130 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         ready + ' 张）</a>'
       : '<button class="btn btn-ghost btn-sm" disabled title="还没有已就绪设定图：先生成或上传设定图，再批量下载">⬇ 批量下载已就绪图</button>';
   };
+  /* ④设定图生成进度（工作室/节点//short 同源）：批量固定进度面板
+     （已完成 x/N、当前张、成功/失败、已用时、进度条、取消）+ 每卡
+     排队/生成中/失败状态；后端 job 落库，刷新靠资产接口恢复；
+     轮询增量更新文字，状态真变化才整页刷新并恢复滚动。 */
+  const assetElapsed = sec => { sec = Math.max(0, Number(sec) || 0);
+    return sec >= 60 ? Math.floor(sec / 60) + '分' + (sec % 60) + '秒' : sec + '秒'; };
+  const assetJobActive = a => a && a.job &&
+    ['queued', 'running'].includes(a.job.status);
+  const assetStatusText = a => {
+    const j = a && a.job;
+    if (!j) return a && a.exists ? '✅ 已就绪' : '';
+    if (j.status === 'queued' && j.phase === 'muse_task')
+      return '⏳ Muse 队列排队中 · 等巡检生成回写后确认登记' +
+        (j.task_id ? ' · 任务 ' + j.task_id : '') + ' · 不要重复点';
+    if (j.status === 'queued')
+      return '⏳ 排队中（未开始未计费）· ' + (j.model_label || '') +
+        ' · 已等待 ' + assetElapsed(j.elapsed_seconds);
+    if (j.status === 'running')
+      return '⏳ 生成中 · ' + (j.model_label || j.model || '') +
+        ' · 已用时 ' + assetElapsed(j.elapsed_seconds) + ' · 不要重复点生成';
+    if (j.status === 'error')
+      return '❌ 生成失败：' + String(j.error || '未知错误').slice(0, 140) +
+        ' · 可点重试生成';
+    if (j.status === 'cancelled')
+      return '已取消：' + String(j.error || '未生成未计费').slice(0, 100);
+    if (j.status === 'done')
+      return a.exists ? '✅ 已就绪' : '✅ 已生成';
+    return '';
+  };
+  const assetProgressHtml = d => {
+    const b = d && d.batch_job;
+    if (!b) return '';
+    const active = ['queued', 'running'].includes(b.status);
+    const total = b.total || 0, done = Math.min(b.done || 0, total);
+    const pct = total ? Math.round(done * 100 / total) : 0;
+    if (!active && !b.note && !(b.errors || []).length && !b.failed) return '';
+    const head = active
+      ? '⏳ 批量生成设定图 ' + done + '/' + total +
+        (b.current ? ' · 当前：' + (b.current_name || b.current) + '（' + b.current + '）' : '') +
+        ' · 成功 ' + (b.success || 0) +
+        ((b.muse_created || 0) ? ' · 已建 Muse 任务 ' + b.muse_created : '') +
+        ' · 失败 ' + (b.failed || 0) +
+        ' · 已用时 ' + assetElapsed(b.elapsed_seconds) +
+        ' · ' + (b.model_label || '') +
+        (b.cancel_requested ? ' · 取消中（正在生成的那张已提交，结果保留）' : '')
+      : (b.stopped_reason === 'balance' ? '⚠ 余额不足已停止后续生成 '
+        : b.status === 'cancelled' ? '🛑 批量生成已取消 ' : '批量生成完成 ') +
+        done + '/' + total + ' · 成功 ' + (b.success || 0) +
+        ((b.muse_created || 0) ? ' · 已建 Muse 任务 ' + b.muse_created : '') +
+        ' · 失败 ' + (b.failed || 0) +
+        (b.note ? ' · ' + b.note : '') +
+        ((b.errors || []).length
+          ? ' · 失败：' + b.errors.map(x => x.file).join('、') + '（卡片可单独重试）' : '');
+    return '<div data-asset-progress style="position:sticky;top:8px;z-index:5;' +
+      'background:var(--panel);border:1px solid var(--line);border-radius:10px;' +
+      'padding:10px 12px;margin:10px 0">' +
+      '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+      '<span data-asset-progress-text style="font-size:13px;flex:1;min-width:240px">' +
+      esc(head) + '</span>' +
+      (active && !b.cancel_requested
+        ? '<button class="btn btn-ghost btn-sm" data-asset-cancel="' + esc(b.id) +
+          '" title="未开始的不再生成未计费；正在生成的那张已提交无法撤回，结果保留">取消批量生成</button>'
+        : '') + '</div>' +
+      '<div style="height:8px;background:rgba(255,255,255,.08);border-radius:99px;margin-top:8px;overflow:hidden">' +
+      '<div data-asset-progress-bar style="height:100%;width:' + pct +
+      '%;background:linear-gradient(90deg,#6d7cff,#9b5cff);border-radius:99px;transition:width .4s"></div></div></div>';
+  };
+  const bindAssetCancel = (scope, ep, refresh) => {
+    if (!scope) return;
+    scope.querySelectorAll('[data-asset-cancel]').forEach(btn => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.onclick = async () => {
+        if (!(await appConfirm({ icon: '🛑', title: '取消批量生成设定图',
+          okText: '确认取消',
+          message: '未开始的设定图不再生成、未计费；正在生成的那张已提交无法撤回，结果会保留。继续取消吗？' }))) return;
+        btn.disabled = true; btn.textContent = '取消中…';
+        try {
+          const r = await api('/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/assets/generate/cancel?ep=' + encodeURIComponent(ep),
+            { method: 'POST', body: JSON.stringify({ job_id: btn.dataset.assetCancel }) });
+          notify(r.note || '已取消批量生成');
+          await refresh();
+        } catch (e) { notify('取消失败：' + e.message); btn.disabled = false; }
+      };
+    });
+  };
+  let _assetPollTimer = null;
+  const assetStateSig = d => (d.assets || []).map(a => {
+    const j = a.job || {};
+    return [a.file, a.exists ? 1 : 0, j.id || '', j.status || '',
+      j.phase || '', j.error || ''].join(':');
+  }).join('|') + '#' + ((d.batch_job || {}).status || '') + ':' +
+    ((d.batch_job || {}).done || 0) + ':' +
+    ((d.batch_job || {}).current || '') + ':' +
+    ((d.batch_job || {}).cancel_requested ? 1 : 0);
+  const assetPollIfRunning = (data, refresh, fetchFresh) => {
+    if (_assetPollTimer) { clearTimeout(_assetPollTimer); _assetPollTimer = null; }
+    const active = (data.assets || []).some(assetJobActive) ||
+      (data.batch_job && ['queued', 'running'].includes(data.batch_job.status));
+    if (!active) return;
+    _assetPollTimer = setTimeout(async () => {
+      let fresh;
+      try { fresh = await fetchFresh(); }
+      catch (e) { assetPollIfRunning(data, refresh, fetchFresh); return; }
+      if (assetStateSig(fresh) === assetStateSig(data)) {
+        (fresh.assets || []).forEach(a => {
+          document.querySelectorAll('[data-asset-status="' + CSS.escape(a.file) + '"]')
+            .forEach(el => { el.textContent = assetStatusText(a); });
+        });
+        const panel = document.querySelector('[data-asset-progress]');
+        if (panel) {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = assetProgressHtml(fresh);
+          if (tmp.firstChild) panel.replaceWith(tmp.firstChild);
+        }
+        assetPollIfRunning(fresh, refresh, fetchFresh);
+        return;
+      }
+      const y = window.scrollY;
+      await refresh();
+      [300, 900, 1800].forEach(ms => setTimeout(() => window.scrollTo(0, y), ms));
+    }, 3000);
+  };
   /* ④设定图生图模型选择（工作室单张/批量、节点单张/批量共用）：
      通道清单来自后端 image_channels（单价/已配置/参考图能力），
      默认火山 Seedream，手动选择记 localStorage 下次沿用；
@@ -3349,10 +3473,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           pdBox.innerHTML = charTableBanner(d) +
             '<p style="color:var(--txt2);font-size:12px">设定图清单共 ' + d.assets.length +
             ' 张，已就绪 ' + (d.assets.length - d.missing.length) + '，缺 ' + d.missing.length +
-            (d.missing.length ? ' <button class="btn btn-primary btn-sm" id="nodePdGenMissing">在本页生成全部缺图</button>' : '') +
+            (d.missing.length ? ' <button class="btn btn-primary btn-sm" id="nodePdGenMissing"' +
+              ((d.batch_job && ['queued', 'running'].includes(d.batch_job.status))
+                ? ' disabled title="批量生成进行中，看下方进度面板，不要重复提交"' : '') +
+              '>批量生成缺图（' + d.missing.length + ' 张）</button>' : '') +
             ' <label class="btn btn-ghost btn-sm" title="多选图片，按文件名与设定图清单同名匹配上传；对不上的会列出来提醒">批量上传（按同名匹配）' +
             '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="nodePdBatchUpload"></label> ' +
             pdAssetsDownloadZipBtn(d, ep) + '</p>' +
+            assetProgressHtml(d) +
             '<div style="display:flex;flex-wrap:wrap;gap:12px">' + d.assets.map(a =>
               '<div style="width:150px;display:flex;flex-direction:column;gap:5px">' + (a.exists
                 ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
@@ -3369,11 +3497,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
               (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
               truncLine('请上传同名文件：' + a.file, ';color:#e8c476') + '</div>' +
+              '<div data-asset-status="' + esc(a.file) + '" style="font-size:12px;line-height:1.5;color:' +
+              (a.job && a.job.status === 'error' ? '#ff8a8e' : 'var(--txt2)') + '">' +
+              esc(assetStatusText(a)) + '</div>' +
               '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
                 ? '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
                 : '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
-                  '|' + esc(a.name) + '">' + (a.exists ? '改提示词重生' : '传提示词生成') + '</button>') +
+                  '|' + esc(a.name) + '"' + (assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交"' : '') + '>' +
+                  (assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…')
+                    : (a.job && a.job.status === 'error' ? '重试生成' : (a.exists ? '改提示词重生' : '传提示词生成'))) + '</button>') +
               '<label class="btn btn-ghost btn-sm" title="' + esc('请上传同名文件：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
               'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '"></label>' +
@@ -3381,6 +3514,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             pdUnreferencedHtml(d);
           bindCharTableGen(pdBox, ep, async () => openNodeWorkbench());
           bindPdUnreferenced(pdBox, d, ep, async () => openNodeWorkbench());
+          bindAssetCancel(pdBox, ep, async () => openNodeWorkbench());
+          assetPollIfRunning(d, async () => openNodeWorkbench(), () =>
+            api('/api/projects/' + encodeURIComponent(PID) +
+              '/product-drama/assets?ep=' + encodeURIComponent(ep)));
           const batchInp = pdBox.querySelector('#nodePdBatchUpload');
           if (batchInp) batchInp.onchange = async () => {
             if (!batchInp.files.length) return;
@@ -3470,9 +3607,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '/product-drama/assets/custom?ep=' + encodeURIComponent(ep),
           { method: 'POST', body: JSON.stringify(
               await pdCustomBody(false, chan.provider !== 'muse', chan)) });
-        pdMsg(r.status === 'muse_task' ? '已建 Muse 设定图任务 ' + r.task_id + '，巡检回写后确认登记'
-          : r.status === 'copied_original' ? '已用上传原图登记产品图 ' + r.file
-          : '设定图已生成并登记：' + r.file);
+        pdMsg(r.status === 'copied_original' ? '已用上传原图登记产品图 ' + r.file
+          : r.suite === 'muse' ? '已提交 Muse 设定图生成，卡片显示排队/等待回写'
+          : '已提交生成 ' + r.file + '（' + (r.model_label || '') + '），卡片显示生成中与已用时');
         setTimeout(openNodeWorkbench, 700);
       } catch (e) {
         pdMsg('生成失败：' + e.message + pdRetrySuffix(e.message) +
@@ -3555,9 +3692,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '/product-drama/assets/generate?ep=' + encodeURIComponent(ep),
           { method: 'POST', body: JSON.stringify({ confirm: chan.provider !== 'muse',
               ...pdChannelBody(chan) }) });
-        if (r.stopped) msg('⚠ ' + r.stopped.error + '；' + r.stopped.note +
-          '（已生成 ' + r.stopped.generated + ' 张，未生成 ' + r.stopped.not_generated + ' 张）');
-        else msg('缺图处理完成：' + r.results.map(x => x.file + '=' + x.status).join('；'));
+        msg('批量生成已提交（共 ' + r.total + ' 张 · ' + (r.model_label || '') +
+          '），看进度面板 x/N 与当前张，可取消未开始的');
         setTimeout(openNodeWorkbench, 700);
       } catch (e) {
         msg('生成缺图失败：' + e.message + pdRetrySuffix(e.message) +
@@ -6118,9 +6254,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             : '') +
           charTableBanner(d) +
           `<div class="hint">共 ${d.assets.length} 张设定图，已就绪 ${d.assets.length - d.missing.length} 张，缺 ${d.missing.length} 张` +
+          (d.missing.length
+            ? ' <button class="btn btn-primary btn-sm pdGenAssetsBtn"' +
+              ((d.batch_job && ['queued', 'running'].includes(d.batch_job.status))
+                ? ' disabled title="批量生成进行中，看下方进度面板，不要重复提交"' : '') +
+              '>批量生成缺图（' + d.missing.length + ' 张）</button>'
+            : '') +
           ' <label class="btn btn-ghost btn-sm" title="多选图片，按文件名与设定图清单同名匹配上传；对不上的会列出来提醒">批量上传（按同名匹配）' +
           '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="pdBatchUpload"></label> ' +
           pdAssetsDownloadZipBtn(d, ep) + '</div>' +
+          assetProgressHtml(d) +
           '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
           d.assets.map(a => {
             const img = a.exists
@@ -6133,18 +6276,19 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
               (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
               `${truncLine('请上传同名文件：' + a.file, ';color:#e8c476')}</div>` +
+              `<div data-asset-status="${esc(a.file)}" style="font-size:12px;line-height:1.5;color:${a.job && a.job.status === 'error' ? '#ff8a8e' : 'var(--txt2)'}">${esc(assetStatusText(a))}</div>` +
               '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
                 ? '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
-                : `<button class="btn btn-primary btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-studio-gen="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}">${a.exists ? '重新生成' : '生成图片'}</button>`) +
+                : `<button class="btn btn-primary btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-studio-gen="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}"${assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交以免重复扣费"' : ''}>${assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…') : (a.job && a.job.status === 'error' ? '重试生成' : (a.exists ? '重新生成' : '生成图片'))}</button>`) +
               `<label class="btn btn-ghost btn-sm" title="${esc('请上传同名文件：' + a.file)}" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">` +
               `${a.exists ? '上传替换' : '上传图片'}` +
               `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}"></label>` +
               pdAssetDownloadBtn(a) + '</div></div>';
           }).join('') + '</div>' +
           (d.missing.length
-            ? '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGenAssets">生成全部缺图</button>' +
-              '<span class="hint" style="margin:0">Muse 套建任务巡检回写；API 套计费确认后生图；产品图直接复制上传原图</span></div>'
+            ? '<div class="btn-row"><button class="btn btn-primary btn-sm pdGenAssetsBtn">批量生成缺图（' + d.missing.length + ' 张）</button>' +
+              '<span class="hint" style="margin:0">确认模型/总价后后台逐张生成，进度面板看 x/N 与当前张，可取消未开始的；产品图直接复制上传原图</span></div>'
             : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>') +
           pdUnreferencedHtml(d);
         bindCharTableGen(box, ep, reload);
@@ -6189,9 +6333,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/custom?ep=${ep}`,
               { method: 'POST', body: JSON.stringify({ kind, name, file_id: file, prompt,
                   confirm: chan.provider !== 'muse', ...pdChannelBody(chan) }) });
-            notify(r.status === 'muse_task'
-              ? '已建 Muse 设定图任务 ' + r.task_id + '，巡检回写后回④确认登记（队列页可取消）'
-              : '设定图已生成并登记：' + r.file + '（旧图已备份历史）');
+            notify(r.suite === 'muse'
+              ? '已提交 Muse 设定图生成，卡片显示排队/等待回写，巡检回写后回④确认登记'
+              : '已提交生成 ' + r.file + '（' + (r.model_label || '') + '），卡片显示生成中与已用时，不要重复点');
             await reload();
           } catch (e) {
             notify('生成失败：' + e.message + pdRetrySuffix(e.message) +
@@ -6219,8 +6363,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           notify(pdBatchResultText(r));
           await reload();
         };
-        const genBtn = box.querySelector('#pdGenAssets');
-        if (genBtn) genBtn.onclick = async () => {
+        box.querySelectorAll('.pdGenAssetsBtn').forEach(genBtn => genBtn.onclick = async () => {
           // 生成时校验前置：缺商品图先去①上传（产品图用原图不 AI 重画），
           // 不先建一批其他设定图任务再报错
           const needProduct = d.missing.some(a => a.kind === 'product');
@@ -6255,16 +6398,18 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/generate?ep=${ep}`,
               { method: 'POST', body: JSON.stringify({ confirm: chan.provider !== 'muse',
                   ...pdChannelBody(chan) }) });
-            if (r.stopped) notify('⚠ ' + r.stopped.error + '；' + r.stopped.note +
-              '（已生成 ' + r.stopped.generated + ' 张，未生成 ' + r.stopped.not_generated + ' 张）');
-            else notify('设定图处理完成：' + r.results.map(x => x.file + '=' + x.status).join('；'));
+            notify('批量生成已提交（共 ' + r.total + ' 张 · ' +
+              (r.model_label || '') + '），看④顶部进度面板 x/N 与当前张，可取消未开始的');
             await reload();
           } catch (e) {
             notify('生成失败：' + e.message + pdRetrySuffix(e.message) +
               '；可在确认框换 Muse ¥0 或其他生图模型重试');
             genBtn.disabled = false;
           }
-        };
+        });
+        bindAssetCancel(box, ep, reload);
+        assetPollIfRunning(d, reload, () =>
+          api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets?ep=${ep}`));
       }
       
       const pdBox5 = root.querySelector('#pdSegmentsBox');

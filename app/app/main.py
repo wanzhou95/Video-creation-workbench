@@ -2140,6 +2140,8 @@ def product_drama_settings(pid: str):
     return {"settings": cfg, "models": product_drama.VIDEO_MODELS,
             "resolution": resolution,
             "plan": product_drama.plan_segments(target, model),
+            "completeness": product_drama.segment_completeness(
+                product_drama.load_segments(p.root, "EP001"), target, model),
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
             "llm_model": settings.text_model_label()}
@@ -2213,6 +2215,236 @@ def product_drama_reference_status(pid: str):
         return {"exists": False}
 
 
+# ---- ④设定图生成进度（批量/单张 job 落库，刷新可恢复）----
+_ASSET_ACTIVE = ("queued", "running")
+
+
+def _asset_job_view(job: dict) -> dict:
+    started = job.get("started") or 0
+    return {"id": job.get("id"), "kind": job.get("kind"),
+            "status": job.get("status"), "file": job.get("file") or "",
+            "name": job.get("name") or "", "asset_kind": job.get("asset_kind") or "",
+            "suite": job.get("suite") or "", "provider": job.get("provider") or "",
+            "model": job.get("model") or "",
+            "model_label": job.get("model_label") or "",
+            "cost": job.get("cost"), "started": started,
+            "elapsed_seconds": max(0, int(time.time() - started)) if started else 0,
+            "finished": job.get("finished"), "error": job.get("error") or "",
+            "phase": job.get("phase") or "", "task_id": job.get("task_id") or "",
+            "batch_id": job.get("batch_id") or "",
+            "total": job.get("total") or 0, "done": job.get("done") or 0,
+            "success": job.get("success") or 0, "failed": job.get("failed") or 0,
+            "muse_created": job.get("muse_created") or 0,
+            "current": job.get("current") or "",
+            "current_name": job.get("current_name") or "",
+            "total_cost": job.get("total_cost"),
+            "errors": job.get("errors") or [], "note": job.get("note") or "",
+            "stopped_reason": job.get("stopped_reason") or "",
+            "cancel_requested": bool(job.get("cancel_requested"))}
+
+
+def _asset_jobs(pid: str, ep: str) -> tuple[dict, dict | None]:
+    """④每张最新子 job + 最新批量 job（刷新恢复进度面板/卡状态）。"""
+    jobs = [j for j in list_app_jobs(
+        pid, kinds=("asset_produce", "asset_batch"), limit=300)
+        if j.get("episode") == ep]
+    by_file: dict[str, dict] = {}
+    batch = None
+    for job in jobs:  # 新→旧，每文件只取最新
+        if job.get("kind") == "asset_batch":
+            if batch is None:
+                batch = _asset_job_view(job)
+            continue
+        f = job.get("file")
+        if f and f not in by_file:
+            by_file[f] = _asset_job_view(job)
+    return by_file, batch
+
+
+def _attach_asset_jobs(out: dict, pid: str, ep: str) -> dict:
+    by_file, batch = _asset_jobs(pid, ep)
+    for a in out.get("assets") or []:
+        job = by_file.get(a.get("file"))
+        if job and job.get("phase") == "muse_task" and a.get("exists"):
+            # Muse 巡检已回写落盘：排队任务视为完成，不再假装等待
+            job = {**job, "status": "done", "phase": "written_back",
+                   "error": ""}
+        a["job"] = job
+    out["batch_job"] = batch
+    return out
+
+
+def _active_asset_job(pid: str, ep: str, file: str | None = None):
+    by_file, batch = _asset_jobs(pid, ep)
+    if batch and batch["status"] in _ASSET_ACTIVE and not batch.get("cancel_requested"):
+        if file is None or file in by_file and \
+                by_file[file]["status"] in _ASSET_ACTIVE:
+            return batch
+        if file is None:
+            return batch
+    for f, job in by_file.items():
+        if job["status"] in _ASSET_ACTIVE and job.get("phase") != "muse_task" \
+                and (file is None or f == file):
+            return job
+    return None
+
+
+def _asset_channel_meta(status: dict, suite: str, provider, model):
+    if suite == "muse":
+        return "muse", "", "Muse 队列", 0
+    for c in status.get("image_channels") or []:
+        if c.get("provider") == provider and (not model or c.get("model") == model):
+            return provider, c.get("model") or model or "", c.get("label") or provider, c.get("price") or 0
+    return provider or "", model or "", provider or "生图模型", 0
+
+
+def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
+                       provider, model, confirm: bool, status: dict) -> dict:
+    """批量缺图后台逐张生成：子 job 先排队落库，进度/取消/失败继续，
+    余额不足停批；Muse 逐张建队列任务（巡检回写）。"""
+    provider, model, label, price = _asset_channel_meta(
+        status, suite, provider, model)
+    jid = "ASTB-" + uuid.uuid4().hex[:10]
+    billable = [a for a in todo if a.get("kind") != "product"]
+    JOBS[jid] = {"id": jid, "kind": "asset_batch", "stage": "assets",
+                 "episode": ep, "status": "running", "started": time.time(),
+                 "pid": pid, "total": len(todo), "done": 0, "success": 0,
+                 "failed": 0, "muse_created": 0, "current": "",
+                 "current_name": "", "suite": suite, "provider": provider,
+                 "model": model, "model_label": label,
+                 "total_cost": round(price * len(billable), 2),
+                 "errors": [], "cancel_requested": False}
+    child_ids = {}
+    for a in todo:
+        cid = "AST-" + uuid.uuid4().hex[:10]
+        child_ids[a["file"]] = cid
+        JOBS[cid] = {"id": cid, "kind": "asset_produce", "stage": "assets",
+                     "episode": ep, "status": "queued", "started": time.time(),
+                     "pid": pid, "file": a["file"], "name": a.get("name") or "",
+                     "asset_kind": a.get("kind") or "", "suite": suite,
+                     "provider": provider, "model": model,
+                     "model_label": label,
+                     "cost": 0 if a.get("kind") == "product" else price,
+                     "phase": "queued", "batch_id": jid}
+
+    def _run_all():
+        proj = Project(settings.projects_root / pid)
+        success = failed = muse_created = processed = 0
+        stopped = ""
+        for a in todo:
+            cid = child_ids[a["file"]]
+            if (JOBS[jid].get("cancel_requested")
+                    or (JOBS.get(cid) or {}).get("status") == "cancelled"):
+                if (JOBS.get(cid) or {}).get("status") != "cancelled":
+                    JOBS[cid].update(status="cancelled", ok=False,
+                                     error="已取消，未开始生成未计费",
+                                     finished=time.time())
+                processed += 1
+                JOBS[jid].update(done=processed, success=success,
+                                 failed=failed, muse_created=muse_created)
+                continue
+            JOBS[jid].update(current=a["file"],
+                             current_name=a.get("name") or a["file"],
+                             done=processed, success=success, failed=failed,
+                             muse_created=muse_created)
+            JOBS[cid].update(status="running", started=time.time(),
+                             phase="generating")
+            try:
+                out = product_drama.generate_assets(
+                    proj, ep, suite=suite, confirm=confirm,
+                    files=[a["file"]], provider=provider, model=model)
+                res = (out.get("results") or [{}])[0]
+                st = res.get("status") or ""
+                if st == "muse_task":
+                    muse_created += 1
+                    JOBS[cid].update(status="queued", phase="muse_task",
+                                     task_id=res.get("task_id") or "",
+                                     error="")
+                elif st in ("generated", "copied_original", "kept_existing"):
+                    success += 1
+                    JOBS[cid].update(status="done", ok=True, phase=st,
+                                     finished=time.time(), error="")
+                elif st == "failed_balance" or out.get("stopped"):
+                    failed += 1
+                    err = res.get("error") or (out.get("stopped") or {}).get("error") or "余额不足"
+                    JOBS[cid].update(status="error", ok=False, error=err,
+                                     finished=time.time())
+                    errs = list(JOBS[jid].get("errors") or [])
+                    errs.append({"file": a["file"], "error": err})
+                    stopped = "balance"
+                    # 剩余排队子 job 标未提交未计费
+                    for b in todo[todo.index(a) + 1:]:
+                        bid2 = child_ids[b["file"]]
+                        if (JOBS.get(bid2) or {}).get("status") == "queued":
+                            JOBS[bid2].update(
+                                status="cancelled", ok=False,
+                                error="余额不足停批，未提交未计费",
+                                finished=time.time())
+                    processed += 1
+                    JOBS[jid].update(done=processed, success=success,
+                                     failed=failed, muse_created=muse_created,
+                                     errors=errs, current="", current_name="",
+                                     stopped_reason="balance", error=err,
+                                     note="余额不足已停止后续生成；已生成的保留，"
+                                          "未生成的未计费；充值后重试，或换 Muse ¥0 继续")
+                    break
+                else:
+                    failed += 1
+                    err = res.get("error") or res.get("note") or f"生成未完成（{st or '无结果'}）"
+                    JOBS[cid].update(status="error", ok=False, error=err,
+                                     finished=time.time())
+                    errs = list(JOBS[jid].get("errors") or [])
+                    errs.append({"file": a["file"], "error": err})
+                    JOBS[jid].update(errors=errs)
+            except Exception as e:  # noqa: BLE001 单张失败继续整批
+                failed += 1
+                JOBS[cid].update(status="error", ok=False,
+                                 error=f"{type(e).__name__}: {e}",
+                                 finished=time.time())
+                errs = list(JOBS[jid].get("errors") or [])
+                errs.append({"file": a["file"], "error": str(e)})
+                JOBS[jid].update(errors=errs)
+                if getattr(e, "balance", False) or \
+                        provider_errors.is_balance_error(str(e)):
+                    stopped = "balance"
+                    for b in todo[todo.index(a) + 1:]:
+                        bid2 = child_ids[b["file"]]
+                        if (JOBS.get(bid2) or {}).get("status") == "queued":
+                            JOBS[bid2].update(
+                                status="cancelled", ok=False,
+                                error="余额不足停批，未提交未计费",
+                                finished=time.time())
+                    processed += 1
+                    JOBS[jid].update(done=processed, success=success,
+                                     failed=failed, muse_created=muse_created,
+                                     current="", current_name="",
+                                     stopped_reason="balance", error=str(e),
+                                     note="余额不足已停止后续生成；已生成的保留，"
+                                          "未生成的未计费；充值后重试，或换 Muse ¥0 继续")
+                    break
+            processed += 1
+            JOBS[jid].update(done=processed, success=success, failed=failed,
+                             muse_created=muse_created)
+        cancelled = bool(JOBS[jid].get("cancel_requested"))
+        note = JOBS[jid].get("note") or ""
+        if cancelled and not stopped:
+            note = ("已取消：未开始的设定图不再生成未计费；"
+                    "取消时正在生成的那张已提交，结果保留")
+        elif muse_created and not stopped:
+            note = (f"已建 {muse_created} 个 Muse 任务，巡检生成回写后"
+                    "回④确认登记；卡片显示排队等待回写")
+        JOBS[jid].update(status="cancelled" if cancelled and not stopped else "done",
+                         ok=failed == 0 and not cancelled,
+                         done=max(processed, JOBS[jid].get("done") or 0),
+                         success=success, failed=failed,
+                         muse_created=muse_created, current="",
+                         current_name="", note=note, finished=time.time())
+
+    threading.Thread(target=_run_all, daemon=True).start()
+    return _asset_job_view(JOBS[jid])
+
+
+
 class ProductAssetsIn(BaseModel):
     suite: str | None = None
     confirm: bool = False
@@ -2223,7 +2455,8 @@ class ProductAssetsIn(BaseModel):
 
 @app.get("/api/projects/{pid}/product-drama/assets")
 def product_drama_assets(pid: str, ep: str = "EP001", request: Request = None):
-    out = product_drama.assets_status(_project(pid), ep)
+    out = _attach_asset_jobs(product_drama.assets_status(_project(pid), ep),
+                             pid, ep)
     # ④确认框生图模型下拉据此灰化付费通道（付费禁用只能选 Muse）
     out["paid_allowed"] = _paid_allowed(_auth_user(request)) \
         if request is not None else True
@@ -2323,25 +2556,86 @@ def product_drama_character_table_generate(pid: str, body: CharacterTableIn,
         raise HTTPException(400, str(e))
 
 
-@app.post("/api/projects/{pid}/product-drama/assets/generate")
+@app.post("/api/projects/{pid}/product-drama/assets/generate", status_code=202)
 def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Request,
                                   ep: str = "EP001"):
+    """批量生成缺图：确认后后台逐张生成并落 job 进度（刷新可恢复）；
+    Muse 逐张建队列任务；单张失败继续，余额不足停批。"""
     p = _project(pid)
-    if node_layer.effective_suite(p, ep, body.suite) != "muse":
-        # 产品图复制上传原图不计费；有非产品缺图要调付费生图才拦
-        try:
-            missing = product_drama.assets_status(p, ep)["missing"]
-        except Exception:  # noqa: BLE001 状态读不出时按付费拦，错误文案优先
-            missing = [{"kind": "character", "file": ""}]
-        if any(a.get("kind") != "product" and
-               (not body.files or a.get("file") in body.files) for a in missing):
-            _require_paid(request)
+    suite = node_layer.effective_suite(p, ep, body.suite)
     try:
-        return product_drama.generate_assets(
-            p, ep, suite=body.suite, confirm=body.confirm, files=body.files,
-            provider=body.provider, model=body.model)
-    except ValueError as e:
+        status = product_drama.assets_status(p, ep)
+    except Exception as e:  # noqa: BLE001
         raise HTTPException(400, str(e))
+    todo = [a for a in status["missing"]
+            if not body.files or a["file"] in body.files]
+    if not status["segment_count"] and not body.files:
+        raise HTTPException(400, "还缺③段提示词：先去③生成段提示词，再生成设定图")
+    if not todo:
+        raise HTTPException(400, "没有缺图需要生成（设定图已齐或所选文件已就绪）")
+    billable = [a for a in todo if a.get("kind") != "product"]
+    if suite != "muse" and billable:
+        _require_paid(request)
+        if not body.confirm:
+            raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+        # 通道先校验，未配置/未知模型整批不启动
+        from . import media as _media
+        try:
+            provider, model = _media.validate_image_channel(
+                body.provider, body.model)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    else:
+        provider, model = body.provider, body.model
+    # 缺商品图整批先拦去①（产品图用原图不 AI 重画），不建 job 不计费
+    from . import media as _media0
+    if any(a.get("kind") == "product" for a in todo) and \
+            not _media0.product_images(p.root):
+        raise HTTPException(
+            400, "还缺商品图：先去①剧本来源上传商品图"
+                 "（产品图用原图不 AI 重画），再生成设定图")
+    active = _active_asset_job(pid, ep)
+    if active:
+        raise HTTPException(
+            409, f"已有设定图在生成中（job {active['id']}，"
+                 f"{active.get('model_label') or ''}），不要重复提交以免重复扣费，"
+                 "等④进度面板更新")
+    job = _start_asset_batch(pid, ep, todo, suite=suite, provider=provider,
+                             model=model, confirm=body.confirm, status=status)
+    return {**job, "suite": suite, "total": len(todo),
+            "billable": len(billable)}
+
+
+class ProductAssetsCancelIn(BaseModel):
+    job_id: str | None = None
+
+
+@app.post("/api/projects/{pid}/product-drama/assets/generate/cancel")
+def product_drama_assets_generate_cancel(pid: str, body: ProductAssetsCancelIn,
+                                         ep: str = "EP001"):
+    """取消批量设定图生成：未开始的不再生成未计费；正在生成的那张
+    已提交无法撤回，结果保留，面板明示。"""
+    _project(pid)
+    _by_file, batch = _asset_jobs(pid, ep)
+    target = None
+    if body.job_id:
+        raw = JOBS.get(body.job_id)
+        if raw and raw.get("pid") == pid and raw.get("episode") == ep                 and raw.get("kind") == "asset_batch":
+            target = _asset_job_view(raw)
+    else:
+        target = batch
+    if not target or target["status"] not in _ASSET_ACTIVE:
+        raise HTTPException(400, "没有正在进行的批量设定图生成可取消")
+    JOBS[target["id"]].update(cancel_requested=True)
+    # 排队子 job 立刻标取消（卡片即时可见），正在生成的不动
+    for j in list_app_jobs(pid, kinds=("asset_produce",), limit=300):
+        if j.get("batch_id") == target["id"] and j.get("status") == "queued"                 and j.get("phase") != "muse_task":
+            JOBS[j["id"]].update(status="cancelled", ok=False,
+                                 error="已取消，未开始生成未计费",
+                                 finished=time.time())
+    return {"ok": True, "job": target["id"],
+            "note": "已取消：未开始的设定图不再生成未计费；"
+                    "正在生成的那张已提交，结果保留"}
 
 
 class SegmentGenerateIn(BaseModel):
@@ -2763,26 +3057,75 @@ class ProductCustomAssetIn(BaseModel):
 @app.post("/api/projects/{pid}/product-drama/assets/custom")
 def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Request,
                                ep: str = "EP001"):
-    """节点页④独立传提示词生成设定图（预览/确认计费/Muse 建任务）。
-    产品图复制上传原图免费；其余 api 套非 preview 先过付费权限闸门。"""
+    """单张设定图生成：预览/产品图同步返回；其余确认后后台生成落 job，
+    卡片显示排队/生成中/失败，刷新可恢复（Muse 建队列任务等待回写）。"""
     p = _project(pid)
-    if not body.preview and body.kind != "product" and \
-            node_layer.effective_suite(p, ep, body.suite) != "muse":
+    suite = node_layer.effective_suite(p, ep, body.suite)
+    if not body.preview and body.kind != "product" and suite != "muse":
         _require_paid(request)
+        if not body.confirm:
+            raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+    if body.preview or body.kind == "product":
+        try:
+            out = product_drama.custom_asset(
+                p, ep, kind=body.kind, name=body.name,
+                file_id=body.file_id, prompt=body.prompt, suite=body.suite,
+                confirm=body.confirm, provider=body.provider, model=body.model,
+                aspect=body.aspect, reference_path=body.reference_path,
+                preview=body.preview)
+            if isinstance(out, dict):
+                out.setdefault("paid_allowed", _paid_allowed(_auth_user(request)))
+            return out
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(400, str(e))
+    # 文件名与 custom_asset 同口径清洗，job 按文件挂卡
+    fname = product_drama._safe_asset_file(body.file_id, body.name)
+    active = _active_asset_job(pid, ep, fname)
+    if active:
+        raise HTTPException(
+            409, f"{fname} 已在生成中（job {active['id']}），不要重复提交以免重复扣费")
     try:
-        out = product_drama.custom_asset(
-            p, ep, kind=body.kind, name=body.name,
-            file_id=body.file_id, prompt=body.prompt, suite=body.suite,
-            confirm=body.confirm, provider=body.provider, model=body.model,
-            aspect=body.aspect, reference_path=body.reference_path,
-            preview=body.preview)
-        if isinstance(out, dict):
-            out.setdefault("paid_allowed", _paid_allowed(_auth_user(request)))
-        return out
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(400, str(e))
+        status = product_drama.assets_status(p, ep)
+    except Exception:  # noqa: BLE001 通道元信息读不出不阻断生成
+        status = {}
+    provider, model, label, price = _asset_channel_meta(
+        status, suite, body.provider, body.model)
+    jid = "AST-" + uuid.uuid4().hex[:10]
+    JOBS[jid] = {"id": jid, "kind": "asset_produce", "stage": "assets",
+                 "episode": ep, "status": "running", "started": time.time(),
+                 "pid": pid, "file": fname, "name": body.name,
+                 "asset_kind": body.kind, "suite": suite,
+                 "provider": provider, "model": model, "model_label": label,
+                 "cost": price, "phase": "generating", "batch_id": ""}
+
+    def _run():
+        try:
+            out = product_drama.custom_asset(
+                Project(settings.projects_root / pid), ep, kind=body.kind,
+                name=body.name, file_id=body.file_id, prompt=body.prompt,
+                suite=body.suite, confirm=body.confirm,
+                provider=body.provider, model=body.model,
+                aspect=body.aspect, reference_path=body.reference_path,
+                preview=False)
+            if out.get("status") == "muse_task":
+                JOBS[jid].update(status="queued", phase="muse_task",
+                                 task_id=out.get("task_id") or "", error="")
+            else:
+                JOBS[jid].update(status="done", ok=True,
+                                 phase=out.get("status") or "generated",
+                                 result={k: out.get(k) for k in
+                                         ("status", "file", "path")},
+                                 finished=time.time(), error="")
+        except Exception as e:  # noqa: BLE001 失败落 job 供卡片重试
+            JOBS[jid].update(status="error", ok=False,
+                             error=f"{type(e).__name__}: {e}",
+                             finished=time.time())
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {**_asset_job_view(JOBS[jid]), "suite": suite, "file": fname,
+            "paid_allowed": _paid_allowed(_auth_user(request))}
 
 
 @app.post("/api/projects/{pid}/product-drama/assets/upload", status_code=201)

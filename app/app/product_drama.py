@@ -2166,6 +2166,9 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     # Muse 套不走付费通道，provider/model 忽略
     if suite != "muse":
         provider, model = media.validate_image_channel(provider, model)
+        # 计费门禁整批前置：未确认不复制产品图、不生成任何一张
+        if not confirm and any(a["kind"] != "product" for a in todo):
+            raise ValueError("A 套设定图生成需 confirm=true（计费闸门）")
     results = []
     stopped = None
     for a in todo:
@@ -2269,7 +2272,9 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                         "note": "余额不足已停止后续生成；已生成的保留，"
                                 "失败与未生成的未计费；充值后重试，或在确认框换 Muse ¥0 / 其他生图模型继续"}
                     break
-                raise
+                # 单张失败不中断整批：记失败原因继续下一张，失败卡可单独重试
+                results.append({**a, "status": "failed", "error": str(e)})
+                continue
             src = Path(res["output_path"])
             dst = home / a["file"]
             if src.resolve() != dst.resolve():

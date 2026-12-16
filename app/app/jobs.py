@@ -61,6 +61,11 @@ def init_jobs_db() -> None:
     with _LOCK, _db() as conn:
         conn.executescript(_DDL)
         now = time.time()
+        # ④设定图排队子 job 重启后无人续跑：标取消未计费，不假装排队中
+        conn.execute(
+            "UPDATE app_jobs SET status='cancelled', error=?, finished=?, "
+            "updated_at=? WHERE status='queued' AND kind='asset_produce'",
+            ("服务重启，排队设定图未提交未计费，可重新生成", now, now))
         rows = conn.execute(
             "SELECT id, kind, payload FROM app_jobs WHERE status='running'"
         ).fetchall()
