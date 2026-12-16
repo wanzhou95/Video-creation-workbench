@@ -1053,8 +1053,9 @@ function studioHead(k, steps, step){
   const errs = g.filter(x=>x.lv==='ERROR').length;
   // 步骤不设门禁：每一步都可点开；✓ 只表示该步已有产物，生成时才校验前置
   const has = name => !!(realDoc(name) && realDoc(name).trim().length > 10);
+  const pdDone = (window.__REAL__ && window.__REAL__.meta && window.__REAL__.meta.pd_step_done) || {};
   const done = (k==='product' && isDrama10())
-    ? [has('原剧本.md'), has('剧本.md'), has('视频提示词.md'), false, false]
+    ? [has('原剧本.md'), has('剧本.md'), has('视频提示词.md'), !!pdDone['4'], !!pdDone['5']]
     : k==='minsu'
     ? [!!(p.brief && p.brief.trim()), has('场景登记'), has('剧本.md'), has('视觉设定.md'),
        has('分镜.md'), has('视频提示词.md'), false]
@@ -1078,7 +1079,8 @@ function studioHead(k, steps, step){
       const stale = stg && staleMap[stg] && staleMap[stg].stale ||
         (n==='提示词' && staleMap['image-prompts'] && staleMap['image-prompts'].stale) ||
         (k==='product' && isDrama10() && pdStale[String(s)]);
-      const staleTitle = stale ? ' title="已过期需重生：上游已变更，下游仍是旧版本"'
+      const pdReason = ((window.__REAL__ && window.__REAL__.meta && window.__REAL__.meta.pd_step_stale_reason) || {})[String(s)] || '';
+      const staleTitle = stale ? ' title="已过期需重生：'+(pdReason || '上游已变更，下游仍是旧版本').replace(/"/g,'&quot;')+'"'
         : (done[i] ? '' : ' title="可直接打开；生成时缺上游内容会提示去对应步骤补"');
       return '<div class="st '+cls+'" style="cursor:pointer"'+staleTitle+
         ' onclick="jump(\''+k+'\','+s+')"><span class="n">'+(done[i]?'✓':s)+'</span>'+n+

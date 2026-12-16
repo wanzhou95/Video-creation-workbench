@@ -440,17 +440,29 @@ def _meta(p: Project) -> dict:
         "product_drama": p.product_drama(),
         "style": styles.style_payload(p, ep),
         "stage_stale": node_layer.stage_stale_map(p, ep),
-        # 商品短剧④⑤过期（段提示词/画风切换比设定图/成片新）：步骤条黄点同源
-        "pd_step_stale": ({"4": pd_auto.step_stale(p, ep, 4),
-                           "5": pd_auto.step_stale(p, ep, 5)}
-                          if (p.product_drama() or {}).get("flow") == "drama10"
-                          else {}),
+        # 商品短剧④⑤过期（④按设定图内容指纹、⑤按成片时间）：步骤条黄点同源，
+        # 带原因（哪张图/为什么）与完成态，图齐未过期时④显示✓不再挂黄点
+        **(_pd_step_state(p, ep)
+           if (p.product_drama() or {}).get("flow") == "drama10"
+           else {"pd_step_stale": {}, "pd_step_stale_reason": {},
+                 "pd_step_done": {}}),
         "prompt_language": fmt.get("prompt_language", "en"),
         "episode": ep,
         "docs": docs,
         "shot_count": len(shots),
         "cover": cover,
     }
+
+
+def _pd_step_state(p, ep: str) -> dict:
+    """商品短剧④⑤步骤条状态：完成/过期/过期原因（pd_auto 同源口径）。"""
+    st4 = product_drama.assets_status(p, ep)
+    reasons = {"4": pd_auto.step_stale_reason(p, ep, 4, _assets_status=st4),
+               "5": pd_auto.step_stale_reason(p, ep, 5)}
+    return {"pd_step_stale": {k: bool(v) for k, v in reasons.items()},
+            "pd_step_stale_reason": reasons,
+            "pd_step_done": {"4": bool(st4["ready"]),
+                             "5": pd_auto.step_done(p, ep, 5)}}
 
 
 STUDIO_MODELS = ("muse", "wan3", "happywan", "seedance", "seedance-2.5", "h3")

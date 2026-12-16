@@ -1628,11 +1628,13 @@ def _prompt_hash(raw: str) -> str:
 
 def _record_asset_prompt(p, ep: str, file: str, raw: str, *,
                          image_mtime: float = 0,
-                         pending: bool = False) -> None:
-    """记录设定图生成时用的提示词指纹：人物表造型提示词变化后，
-    已有图与当前提示词不一致即标过期提醒重新生成（不自动重生）。
-    Muse 任务建时 pending 记录，旧图 mtime 未更新前仍标过期，
-    巡检回写新图后自动消。"""
+                         pending: bool = False,
+                         summary_raw: str | None = None) -> None:
+    """记录设定图生成时③总结提示词的指纹：③/人物表内容变化后，
+    已有图与当前总结不一致即标过期提醒重新生成（不自动重生）。
+    指纹按③总结（summary_raw）记，不按用户在确认框改过的生成提示词，
+    免得改过提示词的图永远误标过期。Muse 任务建时 pending 记录，
+    旧图 mtime 未更新前仍标过期，巡检回写新图后自动消。"""
     try:
         path = _asset_prompt_state_path(p.root, ep)
         state = {}
@@ -1640,7 +1642,9 @@ def _record_asset_prompt(p, ep: str, file: str, raw: str, *,
             state = json.loads(path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 无状态文件从空开始
             state = {}
-        state[file] = {"hash": _prompt_hash(raw),
+        state[file] = {"hash": _prompt_hash(
+                           raw if summary_raw is None else summary_raw),
+                       "gen_hash": _prompt_hash(raw),
                        "image_mtime": float(image_mtime or 0),
                        "pending": bool(pending),
                        "ts": time.time()}
@@ -1652,17 +1656,18 @@ def _record_asset_prompt(p, ep: str, file: str, raw: str, *,
 
 
 def _asset_prompt_stale(state: dict, a: dict, raw: str, f: Path) -> bool:
-    """已有的人物图是否没按当前人物表造型提示词生成。
+    """已有设定图是否没按当前③总结提示词生成（人物/场景/道具/使用图同口径）。
 
-    无指纹记录的旧图（修复前生成、提示词没带造型）一律标过期；
-    指纹与当前提示词不一致标过期；Muse 待回写时旧图仍标过期。"""
-    if a.get("kind") != "character" or not f.is_file():
-        return False
-    if not (a.get("look_desc") or ""):
+    有指纹记录：与当前③总结不一致标过期（③改了该资产引用内容）；
+    无指纹记录：仅人物图带造型时标过期（修复前生成、没带造型），
+    其余旧图不凭空标过期。Muse 待回写时旧图仍标过期。
+    上传替换/重新生成都会重记当前指纹，对应过期随之解除。"""
+    if not f.is_file():
         return False
     rec = (state or {}).get(a.get("file") or "")
     if not rec:
-        return True
+        return bool(a.get("kind") == "character"
+                    and (a.get("look_desc") or ""))
     if rec.get("hash") != _prompt_hash(raw):
         return True
     if rec.get("pending") and f.stat().st_mtime <= float(
@@ -2574,6 +2579,23 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         prompt, prompt_note = summarize_asset_prompt(
             hit, parsed, p.product_drama() or {},
             _styles3.project_style(p, ep), characters=characters)
+    # 指纹按当前③总结记（用户改过生成提示词也不误标过期）
+    summary_raw = prompt
+    try:
+        parsed_s = load_segments(p.root, ep)
+        hit_s = hit
+        for x in extract_assets(parsed_s):
+            cands = (_looks.expand_character_asset(x, characters)
+                     if x["kind"] == "character" else [x])
+            for ex in cands:
+                if ex["file"] == fname:
+                    hit_s = ex
+        from . import styles as _styles4
+        summary_raw = summarize_asset_prompt(
+            hit_s, parsed_s, p.product_drama() or {},
+            _styles4.project_style(p, ep), characters=characters)[0] or prompt
+    except Exception:  # noqa: BLE001 指纹总结失败退回生成提示词
+        summary_raw = prompt
     refs = []
     if reference_path:
         ref = (p.root / reference_path).resolve()
@@ -2633,7 +2655,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
             p, task["target"]["path"])
         nodes._save_task(p, ep, task)
         _record_asset_prompt(
-            p, ep, fname, prompt, pending=True,
+            p, ep, fname, prompt, pending=True, summary_raw=summary_raw,
             image_mtime=dst.stat().st_mtime if dst.is_file() else 0)
         return {"suite": "muse", "status": "muse_task", "file": fname,
                 "task_id": task["task_id"], "task": task}
@@ -2662,7 +2684,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                                  source="api",
                                  slot=(hit.get("asset_role") or "sheet")
                                  if kind == "character" else "")
-    _record_asset_prompt(p, ep, fname, prompt,
+    _record_asset_prompt(p, ep, fname, prompt, summary_raw=summary_raw,
                          image_mtime=dst.stat().st_mtime)
     return {"suite": "api", "status": "generated", "file": fname,
             "path": dst.relative_to(p.root).as_posix(), "job": res, "asset": entry}

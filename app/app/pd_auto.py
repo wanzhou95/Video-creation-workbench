@@ -113,30 +113,62 @@ def step_done(p, ep: str, step: int) -> bool:
     return False
 
 
-def step_stale(p, ep: str, step: int) -> bool:
-    """已完成但已过期：上游产物比本步产物新，自动化必须重生而非跳过。
+def step_stale_reason(p, ep: str, step: int, _assets_status=None) -> str:
+    """已完成但已过期的原因（空=未过期）；步骤条/自动化共用同一口径。
 
-    ①②③与步骤条 ●过期 同源（nodes.stage_stale_map，按文档 mtime）；
-    ④段提示词比已有设定图新；⑤段提示词比成片新。
+    ①②③与步骤条 ●过期 同源（nodes.stage_stale_map，按文档 mtime，
+    上游文档比本步产物新才标，本步重生/确认后产物更新即消）。
+    ④按内容判，不按文件时间：当前③引用的设定图全部就绪、且每张
+    与生成时③总结指纹一致、无旧画风/人物表变更标记，即未过期——
+    ③只是被重新保存/清理占位行touch、或设定图目录里有未引用旧图，
+    都不再误标。真过期逐张点名：哪张、为什么；逐张重新生成或
+    上传替换后该张指纹刷新，过期随之解除。
+    ⑤段提示词/画风比成片新才过期。
     """
     if step <= 3:
         stage = STEPS[step - 1]["stage"]
-        return bool((nodes.stage_stale_map(p, ep).get(stage) or {}).get("stale"))
-    prompts = p.ep_dir(ep) / "视频提示词.md"
-    if not prompts.is_file():
-        return False
-    pm = prompts.stat().st_mtime
-    from . import styles as _styles
-    style_at = _styles.style_changed_at(p)  # 切换画风后④⑤旧产物同样过期
+        info = nodes.stage_stale_map(p, ep).get(stage) or {}
+        if info.get("stale"):
+            return (f"上游「{info.get('upstream_label') or '上游'}」已变更，"
+                    "本步仍是旧版本")
+        return ""
     if step == 4:
-        home = pd.asset_home(p.root, ep)
-        mtimes = [f.stat().st_mtime for f in home.iterdir()
-                  if f.is_file()] if home.is_dir() else []
-        return bool(mtimes) and max(pm, style_at) > min(mtimes) + 1
+        st = _assets_status or pd.assets_status(p, ep)
+        assets = [a for a in st["assets"] if not a.get("unreferenced")]
+        if not st.get("segment_count") or not assets or st["missing"]:
+            return ""  # 还没有③/图未齐：是未完成，不是过期
+        bad = []
+        for a in assets:
+            if not a["exists"]:
+                continue
+            why = []
+            if a.get("style_stale"):
+                why.append("旧画风")
+            if a.get("prompt_stale"):
+                why.append("③/人物表内容已变更，与生成时不一致")
+            elif a.get("character_table_stale"):
+                why.append("人物表已更新")
+            if why:
+                bad.append(f"{a['file']}（{'、'.join(why)}）")
+        return "；".join(bad)
     if step == 5:
+        prompts = p.ep_dir(ep) / "视频提示词.md"
         sp = splice_path(p, ep)
-        return sp.is_file() and max(pm, style_at) > sp.stat().st_mtime + 1
-    return False
+        if not prompts.is_file() or not sp.is_file():
+            return ""
+        from . import styles as _styles
+        style_at = _styles.style_changed_at(p)
+        if style_at > sp.stat().st_mtime + 1:
+            return "画风已切换，成片是旧画风产物"
+        if prompts.stat().st_mtime > sp.stat().st_mtime + 1:
+            return "③段提示词比成片新，成片仍是旧提示词版本"
+        return ""
+    return ""
+
+
+def step_stale(p, ep: str, step: int) -> bool:
+    """已完成但已过期：自动化必须重生而非跳过（原因见 step_stale_reason）。"""
+    return bool(step_stale_reason(p, ep, step))
 
 
 def _plan(p, ep: str, target_step: int) -> list[dict]:
@@ -149,10 +181,12 @@ def _plan(p, ep: str, target_step: int) -> list[dict]:
     for s in STEPS:
         step = s["step"]
         done = step_done(p, ep, step)
-        stale = bool(done and step_stale(p, ep, step))
+        reason = step_stale_reason(p, ep, step) if done else ""
+        stale = bool(reason)
         will = step <= target_step and (not done or stale or forced)
         rerun = bool(will and done)
-        out.append({**s, "done": done, "stale": stale, "will_run": will,
+        out.append({**s, "done": done, "stale": stale,
+                    "stale_reason": reason, "will_run": will,
                     "rerun": rerun, "beyond_target": step > target_step})
         if will and (step <= 3 or stale or forced):
             forced = True
@@ -215,7 +249,9 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
     stale_steps = [s for s in steps if s["stale"] and s["step"] <= target_step]
     if stale_steps:
         notes.append("已过期步将重新生成（及其下游）："
-                     + "、".join(s["label"] for s in stale_steps)
+                     + "；".join(s["label"] + ("：" + s["stale_reason"]
+                                               if s.get("stale_reason") else "")
+                                  for s in stale_steps)
                      + "，不会按已完成跳过")
     if 4 in will_steps:
         blocker = _product_image_blocker(p, ep)
