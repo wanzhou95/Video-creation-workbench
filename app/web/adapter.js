@@ -5508,19 +5508,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       (step > 1 ? '<button class="btn btn-ghost" id="pdPrevStep">← 上一步：' + names[step - 2] + '</button>' : '<span></span>') +
       (step < 5
         ? '<button class="btn btn-primary" id="pdNextStep">下一步：' + names[step] + ' →</button>'
-        : '<button class="btn btn-primary" id="pdFinishStep">完成：拼接成片 / 回看①</button>');
+        : '<span></span>');
     main.appendChild(nav);
     const prev = nav.querySelector('#pdPrevStep');
     if (prev) prev.onclick = () => jump('product', step - 1);
     const next = nav.querySelector('#pdNextStep');
     if (next) next.onclick = () => jump('product', step + 1);
-    const fin = nav.querySelector('#pdFinishStep');
-    if (fin) fin.onclick = () => {
-      const sp = root.querySelector('#pdSplice');
-      if (sp) { sp.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        notify('点「拼接成片」把选定段拼成成片'); }
-      else jump('product', 1);
-    };
   }
   /* ---------------- 商品短剧一键自动化（选跑到哪步/进度面板/取消） ---------------- */
   let _pdAutoTimer = null, _pdAutoTerminalSeen = '';

@@ -45,4 +45,5 @@ def test_five_step_nav():
     # 步骤不设门禁：下一步直接跳，不再弹「当前步还没完成」确认
     assert "当前步还没完成" not in JS
     assert "next.onclick = () => jump('product', step + 1);" in JS
-    assert "pdFinishStep" in JS
+    # ⑤底部不再有「完成：拼接成片 / 回看①」按钮（2026-12-16 用户要求去掉）
+    assert "pdFinishStep" not in JS and "完成：拼接成片" not in JS
