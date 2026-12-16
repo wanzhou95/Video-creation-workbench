@@ -461,7 +461,27 @@ def parse_segment_prompts(text: str) -> dict:
                 u["name"] = base + (u.pop("_explicit_look_tag", "") or "")
     return {"negative": negative, "segments": segments,
             "diagnosis": "" if segments else _segment_parse_diagnosis(text),
+            "placeholder_count": len(PLACEHOLDER_RE.findall(text or "")),
             "total_seconds": round(sum(s["duration"] for s in segments), 1)}
+
+
+PLACEHOLDER_RE = re.compile(r"\[\d+\s*字符已写入[^\]]*不要重复重写\]")
+
+
+def segment_completeness(parsed: dict, target_seconds: float,
+                         model: str = "wan3") -> dict:
+    """③完整性对照：目标段数/时长 vs 已解析，缺口明示不静默标完成。"""
+    plan = plan_segments(target_seconds, model)
+    actual = len(parsed.get("segments") or [])
+    total = float(parsed.get("total_seconds") or 0)
+    placeholders = int(parsed.get("placeholder_count") or 0)
+    complete = (actual >= plan["count"]
+                and total >= plan["total_seconds"] - plan["segment_seconds"]
+                and placeholders == 0)
+    return {"target_count": plan["count"], "actual_count": actual,
+            "missing_count": max(0, plan["count"] - actual),
+            "target_seconds": plan["total_seconds"], "total_seconds": total,
+            "placeholder_count": placeholders, "complete": complete}
 
 
 def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
@@ -473,6 +493,10 @@ def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
     if not segs:
         diag = parsed.get("diagnosis") or ""
         return [f"未解析到任何段。{diag}（{SEGMENT_FORMAT_HINT}）"]
+    if parsed.get("placeholder_count"):
+        errors.append(f"文档含 {parsed['placeholder_count']} 行生成占位符"
+                      "（字符已写入…不要重复重写），对应正文已丢失，"
+                      "须续写补齐并删除占位行")
     prev_declared, prev_part = 0, ""
     for pos, s in enumerate(segs, 1):
         tag = s.get("label") or f"段{s['index']}"
@@ -632,6 +656,9 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
    画面内不生成字幕/水印/品牌字样（包装文字以原图为准）。
 5. 写完自检：段号连续、每段上传素材图号连续、参考图不超 {spec['ref_image_max']} 张、
    分镜时间戳相接、总时长≈目标时长；不合格逐段修正后再回写。
+6. 长文档分批写：每次 write_file 最多写 6 段，第一批 overwrite、后续 append，
+   直到写满 {plan['count']} 段才结束；禁止把历史里的省略/占位说明当正文写入，
+   段数不足时系统会打回续写，不会标完成。
 """
 
 
@@ -2904,6 +2931,9 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
     return {"model": model, "model_label": spec["label"], "resolution": resolution,
             "negative": parsed["negative"], "segments": segments,
             "total_seconds": parsed["total_seconds"],
+            "completeness": segment_completeness(
+                parsed, float(cfg.get("target_seconds")
+                              or DEFAULT_TARGET_SECONDS), model),
             "errors": validate_segments(parsed, model) if segments else [],
             "preview_total_cost": round(total, 2),
             "price_estimated": spec["price_estimated"],

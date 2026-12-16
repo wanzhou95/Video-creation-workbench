@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -211,6 +212,9 @@ class _Toolkit:
         project_path = (self.project.root / path).resolve()
         if p != self.target and ep_path != self.target and project_path != self.target:
             return f"[拒绝] 本阶段只能写 {self.target}，收到: {path}"
+        if re.search(r"\[\d+\s*字符已写入[^\]]*不要重复重写\]", content or ""):
+            return ("[拒绝] content 含历史省略占位符，不是正文，禁止写入文件。"
+                    "请写出本批真实完整内容（长文档每批最多 6 段/1 场，append 续写）")
         self.target.parent.mkdir(parents=True, exist_ok=True)
         if mode == "append" and self.target.exists():
             with self.target.open("a", encoding="utf-8") as f:
@@ -276,8 +280,10 @@ def build_messages(stage: Stage, brief: str, listing: str, marketing: bool,
     else:
         syntax = ""
     if stage.id in _NO_CHECK_STAGES:
-        tail = ("要求：一次写不完整份文档时，用 write_file mode=overwrite 写第一段、再用 mode=append 续写；"
-                "**本阶段没有 run_check 工具**，写完停下即可。\n")
+        tail = ("要求：长文档分批写，每次 write_file 最多 6 段或 1 场，"
+                "mode=overwrite 写第一批、再用 mode=append 续写到完整；"
+                "禁止把历史省略说明当正文写入。**本阶段没有 run_check 工具**，"
+                "系统会自动校验完整性，不足会打回续写。\n")
     else:
         tail = ("要求：一次写不完整份文档时，用 write_file mode=overwrite 写第一段、再用 mode=append 续写；"
                 "最后必须 run_check，ERROR 清零后再结束。")
@@ -305,8 +311,53 @@ def _history_args(tc) -> dict:
     if tc.name == "write_file":
         content = args.get("content")
         if isinstance(content, str) and len(content) > 240:
-            args["content"] = f"[{len(content)} 字符已写入 {args.get('path', '')}，正文见文件，不要重复重写]"
+            args["content"] = (f"（历史参数已省略 {len(content)} 字符，正文已落盘；"
+                               "此说明不是正文，禁止抄入文件）")
     return args
+
+
+def _stage_completeness(project: Project, ep: str, stage_id: str) -> list[str]:
+    """①②③完整性校验：占位行/段数时长/场次覆盖不足返回错误打回续写。"""
+    from . import product_drama as _pd
+    cfg = project.product_drama() or {}
+    if not cfg:
+        return []
+    target = float(cfg.get("target_seconds") or _pd.DEFAULT_TARGET_SECONDS)
+    ep_dir = project.ep_dir(ep)
+    if stage_id == "segment-prompts":
+        model = str(cfg.get("target_model") or "wan3")
+        if model not in _pd.VIDEO_MODELS:
+            model = "wan3"
+        parsed = _pd.load_segments(project.root, ep)
+        comp = _pd.segment_completeness(parsed, target, model)
+        errs = _pd.validate_segments(parsed, model)
+        if not comp["complete"]:
+            errs.append(
+                f"段数不足：已有 {comp['actual_count']}/目标 {comp['target_count']} 段、"
+                f"总时长 {comp['total_seconds']}s/目标 {comp['target_seconds']}s，"
+                f"还缺 {comp['missing_count']} 段。保留已有段，删除占位行，"
+                "用 append 每批最多 6 段续写到目标段数，覆盖剧本后续场次")
+        return errs
+    if stage_id in ("script-source", "product-implant"):
+        name = "原剧本.md" if stage_id == "script-source" else "剧本.md"
+        f = ep_dir / name
+        if not f.is_file():
+            return [f"目标文档 {name} 不存在"]
+        text = f.read_text(encoding="utf-8", errors="replace")
+        errs = []
+        if _pd.PLACEHOLDER_RE.search(text):
+            errs.append("文档含生成占位行，正文已丢失，须删除占位并续写补齐")
+        ends = [int(m.group(1)) * 60 + int(m.group(2)) for m in re.finditer(
+            r"[–—-]\s*(\d+)[:：](\d{2})", text)]
+        scenes = len(re.findall(r"(?m)^#{1,4}\s*场\s*\d+", text))
+        if ends and max(ends) < target * 0.8:
+            errs.append(f"场次时长覆盖不足：剧本只到 {max(ends)}s/目标 {target:.0f}s、"
+                        f"{scenes} 场，须 append 续写后续场次到目标时长")
+        elif not ends and len(text) < target * 5:
+            errs.append(f"剧本文本过短：{len(text)} 字不足以覆盖目标 {target:.0f}s，"
+                        "须分场 append 续写完整")
+        return errs
+    return []
 
 
 def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMClient | None = None,
@@ -433,6 +484,19 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             res.log.append("用户指令未落实，转「待人工」")
             return res
         if not has_check_tool:
+            comp_errs = _stage_completeness(project, ep, stage_id)
+            if comp_errs:
+                res.check_output = "\n".join(comp_errs)
+                if fix_rounds < max_fix_rounds + 6:
+                    fix_rounds += 1
+                    messages.append({"role": "user", "content":
+                                     "完整性校验未通过，不要停下，请续写补齐"
+                                     "（保留已有内容，append 分批）：\n"
+                                     + res.check_output})
+                    continue
+                res.final_text = reply.text
+                res.log.append("完整性不足且续写轮次用尽，转「待人工」，不标完成")
+                return res
             res.ok = True
             res.final_text = reply.text
             return res
@@ -462,9 +526,12 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
 
     # 轮数刚好用尽但最后一次已通过：按通过收尾，不要误判「待人工」
     if not has_check_tool:
-        # _NO_CHECK_STAGES 里的阶段：只要写了就算过
-        if kit.wrote:
+        comp_errs = _stage_completeness(project, ep, stage_id)
+        if kit.wrote and not comp_errs:
             res.ok = True
+        elif comp_errs:
+            res.check_output = "\n".join(comp_errs)
+            res.log.append("达到最大轮数且完整性不足，不标完成")
         return res
     c = kit.check()
     res.check_output = c.output

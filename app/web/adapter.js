@@ -5656,6 +5656,20 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       `段${models[k].segment_seconds}s · 参考图≤${models[k].ref_image_max} · ` +
       `${models[k].default_resolution || '720P'} ¥${models[k].price_per_second[models[k].default_resolution || '720P']}/s${models[k].price_estimated ? '（估算）' : ''}</option>`).join('');
   }
+  function pdCompletenessHtml(c) {
+    if (!c || !c.actual_count) return '';
+    if (c.complete) return '<div class="hint" style="margin-top:6px;color:#7ee2a0">✅ 段数完整：' +
+      c.actual_count + '/' + c.target_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds + 's</div>';
+    return '<div style="margin-top:8px;padding:10px 12px;border:1px solid rgba(245,179,1,.55);' +
+      'border-radius:10px;background:rgba(245,179,1,.10);color:#ffd97a;font-size:13.5px;font-weight:600">' +
+      '⚠ 段数不足：已有 ' + c.actual_count + '/目标 ' + c.target_count + ' 段 · ' +
+      c.total_seconds + 's/' + c.target_seconds + 's，还缺 ' + c.missing_count + ' 段' +
+      (c.placeholder_count ? '（含 ' + c.placeholder_count + ' 行生成占位符，正文已丢失）' : '') +
+      ' <button class="btn btn-primary btn-sm" id="pdContinueSegs">续写补齐到 ' +
+      c.target_count + ' 段</button>' +
+      '<div style="font-weight:400;font-size:12px;margin-top:4px">保留已有段，只续写缺口；' +
+      'Muse 套 ¥0 建任务，付费套走文本模型确认框计费</div></div>';
+  }
   function pdPlanText(mins, models, modelKey) {
     const spec = (models || {})[modelKey] || {};
     const seg = spec.segment_seconds || 11.8;
@@ -6223,7 +6237,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '<div class="field-label">目标视频模型（换模型需重新生成本步）</div>' +
           `<select class="select" id="pdModel3">${pdModelOptions(d.models, cfg.target_model || 'wan3')}</select>` +
           `<div class="hint" style="margin-top:6px">规划：约 ${d.plan.count} 段 × ${d.plan.segment_seconds}s ≈ ${d.plan.total_seconds}s，` +
-          `广告段约第 ${d.plan.ad_segment_range[0]}–${d.plan.ad_segment_range[1]} 段</div>`;
+          `广告段约第 ${d.plan.ad_segment_range[0]}–${d.plan.ad_segment_range[1]} 段</div>` +
+          pdCompletenessHtml(d.completeness);
+        const contBtn = root.querySelector('#pdContinueSegs');
+        if (contBtn) contBtn.onclick = async () => {
+          const c = d.completeness || {};
+          await runStage('segment-prompts', '段提示词续写补齐', contBtn, { ep,
+            instruction: '续写补齐：已有 ' + c.actual_count + '/目标 ' + c.target_count +
+              ' 段（' + c.total_seconds + 's/' + c.target_seconds + 's），保留已有段不重写，' +
+              '删除文档里的占位行，按剧本后续场次用 append 每批最多 6 段续写到目标段数，' +
+              '段号连续、素材文件名与已有段一致' });
+        };
         root.querySelector('#pdModel3').onchange = async (ev) => {
           try { await pdSaveSettings({ target_model: ev.target.value });
             if (typeof state !== 'undefined') state.model = ev.target.value;
