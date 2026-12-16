@@ -149,22 +149,48 @@ def segment_price(model: str, duration: float, resolution: str = "720P") -> dict
 # ② 场/段层级格式（用户外部文件，如《掀桌》订婚宴规格版）：
 #    ## 场 1｜麻将室（场标题=场景上下文，场号可不连续）
 #    ### 段 1｜掀桌 / ### 段 16 上｜唯一继承人 / ### 段 16 下｜…
+# ③ 纯文本粘贴格式（2026-12-16 用户实测）：无 Markdown 井号，
+# 「场 1｜麻将室」+「段 1｜掀桌」/「段 6：护母」，上传素材无星号
+# 无反引号「上传素材：图 1 = S01、图 2 = C01」，正文无代码块，
+# 带网页复制残留的 TEXT/复制 标记行。井号与分隔符都可选，
+# 但段号后必须跟分隔符+标题，避免误认正文里的「段 18、26…」。
 _SEG_HEAD = re.compile(
-    r"^#{2,3}\s*段\s*(\d+)\s*(上|下)?\s*[｜|]\s*"
-    r"(?:场\s*(\d+)\s*[｜|]\s*)?(.+?)\s*$", re.M)
-_PD_SCENE_HEAD = re.compile(r"^##\s*场\s*(\d+)\s*[｜|]\s*(.+?)\s*$", re.M)
-_UPLOAD_LINE = re.compile(r"\*\*上传素材\*\*\s*[:：]\s*(.+)$", re.M)
+    r"^(?:#{2,3}\s*)?段\s*(\d+)\s*(上|下)?\s*[｜|:：]\s*"
+    r"(?:场\s*(\d+)\s*[｜|:：]\s*)?(.+?)\s*$", re.M)
+_PD_SCENE_HEAD = re.compile(
+    r"^(?:##\s*)?场\s*(\d+)\s*[｜|:：]\s*(.+?)\s*$", re.M)
+_UPLOAD_LINE = re.compile(r"^\**上传素材\**\s*[:：]\s*(.+)$", re.M)
 # 上传素材两种写法：图1=`01_小林.jpg`（小林）/ 图 1 = `S01`（编码素材，
 # 无括号名无扩展名，名字从代码块「图2（张佳琳）」引用里取）
 _UPLOAD_ITEM = re.compile(
-    r"(?:图|图片)\s*(\d+)\s*=\s*`([^`]+)`\s*(?:[（(]([^）)]*)[）)])?")
+    r"(?:图|图片)\s*(\d+)\s*=\s*`?([^\s`、，,（(]+)`?"
+    r"\s*(?:[（(]([^）)]*)[）)])?")
 _SHOT_LINE = re.compile(r"分镜\s*(\d+)\s*[（(]\s*([\d.]+)\s*[-–~]\s*([\d.]+)\s*s\s*[）)]\s*[:：]\s*(.*)")
 _CODE_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.S)
 _IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 _LOOK_SUFFIX = ("前期", "后期", "初期", "中期", "末期")
 SEGMENT_FORMAT_HINT = (
-    "支持两种段标题格式：「## 段 N｜场 M｜场景 · 标题」或"
-    "「## 场 M｜场景名」+「### 段 N｜标题」（段 N 上/下亦可）")
+    "支持段标题格式：「## 段 N｜场 M｜场景 · 标题」、"
+    "「## 场 M｜场景名」+「### 段 N｜标题」，或纯文本粘贴格式"
+    "「场 M｜场景名」+「段 N｜标题」（段 N 上/下亦可）")
+
+
+def _segment_parse_diagnosis(text: str) -> str:
+    """0 段时指出最接近的段标记行与缺什么，不只列格式模板。"""
+    near = []
+    for no, line in enumerate((text or "").splitlines(), 1):
+        t = line.strip()
+        if t and re.search(r"段\s*\d+|第\s*\d+\s*段|场\s*\d+|"
+                           r"上传素材|分镜\s*\d+|镜号\s*\d+", t):
+            near.append(f"第{no}行「{t[:50]}」")
+        if len(near) >= 3:
+            break
+    if not near:
+        return ("全文没找到段/场/上传素材/分镜标记，缺段标题行，"
+                "如单独一行「段 1｜本段标题」")
+    return ("最接近的标记：" + "；".join(near) +
+            "。段标题需单独一行且段号后跟分隔符与标题，"
+            "如「段 1｜掀桌」或「## 段 1｜场 1｜场景 · 标题」")
 
 
 def _upload_name_from_prompt(prompt: str, n: int) -> str:
@@ -187,6 +213,18 @@ def parse_segment_prompts(text: str) -> dict:
     m = re.search(r"通用负向词.*?\n\s*```[^\n]*\n(.*?)```", text, re.S)
     if m:
         negative = " ".join(m.group(1).split())
+    else:
+        # 纯文本格式：通用负向词后是 TEXT/复制 标记 + 裸文本，
+        # 截到第一个场/段标题为止
+        nm = re.search(
+            r"通用负向词[^\n]*\n(.*?)(?=^(?:##\s*)?场\s*\d+\s*[｜|:：]"
+            r"|^(?:#{2,3}\s*)?段\s*\d+\s*(?:上|下)?\s*[｜|:：]|\Z)",
+            text, re.S | re.M)
+        if nm:
+            keep = [ln.strip() for ln in nm.group(1).splitlines()
+                    if ln.strip() and ln.strip() not in ("TEXT", "复制")
+                    and not ln.strip().startswith("```")]
+            negative = " ".join(" ".join(keep).split())
     # 场标题与段标题按出现顺序扫描：场标题给后续段提供场景上下文，
     # 段正文截到下一个场/段标题为止（场标题不混进上一段正文）
     events = [(h.start(), "scene", h) for h in _PD_SCENE_HEAD.finditer(text)]
@@ -203,7 +241,20 @@ def parse_segment_prompts(text: str) -> dict:
         body = text[h.end(): events[i + 1][0]
                     if i + 1 < len(events) else len(text)]
         cm = _CODE_BLOCK.search(body)
-        prompt = cm.group(1).strip() if cm else ""
+        if cm:
+            prompt = cm.group(1).strip()
+        else:
+            # 纯文本格式无代码块：正文即提示词，去上传素材行与
+            # 网页复制残留的 TEXT/复制 标记行
+            keep = []
+            for ln in body.splitlines():
+                t = ln.strip()
+                if not t or t in ("TEXT", "复制", "Copy", "copy"):
+                    continue
+                if _UPLOAD_LINE.match(t):
+                    continue
+                keep.append(ln.rstrip())
+            prompt = "\n".join(keep).strip()
         declared = int(h.group(1))
         part = h.group(2) or ""
         seg_scene_no = int(h.group(3)) if h.group(3) else cur_scene_no
@@ -279,6 +330,7 @@ def parse_segment_prompts(text: str) -> dict:
                 # 显示名只带显式造型段；推断的前期（C01）不改名
                 u["name"] = base + (u.pop("_explicit_look_tag", "") or "")
     return {"negative": negative, "segments": segments,
+            "diagnosis": "" if segments else _segment_parse_diagnosis(text),
             "total_seconds": round(sum(s["duration"] for s in segments), 1)}
 
 
@@ -289,7 +341,8 @@ def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
     errors: list[str] = []
     segs = parsed.get("segments") or []
     if not segs:
-        return [f"未解析到任何段（{SEGMENT_FORMAT_HINT}）"]
+        diag = parsed.get("diagnosis") or ""
+        return [f"未解析到任何段。{diag}（{SEGMENT_FORMAT_HINT}）"]
     prev_declared, prev_part = 0, ""
     for pos, s in enumerate(segs, 1):
         tag = s.get("label") or f"段{s['index']}"
@@ -318,10 +371,10 @@ def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
         if len(set(files)) != len(files):
             errors.append(f"{tag}: 上传素材文件名重复")
         if not s["prompt"]:
-            errors.append(f"{tag}: 缺提示词代码块")
+            errors.append(f"{tag}: 缺提示词正文（代码块或纯文本正文）")
             continue
         if not s["shots"]:
-            errors.append(f"{tag}: 代码块内无「分镜N（起-止s）」时间戳")
+            errors.append(f"{tag}: 提示词内无「分镜N（起-止s）」时间戳")
             continue
         prev_end = 0.0
         for sh in s["shots"]:
@@ -2450,6 +2503,7 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
             a.get("file_count", 1) for a in _orphans_after),
         "unreferenced_after_files": [a["file"] for a in _orphans_after],
         "errors": errors,
+        "diagnosis": parsed.get("diagnosis") or "",
         "can_import": bool(parsed["segments"]),
         "existing": f.is_file(),
         "existing_mtime": int(f.stat().st_mtime) if f.is_file() else 0,
@@ -2473,7 +2527,8 @@ def import_segment_prompt_upload(p, ep: str, data: bytes, filename: str,
     text, encoding = decode_segment_prompt_upload(data, filename)
     summary = _segment_prompt_upload_summary(p, ep, text, filename, encoding, model)
     if not summary["can_import"]:
-        raise ValueError(f"未解析到任何段（{SEGMENT_FORMAT_HINT}），"
+        diag = summary.get("diagnosis") or ""
+        raise ValueError(f"未解析到任何段。{diag}（{SEGMENT_FORMAT_HINT}），"
                          "已拒绝导入，现有视频提示词.md 未改动")
     f = _prompts_path(p.root, ep)
     _check_doc_mtime(f, expected_mtime, "视频提示词.md")

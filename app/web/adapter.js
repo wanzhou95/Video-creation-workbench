@@ -5353,9 +5353,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         pv = await send(base + 'preview-upload?ep=' + encodeURIComponent(ep));
       } catch (e) { return notify('上传校验失败：' + e.message); }
       if (!pv.can_import) {
-        return notify('未解析到任何段（支持「## 段 N｜场 M｜场景 · 标题」或' +
-          '「## 场 M｜场景名」+「### 段 N｜标题」，段 N 上/下亦可），' +
-          '已拒绝导入，现有视频提示词.md 未改动');
+        return notify('未解析到任何段：' +
+          (pv.diagnosis || (pv.errors && pv.errors[0]) ||
+            '支持「段 N｜标题」纯文本或「## 段 N｜场 M｜场景 · 标题」') +
+          '，已拒绝导入，现有视频提示词.md 未改动');
       }
       const lines = [
         '文件：' + pv.filename + '（' + pv.encoding + '）→ 保存为 视频提示词.md' +
@@ -5757,9 +5758,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             { method: 'POST', body: fd, headers: {} });
           if (!pv.segment_count) {
             const go = await appConfirm({ icon: '⚠️', title: '解析不到段落',
-              message: '这份视频提示词解析不到任何段（支持「## 段 N｜场 M｜场景 · 标题」或' +
-                '「## 场 M｜场景名」+「### 段 N｜标题」），' +
-                '保存后④设定图与⑤段卡片将无段可用。仍要保存吗？',
+              message: '这份视频提示词解析不到任何段：' +
+                (pv.diagnosis || (pv.errors && pv.errors[0]) ||
+                  '支持「段 N｜标题」纯文本或「## 段 N｜场 M｜场景 · 标题」') +
+                '。保存后④设定图与⑤段卡片将无段可用。仍要保存吗？',
               okText: '仍要保存', cancelText: '返回修改', danger: true });
             if (!go) { syncState(); return; }
           } else if (pv.errors && pv.errors.length) {

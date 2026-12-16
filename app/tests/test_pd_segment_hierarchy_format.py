@@ -171,5 +171,5 @@ def test_old_format_still_parses_and_hint_lists_both():
 def test_frontend_hint_and_label_wiring():
     js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
           ).read_text(encoding="utf-8")
-    assert "## 场 M｜场景名" in js and "### 段 N｜标题" in js
+    assert "pv.diagnosis" in js and "段 N｜标题" in js
     assert "sg.label" in js and "s.label" in js
