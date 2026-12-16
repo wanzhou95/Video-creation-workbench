@@ -5656,19 +5656,54 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       `段${models[k].segment_seconds}s · 参考图≤${models[k].ref_image_max} · ` +
       `${models[k].default_resolution || '720P'} ¥${models[k].price_per_second[models[k].default_resolution || '720P']}/s${models[k].price_estimated ? '（估算）' : ''}</option>`).join('');
   }
-  function pdCompletenessHtml(c) {
-    if (!c || !c.actual_count) return '';
+  function pdMissingText(c) {
+    const m = c.missing_segments || [];
+    if (!m.length) return '';
+    return m.length > 1 ? '段' + m[0] + '–' + m[m.length - 1] : '段' + m[0];
+  }
+  function pdCompletenessHtml(c, runningStage) {
+    if (!c || (!c.actual_count && !c.entry_count)) return '';
+    const box = (inner) => '<div style="margin-top:8px;padding:10px 12px;' +
+      'border:1px solid rgba(245,179,1,.55);border-radius:10px;' +
+      'background:rgba(245,179,1,.10);color:#ffd97a;font-size:13.5px;' +
+      'font-weight:600">' + inner + '</div>';
+    const dupTxt = (c.duplicate_segments && c.duplicate_segments.length)
+      ? '，重复段：' + c.duplicate_segments.join('、') +
+        '（共 ' + c.entry_count + ' 条）' : '';
+    const phTxt = c.placeholder_count
+      ? '，含 ' + c.placeholder_count + ' 行生成占位符' : '';
+    if (runningStage === 'segment-prompts') {
+      return box('⏳ 段提示词生成中：唯一段号已有 ' + c.actual_count +
+        '/目标 ' + c.target_count + ' 段 · ' + c.total_seconds + 's/' +
+        c.target_seconds + 's' + dupTxt + phTxt +
+        '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
+        '生成结束后按唯一段号重算；重复段会被系统自动清理，不用现在处理</div>');
+    }
     if (c.complete) return '<div class="hint" style="margin-top:6px;color:#7ee2a0">✅ 段数完整：' +
       c.actual_count + '/' + c.target_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds + 's</div>';
-    return '<div style="margin-top:8px;padding:10px 12px;border:1px solid rgba(245,179,1,.55);' +
-      'border-radius:10px;background:rgba(245,179,1,.10);color:#ffd97a;font-size:13.5px;font-weight:600">' +
-      '⚠ 段数不足：已有 ' + c.actual_count + '/目标 ' + c.target_count + ' 段 · ' +
-      c.total_seconds + 's/' + c.target_seconds + 's，还缺 ' + c.missing_count + ' 段' +
-      (c.placeholder_count ? '（含 ' + c.placeholder_count + ' 行生成占位符，正文已丢失）' : '') +
-      ' <button class="btn btn-primary btn-sm" id="pdContinueSegs">续写补齐到 ' +
-      c.target_count + ' 段</button>' +
-      '<div style="font-weight:400;font-size:12px;margin-top:4px">保留已有段，只续写缺口；' +
-      'Muse 套 ¥0 建任务，付费套走文本模型确认框计费</div></div>';
+    const needCleanup = !!(c.duplicate_count || c.placeholder_count);
+    const cleanupBtn = needCleanup
+      ? ' <button class="btn btn-ghost btn-sm" id="pdCleanupSegs">清理重复段（保留最新版）</button>' : '';
+    if (c.over_count > 0 && !c.missing_count) {
+      return box('⚠ 段数超额：唯一段号 ' + c.actual_count + '/目标 ' +
+        c.target_count + ' 段（多 ' + c.over_count + ' 段）· ' +
+        c.total_seconds + 's/' + c.target_seconds + 's' + dupTxt + phTxt +
+        cleanupBtn +
+        '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
+        '超额不续写；要减段请编辑③删除多余段，或重新生成本步</div>');
+    }
+    const contLabel = needCleanup
+      ? '清理重复并续写补齐到 ' + c.target_count + ' 段'
+      : '续写补齐到 ' + c.target_count + ' 段';
+    return box('⚠ 段数不足：唯一段号已有 ' + c.actual_count + '/目标 ' +
+      c.target_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds +
+      's，还缺 ' + c.missing_count + ' 段（' + pdMissingText(c) + '）' +
+      dupTxt + phTxt +
+      ' <button class="btn btn-primary btn-sm" id="pdContinueSegs">' +
+      contLabel + '</button>' + cleanupBtn +
+      '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
+      '保留已有段，只续写缺失段号；清理会先备份旧版到历史/；' +
+      'Muse 套 ¥0 建任务，付费套走文本模型确认框计费</div>');
   }
   function pdPlanText(mins, models, modelKey) {
     const spec = (models || {})[modelKey] || {};
@@ -6238,15 +6273,52 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           `<select class="select" id="pdModel3">${pdModelOptions(d.models, cfg.target_model || 'wan3')}</select>` +
           `<div class="hint" style="margin-top:6px">规划：约 ${d.plan.count} 段 × ${d.plan.segment_seconds}s ≈ ${d.plan.total_seconds}s，` +
           `广告段约第 ${d.plan.ad_segment_range[0]}–${d.plan.ad_segment_range[1]} 段</div>` +
-          pdCompletenessHtml(d.completeness);
+          pdCompletenessHtml(d.completeness, d.running_stage);
+        const doCleanupSegs = async () => {
+          const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segment-prompts/cleanup-duplicates?ep=${encodeURIComponent(ep)}`,
+            { method: 'POST' });
+          notify('已清理重复段 ' + r.removed_entries + ' 条' +
+            (r.placeholder_removed ? '、占位行 ' + r.placeholder_removed + ' 行' : '') +
+            '，保留唯一段 ' + r.segment_count + ' 段' +
+            (r.backup ? '；旧版已备份 ' + r.backup : ''));
+          return r;
+        };
+        const cleanupBtn = root.querySelector('#pdCleanupSegs');
+        if (cleanupBtn) cleanupBtn.onclick = async () => {
+          const c = d.completeness || {};
+          const ok = await appConfirm({ icon: '🧹', title: '清理重复段',
+            message: '每段号保留最新一版，删除重复条目' +
+              (c.duplicate_segments && c.duplicate_segments.length
+                ? '（' + c.duplicate_segments.join('、') + '）' : '') +
+              (c.placeholder_count ? '与 ' + c.placeholder_count + ' 行占位符' : '') +
+              '；旧版先备份到历史/，不计费、不触发任何生成。',
+            okText: '确认清理', cancelText: '取消' });
+          if (!ok) return;
+          cleanupBtn.disabled = true;
+          try { await doCleanupSegs(); await reload(); }
+          catch (e) { notify('清理失败：' + e.message); cleanupBtn.disabled = false; }
+        };
         const contBtn = root.querySelector('#pdContinueSegs');
         if (contBtn) contBtn.onclick = async () => {
           const c = d.completeness || {};
+          if (c.duplicate_count || c.placeholder_count) {
+            const ok = await appConfirm({ icon: '🧹', title: '清理重复并续写补齐',
+              message: '先清理重复段/占位行（旧版备份到历史/，每段号保留最新版），' +
+                '再只续写缺失的 ' + pdMissingText(c) + ' 到 ' + c.target_count +
+                ' 段。续写走文本模型确认框计费（Muse 套 ¥0）。',
+              okText: '清理并续写', cancelText: '取消' });
+            if (!ok) return;
+            contBtn.disabled = true;
+            try { await doCleanupSegs(); }
+            catch (e) { notify('清理失败：' + e.message); contBtn.disabled = false; return; }
+            contBtn.disabled = false;
+          }
           await runStage('segment-prompts', '段提示词续写补齐', contBtn, { ep,
-            instruction: '续写补齐：已有 ' + c.actual_count + '/目标 ' + c.target_count +
-              ' 段（' + c.total_seconds + 's/' + c.target_seconds + 's），保留已有段不重写，' +
-              '删除文档里的占位行，按剧本后续场次用 append 每批最多 6 段续写到目标段数，' +
-              '段号连续、素材文件名与已有段一致' });
+            instruction: '续写补齐：唯一段号已有 ' + c.actual_count + '/目标 ' +
+              c.target_count + ' 段（' + c.total_seconds + 's/' + c.target_seconds +
+              's），只 append 缺失的 ' + pdMissingText(c) +
+              '，已存在的段号禁止重写/重复追加，按剧本后续场次每批最多 6 段，' +
+              '素材文件名与已有段一致' });
         };
         root.querySelector('#pdModel3').onchange = async (ev) => {
           try { await pdSaveSettings({ target_model: ev.target.value });

@@ -163,9 +163,14 @@ class _Toolkit:
     """把工具调用落到文件系统 / 校验脚本上，并强制白名单（读：输入类文档；写：仅本阶段目标文档）。"""
 
     def __init__(self, project: Project, ep: str, stage: Stage, duration_range: tuple[int, int] | None = None,
-                 cancel_event=None):
+                 cancel_event=None, require_overwrite_first: bool = False):
         self.project, self.ep, self.stage = project, ep, stage
         self.duration_range = duration_range
+        # 重新生成①②③：第一批必须 overwrite，禁止 append 到旧文档
+        # （2026-12-16 实测：模型 append 旧③续写，完整性打回又反复
+        # append 段36–41，条数涨到 81）。续写补齐模式才允许直接 append。
+        self.require_overwrite_first = require_overwrite_first
+        self.wrote_overwrite = False
         self.cancel_event = cancel_event   # threading.Event：置位后 write_file 一律拒绝
         self.ep_dir = project.ep_dir(ep)
         # target_scope="root" → 目标在项目根（novel-analyze/develop）；否则相对剧集/<EP>/
@@ -215,6 +220,14 @@ class _Toolkit:
         if re.search(r"\[\d+\s*字符已写入[^\]]*不要重复重写\]", content or ""):
             return ("[拒绝] content 含历史省略占位符，不是正文，禁止写入文件。"
                     "请写出本批真实完整内容（长文档每批最多 6 段/1 场，append 续写）")
+        if mode == "append" and self.require_overwrite_first \
+                and not self.wrote_overwrite:
+            return ("[拒绝] 本次是重新生成，第一批必须用 mode=overwrite "
+                    "覆盖旧文档，禁止 append 到旧文档后面（旧版有运行前快照/"
+                    "历史备份）。请用 overwrite 写第一批，再 append 后续批次")
+        dup_err = self._duplicate_append_error(content or "", mode)
+        if dup_err:
+            return dup_err
         self.target.parent.mkdir(parents=True, exist_ok=True)
         if mode == "append" and self.target.exists():
             with self.target.open("a", encoding="utf-8") as f:
@@ -222,7 +235,51 @@ class _Toolkit:
         else:
             self.target.write_text(content if content.endswith("\n") else content + "\n", encoding="utf-8")
         self.wrote = True
+        if mode != "append":
+            self.wrote_overwrite = True
         return f"[已写入 {mode}] {self.target.name}，当前 {self.target.stat().st_size} 字节，{len(self.target.read_text(encoding='utf-8').splitlines())} 行"
+
+    def _duplicate_append_error(self, content: str, mode: str) -> str:
+        """append/overwrite 批次段号（或场号）与已有文档/本批内重复时拒绝，
+        只许写缺失编号——防完整性打回时反复 append 同一批段。"""
+        from . import product_drama as _pd
+        if self.stage.id == "segment-prompts":
+            def keys(text):
+                return [(s.get("declared_index") or s["index"],
+                         s.get("part") or "")
+                        for s in _pd.parse_segment_prompts(text)["segments"]]
+            new_keys = keys(content)
+            if not new_keys:
+                return ""
+            seen, self_dup = set(), []
+            for k in new_keys:
+                if k in seen and k not in self_dup:
+                    self_dup.append(k)
+                seen.add(k)
+            existing = set()
+            if mode == "append" and self.target.is_file():
+                existing = set(keys(self.target.read_text(
+                    encoding="utf-8", errors="replace")))
+            dup = sorted(set(new_keys) & existing) or self_dup
+            if dup:
+                names = "、".join(f"段{n}{part}" for n, part in dup)
+                return (f"[拒绝] 本批含已存在的段号：{names}，禁止重复追加。"
+                        "只写文档里还没有的缺失段号，每批最多 6 段；"
+                        "已写段不要重写")
+            return ""
+        if self.stage.id in ("script-source", "product-implant") \
+                and mode == "append" and self.target.is_file():
+            scene_re = r"(?m)^#{1,4}\s*场\s*(\d+)"
+            new_scenes = [int(x) for x in re.findall(scene_re, content)]
+            old_scenes = {int(x) for x in re.findall(
+                scene_re, self.target.read_text(
+                    encoding="utf-8", errors="replace"))}
+            dup = sorted(set(new_scenes) & old_scenes)
+            if dup:
+                names = "、".join(f"场{n}" for n in dup)
+                return (f"[拒绝] 本批含已存在的场号：{names}，禁止重复追加。"
+                        "只写后续缺失场次")
+        return ""
 
     def check(self):
         """run_check 工具实现 / 引擎自动校验：只校验本阶段文档相关 ERROR。
@@ -330,13 +387,27 @@ def _stage_completeness(project: Project, ep: str, stage_id: str) -> list[str]:
             model = "wan3"
         parsed = _pd.load_segments(project.root, ep)
         comp = _pd.segment_completeness(parsed, target, model)
+        if comp["duplicate_count"] or comp["placeholder_count"]:
+            # 重复段/占位行是确定性垃圾：系统直接清理（旧版备份到 历史/，
+            # 每段号保留最新版），不打回模型 append——打回只会越追加越多
+            try:
+                _pd.cleanup_duplicate_segments(project, ep)
+                parsed = _pd.load_segments(project.root, ep)
+                comp = _pd.segment_completeness(parsed, target, model)
+            except ValueError:
+                pass
         errs = _pd.validate_segments(parsed, model)
         if not comp["complete"]:
+            missing = comp["missing_segments"]
+            miss_txt = (f"段{missing[0]}–{missing[-1]}" if len(missing) > 1
+                        else (f"段{missing[0]}" if missing else "无"))
             errs.append(
-                f"段数不足：已有 {comp['actual_count']}/目标 {comp['target_count']} 段、"
-                f"总时长 {comp['total_seconds']}s/目标 {comp['target_seconds']}s，"
-                f"还缺 {comp['missing_count']} 段。保留已有段，删除占位行，"
-                "用 append 每批最多 6 段续写到目标段数，覆盖剧本后续场次")
+                f"段数不足：唯一段号已有 {comp['actual_count']}/目标 "
+                f"{comp['target_count']} 段、总时长 {comp['total_seconds']}s/"
+                f"目标 {comp['target_seconds']}s，还缺 {comp['missing_count']} "
+                f"段（{miss_txt}）。只用 append 每批最多 6 段续写这些缺失"
+                "段号，覆盖剧本后续场次；已存在的段号禁止重复追加，"
+                "重复 append 会被系统拒绝")
         return errs
     if stage_id in ("script-source", "product-implant"):
         name = "原剧本.md" if stage_id == "script-source" else "剧本.md"
@@ -377,7 +448,13 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         brief = (brief.rstrip() + "\n\n" + _pb) if brief.strip() else _pb
     # 每个阶段启动前都把实景目录 hash 文件名回填到场景登记.md —— 引擎运行看到的永远是最新场景
     sync_scene_registry(project)
-    kit = _Toolkit(project, ep, stage, duration_range=duration_range, cancel_event=cancel_event)
+    _continue_mode = (user_instruction or "").lstrip().startswith("续写补齐")
+    kit = _Toolkit(project, ep, stage, duration_range=duration_range,
+                   cancel_event=cancel_event,
+                   require_overwrite_first=(
+                       stage_id in ("script-source", "product-implant",
+                                    "segment-prompts")
+                       and not _continue_mode))
     # 分镜阶段：按实景目录当前照片选参考图语法分支；其余阶段 photos 不参与
     messages = build_messages(
         stage, brief, kit.input_listing(), marketing,
@@ -390,6 +467,17 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         style_brief=(styles.style_brief(styles.project_style(project, ep))
                      if stage_id in styles.STYLE_STAGES else ""),
         user_instruction=user_instruction)
+    if kit.require_overwrite_first:
+        messages.append({"role": "user", "content":
+                         "【写入方式硬约束】本次是重新生成：第一批必须用 "
+                         "write_file mode=overwrite 覆盖旧文档（旧版已快照备份），"
+                         "禁止 append 到旧文档后面；之后每批 append 最多 6 段/1 场，"
+                         "段号/场号不得与已写重复。"})
+    elif _continue_mode and stage_id == "segment-prompts":
+        messages.append({"role": "user", "content":
+                         "【续写补齐硬约束】只 append 文档里缺失的段号，"
+                         "已存在的段号禁止重写/重复追加（系统会拒绝）；"
+                         "每批最多 6 段，写完缺失段号即停。"})
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
     if client is None:
         from .config import settings as s
@@ -487,6 +575,16 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             comp_errs = _stage_completeness(project, ep, stage_id)
             if comp_errs:
                 res.check_output = "\n".join(comp_errs)
+                sig = res.check_output[:2000]
+                if sig == last_error_sig:
+                    same_error_hits += 1
+                else:
+                    last_error_sig, same_error_hits = sig, 1
+                if same_error_hits >= 2:
+                    res.final_text = reply.text
+                    res.log.append("完整性缺口连续两轮无进展，早停转「待人工」，"
+                                   "不再重复 append 烧 token")
+                    return res
                 if fix_rounds < max_fix_rounds + 6:
                     fix_rounds += 1
                     messages.append({"role": "user", "content":

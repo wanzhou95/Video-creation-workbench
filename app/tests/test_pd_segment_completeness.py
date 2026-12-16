@@ -79,3 +79,77 @@ def test_frontend_completeness_wiring():
         encoding="utf-8")
     assert "pdCompletenessHtml" in js and "pdContinueSegs" in js
     assert "续写补齐" in js and "段数不足" in js
+
+
+def test_completeness_counts_unique_not_entries():
+    # 段1–41 + 段36–41 重复追加两轮 + 占位行：条数53，唯一41
+    text = _doc(41) + "".join(SEG.format(n=i) for i in range(36, 42)) * 2
+    text += "[2860 字符已写入 剧集/EP001/视频提示词.md，正文见文件，不要重复重写]\n"
+    comp = pd.segment_completeness(pd.parse_segment_prompts(text), 630,
+                                   "seedance-2.5")
+    assert comp["entry_count"] == 53 and comp["actual_count"] == 41
+    assert comp["duplicate_segments"] == [f"段{i}" for i in range(36, 42)]
+    assert comp["missing_segments"] == list(range(42, 55))
+    assert comp["missing_count"] == 13 and comp["complete"] is False
+    assert comp["total_seconds"] == round(41 * 11.8, 1)
+
+
+def test_cleanup_duplicate_segments_keeps_latest_and_backup(tmp_path):
+    p = Project.init(tmp_path / "proj", title="t", aspect="9:16")
+    p.scaffold_episode("EP001", title="t")
+    ep = p.ep_dir("EP001")
+    text = _doc(41) + "".join(SEG.format(n=i) for i in range(36, 42))
+    text += "[144 字符已写入 剧集/EP001/视频提示词.md，正文见文件，不要重复重写]\n"
+    (ep / "视频提示词.md").write_text(text, encoding="utf-8")
+    r = pd.cleanup_duplicate_segments(p, "EP001")
+    assert r["removed_entries"] == 6 and r["placeholder_removed"] == 1
+    assert r["segment_count"] == 41 and r["backup"]
+    assert (p.root / r["backup"]).is_file()
+    comp = pd.segment_completeness(pd.load_segments(p.root, "EP001"), 630,
+                                   "seedance-2.5")
+    assert comp["duplicate_count"] == 0 and comp["placeholder_count"] == 0
+    assert comp["missing_segments"] == list(range(42, 55))
+
+
+def test_regenerate_first_write_must_overwrite_and_no_dup_append(tmp_path):
+    p = Project.init(tmp_path / "proj", title="t", aspect="9:16")
+    p.scaffold_episode("EP001", title="t")
+    ep = p.ep_dir("EP001")
+    (ep / "视频提示词.md").write_text(_doc(23), encoding="utf-8")
+    kit = _Toolkit(p, "EP001", STAGES["segment-prompts"],
+                   require_overwrite_first=True)
+    out = kit.write_file("剧集/EP001/视频提示词.md", SEG.format(n=24),
+                         mode="append")
+    assert out.startswith("[拒绝]") and "overwrite" in out
+    out = kit.write_file("剧集/EP001/视频提示词.md", _doc(6),
+                         mode="overwrite")
+    assert out.startswith("[已写入")
+    out = kit.write_file("剧集/EP001/视频提示词.md", SEG.format(n=6),
+                         mode="append")
+    assert out.startswith("[拒绝]") and "段6" in out
+    out = kit.write_file("剧集/EP001/视频提示词.md", SEG.format(n=7),
+                         mode="append")
+    assert out.startswith("[已写入")
+
+
+def test_continue_append_only_missing_segments(tmp_path):
+    p = Project.init(tmp_path / "proj", title="t", aspect="9:16")
+    p.scaffold_episode("EP001", title="t")
+    ep = p.ep_dir("EP001")
+    (ep / "视频提示词.md").write_text(_doc(39), encoding="utf-8")
+    kit = _Toolkit(p, "EP001", STAGES["segment-prompts"])
+    out = kit.write_file("剧集/EP001/视频提示词.md", SEG.format(n=39),
+                         mode="append")
+    assert out.startswith("[拒绝]")
+    out = kit.write_file("剧集/EP001/视频提示词.md", SEG.format(n=40),
+                         mode="append")
+    assert out.startswith("[已写入")
+
+
+def test_frontend_banner_states_wiring():
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
+        encoding="utf-8")
+    for s in ("唯一段号已有", "段数超额", "清理重复并续写补齐",
+              "pdCleanupSegs", "cleanup-duplicates", "running_stage",
+              "段提示词生成中"):
+        assert s in js, s

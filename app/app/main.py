@@ -2137,7 +2137,9 @@ def product_drama_settings(pid: str):
         resolution = _pd_resolution(model, cfg=cfg)
     except ValueError:
         resolution = product_drama.default_resolution(model)
+    _holder = _lock_holder(_project_lock_key(pid))
     return {"settings": cfg, "models": product_drama.VIDEO_MODELS,
+            "running_stage": (_holder or {}).get("stage") or "",
             "resolution": resolution,
             "plan": product_drama.plan_segments(target, model),
             "completeness": product_drama.segment_completeness(
@@ -3153,6 +3155,21 @@ def product_drama_segment_prompt(pid: str, index: int, body: SegmentPromptIn,
     try:
         return product_drama.update_segment_prompt(_project(pid), ep, index,
                                                    body.prompt)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/segment-prompts/cleanup-duplicates")
+def product_drama_segment_prompts_cleanup(pid: str, ep: str = "EP001",
+                                          expected_mtime: int | None = None):
+    """③一键清理重复段/占位行（页面确认后）：每段号保留最新版，
+    旧版备份到 历史/；不计费、不触发任何生成。生成中拒绝，避免与
+    阶段引擎并发写同一文档。"""
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再清理")
+    try:
+        return product_drama.cleanup_duplicate_segments(
+            _project(pid), ep, expected_mtime=expected_mtime)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

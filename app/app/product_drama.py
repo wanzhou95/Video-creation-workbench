@@ -470,18 +470,93 @@ PLACEHOLDER_RE = re.compile(r"\[\d+\s*字符已写入[^\]]*不要重复重写\]"
 
 def segment_completeness(parsed: dict, target_seconds: float,
                          model: str = "wan3") -> dict:
-    """③完整性对照：目标段数/时长 vs 已解析，缺口明示不静默标完成。"""
+    """③完整性对照：按唯一段号计数（重复条目不充数），缺口/重复/超额
+    分开明示。2026-12-16 实测：完整性打回后模型反复 append 段36–41，
+    条数涨到 81 而唯一段号只有 41，旧口径按条数报「已有81/54 还缺0」
+    一直挂着误导用户。total_seconds 只算每段号最新一版。"""
     plan = plan_segments(target_seconds, model)
-    actual = len(parsed.get("segments") or [])
-    total = float(parsed.get("total_seconds") or 0)
+    segs = parsed.get("segments") or []
+    latest: dict[tuple, dict] = {}
+    counts: dict[tuple, int] = {}
+    for s in segs:
+        key = (s.get("declared_index") or s["index"], s.get("part") or "")
+        latest[key] = s
+        counts[key] = counts.get(key, 0) + 1
+    actual = len(latest)
+    dup_keys = sorted(k for k, v in counts.items() if v > 1)
+    duplicate_segments = [f"段{n}{part}" for n, part in dup_keys]
+    total = round(sum(float(s.get("duration") or 0)
+                      for s in latest.values()), 1)
     placeholders = int(parsed.get("placeholder_count") or 0)
-    complete = (actual >= plan["count"]
+    # 缺失段号：从首个声明段号起的目标区间内没有的号（节选文档从
+    # 小节32 起时缺口按 32..32+目标-1 算，不误报 1–31）
+    declared = sorted({n for n, _ in latest})
+    start = declared[0] if declared else 1
+    missing_segments = [n for n in range(start, start + plan["count"])
+                        if n not in declared]
+    complete = (actual >= plan["count"] and not dup_keys
                 and total >= plan["total_seconds"] - plan["segment_seconds"]
                 and placeholders == 0)
     return {"target_count": plan["count"], "actual_count": actual,
-            "missing_count": max(0, plan["count"] - actual),
+            "entry_count": len(segs),
+            "duplicate_segments": duplicate_segments,
+            "duplicate_count": len(segs) - actual,
+            "missing_segments": missing_segments,
+            "missing_count": len(missing_segments),
+            "over_count": max(0, actual - plan["count"]),
             "target_seconds": plan["total_seconds"], "total_seconds": total,
             "placeholder_count": placeholders, "complete": complete}
+
+
+def dedupe_segment_text(text: str) -> tuple[str, dict]:
+    """清理③重复段与占位行：每段号保留最新一版（位置不动），占位行删除。
+    返回 (新文本, {removed_entries, placeholder_removed, kept_count})。"""
+    events = [(h.start(), "scene", h) for h in _PD_SCENE_HEAD.finditer(text)]
+    events += [(h.start(), "seg", h) for h in _SEG_HEAD.finditer(text)]
+    events += [(h.start(), "seg", h) for h in _SEG_HEAD_BARE.finditer(text)]
+    events += [(h.start(), "seg", h)
+               for h in _SEG_HEAD_XIAOJIE.finditer(text)]
+    events.sort(key=lambda x: x[0])
+    seg_events = [(pos, h) for pos, kind, h in events if kind == "seg"]
+    # 每段块范围：段标题到下一个段/场标题（场标题不吞进上一段）
+    bounds = [pos for pos, _, _ in events]
+    blocks = []
+    for pos, h in seg_events:
+        end = next((b for b in bounds if b > pos), len(text))
+        blocks.append((pos, end, (int(h.group(1)), h.group(2) or "")))
+    last_pos: dict[tuple, int] = {}
+    for pos, _end, key in blocks:
+        last_pos[key] = pos
+    drop = [(pos, end) for pos, end, key in blocks if last_pos[key] != pos]
+    kept = text
+    for pos, end in sorted(drop, reverse=True):
+        kept = kept[:pos] + kept[end:]
+    placeholder_removed = len(PLACEHOLDER_RE.findall(kept))
+    kept = re.sub(r"(?m)^.*\[\d+\s*字符已写入[^\]]*不要重复重写\].*\n?",
+                  "", kept)
+    return kept, {"removed_entries": len(drop),
+                  "placeholder_removed": placeholder_removed,
+                  "kept_count": len(last_pos)}
+
+
+def cleanup_duplicate_segments(p, ep: str = "EP001",
+                               expected_mtime: int | None = None) -> dict:
+    """一键清理③重复段/占位行（页面确认后调用）：旧版备份到 历史/，
+    每段号保留最新完整版。无重复无占位时明确报错不写文件。"""
+    f = _prompts_path(p.root, ep)
+    if not f.is_file():
+        raise ValueError("还没有视频提示词.md，无可清理")
+    _check_doc_mtime(f, expected_mtime, "视频提示词.md")
+    text = f.read_text(encoding="utf-8", errors="replace")
+    cleaned, info = dedupe_segment_text(text)
+    if not info["removed_entries"] and not info["placeholder_removed"]:
+        raise ValueError("没有重复段或占位行，无需清理")
+    backup = _backup_doc_version(p, f)
+    f.write_text(cleaned, encoding="utf-8")
+    parsed = parse_segment_prompts(cleaned)
+    return {**info, "backup": backup,
+            "segment_count": len(parsed["segments"]),
+            "total_seconds": parsed["total_seconds"]}
 
 
 def validate_segments(parsed: dict, model: str = "wan3") -> list[str]:
