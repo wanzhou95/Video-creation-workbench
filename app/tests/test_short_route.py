@@ -53,8 +53,8 @@ def test_short_mode_markers_and_guard():
     assert "window.__SHORT_MODE__ = SHORT_MODE;" in ADAPTER
     # 路由守卫：非 projects/product 一律回项目列表，跳不去其他工作室
     assert "if (SHORT_MODE && id !== 'projects' && id !== 'product') id = 'projects';" in ADAPTER
-    # 节点工作台/Muse 自动运行入口在 short 不建、直调也拦
-    assert ADAPTER.count("if (SHORT_MODE) return;   // /short") == 2
+    # 节点工作台/Muse 自动运行入口在 short/video 不建、直调也拦
+    assert ADAPTER.count("if (SHORT_MODE || VIDEO_MODE) return;") == 2
     assert "/short 只有商品短剧工作室，节点工作台请回主页面" in ADAPTER
     # 左导航只留 projects/product，移动 tab 只留项目/商品短剧
     assert "if (!['projects', 'product'].includes(n.dataset.nav)) n.style.display = 'none';" in ADAPTER

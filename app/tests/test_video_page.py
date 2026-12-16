@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[2]
 ADAPTER = (ROOT / "app/web/adapter.js").read_text(encoding="utf-8")
+INDEX = (ROOT / "app/web/index.html").read_text(encoding="utf-8")
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
 
@@ -56,6 +57,15 @@ def test_video_route_same_shell_and_api_401(env):
     assert "const VIDEO_MODE = /^\\/video\\/?$/.test(location.pathname);" \
         in ADAPTER
     assert "if (VIDEO_MODE) { videoLanding(); return; }" in ADAPTER
+    # /video 左栏只留视频生成：节点/Muse 入口不建、CSS 兜底隐藏其余导航
+    assert "if (SHORT_MODE || VIDEO_MODE) return;" in ADAPTER
+    assert "body.video-mode .nav-item:not([data-video-nav])" in INDEX
+    assert "body.video-mode .sidebar-foot" in INDEX
+    # 三块常显：无项目时②③禁用空状态，不整块消失
+    assert "if (!proj) { body.innerHTML = h; bindVideoPage(); return; }" \
+        not in ADAPTER
+    assert "② 项目图片" in ADAPTER and "③ 视频生成" in ADAPTER
+    assert "先新建/选择项目后可用" in ADAPTER
 
 
 def test_project_crud_isolation_and_soft_delete(env):

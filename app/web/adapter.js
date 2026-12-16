@@ -2387,7 +2387,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   }
 
   function ensureNodePage() {
-    if (SHORT_MODE) return;   // /short 只有商品短剧工作室，不建节点工作台入口
+    if (SHORT_MODE || VIDEO_MODE) return;   // /short、/video 不建节点工作台入口
     if (!document.getElementById('page-nodes')) {
       const sec = document.createElement('section');
       sec.className = 'page'; sec.id = 'page-nodes';
@@ -2408,7 +2408,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
 
   /* Muse 自动运行：左主导航同级入口 + 开关页（巡检约每1分钟读开关） */
   function ensureMuseAutoPage() {
-    if (SHORT_MODE) return;   // /short 不建 Muse 自动运行入口（巡检开关回主页面改）
+    if (SHORT_MODE || VIDEO_MODE) return;   // /short、/video 不建 Muse 自动运行入口（巡检开关回主页面改）
     ensureNodePage();
     if (!document.getElementById('page-muse-auto')) {
       const sec = document.createElement('section');
@@ -2432,7 +2432,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   }
 
   async function openMuseAuto() {
-    if (SHORT_MODE) { notify('/short 只有商品短剧工作室'); showPage('projects'); return; }
+    if (SHORT_MODE || VIDEO_MODE) { notify('本页只有视频生成，Muse 自动运行请回主页面'); if (VIDEO_MODE) videoLanding(); else showPage('projects'); return; }
     if (NODE.queueTimer) { clearInterval(NODE.queueTimer); NODE.queueTimer = null; }
     ensureMuseAutoPage();
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-muse-auto'));
@@ -2489,6 +2489,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
 
   window.__openCharacters = () => { NODE.view = 'characters'; openNodeWorkbench(); };
   async function openNodeWorkbench() {
+    if (VIDEO_MODE) { notify('/video 只有视频生成，节点工作台请回主页面'); videoLanding(); return; }
     if (SHORT_MODE) { notify('/short 只有商品短剧工作室，节点工作台请回主页面'); showPage(PID ? 'product' : 'projects', PID ? { _skipPick: true } : undefined); return; }
     ensureNodePage();
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-nodes'));
@@ -8024,7 +8025,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const logoTxt = document.querySelector('.logo .txt');
     if (logoTxt) logoTxt.textContent = '视频生成';
     document.querySelectorAll('.nav-item').forEach(n => {
-      n.style.display = 'none';
+      if (!n.dataset.videoNav) n.style.display = 'none';
     });
     document.querySelectorAll('.sidebar .nav-sep').forEach(n => {
       n.style.display = 'none';
@@ -8036,7 +8037,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       item.className = 'nav-item active';
       item.dataset.videoNav = '1';
       item.innerHTML = '<span class="ico">🎬</span><span class="lbl">视频生成</span>';
-      nav.appendChild(item);
+      const logo = nav.querySelector('.logo');
+      if (logo) logo.after(item); else nav.prepend(item);
     }
     const tabs = document.querySelector('.tabbar .tabs');
     if (tabs && !tabs.querySelector('[data-video-tab]')) {
@@ -8050,8 +8052,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       const sec = document.createElement('section');
       sec.className = 'page active';
       sec.id = 'page-video';
-      sec.innerHTML = '<div id="videoBody" style="max-width:1080px;' +
-        'margin:0 auto;padding:18px 16px 60px"></div>';
+      sec.innerHTML = '<div id="videoBody" style="max-width:1280px;' +
+        'margin:0 auto;padding:14px 18px 48px"></div>';
       const content = document.getElementById('content') || document.body;
       content.appendChild(sec);
     }
@@ -8141,16 +8143,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       (VP.projects.length ? '' :
         '<div style="color:var(--txt2);margin-top:10px">还没有项目，点「新建项目」开始。</div>') +
       '</div>';
-    if (!proj) { body.innerHTML = h; bindVideoPage(); return; }
-    // ② 图片管理
-    const images = VP.detail.images || [];
+    const dis = proj ? '' : ' disabled';
+    const noProj = '先新建/选择项目后可用。';
+    // ② 图片管理（无项目也常显，禁用空状态）
+    const images = (VP.detail && VP.detail.images) || [];
     h += '<div class="card" style="padding:14px;margin-bottom:14px">' +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
       '<b>② 项目图片</b><span style="color:var(--txt2);font-size:12px">' +
       '文件名即资产名，如 C01_张佳琳.jpg / S01_麻将室.jpg；jpg/png/webp，单张≤30MB</span>' +
       '<span style="margin-left:auto"><input type="file" id="vpFiles" ' +
-      'accept=".jpg,.jpeg,.png,.webp" multiple> ' +
-      '<button class="btn btn-primary btn-sm" id="vpUpload">上传图片</button></span></div>' +
+      'accept=".jpg,.jpeg,.png,.webp" multiple' + dis + '> ' +
+      '<button class="btn btn-primary btn-sm" id="vpUpload"' + dis + '>上传图片</button></span></div>' +
       (images.length
         ? '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px">' +
           images.map(im =>
@@ -8163,37 +8166,37 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             '<button class="btn btn-ghost btn-sm" data-vp-img-rename="' + esc(im.name) + '">重命名</button>' +
             '<button class="btn btn-ghost btn-sm" data-vp-img-del="' + esc(im.name) + '">删除</button>' +
             '</div></div>').join('') + '</div>'
-        : '<div style="color:var(--txt2);margin-top:10px">还没有图片，先上传人物/场景/道具参考图。</div>') +
+        : '<div style="color:var(--txt2);margin-top:10px">' + (proj ? '还没有图片，先上传人物/场景/道具参考图。' : noProj) + '</div>') +
       '</div>';
     // ③ 视频生成
     h += '<div class="card" style="padding:14px;margin-bottom:14px">' +
       '<b>③ 视频生成</b>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:end">' +
       '<label style="font-size:12px;color:var(--txt2)">段标题<br>' +
-      '<input class="input" id="vpTitle" placeholder="如 段1 掀桌" style="width:150px"></label>' +
+      '<input class="input" id="vpTitle" placeholder="如 段1 掀桌" style="width:150px"' + dis + '></label>' +
       '<label style="font-size:12px;color:var(--txt2)">模型<br>' +
-      '<select class="select" id="vpModel">' + vpModelOptions(model) + '</select></label>' +
+      '<select class="select" id="vpModel"' + dis + '>' + vpModelOptions(model) + '</select></label>' +
       '<label style="font-size:12px;color:var(--txt2)">时长(秒)<br>' +
-      '<input class="input" id="vpDuration" type="number" step="0.1" min="2" max="45" value="10" style="width:90px"></label>' +
+      '<input class="input" id="vpDuration" type="number" step="0.1" min="2" max="45" value="10" style="width:90px"' + dis + '></label>' +
       '<label style="font-size:12px;color:var(--txt2)">分辨率<br>' +
-      '<select class="select" id="vpResolution">' + vpResOptions(model, res) + '</select></label>' +
+      '<select class="select" id="vpResolution"' + dis + '>' + vpResOptions(model, res) + '</select></label>' +
       '<label style="font-size:12px;color:var(--txt2)">画幅<br>' +
-      '<select class="select" id="vpAspect">' + vpAspectOptions(aspect) + '</select></label>' +
+      '<select class="select" id="vpAspect"' + dis + '>' + vpAspectOptions(aspect) + '</select></label>' +
       '</div>' +
       '<textarea class="input" id="vpPrompt" rows="7" style="width:100%;box-sizing:border-box;margin-top:10px" ' +
-      'placeholder="粘贴本段提示词。挂图写法：上传素材：图1=C01、图2=S01（或正文直接写 C01 / 张佳琳）"></textarea>' +
+      'placeholder="粘贴本段提示词。挂图写法：上传素材：图1=C01、图2=S01（或正文直接写 C01 / 张佳琳）"' + dis + '></textarea>' +
       '<div id="vpPreview" style="font-size:12.5px;color:var(--txt2);margin-top:8px">' +
-      '填提示词后这里显示将挂载的图片与价格。</div>' +
+      (proj ? '填提示词后这里显示将挂载的图片与价格。' : noProj) + '</div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">' +
-      '<button class="btn btn-ghost" id="vpAdd">添加为一段</button>' +
-      '<button class="btn btn-primary" id="vpAddGen">添加并生成</button>' +
-      '<button class="btn btn-ghost" id="vpBatchToggle">批量粘贴整份拆段</button>' +
-      '<button class="btn btn-ghost" id="vpGenAll" style="margin-left:auto">生成全部未完成</button>' +
+      '<button class="btn btn-ghost" id="vpAdd"' + dis + '>添加为一段</button>' +
+      '<button class="btn btn-primary" id="vpAddGen"' + dis + '>添加并生成</button>' +
+      '<button class="btn btn-ghost" id="vpBatchToggle"' + dis + '>批量粘贴整份拆段</button>' +
+      '<button class="btn btn-ghost" id="vpGenAll" style="margin-left:auto"' + dis + '>生成全部未完成</button>' +
       '</div>' +
       '<div id="vpBatchBox" style="display:none;margin-top:10px">' +
       '<textarea class="input" id="vpBatchText" rows="9" style="width:100%;box-sizing:border-box" ' +
-      'placeholder="粘贴整份段提示词（场/段标题 + 上传素材 + 分镜，纯文本格式也可），自动拆成多段草稿"></textarea>' +
-      '<button class="btn btn-primary btn-sm" id="vpBatchParse" style="margin-top:8px">拆段并添加</button>' +
+      'placeholder="粘贴整份段提示词（场/段标题 + 上传素材 + 分镜，纯文本格式也可），自动拆成多段草稿"' + dis + '></textarea>' +
+      '<button class="btn btn-primary btn-sm" id="vpBatchParse" style="margin-top:8px"' + dis + '>拆段并添加</button>' +
       '<span style="color:var(--txt2);font-size:12px;margin-left:8px">用上方模型/分辨率/画幅建草稿，逐段确认生成</span></div>' +
       '</div>' +
       '<div id="vpSegList"></div>';
@@ -8268,7 +8271,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
 
   function paintVideoSegments() {
     const box = vpEl('vpSegList');
-    if (!box || !VP.detail) return;
+    if (!box) return;
+    if (!VP.detail) {
+      box.innerHTML = '<div style="color:var(--txt2);padding:8px 2px">' +
+        '先新建/选择项目后，这里显示逐段生成状态与成片。</div>';
+      return;
+    }
     const segs = VP.detail.segments || [];
     box.innerHTML = segs.length ? segs.map(vpSegCard).join('')
       : '<div style="color:var(--txt2);padding:8px 2px">还没有段，' +
