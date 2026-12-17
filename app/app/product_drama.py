@@ -558,6 +558,56 @@ def parse_segment_prompts(text: str) -> dict:
 # 人物+场景+产品，反应/背景/小道具取舍并在报告明示。
 _GENERIC_ASSET_NAMES = {"产品", "产品包装", "包装", "场景首帧", "场景",
                         "人物", "角色", "道具", "产品图", "使用图"}
+_FILE_DOC_WORDS = ("协议", "合同", "报告", "通知书", "证明", "证书",
+                   "账本", "收据", "发票", "单据", "文件", "文书")
+
+
+def _stem_descriptive(file: str) -> str:
+    """文件名词干里的描述部分：s4b_医院缴费窗口→医院缴费窗口。"""
+    stem = Path(str(file or "")).stem
+    stem = re.sub(r"^[sS]\d+[a-zA-Z]?[_-]", "", stem)
+    stem = re.sub(r"^\d+[_-]", "", stem)
+    stem = re.sub(r"^[CP]\d+[_-]?", "", stem)
+    return stem.strip("_- ")
+
+
+def _asset_display_name(file: str, name: str = "") -> str:
+    """资产显示名：③给的是通用名（场景首帧/道具等）或编码本身时，
+    改用文件名词干描述，防多张卡同名、提示词主体丢失。"""
+    name = str(name or "").strip()
+    stem = Path(str(file or "")).stem
+    if name and name not in _GENERIC_ASSET_NAMES and name != stem:
+        return name
+    return _stem_descriptive(file) or name or stem
+
+
+def _is_file_doc(name: str, file: str = "") -> bool:
+    text = f"{name} {_stem_descriptive(file)}"
+    return any(w in text for w in _FILE_DOC_WORDS)
+
+
+def _prompt_template_only(raw: str) -> bool:
+    """提示词是否只剩模板空句（无主体描述），生成必然自由发挥。"""
+    body = str(raw or "")
+    body = re.sub(r"【画风硬约束[^】]*】.*?避免：[^\n]*", "", body, flags=re.S)
+    body = re.sub(r"【修改意见[^】]*】.*", "", body, flags=re.S)
+    body = body.strip(" \n。")
+    if not body:
+        return True
+    m = re.match(r"^(?:道具图|场景首帧空镜图|场景首帧图|场景图)"
+                 r"[:：]\s*([^，。；;]+)[，。]?(.*)$", body, re.S)
+    if not m:
+        return False
+    subject, rest = m.group(1).strip(), m.group(2)
+    if subject in _GENERIC_ASSET_NAMES:
+        return True
+    rest_clean = re.sub(
+        r"干净(浅灰)?背景|主体完整(居中)?|无人物|无人脸|无人影|"
+        r"无文字无水印|无文字|无水印|严格空镜|画面中没有任何人物|"
+        r"不要出现任何角色|光线色调与剧本一致|"
+        r"机位[:：]广角全景建立镜头，交代空间布局与纵深|"
+        r"[，。；;、\s]", "", rest)
+    return len(rest_clean) < 4
 
 
 def _visible_shot_text(seg: dict) -> list[str]:
@@ -1140,7 +1190,7 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
 
 # ---------------------------------------------------------------- 素材提取
 def asset_kind(filename: str, name: str = "") -> str:
-    """按文件名约定判素材类别：s<数字>_ 场景首帧、<数字>_ 人物、
+    """按文件名约定判素材类别：s<数字><可选字母>_ 场景首帧、<数字>_ 人物、
     _ref_product / 产品|包装 产品图、*_使用 产品使用图、其余道具。"""
     fn = Path(filename).name
     stem = Path(fn).stem
@@ -1161,7 +1211,8 @@ def asset_kind(filename: str, name: str = "") -> str:
         return "product_use"
     if stem.startswith("_ref_product") or "包装" in name or "产品" in name:
         return "product"
-    if re.match(r"[sS]\d+_", stem) or re.match(r"S\d+$", stem):
+    if re.match(r"[sS]\d+[a-zA-Z]?_", stem) \
+            or re.match(r"[sS]\d+[a-zA-Z]?$", stem):
         return "scene"
     if re.match(r"\d+_", stem) or re.match(r"C\d+(_|$)", stem):
         return "character"
@@ -1178,14 +1229,17 @@ def extract_assets(parsed: dict) -> list[dict]:
     for s in parsed.get("segments") or []:
         for u in s["uploads"]:
             a = by_file.setdefault(u["file"], {
-                "file": u["file"], "name": u["name"],
+                "file": u["file"],
+                "name": _asset_display_name(u["file"], u["name"]),
                 "kind": asset_kind(u.get("source") or u["file"],
                                    u["name"]),
                 "source": u.get("source") or "", "segments": [],
                 "character": u.get("character") or "",
                 "look_tag": u.get("look_tag") or ""})
-            # 首现名字是编码本身、后段给了真名时以后者为准
-            if a["name"] in ("", Path(u["file"]).stem) and u["name"]:
+            # 首现名字是编码/通用名、后段给了真名时以后者为准
+            if a["name"] in ("", Path(u["file"]).stem,
+                             _stem_descriptive(u["file"])) and u["name"] \
+                    and u["name"] not in _GENERIC_ASSET_NAMES:
                 a["name"] = u["name"]
             if u.get("character") and not a.get("character"):
                 a["character"] = u["character"]
@@ -2526,6 +2580,27 @@ def assets_status(p, ep: str = "EP001") -> dict:
                        "prompt": ("产品图用上传原图，不 AI 重画" if a["kind"] == "product"
                                   else _final_asset_prompt(
                                       p, ep, {**a, "prompt_raw": raw}, cfg))})
+    # 空提示词拦截标记：只剩模板空句/道具无描述的图批量不生成不扣费；
+    # 不同资产总结提示词完全相同多半是描述丢失，报警
+    from collections import defaultdict as _dd
+    _by_hash = _dd(list)
+    for a in assets:
+        if a["kind"] != "product" and a.get("prompt_raw"):
+            _by_hash[_prompt_hash(a["prompt_raw"])].append(a)
+    for a in assets:
+        dup = [x["file"] for x in _by_hash.get(
+            _prompt_hash(a.get("prompt_raw") or ""), [])
+            if x["file"] != a["file"]] if a.get("prompt_raw") else []
+        a["prompt_duplicate_with"] = dup
+        a["prompt_incomplete"] = bool(a["kind"] != "product" and (
+            _prompt_template_only(a.get("prompt_raw") or "")
+            or (a["kind"] == "prop" and str(
+                a.get("prompt_note") or "").startswith("提示词不完整"))))
+        if dup:
+            warn = ("提示词与 " + "、".join(dup) + " 完全相同，"
+                    "疑似描述丢失，请核对③引用段")
+            a["prompt_note"] = (a["prompt_note"] + "；"
+                                if a.get("prompt_note") else "") + warn
     # 未被当前③引用的旧图（换剧本/换③遗留）不进主列表、不计
     # 缺图统计，归入 unreferenced 折叠区；还没有③时节点页独立
     # 生成的自定义图仍在主列表（无清单可引用，不算孤儿）
@@ -2623,13 +2698,19 @@ def _asset_prompt(a: dict, cfg: dict, style: dict | None = None) -> str:
                 "确认框补充描述为准，不要默认套用黑色西装或职业正装"
                 "造型，除非描述明确要求。")
     if kind == "scene":
-        return (f"场景首帧空镜图：{name}，严格空镜，画面中没有任何人物、"
+        scene_name = _asset_display_name(a.get("file") or "", name)
+        return (f"场景首帧空镜图：{scene_name}，严格空镜，画面中没有任何人物、"
                 "无人脸、无人影，光线色调与剧本一致，无文字无水印。")
     if kind == "product_use":
         return (f"产品使用图：人物手持/使用{prod.get('name') or name}的真实使用场景，"
                 "包装正面清晰可读且与参考的商品原图完全一致，不改包装文字与版式，"
                 "写实摄影，无额外文字水印。")
-    return f"道具图：{name}，干净背景，主体完整，无文字无水印。"
+    prop_name = _asset_display_name(a.get("file") or "", name)
+    if _is_file_doc(prop_name, a.get("file") or ""):
+        return (f"道具图：{prop_name}，文件纸张平铺特写，印刷标题与文字行"
+                "清晰成行、红色印章醒目，不出现可读个人信息，干净背景，"
+                "主体完整居中，无人物，无水印。")
+    return f"道具图：{prop_name}，干净背景，主体完整，无文字无水印。"
 
 
 # ---------------------------------------------- 设定图提示词总结（规则提取）
@@ -2788,8 +2869,23 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                   for s in (parsed or {}).get("segments") or []
                   for u in s.get("uploads") or []
                   if asset_kind(u.get("source") or u["file"], u["name"]) == "character"}
+    char_names |= set((characters or {}).keys())
     if kind == "scene":
-        scene_name = next((s["scene"] for s in segs if s.get("scene")), name)
+        disp = _asset_display_name(a.get("file") or "", name)
+        # 防引用段错位污染：s4b 被段16（收车）与段21（缴费窗口）引用时，
+        # 只取与场景名关键词重合最高的段总结环境
+        bigrams = {disp[i:i + 2] for i in range(len(disp) - 1)}
+        if bigrams and len(segs) > 1:
+            scored = [(sum(1 for b in bigrams
+                            if b in (s.get("scene") or "")
+                            or b in (s.get("prompt") or "")), s)
+                      for s in segs]
+            best = max(x[0] for x in scored)
+            if best > 0:
+                segs = [s for sc, s in scored if sc == best]
+        seg_scene = next((s["scene"] for s in segs if s.get("scene")), "")
+        scene_name = disp if disp not in _GENERIC_ASSET_NAMES else \
+            (seg_scene or disp)
         env = list(dict.fromkeys(
             x for x in (_seg_env_line(s) for s in segs) if x))[:2]
         elems: list[str] = []
@@ -2808,7 +2904,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                  and not any(n in e for e in elems)]
         if nouns:
             elems.append("陈设：" + "、".join(nouns[:8]))
-        if "车内" in name:
+        if "车内" in disp:
             scene_name = "轿车车内空间"
         style = next((_seg_style_line(s) for s in segs if _seg_style_line(s)), "")
         body = "；".join(x for x in [
@@ -2927,19 +3023,53 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
         if env:
             body = body.rstrip("。") + f"。使用场景环境：{env}。"
         return body, ""
-    # 道具：取引用段里提到该物件的描述子句
-    key = re.sub(r"^\d+[_-]", "", name)
-    clues = []
+    # 道具：取引用段里提到该物件的描述子句。长名逐字匹配不到时
+    # 用词干/去「道具」后缀核心词的后缀简称模糊匹配（作坊转让协议
+    # 道具→转让协议→协议），长词优先，防只剩资产名空提示词
+    disp = _asset_display_name(a.get("file") or "", name)
+    keys = []
+    for cand in (disp, _stem_descriptive(a.get("file") or "")):
+        cand = re.sub(r"(道具|设定图|参考图|使用图|图)$", "", cand or "")
+        if len(cand) >= 2 and cand not in keys:
+            keys.append(cand)
+    for cand in list(keys):
+        for i in range(1, len(cand) - 1):
+            suffix = cand[i:]
+            if len(suffix) >= 2 and suffix not in keys:
+                keys.append(suffix)
+    keys.sort(key=len, reverse=True)
+    clues, clue_segs = [], []
     for s in segs:
         for sh in s.get("shots") or []:
-            if key and key in sh["text"]:
-                for c in _clauses(sh["text"]):
-                    if key in c and c not in clues:
-                        clues.append(c)
-    body = f"道具图：{name}"
+            clauses = _clauses(sh["text"])
+            for i, c in enumerate(clauses):
+                if any(k in c for k in keys):
+                    # 同镜相邻子句一并取（协议旁的现金/红章），
+                    # 人物/台词子句剔除
+                    for j in (i, i - 1, i + 1, i + 2):
+                        if 0 <= j < len(clauses):
+                            cc = clauses[j]
+                            if cc not in clues and (j == i or _is_file_doc(disp, a.get("file") or "") or any(w in cc for w in ("现金", "红章", "印章", "纸", "木案", "桌", "旁边", "压", "盖", "落款", "票据"))) and not any(
+                                    w in cc for w in _PERSON_WORDS) \
+                                    and "说" not in cc:
+                                clues.append(cc)
+                    if s not in clue_segs:
+                        clue_segs.append(s)
+    clues.sort(key=lambda c: -max(
+        (len(k) for k in keys if k in c), default=0))
+    env = next((_seg_env_line(s) for s in clue_segs
+                if _seg_env_line(s)), "")
+    body = f"道具图：{disp}"
     if clues:
         body += "，" + "；".join(clues[:3])
-    body += "。干净背景，主体完整居中，无人物，无文字无水印。"
+    if env:
+        body += f"。所处环境：{env}"
+    if _is_file_doc(disp, a.get("file") or ""):
+        body += ("。文件纸张平铺特写，印刷标题与文字行清晰成行、"
+                 "红色印章醒目，不出现可读个人信息，干净背景，"
+                 "主体完整居中，无人物，无水印。")
+    else:
+        body += "。干净背景，主体完整居中，无人物，无文字无水印。"
     note = "" if clues else (
         "提示词不完整：引用段里没提取到该道具的描述，"
         "请在确认框补充材质/形状/颜色再生成")
@@ -3105,6 +3235,16 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     results = []
     stopped = None
     for a in todo:
+        # 空提示词拦截：只剩模板空句/道具无描述的图不生成不扣费，
+        # 其余图继续；单张可在确认框补充描述后生成
+        if a.get("kind") != "product" and a.get("prompt_incomplete"):
+            results.append({**a, "status": "skipped_incomplete_prompt",
+                            "error": "提示词不完整已拦截未生成未计费："
+                                     + (a.get("prompt_note") or
+                                        "提示词只剩模板空句，请补充主体描述"),
+                            "note": "提示词不完整已跳过，未计费；"
+                                    "点单张生成补充描述后再生成"})
+            continue
         if a["kind"] == "product":
             imgs = media.product_images(p.root)
             dst = home / a["file"]
@@ -3269,7 +3409,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                  prompt: str = "", suite: str | None = None, confirm: bool = False,
                  provider: str | None = None, model: str | None = None,
                  aspect: str = "", reference_path: str = "",
-                 preview: bool = False) -> dict:
+                 preview: bool = False,
+                 allow_incomplete: bool = False) -> dict:
     """节点页④独立传提示词生成设定图：落 设定图/<素材ID> 并登记资产表，
     与工作室④同源。产品图复制上传原图不重画；Muse 建任务 ¥0；
     API 需 confirm，preview 只估价不生成。"""
@@ -3364,6 +3505,16 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
             prompt_note = (prompt_note + "；" if prompt_note else "") + \
                 f"保脸参考图 {gen_ref['file']} 还没生成，先生成它再生成本图" \
                 "同一张脸更稳（也可直接生成，靠提示词）"
+    # 空提示词拦截：只剩模板空句时预览明示、生成需二次确认
+    # allow_incomplete，防扣费出自由发挥图
+    incomplete = _prompt_template_only(prompt) or bool(
+        prompt_note.startswith("提示词不完整")
+        and _prompt_template_only(summary_raw))
+    if incomplete and not preview and not allow_incomplete:
+        raise ValueError(
+            "提示词不完整已拦截未生成未计费：提示词只剩模板空句，"
+            "没有主体描述，生成会自由发挥。请在确认框补充画面描述，"
+            "或确认仍要生成后再提交")
     mode = "image_to_image" if refs else "text_to_image"
     # 确认框选的通道在此校验（注册清单外模型直接拒绝，不静默换通道）
     provider, model = media.validate_image_channel(provider, model)
@@ -3380,6 +3531,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                              if kind == "character" else "")
         from . import styles as _styles
         return {**out, "file": fname, "prompt_note": prompt_note,
+                "prompt_incomplete": incomplete,
                 "reference_label": refs[0]["label"] if refs else "",
                 "final_prompt": _styles.apply_style_to_prompt(
                     prompt, _styles.project_style(p, ep))}
