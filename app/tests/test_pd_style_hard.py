@@ -124,7 +124,8 @@ def test_custom_asset_preview_and_generate_final_prompt(tmp_path, monkeypatch):
 def test_frontend_style_stale_badge():
     adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
         encoding="utf-8")
-    assert adapter.count("旧画风·已过期") >= 2  # 工作室④ + 节点④
+    # 紧凑卡共用 assetCardMeta（工作室④+节点④两处调用），警告全文在 helper 一处
+    assert "旧画风·已过期" in adapter and adapter.count("assetCardMeta(a,") == 2
     assert "image_provider" in adapter  # 批量确认明示通道
 
 

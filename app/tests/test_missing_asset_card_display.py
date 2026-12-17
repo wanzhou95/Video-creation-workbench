@@ -36,14 +36,15 @@ def test_no_raw_segment_string_on_cards():
     # 旧写法：整串段号直接拼进占位区（截图溢出根源），不许回来
     assert "' · 段' + a.segments.join(',')" not in ADAPTER
     assert "'缺图 · 段' + a.segments.join(',')" not in ADAPTER
-    # 来源行允许列引用段，但必须走 truncLine 截断+title，不裸拼溢出
-    assert "truncLine('来源：③段' + a.segments.join('、')" in ADAPTER
+    # 来源段全量进卡片 title 悬停（紧凑卡），不裸拼溢出
+    assert "'来源：③段' + a.segments.join('、')" in ADAPTER
 
 
 def test_card_filename_and_kind_truncated():
     assert "const truncLine = (text, extra) =>" in ADAPTER
-    # 卡片文件名完整换行显示可复制（assetFileLine），不截断看不清
-    assert "assetFileLine(a)" in ADAPTER and "word-break:break-all" in ADAPTER
+    # 紧凑卡：文件名单行省略号+title全名（assetCardMeta，工作室/节点共用）
+    assert "const assetCardMeta = (a, kindText) => {" in ADAPTER
+    assert ADAPTER.count("assetCardMeta(a,") == 2
     assert "a.group || a.name" in ADAPTER  # 人物按造型分组展示
     # 生成/上传按钮接线不变
     assert 'data-pd-asset-gen="' in ADAPTER
@@ -73,3 +74,17 @@ def test_materials_and_dialog_lists_contained():
     assert "listSummaryText(missNames, '张')" in ADAPTER
     assert "segRefText(noSel.map(s => s.index))" in ADAPTER
     assert "listSummaryText(concatPreview.missing, '镜')" in ADAPTER
+
+
+def test_compact_asset_card_no_ready_row():
+    # 已就绪不占行；排队/生成中/失败状态保留
+    assert "exists ? '✅ 已就绪'" not in ADAPTER
+    for token in ("⏳ 排队中", "⏳ 生成中", "❌ 生成失败", "✅ 已生成"):
+        assert token in ADAPTER, token
+    # 警告合并一行短标签，全文进 title；一致性/上传提示进详情 title
+    for token in ("⚠旧画风", "⚠人物表过期", "a.consistency_note || ''",
+                  "上传任意图片，自动按此名对应：' + a.file"):
+        assert token in ADAPTER, token
+    # 按钮两行：素材库/下载不再整行 flex:1 1 100%，与生成/上传并排
+    assert "🗂 素材库</button>" in ADAPTER
+    assert ADAPTER.count("flex:1 1 0;padding-left:4px") == 2

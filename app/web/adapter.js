@@ -181,9 +181,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
      （登记资产/设定图及历史版本/输入素材），预览+搜索+来源筛选，
      选中确认覆盖后复制落盘为该设定图，取消不改动。 */
   const pdLibraryBtn = a =>
-    '<button class="btn btn-ghost btn-sm" style="flex:1 1 100%;padding-left:4px;padding-right:4px" ' +
+    '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;padding-left:4px;padding-right:4px" ' +
     'data-pd-library="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' +
-    (a.exists ? '1' : '') + '" title="从本项目素材库选一张图用作这张设定图（等同上传替换，旧图备份历史）">🗂 从素材库选择</button>';
+    (a.exists ? '1' : '') + '" title="从素材库选择：从本项目素材库选一张图用作这张设定图（等同上传替换，旧图备份历史）">🗂 素材库</button>';
   const bindPdLibraryPick = (scope, ep, reload) => {
     if (!scope) return;
     scope.querySelectorAll('[data-pd-library]').forEach(btn => {
@@ -273,7 +273,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
      缺图卡不渲染下载。批量打包已就绪图 zip（内含同名+清单），
      无已就绪时禁用并明示原因。 */
   const pdAssetDownloadBtn = a => (a.exists && a.path)
-    ? '<a class="btn btn-ghost btn-sm" style="flex:1 1 100%;padding-left:4px;padding-right:4px;text-align:center" href="/api/projects/' +
+    ? '<a class="btn btn-ghost btn-sm" style="flex:1 1 0;padding-left:4px;padding-right:4px;text-align:center" href="/api/projects/' +
       encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
       '&download=1&dl_name=' + encodeURIComponent(a.file) + '" download title="' +
       esc('下载 ' + a.file + '（文件名与卡片显示一致）') + '">⬇ 下载</a>'
@@ -297,7 +297,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     ['queued', 'running'].includes(a.job.status);
   const assetStatusText = a => {
     const j = a && a.job;
-    if (!j) return a && a.exists ? '✅ 已就绪' : '';
+    if (!j) return '';  // 已就绪不显示，缺图/排队/生成中/失败才显示
     if (j.status === 'queued' && j.phase === 'muse_task')
       return '⏳ Muse 队列排队中 · 等巡检生成回写后确认登记' +
         (j.task_id ? ' · 任务 ' + j.task_id : '') + ' · 不要重复点';
@@ -313,7 +313,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (j.status === 'cancelled')
       return '已取消：' + String(j.error || '未生成未计费').slice(0, 100);
     if (j.status === 'done')
-      return a.exists ? '✅ 已就绪' : '✅ 已生成';
+      return a.exists ? '' : '✅ 已生成';
     return '';
   };
   const assetProgressHtml = d => {
@@ -510,7 +510,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '<button class="btn btn-ghost btn-sm" data-pd-orphan-clean-all="1">' +
       '全部清理未引用旧图（' + list.length + ' 张）</button></div>' +
       '<div style="display:flex;flex-wrap:wrap;gap:10px">' + list.map(a =>
-        '<div style="width:150px;display:flex;flex-direction:column;gap:5px;opacity:.85">' +
+        '<div style="width:150px;display:flex;flex-direction:column;gap:4px;opacity:.85">' +
         '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
         encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) +
         '" target="_blank" title="' + esc(a.file) + '"><img src="/api/projects/' +
@@ -778,15 +778,38 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   const truncLine = (text, extra) =>
     '<div title="' + esc(text) + '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
     'white-space:nowrap' + (extra || '') + '">' + esc(text) + '</div>';
-  /* ④卡片文件名完整换行显示（可选中复制）+ 来源明示：
-     ③哪几段引用、提示词里写的原始路径（外部资产包目录） */
-  const assetFileLine = a =>
-    '<div title="' + esc(a.file) + '" style="max-width:150px;word-break:break-all;' +
-    'user-select:text">' + esc(a.file) + '</div>' +
-    ((a.segments && a.segments.length)
-      ? truncLine('来源：③段' + a.segments.join('、') + '引用' +
-          (a.source ? '（' + a.source + '）' : ''))
-      : '');
+  /* ④设定图卡紧凑信息（工作室/节点同源）：文件名1行 + 类别/来源1行 +
+     警告合并1行；来源段全量/一致性锚点/上传提示/警告全文进 title 悬停，
+     信息不丢。已就绪不占行，状态行只报排队/生成中/失败。 */
+  const assetCardMeta = (a, kindText) => {
+    const segShort = (a.segments && a.segments.length)
+      ? '③段' + a.segments.slice(0, 3).join('、') +
+        (a.segments.length > 3 ? '…' : '') : '';
+    const detail = [a.file, kindText,
+      (a.segments && a.segments.length)
+        ? '来源：③段' + a.segments.join('、') + '引用' +
+          (a.source ? '（' + a.source + '）' : '') : '',
+      a.consistency_note || '',
+      '上传任意图片，自动按此名对应：' + a.file].filter(Boolean).join('\n');
+    const warns = [
+      a.style_stale ? ['⚠旧画风', '⚠ 旧画风·已过期，重新生成走当前画风'] : null,
+      a.character_table_stale
+        ? ['⚠人物表过期', '⚠ 人物表已更新·人物图过期，重新生成走新表'] : null,
+      a.prompt_note ? [(a.prompt_incomplete ? '⛔' : '⚠') + '提示词',
+        (a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note] : null,
+    ].filter(Boolean);
+    return '<div title="' + esc(detail) + '" style="max-width:150px;overflow:hidden;' +
+      'text-overflow:ellipsis;white-space:nowrap;user-select:text;font-weight:600;' +
+      'color:var(--txt)">' + esc(a.file) + '</div>' +
+      truncLine([kindText, segShort].filter(Boolean).join(' · ')) +
+      (warns.length
+        ? '<div title="' + esc(warns.map(w => w[1]).join('\n')) +
+          '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
+          'white-space:nowrap;color:' +
+          (a.prompt_incomplete ? '#ff8a8e;font-weight:600' : '#e8c476') + '">' +
+          esc(warns.map(w => w[0]).join(' · ')) + '</div>'
+        : '');
+  };
 
   /* ⑤段卡片紧凑网格（工作室⑤/节点③⑤共用）：68 段不再一字竖排整行高卡，
      宽屏多列、窄屏减列；顶部 sticky 工具条做状态统计/筛选/段号跳转。
@@ -3993,21 +4016,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             pdAssetsDownloadZipBtn(d, ep) + '</p>' +
             assetProgressHtml(d) +
             '<div style="display:flex;flex-wrap:wrap;gap:12px">' + d.assets.map(a =>
-              '<div style="width:150px;display:flex;flex-direction:column;gap:5px">' + (a.exists
+              '<div style="width:150px;display:flex;flex-direction:column;gap:4px">' + (a.exists
                 ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
                   encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) + '" target="_blank" title="' + esc(a.file) + '"><img src="/api/projects/' +
                   encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) +
                   '" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>'
                 : missingAssetBox(a)) +
-              '<div style="font-size:12px;color:var(--txt2);line-height:1.5">' +
-              assetFileLine(a) +
-              truncLine((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) +
-                (a.role_label ? ' · ' + a.role_label : '') + (a.custom ? ' · 自定义' : '')) +
-              (a.consistency_note ? truncLine(a.consistency_note) : '') +
-              (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
-              (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
-              (a.prompt_note ? truncLine((a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note, a.prompt_incomplete ? ';color:#ff8a8e;font-weight:600' : ';color:#e8c476') : '') +
-              truncLine('上传任意图片，自动按此名对应：' + a.file, ';color:#e8c476') + '</div>' +
+              '<div style="font-size:12px;color:var(--txt2);line-height:1.4">' +
+              assetCardMeta(a, (kindLabel[a.kind] || a.kind) + ' · ' +
+                (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : '') +
+                (a.custom ? ' · 自定义' : '')) + '</div>' +
               '<div data-asset-status="' + esc(a.file) + '" style="font-size:12px;line-height:1.5;color:' +
               (a.job && a.job.status === 'error' ? '#ff8a8e' : 'var(--txt2)') + '">' +
               esc(assetStatusText(a)) + '</div>' +
@@ -7126,13 +7144,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             const img = a.exists
               ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" target="_blank" title="${esc(a.file)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>`
               : missingAssetBox(a);
-            return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}` +
-              `<div class="hint" style="line-height:1.5">${assetFileLine(a)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : ''))}` +
-              (a.consistency_note ? truncLine(a.consistency_note) : '') +
-              (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
-              (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
-              (a.prompt_note ? truncLine((a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note, a.prompt_incomplete ? ';color:#ff8a8e;font-weight:600' : ';color:#e8c476') : '') +
-              `${truncLine('上传任意图片，自动按此名对应：' + a.file, ';color:#e8c476')}</div>` +
+            return `<div style="width:150px;display:flex;flex-direction:column;gap:4px">${img}` +
+              '<div class="hint" style="line-height:1.4">' +
+              assetCardMeta(a, (kindLabel[a.kind] || a.kind) + ' · ' +
+                (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : '')) +
+              '</div>' +
               `<div data-asset-status="${esc(a.file)}" style="font-size:12px;line-height:1.5;color:${a.job && a.job.status === 'error' ? '#ff8a8e' : 'var(--txt2)'}">${esc(assetStatusText(a))}</div>` +
               '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
