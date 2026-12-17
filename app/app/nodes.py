@@ -1214,7 +1214,7 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
             dialogue_voice=bool(dialogue_voice), node_id=node_id or "video")
         return {"suite": "api", "job": media.run_video_spec(p, spec, ep=ep)}
     if kind == "text":
-        return {"suite": "api", "text": _run_text(prompt, params)}
+        return {"suite": "api", "text": _run_text(prompt, params, p, ep)}
     raise NodeError(f"未知生成类型: {kind}")
 
 
@@ -1257,9 +1257,11 @@ def _preview(p: Project, *, ep, suite, kind, mode, prompt, node_id, params, refe
             "note": "文本按 token 计费（方舟 DeepSeek 空闲时段约输入¥1/输出¥4 每百万 tokens，高峰更高，估算），preview 不估价"}
 
 
-def _run_text(prompt: str, params: dict) -> str:
+def _run_text(prompt: str, params: dict, p=None, ep: str = "EP001") -> str:
     from .llm import LLMClient
     client = LLMClient.from_settings(settings, params.get("model"))
+    if p is not None:
+        client.cost_context = (p.root.name, ep, "node-text")
     return client.chat([{"role": "user", "content": prompt}], []).text
 
 

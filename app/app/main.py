@@ -1200,53 +1200,48 @@ def job_stream(jid: str, request: Request):
 
 
 @app.get("/api/costs")
-def cost_dashboard(request: Request, pid: str | None = None, days: int = 30):
-    """成本看板：从 media.db 聚合 + 可选按项目筛选。
-    返回累计费用 / 总秒数 / 任务数 / 成功率 / 模型分组 / 状态分组。
+def cost_dashboard(request: Request, pid: str | None = None,
+                   days: int | None = None):
+    """本项目成本（2026-12-17 定版）：按项目累计，不滚动窗口。
+
+    pid 给定 = 该项目累计（带项目名）；不给 = 全部可见真实项目合计
+    （admin 全部、普通账号仅自己项目；mock/假 pid 永不计入）。
+    明细 categories：文本/设定图/视频/音频/Muse 的数量×单价/总价；
+    pending 单列不计总价，失败已扣计入并单列，退款冲减。
+    days 仅兼容旧调用（传了才按天过滤），前端已不再传。
     """
-    from .media import _db, _DB_LOCK
-    cutoff = time.time() - days * 86400
-    with _DB_LOCK, _db() as conn:
-        where = ["created_at >= ?"]; args: list = [cutoff]
-        visible = _visible_pids(_auth_user(request) or {})
-        if pid:
-            if visible is not None and pid not in visible:
-                raise HTTPException(404, "项目不存在")
-            where.append("pid = ?"); args.append(pid)
-        elif visible is not None:
-            if visible:
-                where.append("pid IN (%s)" % ",".join("?" * len(visible)))
-                args.extend(sorted(visible))
-            else:
-                where.append("1 = 0")
-        q = "SELECT status, model, resolution, seconds, cost, suite FROM media_jobs WHERE " + " AND ".join(where)
-        rows = conn.execute(q, args).fetchall()
-    total_cost = sum(r["cost"] or 0 for r in rows)
-    total_sec = sum(r["seconds"] or 0 for r in rows)
-    ok_count = sum(1 for r in rows if r["status"] in ("succeeded", "collected"))
-    fail_count = sum(1 for r in rows if r["status"] == "failed")
-    by_model: dict[str, dict] = {}
-    for r in rows:
-        m = r["model"] or "未知"
-        by_model.setdefault(m, {"seconds": 0, "cost": 0, "count": 0})
-        by_model[m]["seconds"] += r["seconds"] or 0
-        by_model[m]["cost"] += r["cost"] or 0
-        by_model[m]["count"] += 1
-    by_suite: dict[str, dict] = {}
-    for r in rows:
-        d = by_suite.setdefault(r["suite"] or "api", {"cost": 0, "count": 0, "seconds": 0})
-        d["cost"] += r["cost"] or 0; d["count"] += 1; d["seconds"] += r["seconds"] or 0
-    return {
-        "by_suite": {k: {**v, "cost": round(v["cost"], 2)} for k, v in by_suite.items()},
-        "range_days": days,
-        "total_cost": round(total_cost, 2),
-        "total_seconds": total_sec,
-        "job_count": len(rows),
-        "success_rate": (round(ok_count / len(rows) * 100, 1) if rows else 0),
-        "ok": ok_count, "failed": fail_count,
-        "by_model": {m: {k: round(v, 2) if isinstance(v, float) else v for k, v in d.items()}
-                     for m, d in by_model.items()},
-    }
+    from . import costs as cost_ledger
+    user = _auth_user(request) or {}
+    real = {p.root.name: p for p in list_projects()}
+    visible = _visible_pids(user)
+    if pid:
+        if pid not in real or (visible is not None and pid not in visible):
+            raise HTTPException(404, "项目不存在")
+        pids = {pid}
+        title = pid
+        try:
+            cfg = json.loads(real[pid].config_path.read_text(encoding="utf-8"))
+            title = cfg.get("title") or pid
+        except Exception:  # noqa: BLE001 标题读不到用 pid，不编造
+            pass
+        scope = {"type": "project", "pid": pid, "title": title,
+                 "label": f"本项目成本（{title}）"}
+    else:
+        pids = set(real) if visible is None else (set(real) & visible)
+        scope = {"type": "all", "pid": None, "title": None,
+                 "label": "全部项目成本合计"}
+    agg = cost_ledger.project_costs(pids, days=days)
+    notes = ["按项目累计（不滚动）；pending 不计入总价；"
+             "文本按实际 token 估算（方舟 DeepSeek 高峰/空闲价，缓存未计）"]
+    if agg["categories"]["text"]["count"] == 0:
+        notes.append("历史文本未入账（文本入账上线前的①②③费用无记录，不编造）")
+    if agg["categories"]["text"]["unknown_price_calls"]:
+        notes.append("部分文本通道单价未登记：只记次数/token，未计入总价")
+    if agg["failed_uncounted"]["count"]:
+        notes.append(f"{agg['failed_uncounted']['count']} 条历史失败无已扣标记，"
+                     "未计入总价（可能已扣未记录，以平台流水为准）")
+    return {**agg, "scope": scope, "range_days": days, "notes": notes,
+            "by_suite": {}}
 
 
 def _stage_prereq_error(p: Project, ep: str, stage: str) -> str | None:

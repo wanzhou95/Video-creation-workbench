@@ -2793,6 +2793,10 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
         material.append(f"# {fname}\n"
                         + f.read_text(encoding="utf-8",
                                       errors="replace")[:30000])
+    try:
+        client.cost_context = (p.root.name, ep, "character-table")
+    except Exception:  # noqa: BLE001
+        pass
     reply = client.chat(
         [{"role": "system", "content": "你是短剧编剧，只输出人物表。"},
          {"role": "user", "content": instruction + "\n\n"
@@ -4006,6 +4010,18 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     if seg["missing"]:
         raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     spec = model_spec(model)
+    _charged = {"charged": False, "provider_task_id": "", "refunded": None}
+    _orig_cb = progress_cb
+    def progress_cb(**kw):  # noqa: F811 包装：捕获已扣费信号供失败入账
+        if kw.get("charged"):
+            _charged["charged"] = True
+        if kw.get("provider_task_id"):
+            _charged["provider_task_id"] = kw["provider_task_id"]
+            _charged["charged"] = True
+        if kw.get("refunded") not in (None, ""):
+            _charged["refunded"] = kw["refunded"]
+        if _orig_cb:
+            _orig_cb(**kw)
     if progress_cb:
         progress_cb(phase="submitting", provider_status="")
     from . import styles as _styles
@@ -4048,6 +4064,48 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     out, version = media.versioned_output_path(out_dir, f"SEG-{index:02d}", ".mp4")
     price = segment_price(model, seg["duration"], resolution)
     client = client or httpx.Client(timeout=120)
+    try:
+        return _run_segment_provider(p, ep, index, model=model, spec=spec,
+                                     seg=seg, status=status, prompt=prompt,
+                                     image_paths=image_paths, ratio=ratio,
+                                     out=out, version=version, price=price,
+                                     resolution=resolution,
+                                     instruction=instruction, client=client,
+                                     progress_cb=progress_cb, settings=settings,
+                                     media=media)
+    except Exception as exc:  # noqa: BLE001 已扣费失败入账后原样抛出
+        refunded = getattr(exc, "refunded", None)
+        if refunded in (None, ""):
+            refunded = _charged.get("refunded")
+        charged = bool(_charged.get("charged")
+                       or getattr(exc, "charged_unknown", False)
+                       or getattr(exc, "task_id", ""))
+        if charged:
+            try:
+                media._record_job(
+                    id=f"SEG-{index:02d}-fail-{int(time.time() * 1000)}",
+                    pid=p.root.name, ep=ep, shot=f"SEG-{index:02d}",
+                    provider=model, model=spec["model_id"],
+                    seconds=seg["duration"],
+                    price=price["unit_price_per_second"], cost=price["cost"],
+                    status="failed", suite="api", version=version,
+                    node_type="segment", node_id=f"SEG-{index:02d}",
+                    task_file="",
+                    params_json=json.dumps(
+                        {"resolution": resolution, "charged": True,
+                         "refunded": refunded,
+                         "provider_task_id": (_charged.get("provider_task_id")
+                                              or getattr(exc, "task_id", ""))},
+                        ensure_ascii=False),
+                    error=str(exc)[:300], created_at=time.time())
+            except Exception:  # noqa: BLE001 入账失败不掩盖原错误
+                pass
+        raise
+
+
+def _run_segment_provider(p, ep, index, *, model, spec, seg, status, prompt,
+                          image_paths, ratio, out, version, price, resolution,
+                          instruction, client, progress_cb, settings, media):
     if spec["provider"] == "dashscope":
         if not settings.wan3_configured:
             raise ValueError("DASHSCOPE_API_KEY 未配置（填 app/.env 后重启）")

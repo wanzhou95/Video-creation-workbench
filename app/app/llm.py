@@ -63,6 +63,9 @@ class LLMClient:
         self.used_model = channels[0]["model"]
         self.fallback_model = channels[1]["model"] if len(channels) > 1 else ""
         self._clients: dict[int, object] = {}
+        # 成本入账上下文 (pid, ep, stage)：调用方设置后每次成功 chat 按
+        # 实际 token 记入本项目文本成本（costs.record_text）；未设置不记。
+        self.cost_context: tuple | None = None
 
     @classmethod
     def from_settings(cls, settings, model_override: str | None = None) -> "LLMClient":
@@ -90,6 +93,7 @@ class LLMClient:
                     self.used_model = ch["model"]
                     log.info("文本通道命中: %s (model=%s%s)", ch["label"], ch["model"],
                              "，兜底" if idx else "")
+                    self._record_cost(ch, reply)
                     return reply
                 except Exception as e:
                     last_err = e
@@ -107,6 +111,7 @@ class LLMClient:
             self.used_fallback = False
             self.used_label = self.channels[0]["label"]
             self.used_model = self.channels[0]["model"]
+            self._record_cost(self.channels[0], reply)
             return reply
         except Exception as e:
             last_err = e
@@ -116,6 +121,17 @@ class LLMClient:
         if last_err is not None:
             raise last_err
         raise RuntimeError("LLMClient.chat: 未知失败")
+
+    def _record_cost(self, ch: dict, reply: Reply) -> None:
+        if not self.cost_context:
+            return
+        try:
+            from . import costs
+            pid, ep, stage = self.cost_context
+            costs.record_text(pid, ep, stage, ch.get("provider") or "",
+                              ch.get("model") or "", reply.usage)
+        except Exception:  # noqa: BLE001 入账失败不阻塞生成
+            pass
 
     def _call(self, idx: int, messages: list[dict], tools: list[dict]) -> Reply:
         """单次 chat.completions 调用：带工具表，解析回包为 Reply。"""

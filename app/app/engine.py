@@ -500,6 +500,10 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     if client is None:
         from .config import settings as s
         client = LLMClient.from_settings(s)
+    try:
+        client.cost_context = (project.root.name, ep, stage_id)
+    except Exception:  # noqa: BLE001 mock client 无此属性也不阻塞
+        pass
     turns = max_turns or settings.max_turns_per_stage
     budget = float(max_seconds or settings.max_stage_seconds)
     deadline = time.monotonic() + budget

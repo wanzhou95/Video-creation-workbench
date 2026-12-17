@@ -7887,17 +7887,85 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     renderProducePanel();   // 页面加载后立刻拉真实 outputs / jobs 渲染生产面板
   })();
 
-  /* ---------------- 顶栏成本（后端为唯一来源） ---------------- */
-  /** 顶栏「本轮成本」= 该项目近 24h 的真实花费（media.db 聚合），不再由前端累加假单价。 */
+  /* ---------------- 顶栏成本：本项目累计（后端账本为唯一来源） ---------------- */
+  /** 顶栏「本项目成本（项目名）」= 该项目累计（不滚动窗口）；无当前项目
+      显示全部可见项目合计并明示。点击展开文本/设定图/视频数量×单价明细。 */
+  let _costData = null;
+  function _costRows(c) {
+    const cats = c.categories || {};
+    const money = v => '¥' + Number(v || 0).toFixed(2);
+    const breakdown = (cat, unit) => Object.values(cat.price_breakdown || {})
+      .map(b => unit === 's'
+        ? `¥${b.price}/秒×${Math.round(b.seconds)}s（${b.count}段）`
+        : `¥${b.price}×${b.count}`).join(' + ');
+    const row = (label, detail, total) =>
+      `<div style="display:flex;justify-content:space-between;gap:16px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.07)">
+         <span>${label}<div style="color:#7a8393;font-size:12px">${detail}</div></span>
+         <b>${money(total)}</b></div>`;
+    const t = cats.text || {}, im = cats.image || {}, v = cats.video || {},
+          au = cats.audio || {}, mu = cats.muse || {};
+    let html = '';
+    html += row('文本（①②③等）',
+      `${t.count || 0} 次调用 · 输入 ${t.prompt_tokens || 0} / 输出 ${t.completion_tokens || 0} tokens（估算）`
+      + (t.unknown_price_calls ? ` · ${t.unknown_price_calls} 次单价未登记未计价` : ''), t.total);
+    html += row('设定图', `${im.count || 0} 张` + (breakdown(im) ? ' · ' + breakdown(im) : ''), im.total);
+    html += row('视频', `${v.count || 0} 段 · ${Math.round(v.seconds || 0)}s`
+      + (breakdown(v, 's') ? ' · ' + breakdown(v, 's') : ''), v.total);
+    if (au.count) html += row('音频', `${au.count} 条`, au.total);
+    html += row('Muse', `${mu.count || 0} 次`, mu.total);
+    if (c.pending && c.pending.count)
+      html += row('进行中（不计入总价）', `${c.pending.count} 个任务预估`, c.pending.estimated);
+    if (c.failed_charged && c.failed_charged.count)
+      html += row('失败已扣费（已计入）', `${c.failed_charged.count} 条`, c.failed_charged.total);
+    if (c.refunded_total) html += row('退款冲减', '已从总价扣除', -c.refunded_total);
+    html += `<div style="display:flex;justify-content:space-between;padding:7px 0 2px">
+               <b>合计</b><b>${money(c.total_cost)}</b></div>`;
+    (c.notes || []).forEach(n => {
+      html += `<div style="color:#7a8393;font-size:12px;margin-top:3px">${esc(n)}</div>`;
+    });
+    return html;
+  }
   async function syncTopbarCost() {
     const el = document.getElementById('tbCostNum');
-    if (!el || !LIVE || !PID) return;
+    const label = document.getElementById('tbCostLabel');
+    if (!el || !LIVE) return;
     try {
-      const c = await api('/api/costs?days=1&pid=' + encodeURIComponent(PID));
+      const c = await api(PID ? '/api/costs?pid=' + encodeURIComponent(PID) : '/api/costs');
+      _costData = c;
+      if (label) label.textContent = (c.scope && c.scope.label) || '本项目成本';
       el.textContent = '¥' + Number(c.total_cost || 0).toFixed(2);
-      el.title = `近 24h 实际扣费 · ${c.job_count} 个任务 · 成功率 ${c.success_rate}%`;
+      const box = document.getElementById('tbCost');
+      if (box) box.title = '点击看文本/设定图/视频成本明细 · 按项目累计';
+      const panel = document.getElementById('costPanel');
+      if (panel && panel.style.display !== 'none') _paintCostPanel();
     } catch (e) {}
   }
+  function _paintCostPanel() {
+    const panel = document.getElementById('costPanel');
+    if (!panel || !_costData) return;
+    panel.innerHTML = `<b>${esc((_costData.scope && _costData.scope.label) || '成本明细')}</b>`
+      + `<div style="margin-top:6px">${_costRows(_costData)}</div>`;
+  }
+  document.addEventListener('click', async e => {
+    const box = document.getElementById('tbCost');
+    if (!box) return;
+    let panel = document.getElementById('costPanel');
+    if (box.contains(e.target)) {
+      if (!panel) {
+        panel = document.createElement('div');
+        panel.id = 'costPanel';
+        panel.style.cssText = 'position:fixed;top:52px;right:16px;z-index:9999;width:min(430px,92vw);'
+          + 'background:#141922;border:1px solid rgba(255,255,255,.14);border-radius:12px;'
+          + 'padding:14px 16px;box-shadow:0 12px 40px rgba(0,0,0,.5);font-size:13px';
+        document.body.appendChild(panel);
+      }
+      const open = panel.style.display !== 'none' && panel.innerHTML;
+      panel.style.display = open ? 'none' : 'block';
+      if (!open) { panel.innerHTML = '加载成本明细…'; await syncTopbarCost(); _paintCostPanel(); }
+    } else if (panel && !panel.contains(e.target)) {
+      panel.style.display = 'none';
+    }
+  });
 
   /* ---------------- 后端不可达时的显式提示 ---------------- */
   /** 以前这里会回落到静态快照让人以为数据是活的；现在直接挂一条红色横幅，说明真实原因。 */
@@ -8411,22 +8479,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       all = await api('/api/costs');
       mine = await api('/api/costs?pid=' + encodeURIComponent(PID));
     } catch (e) { body.innerHTML = `<div class="muted">加载失败：${e.message}</div>`; return; }
-    const row = (label, val, cls = '') => `<tr><td style="padding:3px 0;color:#7a8393">${label}</td><td style="padding:3px 0;text-align:right" class="${cls}">${val}</td></tr>`;
-    let models = '';
-    if (all.by_model) for (const [m, d] of Object.entries(all.by_model)) {
-      models += row(`${m} · ${d.count} 镜`, `¥${d.cost} / ${d.seconds}s`);
-    }
     body.innerHTML = `
-      <table style="width:100%;max-width:480px;font-size:13px">
-        ${row('近 30 天累计', `¥${all.total_cost}`, 'cwarn')}
-        ${row('总秒数', all.total_seconds + 's')}
-        ${row('任务数', all.job_count)}
-        ${row('成功率', all.success_rate + '%')}
-        <tr><td colspan="2" style="height:8px"></td></tr>
-        ${row(`当前项目 ${PID}`, `¥${mine.total_cost}`)}
-      </table>
-      ${models ? `<div style="margin-top:6px;color:#7a8393">模型分组：</div><table style="width:100%;max-width:480px;font-size:12px">${models}</table>` : ''}
-      <div class="sub" style="margin-top:6px">数据来源：media.db 流水（CLI 和前端生产都在）</div>`;
+      <div style="max-width:560px;font-size:13px">
+        <b>${esc((mine.scope && mine.scope.label) || '本项目成本')}</b>
+        <div style="margin:6px 0 14px">${_costRows(mine)}</div>
+        <b>${esc((all.scope && all.scope.label) || '全部项目成本合计')}</b>
+        <div style="margin-top:6px">${_costRows(all)}</div>
+      </div>
+      <div class="sub" style="margin-top:6px">按项目累计（不滚动）；pending 不计入总价，文本按 token 估算</div>`;
   }
 
   /* ---------------- 三 tab 初始化：动态插 DOM（不改原型 HTML） ---------------- */
