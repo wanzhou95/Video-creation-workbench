@@ -177,6 +177,97 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     (r.unmatched.length ? '；多出未对应未上传 ' + r.unmatched.length +
       ' 张（' + r.unmatched.join('、') + '）' : '') +
     (r.failed.length ? '；失败 ' + r.failed.length + ' 张（' + r.failed.join('；') + '）' : '');
+  /* ④从素材库选择（工作室/节点同源）：弹窗列本项目素材库图片
+     （登记资产/设定图及历史版本/输入素材），预览+搜索+来源筛选，
+     选中确认覆盖后复制落盘为该设定图，取消不改动。 */
+  const pdLibraryBtn = a =>
+    '<button class="btn btn-ghost btn-sm" style="flex:1 1 100%;padding-left:4px;padding-right:4px" ' +
+    'data-pd-library="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' +
+    (a.exists ? '1' : '') + '" title="从本项目素材库选一张图用作这张设定图（等同上传替换，旧图备份历史）">🗂 从素材库选择</button>';
+  const bindPdLibraryPick = (scope, ep, reload) => {
+    if (!scope) return;
+    scope.querySelectorAll('[data-pd-library]').forEach(btn => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.onclick = async () => {
+        const [file, kind, name, exists] = btn.dataset.pdLibrary.split('|');
+        let mats = [];
+        try {
+          const d = await api('/api/projects/' + encodeURIComponent(PID) + '/materials');
+          mats = (d.materials || []).filter(m => m.kind === 'image' && m.path);
+        } catch (e) { notify('素材库加载失败：' + e.message); return; }
+        if (!mats.length) { notify('素材库里还没有图片，先生成或上传素材'); return; }
+        const srcOf = m => m.path.includes('/历史/') ? '历史版本'
+          : m.path.includes('设定图') ? '设定图'
+          : m.path.startsWith('输入/') ? '输入素材'
+          : m.origin === 'asset' ? '登记资产' : '其他素材';
+        const overlay = document.createElement('div');
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+        overlay.innerHTML =
+          '<div style="background:var(--panel,#1b1e28);color:var(--txt,#eee);border:1px solid var(--line,#333);border-radius:14px;max-width:920px;width:100%;max-height:88vh;display:flex;flex-direction:column;padding:16px">' +
+          '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+          '<b style="font-size:15px;flex:1;min-width:200px">🗂 从素材库选择 → ' + esc(name) + '（' + esc(file) + '）</b>' +
+          '<input id="pdLibSearch" placeholder="搜索名称/路径" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px 10px;min-width:180px">' +
+          '<select id="pdLibFilter" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px">' +
+          ['全部', '设定图', '历史版本', '登记资产', '输入素材', '其他素材'].map(x =>
+            '<option value="' + x + '">' + x + '</option>').join('') + '</select></div>' +
+          '<div id="pdLibGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;overflow:auto;margin:14px 0"></div>' +
+          '<div style="display:flex;gap:10px;justify-content:flex-end;align-items:center">' +
+          '<span id="pdLibSel" style="flex:1;font-size:12px;color:var(--txt2,#9aa)"></span>' +
+          '<button class="btn btn-ghost btn-sm" id="pdLibCancel">取消</button>' +
+          '<button class="btn btn-primary btn-sm" id="pdLibOk" disabled>用作这张设定图</button></div></div>';
+        document.body.appendChild(overlay);
+        let selected = null;
+        const grid = overlay.querySelector('#pdLibGrid');
+        const render = () => {
+          const q = overlay.querySelector('#pdLibSearch').value.trim().toLowerCase();
+          const f = overlay.querySelector('#pdLibFilter').value;
+          const list = mats.filter(m => (f === '全部' || srcOf(m) === f) &&
+            (!q || (m.name + ' ' + m.path).toLowerCase().includes(q)));
+          grid.innerHTML = list.length ? list.map(m =>
+            '<div data-lib-path="' + esc(m.path) + '" style="border:2px solid ' +
+            (selected === m.path ? '#7c6cff' : 'var(--line,#333)') +
+            ';border-radius:10px;padding:6px;cursor:pointer;min-width:0">' +
+            '<img src="/api/projects/' + encodeURIComponent(PID) +
+            '/nodes/asset/file?path=' + encodeURIComponent(m.path) +
+            '" style="width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px;display:block" loading="lazy">' +
+            '<div title="' + esc(m.path) + '" style="font-size:11px;line-height:1.5;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+            esc(m.name) + ' · ' + srcOf(m) + '</div></div>').join('')
+            : '<p style="color:var(--txt2,#9aa)">没有符合的图片，换个关键词或筛选。</p>';
+          grid.querySelectorAll('[data-lib-path]').forEach(card => {
+            card.onclick = () => {
+              selected = card.dataset.libPath;
+              overlay.querySelector('#pdLibSel').textContent = '已选：' + selected;
+              overlay.querySelector('#pdLibOk').disabled = false;
+              render();
+            };
+          });
+        };
+        overlay.querySelector('#pdLibSearch').oninput = render;
+        overlay.querySelector('#pdLibFilter').onchange = render;
+        render();
+        const close = () => overlay.remove();
+        overlay.querySelector('#pdLibCancel').onclick = close;
+        overlay.onclick = e => { if (e.target === overlay) close(); };
+        overlay.querySelector('#pdLibOk').onclick = async () => {
+          if (!selected) return;
+          if (exists && !(await appConfirm({ icon: '🗂', title: '确认覆盖设定图',
+              msg: '用素材库图片「' + selected + '」覆盖 ' + file +
+                '？旧图会备份到设定图/历史/，源素材保留不动。',
+              okText: '确认用作设定图' }))) return;
+          try {
+            const r = await api('/api/projects/' + encodeURIComponent(PID) +
+              '/product-drama/assets/from-library?ep=' + encodeURIComponent(ep),
+              { method: 'POST', body: JSON.stringify(
+                  { kind, name, file_id: file, path: selected }) });
+            close();
+            notify('已从素材库选图用作 ' + r.file + '（源：' + r.source_path + '）');
+            await reload();
+          } catch (e) { notify('选图失败：' + e.message); }
+        };
+      };
+    });
+  };
   /* ④设定图下载（工作室/节点//short 同源）：单张走文件接口
      download=1&dl_name=卡片显示文件名，后端 Content-Disposition 原名；
      缺图卡不渲染下载。批量打包已就绪图 zip（内含同名+清单），
@@ -3915,7 +4006,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (a.consistency_note ? truncLine(a.consistency_note) : '') +
               (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
               (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
-              (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
+              (a.prompt_note ? truncLine((a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note, a.prompt_incomplete ? ';color:#ff8a8e;font-weight:600' : ';color:#e8c476') : '') +
               truncLine('上传任意图片，自动按此名对应：' + a.file, ';color:#e8c476') + '</div>' +
               '<div data-asset-status="' + esc(a.file) + '" style="font-size:12px;line-height:1.5;color:' +
               (a.job && a.job.status === 'error' ? '#ff8a8e' : 'var(--txt2)') + '">' +
@@ -3930,8 +4021,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               '<label class="btn btn-ghost btn-sm" title="' + esc('上传任意图片，自动按资产名对应：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
               'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' + (a.exists ? '1' : '') + '"></label>' +
-              pdAssetDownloadBtn(a) + '</div></div>').join('') + '</div>' +
+              pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>').join('') + '</div>' +
             pdUnreferencedHtml(d);
+          bindPdLibraryPick(pdBox, ep, async () => openNodeWorkbench());
           bindCharTableGen(pdBox, ep, async () => openNodeWorkbench());
           bindPdUnreferenced(pdBox, d, ep, async () => openNodeWorkbench());
           bindAssetCancel(pdBox, ep, async () => openNodeWorkbench());
@@ -3979,7 +4071,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         prompt: document.getElementById('pdPrompt').value,
         ...pdChannelBody(chan),
         aspect: document.getElementById('pdAspect').value,
-        reference_path: refPath, preview, confirm };
+        reference_path: refPath, preview, confirm,
+        allow_incomplete: !!window.__pdAllowIncomplete };
     };
     const pdMsg = t => { const el = document.getElementById('pdCustomMsg');
       if (el) el.textContent = t; notify(t); };
@@ -4019,6 +4112,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         chan = pdChannelOf(pdChannels, v.channel);
         pdRememberChannel(chan.value);
         if (pdChanSel) pdChanSel.value = chan.value;
+      }
+      window.__pdAllowIncomplete = false;
+      const promptText = document.getElementById('pdPrompt').value || '';
+      if (kind !== 'product' && /道具图[:：]场景首帧|提示词不完整/.test(promptText)) {
+        if (!(await appConfirm({ icon: '⛔', title: '提示词不完整',
+            msg: '提示词只剩模板空句、没有主体描述，生成会自由发挥。建议补充画面描述再生成。仍要按当前提示词生成吗？',
+            okText: '仍要生成' }))) return;
+        window.__pdAllowIncomplete = true;
       }
       pdGenBtn.disabled = true;
       try {
@@ -4085,13 +4186,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       try {
         const dd = await api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/assets?ep=' + encodeURIComponent(ep));
-        const billable = (dd.missing || []).filter(a => a.kind !== 'product');
+        const incomplete = (dd.missing || []).filter(a => a.prompt_incomplete);
+        const billable = (dd.missing || []).filter(a => a.kind !== 'product' && !a.prompt_incomplete);
         const channels = pdImageChannels(dd);
         const needsRef = billable.some(a => a.kind === 'product_use' ||
           String(a.prompt_note || '').includes('生成参考'));
         const def = pdDefaultChannel(channels, dd.paid_allowed, needsRef);
         const subOf = c => `生成全部缺图 ${(dd.missing || []).length} 张（其中计费 ${billable.length} 张）· ` +
           pdChannelCostText(c, billable.length) + (c.note ? ' · ' + c.note : '') +
+          (incomplete.length ? ` · ⛔ 提示词不完整 ${incomplete.length} 张将跳过不计费（${incomplete.map(a => a.file).join('、')}），补充描述后单张生成` : '') +
           (dd.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '');
         const v = await appForm({
           title: '生成全部缺图', icon: '🖼', sub: subOf(def),
@@ -7028,7 +7131,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (a.consistency_note ? truncLine(a.consistency_note) : '') +
               (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
               (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
-              (a.prompt_note ? truncLine('⚠ ' + a.prompt_note, ';color:#e8c476') : '') +
+              (a.prompt_note ? truncLine((a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note, a.prompt_incomplete ? ';color:#ff8a8e;font-weight:600' : ';color:#e8c476') : '') +
               `${truncLine('上传任意图片，自动按此名对应：' + a.file, ';color:#e8c476')}</div>` +
               `<div data-asset-status="${esc(a.file)}" style="font-size:12px;line-height:1.5;color:${a.job && a.job.status === 'error' ? '#ff8a8e' : 'var(--txt2)'}">${esc(assetStatusText(a))}</div>` +
               '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
@@ -7038,13 +7141,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               `<label class="btn btn-ghost btn-sm" title="${esc('上传任意图片，自动按资产名对应：' + a.file)}" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">` +
               `${a.exists ? '上传替换' : '上传图片'}` +
               `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}|${a.exists ? '1' : ''}"></label>` +
-              pdAssetDownloadBtn(a) + '</div></div>';
+              pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>';
           }).join('') + '</div>' +
           (d.missing.length
             ? '<div class="btn-row"><button class="btn btn-primary btn-sm pdGenAssetsBtn">批量生成缺图（' + d.missing.length + ' 张）</button>' +
               '<span class="hint" style="margin:0">确认模型/总价后后台逐张生成，进度面板看 x/N 与当前张，可取消未开始的；产品图直接复制上传原图</span></div>'
             : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>') +
           pdUnreferencedHtml(d);
+        bindPdLibraryPick(box, ep, reload);
         bindCharTableGen(box, ep, reload);
         bindPdUnreferenced(box, d, ep, reload);
         box.querySelectorAll('[data-pd-studio-gen]').forEach(btn => btn.onclick = async () => {
@@ -7064,7 +7168,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (kind === 'product_use' ? ' · 以商品原图为参考，包装不改' : '') +
               (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '') +
               pdStudioSavedNote(channels) +
-              (a.prompt_note ? ' · ⚠ ' + a.prompt_note : ' · 提示词已按人物表+③段提示词总结，可改');
+              (a.prompt_note ? (a.prompt_incomplete ? ' · ⛔ 提示词不完整：' : ' · ⚠ ') + a.prompt_note : ' · 提示词已按人物表+③段提示词总结，可改');
             const v = await appForm({
               title: (a.exists ? '重新生成设定图' : '生成设定图'), icon: '🖼',
               sub: subOf(def),
@@ -7084,10 +7188,18 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             pdRememberChannel(chan.value);
             const prompt = (v.prompt || '').trim() +
               ((v.instruction || '').trim() ? '\n【修改意见·最高优先级，必须遵守】' + v.instruction.trim() : '');
+            let allowIncomplete = false;
+            if (a.prompt_incomplete || /道具图[:：]场景首帧/.test(prompt)) {
+              if (!(await appConfirm({ icon: '⛔', title: '提示词不完整',
+                  msg: '这张图的提示词只剩模板空句、没有主体描述，生成会自由发挥（曾因此连出三张错图）。建议先在提示词里补充地点/陈设/材质再生成。仍要按当前提示词生成吗？',
+                  okText: '仍要生成' }))) { restore(); return; }
+              allowIncomplete = true;
+            }
             btn.textContent = chan.provider === 'muse' ? '建任务中…' : '生成中…';
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/custom?ep=${ep}`,
               { method: 'POST', body: JSON.stringify({ kind, name, file_id: file, prompt,
-                  confirm: chan.provider !== 'muse', scene: 'studio', ...pdChannelBody(chan) }) });
+                  confirm: chan.provider !== 'muse', scene: 'studio',
+                  allow_incomplete: allowIncomplete, ...pdChannelBody(chan) }) });
             notify(r.suite === 'muse'
               ? '已提交 Muse 设定图生成，卡片显示排队/等待回写，巡检回写后回④确认登记'
               : '已提交生成 ' + r.file + '（' + (r.model_label || '') + '），卡片显示生成中与已用时，不要重复点');
@@ -7128,13 +7240,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             return showPrereqDialog({ studio: 'product', step: 1, stepLabel: '①剧本来源',
               msg: '还缺商品图：产品图必须用上传原图不 AI 重画。先去①剧本来源上传商品图，再回④生成设定图。' });
           }
-          const billable = d.missing.filter(a => a.kind !== 'product');
+          const incomplete = d.missing.filter(a => a.prompt_incomplete);
+          const billable = d.missing.filter(a => a.kind !== 'product' && !a.prompt_incomplete);
           const channels = pdStudioChannels(d);
           const needsRef = billable.some(a => a.kind === 'product_use' ||
             String(a.prompt_note || '').includes('生成参考'));
           const def = pdDefaultChannel(channels, d.paid_allowed, needsRef);
           const subOf = c => `生成全部缺图 ${d.missing.length} 张（其中计费 ${billable.length} 张）· ` +
             pdChannelCostText(c, billable.length) + (c.note ? ' · ' + c.note : '') +
+            (incomplete.length ? ` · ⛔ 提示词不完整 ${incomplete.length} 张将跳过不计费（${incomplete.map(a => a.file).join('、')}），补充描述后单张生成` : '') +
             pdStudioSavedNote(channels) +
             (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '');
           const v = await appForm({

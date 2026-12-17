@@ -2519,7 +2519,8 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
     provider, model, label, price = _asset_channel_meta(
         status, suite, provider, model)
     jid = "ASTB-" + uuid.uuid4().hex[:10]
-    billable = [a for a in todo if a.get("kind") != "product"]
+    billable = [a for a in todo if a.get("kind") != "product"
+                and not a.get("prompt_incomplete")]
     JOBS[jid] = {"id": jid, "kind": "asset_batch", "stage": "assets",
                  "episode": ep, "status": "running", "started": time.time(),
                  "pid": pid, "total": len(todo), "done": 0, "success": 0,
@@ -2538,7 +2539,8 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
                      "asset_kind": a.get("kind") or "", "suite": suite,
                      "provider": provider, "model": model,
                      "model_label": label,
-                     "cost": 0 if a.get("kind") == "product" else price,
+                     "cost": 0 if a.get("kind") == "product"
+                     or a.get("prompt_incomplete") else price,
                      "phase": "queued", "batch_id": jid}
 
     def _run_all():
@@ -2789,7 +2791,9 @@ def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Requ
         raise HTTPException(400, "还缺③段提示词：先去③生成段提示词，再生成设定图")
     if not todo:
         raise HTTPException(400, "没有缺图需要生成（设定图已齐或所选文件已就绪）")
-    billable = [a for a in todo if a.get("kind") != "product"]
+    billable = [a for a in todo if a.get("kind") != "product"
+                and not a.get("prompt_incomplete")]
+    skipped = [a["file"] for a in todo if a.get("prompt_incomplete")]
     if suite != "muse" and billable:
         _require_paid(request)
         if not body.confirm:
@@ -2819,7 +2823,8 @@ def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Requ
     job = _start_asset_batch(pid, ep, todo, suite=suite, provider=provider,
                              model=model, confirm=body.confirm, status=status)
     return {**job, "suite": suite, "total": len(todo),
-            "billable": len(billable)}
+            "billable": len(billable),
+            "skipped_incomplete": skipped}
 
 
 class ProductAssetsCancelIn(BaseModel):
@@ -3494,6 +3499,7 @@ class ProductCustomAssetIn(BaseModel):
     aspect: str = ""
     reference_path: str = ""
     preview: bool = False
+    allow_incomplete: bool = False  # 空提示词二次确认后才放行
 
 
 @app.post("/api/projects/{pid}/product-drama/assets/custom")
@@ -3517,7 +3523,8 @@ def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Re
                 file_id=body.file_id, prompt=body.prompt, suite=body.suite,
                 confirm=body.confirm, provider=body.provider, model=body.model,
                 aspect=body.aspect, reference_path=body.reference_path,
-                preview=body.preview)
+                preview=body.preview,
+                allow_incomplete=body.allow_incomplete)
             if isinstance(out, dict):
                 out.setdefault("paid_allowed", _paid_allowed(_auth_user(request)))
             return out
@@ -3553,7 +3560,7 @@ def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Re
                 suite=body.suite, confirm=body.confirm,
                 provider=body.provider, model=body.model,
                 aspect=body.aspect, reference_path=body.reference_path,
-                preview=False)
+                preview=False, allow_incomplete=body.allow_incomplete)
             if out.get("status") == "muse_task":
                 JOBS[jid].update(status="queued", phase="muse_task",
                                  task_id=out.get("task_id") or "", error="")
@@ -3583,6 +3590,28 @@ async def product_drama_asset_upload(pid: str, file: UploadFile = File(...),
         return product_drama.upload_custom_asset(
             _project(pid), ep, data, file.filename or "asset.png",
             kind=kind, name=name, file_id=file_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class ProductAssetLibraryIn(BaseModel):
+    kind: str = "prop"
+    name: str = ""
+    file_id: str = ""
+    path: str = ""  # 本项目素材库图片相对路径
+
+
+@app.post("/api/projects/{pid}/product-drama/assets/from-library",
+          status_code=201)
+def product_drama_asset_from_library(pid: str,
+                                     body: ProductAssetLibraryIn,
+                                     ep: str = "EP001"):
+    """④从素材库选择设定图：复制落盘为资产文件，等同上传替换
+    （旧图备份历史、登记、消过期），源素材保留。免费不计费。"""
+    try:
+        return product_drama.pick_asset_from_library(
+            _project(pid), ep, kind=body.kind, name=body.name,
+            file_id=body.file_id, source_path=body.path)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

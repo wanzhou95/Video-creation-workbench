@@ -115,3 +115,103 @@ def test_frontend_prompt_note_wiring():
     assert "prompt_note" in adapter
     assert "提示词已按人物表+③段提示词总结" in adapter
     assert "已填入 ' + file + ' 的总结提示词" in adapter
+
+
+PROMPTS2 = (
+    "## 段 16｜场 5｜收车点 · 卖三轮车\n\n"
+    "**上传素材**：图 1 = `s4b_医院缴费窗口.jpg`（场景首帧）\n\n"
+    "```text\n"
+    "写实电影感短剧，郊区收车点，午后扬尘。12 秒。\n"
+    "分镜1（0-6s）：收车老板蹲在三轮车旁讨价还价，废铁堆满院子。\n"
+    "```\n\n"
+    "## 段 21｜场 7｜县医院 · 缴费\n\n"
+    "**上传素材**：图 1 = `s4b_医院缴费窗口.jpg`（场景首帧）、"
+    "图 2 = `s6b_董事长办公室.jpg`（场景首帧）、"
+    "图 3 = `作坊转让协议道具.jpg`（作坊转让协议道具）\n\n"
+    "```text\n"
+    "写实电影感短剧，县医院缴费大厅，清晨冷白荧光。12 秒。\n"
+    "分镜1（0-4s）：医院缴费窗口前铁栅格半开，收费柜台上摆着票据打印机，"
+    "白瓷砖墙和绿色墙裙，窗口上方红色指示灯亮着。\n"
+    "分镜2（4-8s）：董事长办公室落地窗边红木办公桌，书柜整墙，皮沙发。\n"
+    "分镜3（8-12s）：木案上摊着协议，旁边一摞现金，红章盖在落款处，"
+    "他说作坊和设备转让给我。\n"
+    "```\n")
+
+
+def test_letter_suffix_scene_and_generic_name(tmp_path, monkeypatch):
+    # s4b/s6b 带字母后缀曾误判道具+通用名，提示词只剩空句连错三次
+    assert product_drama.asset_kind("s4b_医院缴费窗口.jpg", "场景首帧") == "scene"
+    assert product_drama.asset_kind("s6b_董事长办公室.jpg", "场景首帧") == "scene"
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        PROMPTS2, encoding="utf-8")
+    by_file = {a["file"]: a for a in
+               product_drama.assets_status(p, "EP001")["assets"]}
+    a = by_file["s4b_医院缴费窗口.jpg"]
+    assert a["kind"] == "scene" and a["name"] == "医院缴费窗口"
+    raw = a["prompt_raw"]
+    for token in ("医院缴费窗口", "铁栅格", "收费柜台", "空镜"):
+        assert token in raw, (token, raw)
+    # 段16 收车错位引用不污染场景环境
+    for bad in ("三轮车", "废铁", "收车老板"):
+        assert bad not in raw, (bad, raw)
+    assert not a["prompt_incomplete"]
+    b = by_file["s6b_董事长办公室.jpg"]
+    assert b["name"] == "董事长办公室" and "董事长办公室" in b["prompt_raw"]
+    assert a["prompt_raw"] != b["prompt_raw"]
+
+
+def test_file_doc_prop_fuzzy_extract(tmp_path, monkeypatch):
+    # 长名「作坊转让协议道具」逐字匹配不到段里简称「协议」曾出空白纸
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        PROMPTS2, encoding="utf-8")
+    by_file = {a["file"]: a for a in
+               product_drama.assets_status(p, "EP001")["assets"]}
+    a = by_file["作坊转让协议道具.jpg"]
+    raw = a["prompt_raw"]
+    for token in ("协议", "木案", "现金", "红章", "印刷标题", "文字行"):
+        assert token in raw, (token, raw)
+    assert "无文字" not in raw
+    assert a["prompt_note"] == "" and not a["prompt_incomplete"]
+
+
+def test_empty_prompt_batch_skip_and_single_block(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        "## 段 1｜场 1｜某地 · 开场\n\n"
+        "**上传素材**：图 1 = `神秘物件.jpg`（神秘物件）\n\n"
+        "```text\n分镜1（0-5s）：他走进画面 图1\n```\n", encoding="utf-8")
+    a = product_drama.assets_status(p, "EP001")["assets"][0]
+    assert a["prompt_incomplete"] and "提示词不完整" in a["prompt_note"]
+    calls = []
+    monkeypatch.setattr(media, "run_image",
+                        lambda *x, **k: calls.append(1))
+    out = product_drama.generate_assets(p, "EP001", suite="api",
+                                        confirm=True)
+    assert out["results"][0]["status"] == "skipped_incomplete_prompt"
+    assert calls == []  # 未生成未计费
+    # 单张空提示词拦截，二次确认 allow_incomplete 才放行预览外生成
+    try:
+        product_drama.custom_asset(
+            p, "EP001", kind="prop", name="场景首帧",
+            file_id="s9_某地.jpg", suite="api", confirm=True,
+            prompt="道具图：场景首帧。干净背景，主体完整居中，"
+                   "无人物，无文字无水印。")
+        raise AssertionError("空提示词应拦截")
+    except ValueError as e:
+        assert "提示词不完整已拦截" in str(e)
+    assert calls == []
+    pv = product_drama.custom_asset(
+        p, "EP001", kind="prop", name="场景首帧", file_id="s9_某地.jpg",
+        suite="api", preview=True,
+        prompt="道具图：场景首帧。干净背景，主体完整居中，无人物。")
+    assert pv["prompt_incomplete"] is True
+
+
+def test_frontend_incomplete_wiring():
+    adapter = (Path(__file__).resolve().parent.parent / "web"
+               / "adapter.js").read_text(encoding="utf-8")
+    assert "prompt_incomplete" in adapter
+    assert "allow_incomplete" in adapter
+    assert "提示词不完整" in adapter
