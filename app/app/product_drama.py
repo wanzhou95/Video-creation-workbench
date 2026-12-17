@@ -3632,6 +3632,25 @@ def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
             "path": dst.relative_to(p.root).as_posix(), "asset": entry}
 
 
+def pick_asset_from_library(p, ep: str, *, kind: str, name: str,
+                            file_id: str = "",
+                            source_path: str = "") -> dict:
+    """④从素材库选择：把本项目素材库图片用作该设定图。
+
+    等同上传替换：复制落盘为资产文件（扩展名按源图）、旧图备份
+    历史、登记资产表、刷新提示词指纹消过期；源文件保留不动。
+    源路径必须在本项目内且是图片，越界/不存在明确报错不落盘。"""
+    src = (p.root / str(source_path or "")).resolve()
+    if p.root.resolve() not in src.parents or not src.is_file():
+        raise ValueError(f"素材不存在或越界: {source_path}")
+    if src.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise ValueError(f"素材不是图片: {source_path}")
+    out = upload_custom_asset(p, ep, src.read_bytes(), src.name,
+                              kind=kind, name=name, file_id=file_id)
+    return {**out, "status": "picked_from_library",
+            "source_path": src.relative_to(p.root).as_posix()}
+
+
 def _record_segment_prompt_history(p, ep: str, index: int, prompt: str,
                                    instruction: str = "",
                                    source: str = "regen") -> list:

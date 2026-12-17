@@ -3594,6 +3594,28 @@ async def product_drama_asset_upload(pid: str, file: UploadFile = File(...),
         raise HTTPException(400, str(e))
 
 
+class ProductAssetLibraryIn(BaseModel):
+    kind: str = "prop"
+    name: str = ""
+    file_id: str = ""
+    path: str = ""  # 本项目素材库图片相对路径
+
+
+@app.post("/api/projects/{pid}/product-drama/assets/from-library",
+          status_code=201)
+def product_drama_asset_from_library(pid: str,
+                                     body: ProductAssetLibraryIn,
+                                     ep: str = "EP001"):
+    """④从素材库选择设定图：复制落盘为资产文件，等同上传替换
+    （旧图备份历史、登记、消过期），源素材保留。免费不计费。"""
+    try:
+        return product_drama.pick_asset_from_library(
+            _project(pid), ep, kind=body.kind, name=body.name,
+            file_id=body.file_id, source_path=body.path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 class SegmentPromptIn(BaseModel):
     prompt: str
 

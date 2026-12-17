@@ -2885,14 +2885,15 @@ def list_materials(p: Project) -> list[dict]:
     for a in list_assets(p):
         out.append({**a, "kind": "image", "pid": p.root.name, "origin": "asset"})
         seen.add(a.get("path"))
-    for base in [p.root / "设定集", p.root / "剧集"]:
+    for base in [p.root / "设定集", p.root / "剧集", p.root / "输入"]:
         if not base.exists():
             continue
         for f in sorted(base.rglob("*")):
             if not f.is_file() or f.suffix.lower() not in _MEDIA_EXT:
                 continue
             rel = f.relative_to(p.root).as_posix()
-            if rel in seen or ".muse-tasks" in rel or "_尾帧" in f.name:
+            if rel in seen or ".muse-tasks" in rel or "_尾帧" in f.name \
+                    or "参考视频" in rel:
                 continue
             seen.add(rel)
             # 疑似错图标记（不删文件）：旧锚点按钮把 IMG-* 图出到制作成果/图片，
