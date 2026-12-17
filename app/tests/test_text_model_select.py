@@ -35,3 +35,17 @@ def test_gen_button_moved_and_text_select_on_top():
     assert "#pdUploadPrompts" in ADAPTER
     assert "点右上角生成原剧本" not in ADAPTER
     assert "点右上角生成原剧本" not in INDEX
+
+
+def test_gen_button_not_duplicated_after_move():
+    # ①②③按钮下移后不在 head 内：必须全 root 找已有按钮并去重，
+    # 否则每次 enhance 都新建一个累积刷屏（2026-12-17 ②满屏按钮事故）
+    assert "root.querySelectorAll('#genBtn')" in ADAPTER
+    assert "head.querySelector('#genBtn')" not in ADAPTER
+    assert "root.querySelectorAll('#pdTextModel')" in ADAPTER
+
+
+def test_transcribe_optional_import():
+    # 转写模块未落盘时后端照常启动，功能明示未安装（2026-12-17 启动 ImportError）
+    assert "from . import transcribe as transcribe_mod" in MAIN
+    assert "_TranscribeStub" in MAIN

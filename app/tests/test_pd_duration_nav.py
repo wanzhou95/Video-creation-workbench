@@ -30,7 +30,7 @@ def test_loading_not_stuck_on_rerender_or_failure():
 
 def test_gen_button_survives_suite_switch():
     # 已有按钮更新文案/动作而非直接 return
-    assert "head.querySelector('#genBtn') || document.createElement('button')" in JS
+    assert "root.querySelectorAll('#genBtn')" in JS  # 按钮下移后全 root 找，防重复累积
     assert "建 Muse 任务 · ' + label" in JS
 
 
