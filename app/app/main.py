@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import shutil
 from datetime import date, datetime
@@ -172,6 +173,14 @@ _JOB_CANCEL: dict[str, threading.Event] = {}
 _SESSIONS_FILE = settings.app_data_dir / "sessions.json"
 SESSION_TTL = 7 * 24 * 3600   # 7 天
 
+
+def _session_cookie_name() -> str:
+    """登录 cookie 名按端口区分：浏览器 cookie 不区分端口，线上8000与
+    测试8001同名会互相覆盖、token 又不在对方 sessions.json，来回切换就掉线。
+    8000 保持原名兼容线上已登录用户，其他端口加后缀。"""
+    port = os.environ.get("PORT", "8000").strip()
+    return "ai_video_session" if port in ("", "8000") else f"ai_video_session_{port}"
+
 app = FastAPI(title="AI 视频与漫剧平台", version="0.3.0")
 init_db()        # 媒体任务库（= 成本流水），首次启动建表
 init_jobs_db()   # 应用任务库（= 阶段/生产/拼接/出图任务），并把上次遗留的 running 收敛成 error
@@ -197,7 +206,7 @@ def _save_sessions(sessions: dict) -> None:
 
 def _current_user(request) -> dict | None:
     """cookie session -> {username, role}；无/过期返回 None。"""
-    cookie = request.cookies.get("ai_video_session")
+    cookie = request.cookies.get(_session_cookie_name())
     if not cookie:
         return None
     sess = _load_sessions().get(cookie)
@@ -655,7 +664,7 @@ def login(body: LoginIn, response: Response):
     sessions[token] = {"username": user["username"], "role": user["role"],
                        "created_at": time.time()}
     _save_sessions(sessions)
-    response.set_cookie("ai_video_session", token, httponly=True, samesite="lax",
+    response.set_cookie(_session_cookie_name(), token, httponly=True, samesite="lax",
                         max_age=SESSION_TTL)
     return {"ok": True, "username": user["username"], "role": user["role"],
             "paid_enabled": user.get("paid_enabled", True)}
@@ -664,8 +673,8 @@ def login(body: LoginIn, response: Response):
 @app.post("/api/logout")
 def logout(request: Request, response: Response):
     """登出：只删当前 session，不影响其他设备/账号。"""
-    response.delete_cookie("ai_video_session")
-    cookie = request.cookies.get("ai_video_session")
+    response.delete_cookie(_session_cookie_name())
+    cookie = request.cookies.get(_session_cookie_name())
     if cookie:
         sessions = _load_sessions()
         sessions.pop(cookie, None)

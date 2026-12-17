@@ -156,3 +156,23 @@ def test_account_admin_frontend_buttons():
         assert label in js, label
     assert "新增 / 重置密码 / 删除账号" not in js
     assert "/role" in js and "current_password" in js
+
+
+def test_cookie_name_by_port_and_restart_keeps_login(client, monkeypatch):
+    """8000/8001 cookie 名不同互不覆盖；sessions 落盘，重启后原 cookie 仍有效；登出失效。"""
+    from app import main
+    monkeypatch.setenv("PORT", "8000")
+    assert main._session_cookie_name() == "ai_video_session"
+    monkeypatch.setenv("PORT", "8001")
+    assert main._session_cookie_name() == "ai_video_session_8001"
+    r = _login(client, "boss", "boss-pass-1")
+    assert r.status_code == 200
+    assert "ai_video_session_8001=" in r.headers["set-cookie"]
+    assert "httponly" in r.headers["set-cookie"].lower()
+    token = client.cookies.get("ai_video_session_8001")
+    assert token
+    restarted = TestClient(main.app)
+    restarted.cookies.set("ai_video_session_8001", token)
+    assert restarted.get("/api/session").json()["authed"] is True
+    assert client.post("/api/logout").status_code == 200
+    assert restarted.get("/api/session").json()["authed"] is False
