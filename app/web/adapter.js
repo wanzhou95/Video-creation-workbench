@@ -5299,7 +5299,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       // ①②③生成按钮下移到该步输入/上传区同行；顶部原位置放文本模型选择
       ensurePdTextModelSelect(root, head);
       const anchor = stage === 'script-source'
-        ? (root.querySelector('#pdUploadRef') || {}).parentElement
+        ? (root.querySelector('#pdUploadSourceDoc') || {}).parentElement
         : stage === 'product-implant'
           ? (root.querySelector('#pdSave2') || {}).parentElement
           : (root.querySelector('#pdUploadPrompts') || {}).parentElement;
@@ -6824,8 +6824,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           if (el) { el.value = Math.max(0.5, Math.round(ref.duration / 6) / 10);
             el.dispatchEvent(new Event('change')); } };
         const genBtn1 = root.querySelector('#genBtn');
-        const upRow = box.querySelector('#pdUploadRef').parentElement;
-        if (genBtn1 && upRow) upRow.appendChild(genBtn1);
+        const docRow = (root.querySelector('#pdUploadSourceDoc') || {}).parentElement;
+        if (genBtn1 && docRow) docRow.appendChild(genBtn1);
         box.querySelector('#pdUploadRef').onclick = () => pickFiles('video/*', false, async (files) => {
           if (!files || !files.length) return;
           const fd = new FormData();
@@ -6850,7 +6850,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               if (typeof state !== 'undefined') state.model = root.querySelector('#pdModel').value;
               if (META) { META.generation_suite = 'api'; META.studio_model = state.model; }
             }
-            notify('设置已保存，点上传参考视频同行的生成原剧本');
+            notify('设置已保存，点下方上传原剧本同行的生成原剧本');
             await reload();
           } catch (e) { notify('保存失败：' + e.message); }
         };

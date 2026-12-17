@@ -30,8 +30,10 @@ def test_gen_button_moved_and_text_select_on_top():
     assert "ensurePdTextModelSelect" in ADAPTER
     assert "id=\"pdTextModel\"" in ADAPTER or "'pdTextModel'" in ADAPTER
     assert "文本模型" in ADAPTER
-    # ①上传参考视频行 / ②保存行 / ③上传提示词行
-    assert "#pdUploadRef" in ADAPTER and "#pdSave2" in ADAPTER
+    # ①上传原剧本行 / ②保存行 / ③上传提示词行
+    assert "#pdUploadSourceDoc" in ADAPTER and "#pdSave2" in ADAPTER
+    assert "点上传参考视频同行的生成原剧本" not in ADAPTER
+    assert "点上方上传参考视频同行的生成原剧本" not in INDEX
     assert "#pdUploadPrompts" in ADAPTER
     assert "点右上角生成原剧本" not in ADAPTER
     assert "点右上角生成原剧本" not in INDEX
