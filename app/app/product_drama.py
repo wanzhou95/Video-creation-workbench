@@ -3882,6 +3882,25 @@ def _actual_seconds(path: Path) -> float | None:
     return val
 
 
+def segments_selected_done(p, ep: str = "EP001") -> bool:
+    """⑤段是否全部选定（轻量判定）：只查段版本登记 selected 对应
+    成片文件存在，不跑 segments_status（逐版本 ffprobe 读时长）。
+    列表/步骤条/自动化完成判定用它；段卡详情仍走 segments_status。"""
+    parsed = load_segments(p.root, ep)
+    segs = parsed["segments"]
+    if not segs:
+        return False
+    reg = _load_seg_registry(p.root, ep)
+    for seg in segs:
+        entry = reg.get(str(seg["index"])) or {}
+        sel = next((v for v in entry.get("versions") or []
+                    if v.get("version") == entry.get("selected")), None)
+        if not sel or not sel.get("path") \
+                or not (p.root / str(sel["path"])).is_file():
+            return False
+    return True
+
+
 def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                     resolution: str | None = None) -> dict:
     """段卡片数据源：提示词/按序图片/缺图/版本/选版/单段与总价预览。"""

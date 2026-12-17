@@ -104,8 +104,9 @@ def step_done(p, ep: str, step: int) -> bool:
     if step == 4:
         return bool(pd.assets_status(p, ep)["ready"])
     if step == 5:
-        st = pd.segments_status(p, ep)
-        return bool(st["segments"]) and all(s["selected"] for s in st["segments"]) \
+        # 轻量判定：段版本登记 selected+成片文件存在，不跑
+        # segments_status 逐视频 ffprobe（列表/计划判定都走这里）
+        return pd.segments_selected_done(p, ep) \
             and splice_path(p, ep).is_file()
     return False
 
