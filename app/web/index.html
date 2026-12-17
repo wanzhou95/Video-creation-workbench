@@ -841,8 +841,12 @@ const MODELS = {
    ①②③文本阶段走原配置文本模型（meta.llm_model），不是视频模型写剧本。 */
 function studioModelOptions(k){
   const drama10 = k==='product' && isDrama10();
-  const keys = drama10 ? ['muse','wan3','happywan','seedance','seedance-2.5','h3'] : ['muse','h3','wan3'];
+  // 商品短剧只留 Muse ¥0 与 Seedance 2.5 480P（2026-12-17 用户定版）；
+  // 其它工作室不变。旧选择不在选项内时回退显示 Seedance 2.5。
+  const keys = drama10 ? ['muse','seedance-2.5'] : ['muse','h3','wan3'];
+  if (drama10 && !keys.includes(state.model)) state.model = 'seedance-2.5';
   const label = x => x==='muse' ? 'Muse · ¥0 半自动'
+    : drama10 ? 'Seedance 2.5 · 480P ¥0.18/s'
     : MODELS[x].short + ' · 720P ¥' + ({wan3:0.6,happywan:0.6,seedance:0.99,'seedance-2.5':0.31,h3:0.5}[x]) + '/s' + (x==='seedance'||x==='h3' ? '（估算）' : '');
   // 账号未开通付费功能（adapter.js 从 /api/session 同步 window.__PAID_ENABLED）时付费选项置灰标注
   const paidBanned = window.__PAID_ENABLED === false;

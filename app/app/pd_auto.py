@@ -45,11 +45,8 @@ class AutoError(ValueError):
 
 
 def _resolution(p, model: str) -> str:
-    """⑤自动化分辨率：已存档位优先；未存/不兼容用模型默认（2.5 为 480P）。"""
-    cfg = p.product_drama() or {}
-    res = str(cfg.get("resolution") or "").upper()
-    spec = pd.VIDEO_MODELS.get(model) or {}
-    return res if res in spec.get("resolutions", []) else pd.default_resolution(model)
+    """⑤自动化固定 480P（商品短剧只留 Seedance 2.5 480P，旧 720P 回退）。"""
+    return "480P"
 
 
 def _key(p, ep: str) -> str:
@@ -239,9 +236,7 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
         raise AutoError("一键自动化仅商品短剧五步（drama10）项目可用")
     target_step = max(1, min(5, int(target_step or 5)))
     suite = nodes.effective_suite(p, ep)
-    model = str(cfg.get("target_model") or "wan3")
-    if model not in pd.VIDEO_MODELS:
-        model = "wan3"
+    model = "seedance-2.5"  # 旧 target 自动回退
     steps = _plan(p, ep, target_step)
     blockers, notes = [], []
     est_image = est_video = 0.0
@@ -484,7 +479,7 @@ def _run_text_stage_api(p, ep, stage, cancel_event) -> dict:
 
 
 def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
-    suite, model = state["suite"], state["model"]
+    suite, model = state["suite"], "seedance-2.5"  # 旧状态模型回退
     if step <= 3:
         stage = STEPS[step - 1]["stage"]
         if suite == "muse":

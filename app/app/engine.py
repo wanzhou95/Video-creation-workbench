@@ -391,9 +391,8 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
     target = float(cfg.get("target_seconds") or _pd.DEFAULT_TARGET_SECONDS)
     ep_dir = project.ep_dir(ep)
     if stage_id == "segment-prompts":
-        model = str(cfg.get("target_model") or "wan3")
-        if model not in _pd.VIDEO_MODELS:
-            model = "wan3"
+        model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
+
         parsed = _pd.load_segments(project.root, ep)
         _chars = _pd.load_character_table(project.root, ep)["characters"]
         comp = _pd.segment_completeness(parsed, target, model,

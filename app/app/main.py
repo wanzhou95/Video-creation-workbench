@@ -467,6 +467,16 @@ def _pd_step_state(p, ep: str) -> dict:
 
 
 STUDIO_MODELS = ("muse", "wan3", "happywan", "seedance", "seedance-2.5", "h3")
+# 商品短剧（drama10）只留 Muse ¥0 与 Seedance 2.5 480P（2026-12-17 用户定版）；
+# 其它工作室/创作页/节点模型列表不受影响。旧选择自动回退 Seedance 2.5 480P。
+PD_MODEL = "seedance-2.5"
+PD_RESOLUTION = "480P"
+PD_MODEL_MSG = ("商品短剧只支持 Muse ¥0 与 Seedance 2.5 480P ¥0.18/s，"
+                "已移除 Wan3/HappyWan/Seedance 2.0/H3 与 720P")
+
+
+def _is_drama10(p) -> bool:
+    return (p.product_drama() or {}).get("flow") == "drama10"
 
 
 def _studio_model(cfg: dict) -> str:
@@ -474,8 +484,9 @@ def _studio_model(cfg: dict) -> str:
     if (cfg.get("generation_suite") or "") == "muse":
         return "muse"
     pd_cfg = cfg.get("product_drama") if isinstance(cfg.get("product_drama"), dict) else {}
-    if pd_cfg.get("flow") == "drama10" and pd_cfg.get("target_model") in product_drama.VIDEO_MODELS:
-        return str(pd_cfg["target_model"])
+    if pd_cfg.get("flow") == "drama10":
+        # 旧选择（wan3/happywan/seedance/h3）自动回退 Seedance 2.5
+        return PD_MODEL
     return "wan3" if cfg.get("video_provider") == "wan3" else "h3"
 
 
@@ -489,10 +500,16 @@ def _apply_studio_model(p, model: str) -> dict:
         raise HTTPException(400, f"未知模型: {model}（可用: {', '.join(STUDIO_MODELS)}）")
     pd_cfg = p.product_drama() or {}
     drama10 = pd_cfg.get("flow") == "drama10"
+    if drama10 and model not in ("muse", PD_MODEL):
+        raise HTTPException(400, PD_MODEL_MSG + f"（收到 {model}，未切换）")
     if model in ("happywan", "seedance", "seedance-2.5") and not drama10:
         raise HTTPException(400, f"{model} 仅商品短剧五步流程可选（段提示词/段生产通道）")
     if model == "muse":
         node_layer.set_project_suite(p, "muse")
+        if drama10:
+            # ③规格同步 Seedance 2.5 480P，旧 target/720P 一并回退
+            p.set_product_drama({"target_model": PD_MODEL,
+                                 "resolution": PD_RESOLUTION})
     elif model == "wan3":
         node_layer.set_project_suite(p, "api", "wan3")
         if drama10:
@@ -503,7 +520,9 @@ def _apply_studio_model(p, model: str) -> dict:
             p.set_product_drama({"target_model": "h3"})
     else:
         node_layer.set_project_suite(p, "api")
-        p.set_product_drama({"target_model": model})
+        p.set_product_drama({"target_model": model,
+                             **({"resolution": PD_RESOLUTION}
+                                if drama10 else {})})
     cfg = json.loads(p.config_path.read_text(encoding="utf-8"))
     return {"model": model, "suite": cfg.get("generation_suite") or "",
             "provider": node_layer.project_provider(p),
@@ -774,7 +793,8 @@ def create_project(body: ProjectIn, request: Request):
             # 商品短剧新项目默认进重构五步流程（旧项目无此标记，保持旧链）
             p.set_product_drama({"flow": "drama10",
                                  "target_seconds": body.target_seconds or 600,
-                                 "target_model": "wan3"})
+                                 "target_model": PD_MODEL,
+                                 "resolution": PD_RESOLUTION})
             # 商品短剧默认画风：超写实真人剧（右上角可切换）
             styles.set_project_style(
                 p, style_id=styles.DEFAULT_PRODUCT_DRAMA_STYLE_ID)
@@ -2139,17 +2159,14 @@ def _pd_resolution(model: str, resolution: str | None = None,
                    cfg: dict | None = None) -> str:
     """⑤分辨率档位校验：显式传参 > 项目已存档位 > 模型默认（2.5 为 480P）；
     显式不支持档位明确报错（计费预览与实际提交同档）。"""
-    spec = product_drama.VIDEO_MODELS.get(model or "")
-    if not spec:
-        raise ValueError(f"未知目标视频模型: {model}")
-    saved = str((cfg or {}).get("resolution") or "").upper()
-    res = str(resolution or (saved if saved in spec["resolutions"] else "")
-              or product_drama.default_resolution(model)).upper()
-    if res not in spec["resolutions"]:
+    if (model or "") != PD_MODEL:
+        raise ValueError(PD_MODEL_MSG + f"（收到 {model or '空'}，提交已拦截不扣费）")
+    # 显式传 720P 等旧档位拦截明示；已存旧档位自动回退 480P
+    if resolution and str(resolution).upper() != PD_RESOLUTION:
         raise ValueError(
-            f"{spec['label']} 不支持分辨率 {res}（可用: "
-            f"{'/'.join(spec['resolutions'])}）")
-    return res
+            f"商品短剧固定 480P，不支持分辨率 {str(resolution).upper()}"
+            "（720P 已移除，提交已拦截不扣费）")
+    return PD_RESOLUTION
 
 
 class ProductDramaIn(BaseModel):
@@ -2167,9 +2184,8 @@ class ProductDramaIn(BaseModel):
 def product_drama_settings(pid: str):
     p = _project(pid)
     cfg = p.product_drama()
-    model = str(cfg.get("target_model") or "wan3")
-    if model not in product_drama.VIDEO_MODELS:
-        model = "wan3"
+    model = PD_MODEL  # 旧 target 自动回退，不改旧项目文档本身
+    cfg = {**cfg, "target_model": PD_MODEL, "resolution": PD_RESOLUTION}
     target = float(cfg.get("target_seconds") or product_drama.DEFAULT_TARGET_SECONDS)
     full = json.loads(p.config_path.read_text(encoding="utf-8"))
     try:
@@ -2177,7 +2193,8 @@ def product_drama_settings(pid: str):
     except ValueError:
         resolution = product_drama.default_resolution(model)
     _holder = _lock_holder(_project_lock_key(pid))
-    return {"settings": cfg, "models": product_drama.VIDEO_MODELS,
+    return {"settings": cfg,
+            "models": {PD_MODEL: product_drama.VIDEO_MODELS[PD_MODEL]},
             "running_stage": (_holder or {}).get("stage") or "",
             "resolution": resolution,
             "plan": product_drama.plan_segments(target, model),
@@ -2193,25 +2210,22 @@ def product_drama_settings(pid: str):
 @app.put("/api/projects/{pid}/product-drama/settings")
 def product_drama_settings_put(pid: str, body: ProductDramaIn):
     p = _project(pid)
-    if body.target_model and body.target_model not in product_drama.VIDEO_MODELS:
-        raise HTTPException(400, f"未知目标模型: {body.target_model}")
+    if body.target_model and body.target_model != PD_MODEL:
+        raise HTTPException(400, PD_MODEL_MSG + f"（收到 {body.target_model}）")
     old_cfg = p.product_drama() or {}
     old_model = str(old_cfg.get("target_model") or "")
-    eff_model = body.target_model or old_model or "wan3"
-    if eff_model not in product_drama.VIDEO_MODELS:
-        eff_model = "wan3"
+    eff_model = PD_MODEL
     data = body.model_dump(exclude_none=True)
     if body.resolution is not None:
         try:
             data["resolution"] = _pd_resolution(eff_model, body.resolution)
         except ValueError as e:
             raise HTTPException(400, str(e))
-    elif body.target_model and str(
-            old_cfg.get("resolution") or "").upper() not in \
-            product_drama.VIDEO_MODELS[eff_model]["resolutions"]:
-        # 切模型后旧档位不支持/未存档位（如 1080P→Seedance2.5）：回落模型默认
-        # （2.5 为 480P）并落盘，页面选择器据 settings 显示
-        data["resolution"] = product_drama.default_resolution(eff_model)
+    elif str(old_cfg.get("resolution") or "").upper() != PD_RESOLUTION:
+        # 旧 720P/未存档位回退固定 480P 并落盘
+        data["resolution"] = PD_RESOLUTION
+    if old_model != PD_MODEL:
+        data["target_model"] = PD_MODEL
     cfg = p.set_product_drama(data)
     if body.target_model and body.target_model != old_model:
         # ①③改目标模型 = 选付费通道：同步 api 套与顶部选择器（双向一致）；
@@ -2917,16 +2931,15 @@ def product_drama_segments(pid: str, ep: str = "EP001",
     前端选择器/段价/总价据此联动（单价不前端写死）。"""
     p = _project(pid)
     cfg = p.product_drama() or {}
-    eff_model = model or str(cfg.get("target_model") or "wan3")
+    eff_model = model or PD_MODEL
     try:
         res = _pd_resolution(eff_model, resolution, cfg)
         out = product_drama.segments_status(p, ep, model=eff_model,
                                             resolution=res)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    spec = product_drama.VIDEO_MODELS[eff_model]
-    out["resolutions"] = spec["resolutions"]
-    out["price_per_second"] = spec["price_per_second"]
+    out["resolutions"] = [PD_RESOLUTION]
+    out["price_per_second"] = {PD_RESOLUTION: 0.18}
     # 段生成 job 状态随段卡下发：生成中/排队/失败刷新后仍可见，
     # 前端据此轮询、禁用重复提交（此前只看版本登记，生成中误显未生成）
     by_seg, batch = _segment_jobs(pid, ep)
@@ -2963,7 +2976,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
     """单段生成：Muse 套建队列任务；API 套 confirm 后后台生成（计费闸门）。"""
     p = _project(pid)
     cfg = p.product_drama() or {}
-    model = body.model or str(cfg.get("target_model") or "wan3")
+    model = body.model or PD_MODEL
     suite = node_layer.effective_suite(p, ep, body.suite)
     try:
         seg_res = _pd_resolution(model, body.resolution, cfg)
@@ -3026,7 +3039,7 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
     """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台并发10生成。"""
     p = _project(pid)
     cfg = p.product_drama() or {}
-    model = body.model or str(cfg.get("target_model") or "wan3")
+    model = body.model or PD_MODEL
     suite = node_layer.effective_suite(p, ep, body.suite)
     try:
         res = _pd_resolution(model, body.resolution, cfg)

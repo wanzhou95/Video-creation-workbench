@@ -1,6 +1,5 @@
-"""⑤分辨率选择（2026-12-16 用户「这里不能选480」）：Seedance2.5 480P/720P
-档位持久化到项目、段价/总价联动、不支持档位明确拦截、提交参数透传、
-切模型档位刷新、前端选择器接线。全部 tmp mock，不真实计费。"""
+"""⑤分辨率选择（2026-12-16 用户「这里不能选480」）：Seedance2.5 固定480P（2026-12-17 定版，720P 已移除）：
+段价/总价联动、720P 明确拦截、提交参数透传、前端选择器接线。全部 tmp mock，不真实计费。"""
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -46,22 +45,21 @@ def env(tmp_path, monkeypatch):
 
 def test_480_price_and_persistence(env):
     c, _ = env
-    # Seedance 2.5 默认 480P：11.8→12s × 0.18 = 2.16
     d = c.get(f"{BASE}/segments").json()
     assert d["resolution"] == "480P"
-    assert d["resolutions"] == ["480P", "720P"]
-    assert d["price_per_second"] == {"480P": 0.18, "720P": 0.31}
+    assert d["resolutions"] == ["480P"]
+    assert d["price_per_second"] == {"480P": 0.18}
     assert d["segments"][0]["price"]["cost"] == 2.16
     assert d["preview_total_cost"] == round(2.16 * len(d["segments"]), 2)
     assert c.get(f"{BASE}/settings").json()["resolution"] == "480P"
-    # 手动切 720P 持久化保留：12s × 0.31 = 3.72
-    r = c.put(f"{BASE}/settings", json={"resolution": "720P"})
-    assert r.status_code == 200, r.text
-    assert r.json()["settings"]["resolution"] == "720P"
-    d = c.get(f"{BASE}/segments").json()
-    assert d["resolution"] == "720P"
-    assert d["segments"][0]["price"]["cost"] == 3.72
-    assert c.get(f"{BASE}/settings").json()["resolution"] == "720P"
+    # 720P 已移除：设置/段卡/生成显式传参均拦截明示
+    for r in (c.put(f"{BASE}/settings", json={"resolution": "720P"}),
+              c.get(f"{BASE}/segments", params={"resolution": "720P"}),
+              c.post(f"{BASE}/segments/1/generate",
+                     json={"confirm": True, "resolution": "720P"}),
+              c.post(f"{BASE}/segments/1/generate",
+                     json={"confirm": True, "model": "wan3"})):
+        assert r.status_code == 400 and "480P" in r.json()["detail"], r.text
 
 
 def test_unsupported_resolution_rejected(env):
@@ -70,21 +68,22 @@ def test_unsupported_resolution_rejected(env):
     assert r.status_code == 400 and "不支持分辨率" in r.json()["detail"]
     r = c.get(f"{BASE}/segments", params={"resolution": "1080P"})
     assert r.status_code == 400 and "不支持分辨率" in r.json()["detail"]
-    r = c.post(f"{BASE}/segments/1/generate",
-               json={"confirm": True, "resolution": "1080P"})
-    assert r.status_code == 400 and "不支持分辨率" in r.json()["detail"]
 
 
-def test_model_switch_resets_unsupported_resolution(env):
-    c, _ = env
-    assert c.put(f"{BASE}/settings",
-                 json={"target_model": "wan3", "resolution": "1080P"}
-                 ).status_code == 200
-    r = c.put(f"{BASE}/settings", json={"target_model": "seedance-2.5"})
-    assert r.status_code == 200, r.text
-    assert r.json()["settings"]["resolution"] == "480P"
+def test_old_model_and_720_fallback(env):
+    c, tmp = env
+    # 旧选择 wan3/720P 落盘后读取自动回退 Seedance 2.5 480P
+    import json
+    cfgp = tmp / "projects" / "res_drama" / "short-drama.json"
+    cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+    cfg["product_drama"]["target_model"] = "wan3"
+    cfg["product_drama"]["resolution"] = "720P"
+    cfgp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    st = c.get(f"{BASE}/settings").json()
+    assert st["settings"]["target_model"] == "seedance-2.5"
+    assert st["resolution"] == "480P" and list(st["models"]) == ["seedance-2.5"]
     d = c.get(f"{BASE}/segments").json()
-    assert d["resolutions"] == ["480P", "720P"] and d["resolution"] == "480P"
+    assert d["resolution"] == "480P" and d["resolutions"] == ["480P"]
 
 
 def test_generate_passes_resolution(env, monkeypatch):

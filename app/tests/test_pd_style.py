@@ -160,14 +160,16 @@ def test_style_injected_into_stages_assets_segments(env, monkeypatch):
             seen["payload"] = json
             return FakeResp()
 
-    monkeypatch.setattr(pd, "_poll_and_download",
-                        lambda client, **kw: kw["out"].parent.mkdir(
-                            parents=True, exist_ok=True) or kw["out"].write_bytes(b"mp4"))
+    def fake_ciyuan(client, payload, out, progress_cb=None):
+        seen["payload"] = payload
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"mp4")
+        return {"task_id": "t1"}
+    monkeypatch.setattr(pd, "run_ciyuan_video", fake_ciyuan)
     from app.config import settings
-    monkeypatch.setattr(settings, "dashscope_api_key", "test-key")
-    monkeypatch.setattr(type(settings), "wan3_configured",
-                        property(lambda self: True))
-    res = pd.run_segment_api(p, "EP001", 1, model="wan3", client=FakeClient())
+    monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key")
+    res = pd.run_segment_api(p, "EP001", 1, model="seedance-2.5",
+                             client=FakeClient())
     assert res["version"] >= 1
     assert "超写实真人剧" in json.dumps(seen["payload"], ensure_ascii=False)
 

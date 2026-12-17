@@ -1,4 +1,4 @@
-"""顶部统一模型选择器：drama10 全模型可选（含 Seedance/H3）、持久化、
+"""顶部统一模型选择器：drama10 只留 Muse/Seedance2.5 480P、持久化、
 ③target_model/⑤通道同步、剧本生成模型标注。tmp，不计费。"""
 import sys
 from pathlib import Path
@@ -31,31 +31,34 @@ def client(tmp_path, monkeypatch):
 def test_top_selector_models_persist_and_sync(client):
     meta = client.get("/api/projects/pd_t").json()
     assert meta["product_drama"]["flow"] == "drama10"
-    assert meta["llm_model"]  # 剧本生成模型下发前端标注（非密钥）
-    for model in ("seedance", "seedance-2.5", "happywan", "h3", "wan3"):
+    assert meta["llm_model"]
+    # 商品短剧只留 Muse 与 Seedance 2.5 480P，旧模型切换被拒明示
+    for model in ("seedance", "happywan", "h3", "wan3"):
         r = client.put("/api/projects/pd_t/nodes/suite", json={"model": model})
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["model"] == model and body["suite"] == "api"
-        assert body["target_model"] == model and body["llm_model"] == meta["llm_model"]
-        meta2 = client.get("/api/projects/pd_t").json()
-        assert meta2["studio_model"] == model
-        assert meta2["product_drama"]["target_model"] == model
-        st = client.get("/api/projects/pd_t/product-drama/settings").json()
-        assert st["studio_model"] == model and st["settings"]["target_model"] == model
-        assert model in st["models"]  # ①③下拉同源注册表
-    # Muse：全流程半自动，target_model 保留作段提示词规格
+        assert r.status_code == 400 and "只支持 Muse" in r.json()["detail"]
+    r = client.put("/api/projects/pd_t/nodes/suite", json={"model": "seedance-2.5"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["model"] == "seedance-2.5" and body["suite"] == "api"
+    assert body["target_model"] == "seedance-2.5"
+    meta2 = client.get("/api/projects/pd_t").json()
+    assert meta2["studio_model"] == "seedance-2.5"
+    assert meta2["product_drama"]["target_model"] == "seedance-2.5"
+    assert meta2["product_drama"]["resolution"] == "480P"
+    st = client.get("/api/projects/pd_t/product-drama/settings").json()
+    assert list(st["models"]) == ["seedance-2.5"] and st["resolution"] == "480P"
+    # Muse：全流程半自动，③规格同步 Seedance 2.5 480P
     r = client.put("/api/projects/pd_t/nodes/suite", json={"model": "muse"})
-    assert r.json()["suite"] == "muse" and r.json()["target_model"] == "wan3"
+    assert r.json()["suite"] == "muse" and r.json()["target_model"] == "seedance-2.5"
     assert client.get("/api/projects/pd_t").json()["studio_model"] == "muse"
-    # ①③改 target_model 反向同步顶部（api 套）；未改模型存设置不踢出 Muse
+    # ③改旧模型/720P 被拒；存其它设置不踢出 Muse
+    assert client.put("/api/projects/pd_t/product-drama/settings",
+                      json={"target_model": "wan3"}).status_code == 400
+    assert client.put("/api/projects/pd_t/product-drama/settings",
+                      json={"resolution": "720P"}).status_code == 400
     client.put("/api/projects/pd_t/product-drama/settings",
-               json={"target_model": "wan3", "inspiration": "灵感"})
+               json={"inspiration": "灵感"})
     assert client.get("/api/projects/pd_t").json()["studio_model"] == "muse"
-    client.put("/api/projects/pd_t/product-drama/settings",
-               json={"target_model": "seedance"})
-    meta3 = client.get("/api/projects/pd_t").json()
-    assert meta3["studio_model"] == "seedance" and meta3["generation_suite"] == "api"
     assert client.put("/api/projects/pd_t/nodes/suite",
                       json={"model": "bogus"}).status_code == 400
 
@@ -75,8 +78,9 @@ def test_frontend_selector_and_text_model_note():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     js = (WEB / "adapter.js").read_text(encoding="utf-8")
     assert "studioModelSelect" in html and "studioModelOptions" in html
-    for k in ("'happywan'", "'seedance'", "'seedance-2.5'", "'h3'"):
-        assert k in html, k
+    assert "['muse','seedance-2.5']" in html
+    assert "Seedance 2.5 · 480P ¥0.18/s" in html
+    assert "['muse','h3','wan3']" in html  # 其它工作室不变
     assert "剧本生成：Muse 任务 ¥0" in html
     assert "pdTextModelNote" in html
     assert "META.llm_model" in js and "studio_model" in js

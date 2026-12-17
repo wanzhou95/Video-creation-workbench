@@ -44,7 +44,7 @@ def test_assets_status_and_product_copy(tmp_path):
 
 def test_segments_status_preview(tmp_path):
     p = _proj(tmp_path)
-    st = pd.segments_status(p, model="wan3", resolution="720P")
+    st = pd.segments_status(p, model="seedance-2.5", resolution="480P")
     assert len(st["segments"]) == 2
     assert st["segments"][0]["missing"]  # 未出设定图
     assert st["preview_total_cost"] == 0  # 缺图段不计入可生成总价
@@ -52,8 +52,8 @@ def test_segments_status_preview(tmp_path):
     home.mkdir(parents=True, exist_ok=True)
     for a in pd.assets_status(p)["assets"]:
         (home / a["file"]).write_bytes(b"\xff\xd8fake")
-    st = pd.segments_status(p, model="wan3", resolution="720P")
-    assert st["preview_total_cost"] == round(11.8 * 0.6 * 2, 2)
+    st = pd.segments_status(p, model="seedance-2.5", resolution="480P")
+    assert st["preview_total_cost"] == round(12 * 0.18 * 2, 2)  # 11.8→12s×0.18
     assert st["errors"] == []
 
 
@@ -105,13 +105,20 @@ def test_run_segment_api_mock(tmp_path, monkeypatch):
     for a in pd.assets_status(p)["assets"]:
         (home / a["file"]).write_bytes(b"\xff\xd8fake")
     from app import config
-    monkeypatch.setattr(config.settings, "wan3_configured", True)
-    monkeypatch.setattr(config.settings, "dashscope_api_key", "mock-key")
+    monkeypatch.setattr(config.settings, "ciyuanart_api_key", "mock-key")
+    seen = {}
+    def fake_ciyuan(client, payload, out_path, progress_cb=None):
+        seen["payload"] = payload
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+        return {"task_id": "mock-task-1"}
+    monkeypatch.setattr(pd, "run_ciyuan_video", fake_ciyuan)
     client = _MockClient()
-    out = pd.run_segment_api(p, "EP001", 1, model="happywan", client=client)
-    assert out["version"] == 1 and out["cost"] == 7.08
+    out = pd.run_segment_api(p, "EP001", 1, model="seedance-2.5", client=client)
+    assert out["version"] == 1 and out["cost"] == 2.16
     assert (p.root / out["path"]).is_file()
-    assert client.posts[0][1]["model"] == "happywan"
+    assert seen["payload"]["model"] == "FY-seedance2.5-flash"
+    assert seen["payload"]["resolution"] == "480p"
     st = pd.segments_status(p)
     assert st["segments"][0]["selected"] == 1
     assert len(st["segments"][0]["versions"]) == 1

@@ -145,7 +145,7 @@ def test_studio_node_canvas_paid_blocked_muse_ok(env):
                                      "form": "商品短剧"})
     assert r.status_code == 201, r.text
     assert c.put("/api/projects/alice_pd/nodes/suite",
-                 json={"model": "wan3"}).status_code == 200
+                 json={"model": "seedance-2.5"}).status_code == 200
     _ban_alice(c)
     base = "/api/projects/alice_pd"
     blocked = [
@@ -229,7 +229,7 @@ def test_product_drama_assets_segments_auto_blocked(env):
                 "product": {"name": "测试产品", "selling_points": "卖点",
                             "price": "9.9"}})
     assert c.put("/api/projects/alice_auto/nodes/suite",
-                 json={"model": "wan3"}).status_code == 200
+                 json={"model": "seedance-2.5"}).status_code == 200
     _ban_alice(c)
     base = "/api/projects/alice_auto"
     # ④设定图缺图生成（非产品图）被拦

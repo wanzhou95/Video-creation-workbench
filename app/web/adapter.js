@@ -3445,7 +3445,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             api('/api/projects/' + encodeURIComponent(PID) + '/product-drama/segments?ep=' + encodeURIComponent(ep)),
             api('/api/projects/' + encodeURIComponent(PID) + '/product-drama/settings').catch(() => ({}))]);
           const models = settings.models || {};
-          const curModel = sd.model || (settings.settings || {}).target_model || 'wan3';
+          const curModel = 'seedance-2.5'; // 商品短剧固定 Seedance 2.5 480P
           const headBar =
             '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;border:1px solid var(--line);' +
             'border-radius:12px;padding:10px;margin-bottom:10px">' +
@@ -5910,16 +5910,19 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   }
   function pdResolutionOptions(d) {
     const prices = d.price_per_second || {};
-    return (d.resolutions || [d.resolution || '720P']).map(r =>
+    // 商品短剧固定 480P（2026-12-17 定版），下拉只剩 480P 一项
+    return ['480P'].map(r =>
       `<option value="${r}" ${r === d.resolution ? 'selected' : ''}>${r}` +
       (prices[r] != null ? ` ¥${prices[r]}/s` : '') +
       `${d.price_estimated ? '（估算）' : ''}</option>`).join('');
   }
   function pdModelOptions(models, cur) {
-    return Object.keys(models).map(k =>
-      `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(models[k].label)} · ` +
-      `段长5–${Math.min(28, models[k].duration_max || 28)}s·默认约12s · 参考图≤${Math.min(10, models[k].ref_image_max)}·视频/音频≤5 · ` +
-      `${models[k].default_resolution || '720P'} ¥${models[k].price_per_second[models[k].default_resolution || '720P']}/s${models[k].price_estimated ? '（估算）' : ''}</option>`).join('');
+    // 商品短剧③目标模型只留 Seedance 2.5 480P（2026-12-17 定版）；
+    // 旧选择（Wan3/HappyWan/2.0/H3/720P）回退显示 Seedance 2.5 480P
+    const m = (models || {})['seedance-2.5'];
+    if (!m) return '';
+    return `<option value="seedance-2.5" selected>${esc(m.label)} · ` +
+      `段长5–28s·默认约12s · 参考图≤10·视频/音频≤5 · 480P ¥0.18/s</option>`;
   }
   function pdMissingText(c) {
     const m = c.missing_segments || [];
@@ -6438,7 +6441,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         // 灵感区旁时长先接线（不等设置接口）：接口失败也能选时长/保存
         const durEl = root.querySelector('#pdTargetMin');
         const planEl = root.querySelector('#pdPlanHint');
-        const modelsRef = { models: {}, model: (META.product_drama || {}).target_model || 'wan3',
+        const modelsRef = { models: {}, model: 'seedance-2.5',
                             seconds: (META.product_drama || {}).target_seconds || 600 };
         const syncDur = () => {
           if (!durEl) return;
@@ -6476,11 +6479,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         syncDur();
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
         const cfg = d.settings || {};
-        modelsRef.models = d.models || {}; modelsRef.model = cfg.target_model || 'wan3';
+        modelsRef.models = d.models || {}; modelsRef.model = 'seedance-2.5';
         modelsRef.seconds = cfg.target_seconds || 600;
         pdBox1.innerHTML =
           '<div class="field-label">目标视频模型</div>' +
-          `<select class="select" id="pdModel">${pdModelOptions(d.models, cfg.target_model || 'wan3')}</select>`;
+          `<select class="select" id="pdModel">${pdModelOptions(d.models, 'seedance-2.5')}</select>`;
         if (insp && document.activeElement !== insp) insp.value = cfg.inspiration || '';
         if (durEl && document.activeElement !== durEl) durEl.value = modelsRef.seconds / 60;
         const modelEl = root.querySelector('#pdModel');
@@ -6516,7 +6519,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               target_seconds: Math.round(parseFloat(root.querySelector('#pdTargetMin').value || '10') * 60),
               target_model: root.querySelector('#pdModel').value,
               inspiration: root.querySelector('#pdInspiration').value });
-            if (root.querySelector('#pdModel').value !== (cfg.target_model || 'wan3')) {
+            if (root.querySelector('#pdModel').value !== (cfg.target_model || 'seedance-2.5')) {
               if (typeof state !== 'undefined') state.model = root.querySelector('#pdModel').value;
               if (META) { META.generation_suite = 'api'; META.studio_model = state.model; }
             }
@@ -6570,7 +6573,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const cfg = d.settings || {};
         root.querySelector('#pdModelBox').innerHTML =
           '<div class="field-label">目标视频模型（换模型需重新生成本步）</div>' +
-          `<select class="select" id="pdModel3">${pdModelOptions(d.models, cfg.target_model || 'wan3')}</select>` +
+          `<select class="select" id="pdModel3">${pdModelOptions(d.models, 'seedance-2.5')}</select>` +
           `<div class="hint" style="margin-top:6px">规划：约 ${d.plan.count} 段（单段${d.plan.duration_min}–${d.plan.duration_max}s按剧情变、默认约12s）≈ ${d.plan.total_seconds}s，` +
           `广告段约第 ${d.plan.ad_segment_range[0]}–${d.plan.ad_segment_range[1]} 段</div>` +
           pdCompletenessHtml(d.completeness, d.running_stage);

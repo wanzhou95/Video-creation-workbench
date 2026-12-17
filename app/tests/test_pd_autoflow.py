@@ -59,18 +59,19 @@ def test_preview_blockers_and_estimate(tmp_path, monkeypatch):
     pv = pd_auto.preview(p, "EP001", 4)
     assert pv["will_run"] == [1, 2, 3, 4]
     assert pv["steps"][4]["beyond_target"] is True
-    # HappyWan 未配置提前拦截（只跑到⑤且 API 套）
+    # Seedance 2.5 未配置提前拦截（只跑到⑤且 API 套；旧 happywan 回退）
     cfg = json.loads(p.config_path.read_text(encoding="utf-8"))
     cfg["product_drama"]["target_model"] = "happywan"
     p.config_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
-    monkeypatch.setattr(pd_auto.settings, "dashscope_workspace_id", "")
+    monkeypatch.setattr(pd_auto.settings, "ciyuanart_api_key", "")
     pv5 = pd_auto.preview(p, "EP001", 5)
-    assert any("DASHSCOPE_WORKSPACE_ID" in b for b in pv5["blockers"])
+    assert pv5["model"] == "seedance-2.5"
+    assert any("CIYUANART_API_KEY" in b for b in pv5["blockers"])
     try:
         pd_auto.start(p, "EP001", 5, confirm=True)
         assert False
     except pd_auto.AutoError as e:
-        assert "DASHSCOPE_WORKSPACE_ID" in str(e)
+        assert "CIYUANART_API_KEY" in str(e)
     # 未确认不启动
     try:
         pd_auto.start(p, "EP001", 4, confirm=False)

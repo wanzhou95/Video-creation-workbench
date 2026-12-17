@@ -765,9 +765,8 @@ def fix_segment_mounts(p, ep: str = "EP001",
     历史/；超 10 张上限的低优先级项不补、列入取舍清单明示；
     资产全片无先例（不知文件名）的不编造、列入 skipped。"""
     cfg = p.product_drama() or {}
-    model = model or str(cfg.get("target_model") or "wan3")
-    if model not in VIDEO_MODELS:
-        model = "wan3"
+    model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
+
     f = _prompts_path(p.root, ep)
     if not f.is_file():
         raise ValueError("还没有视频提示词.md，无可补挂")
@@ -1299,9 +1298,8 @@ def product_brief(cfg: dict, stage: str) -> str:
         return ""
     cfg = cfg or {}
     target = float(cfg.get("target_seconds") or DEFAULT_TARGET_SECONDS)
-    model = str(cfg.get("target_model") or "wan3")
-    if model not in VIDEO_MODELS:
-        model = "wan3"
+    model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
+
     prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
     lines = ["# 商品短剧设置（项目配置，硬约束）",
              f"- 目标时长：{target:.0f} 秒（约 {target / 60:.1f} 分钟）",
@@ -3317,9 +3315,8 @@ def _check_doc_mtime(f: Path, expected_mtime: int | None, save_as: str) -> None:
 def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
                                    encoding: str, model: str | None) -> dict:
     cfg = p.product_drama() or {}
-    model = model or str(cfg.get("target_model") or "wan3")
-    if model not in VIDEO_MODELS:
-        model = "wan3"
+    model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
+
     parsed = parse_segment_prompts(text)
     assets = extract_assets(parsed)
     f = _prompts_path(p.root, ep)
@@ -3572,9 +3569,9 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                     resolution: str | None = None) -> dict:
     """段卡片数据源：提示词/按序图片/缺图/版本/选版/单段与总价预览。"""
     cfg = p.product_drama() or {}
-    model = model or str(cfg.get("target_model") or "wan3")
+    model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
     spec = model_spec(model)
-    resolution = (resolution or default_resolution(model)).upper()
+    resolution = "480P"  # 商品短剧固定档位，旧 720P 回退
     parsed = load_segments(p.root, ep)
     home = asset_home(p.root, ep)
     reg = _load_seg_registry(p.root, ep)
@@ -3996,7 +3993,15 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     import httpx
     from . import media, nodes
     from .config import settings
-    resolution = (resolution or default_resolution(model)).upper()
+    # 商品短剧只留 Seedance 2.5 480P：旧模型/720P 提交拦截不扣费
+    # （resume_segment_api 恢复已提交旧任务不受此限）
+    if model != "seedance-2.5":
+        raise ValueError("商品短剧只支持 Muse ¥0 与 Seedance 2.5 480P"
+                         f"（收到 {model}，提交已拦截不扣费）")
+    if resolution and resolution.upper() != "480P":
+        raise ValueError(f"商品短剧固定 480P，不支持 {resolution.upper()}"
+                         "（720P 已移除，提交已拦截不扣费）")
+    resolution = "480P"
     status = segments_status(p, ep, model=model, resolution=resolution)
     seg = next((s for s in status["segments"] if s["index"] == index), None)
     if not seg:
