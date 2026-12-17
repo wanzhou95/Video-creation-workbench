@@ -455,7 +455,11 @@ def _meta(p: Project, light: bool = False) -> dict:
         # 顶部模型选择器与剧本生成标注同源：studio_model=当前选中通道，
         # llm_model=原配置套文本阶段实际模型（非密钥，可下发前端展示）
         "studio_model": _studio_model(cfg),
-        "text_provider": (cfg.get("product_drama") or {}).get("text_provider") or "",
+        # 硅基流动已从文本模型下拉移除：旧选择回落火山方舟并明示（后端兜底保留）
+        "text_provider": ("ark" if (cfg.get("product_drama") or {}).get("text_provider") == "siliconflow"
+                          else (cfg.get("product_drama") or {}).get("text_provider") or ""),
+        "text_provider_notice": ("原选硅基流动已下线，已回落火山方舟 DeepSeek"
+                                 if (cfg.get("product_drama") or {}).get("text_provider") == "siliconflow" else ""),
         "text_models": settings.text_channel_options(),
         "llm_model": settings.text_model_label(
             prefer=(cfg.get("product_drama") or {}).get("text_provider") or None),
@@ -2216,6 +2220,10 @@ def product_drama_settings(pid: str):
     p = _project(pid)
     cfg = p.product_drama()
     model = PD_MODEL  # 旧 target 自动回退，不改旧项目文档本身
+    _sf_notice = ""
+    if cfg.get("text_provider") == "siliconflow":
+        cfg = {**cfg, "text_provider": "ark"}
+        _sf_notice = "原选硅基流动已下线，已回落火山方舟 DeepSeek"
     cfg = {**cfg, "target_model": PD_MODEL, "resolution": PD_RESOLUTION}
     target = float(cfg.get("target_seconds") or product_drama.DEFAULT_TARGET_SECONDS)
     full = json.loads(p.config_path.read_text(encoding="utf-8"))
@@ -2236,6 +2244,7 @@ def product_drama_settings(pid: str):
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
             "text_models": settings.text_channel_options(),
+            "text_provider_notice": _sf_notice,
             "llm_model": settings.text_model_label(
                 prefer=cfg.get("text_provider") or None)}
 
@@ -2246,7 +2255,10 @@ def product_drama_settings_put(pid: str, body: ProductDramaIn,
     p = _project(pid)
     if body.text_provider:
         tp = body.text_provider.strip().lower()
-        if tp not in ("ark", "siliconflow", "zhipu", "muse"):
+        if tp == "siliconflow":
+            tp = "ark"
+            body.text_provider = "ark"
+        if tp not in ("ark", "zhipu", "muse"):
             raise HTTPException(400, f"未知文本模型通道: {tp}")
         if tp == "muse":
             node_layer.set_project_suite(p, "muse")

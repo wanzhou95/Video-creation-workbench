@@ -1,6 +1,6 @@
 """①②③文本模型选择 + 生成按钮下移（2026-12-17 用户要求）。
 
-顶部原生成按钮位置改文本模型下拉（方舟 DeepSeek/硅基/智谱/Muse ¥0），
+顶部原生成按钮位置改文本模型下拉（方舟 DeepSeek/智谱/Muse ¥0，硅基流动不显示），
 选择落盘 product_drama.text_provider，生成按所选通道排链首；
 生成按钮挪到各步输入/上传区同行。
 """
@@ -51,3 +51,13 @@ def test_transcribe_optional_import():
     # 转写模块未落盘时后端照常启动，功能明示未安装（2026-12-17 启动 ImportError）
     assert "from . import transcribe as transcribe_mod" in MAIN
     assert "_TranscribeStub" in MAIN
+
+
+def test_siliconflow_hidden_from_text_dropdown():
+    # 2026-12-17 用户要求：下拉不显示硅基流动，旧选择回落火山方舟并明示；
+    # 后端兜底通道保留（text_channels 仍含 legacy 链）
+    assert 'pid == "siliconflow"' in CONFIG
+    assert '("siliconflow",' not in CONFIG
+    assert 'prefer == "siliconflow"' in CONFIG
+    assert "原选硅基流动已下线，已回落火山方舟" in MAIN
+    assert "text_provider_notice" in ADAPTER
