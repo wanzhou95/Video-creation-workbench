@@ -41,6 +41,23 @@ from . import styles
 from . import users as user_store
 from . import muse_auto
 from . import product_drama
+try:
+    from . import transcribe as transcribe_mod
+except Exception:  # 转写模块未落盘/依赖缺失时后端照常启动，功能明示未安装
+    class _TranscribeStub:
+        @staticmethod
+        def status():
+            return {"ready": False, "package": False, "package_version": "",
+                    "model": False, "vad": False, "model_dir": "",
+                    "model_name": "SenseVoice-Small int8（sherpa-onnx）",
+                    "installing": False, "install_progress": "",
+                    "install_error": "本地转写模块未安装"}
+
+        @staticmethod
+        def install_models_async():
+            return _TranscribeStub.status()
+
+    transcribe_mod = _TranscribeStub()
 from . import provider_errors
 from . import pd_auto
 from . import canvas as canvas_layer
@@ -2279,7 +2296,11 @@ async def product_drama_reference_upload(pid: str, file: UploadFile = File(...))
         result = product_drama.analyze_reference_video(p.root, rel)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    p.set_product_drama({"reference": {"file": rel, "duration": result["duration"]}})
+    # 尽量还原原剧本：目标时长默认 = 原片时长（页面可手动改覆盖）
+    p.set_product_drama({"reference": {"file": rel, "duration": result["duration"]},
+                         "target_seconds": int(round(result["duration"]))})
+    p.update_basic(target_seconds=int(round(result["duration"])))
+    result["target_seconds"] = int(round(result["duration"]))
     return result
 
 
@@ -2288,11 +2309,93 @@ def product_drama_reference_status(pid: str):
     p = _project(pid)
     f = p.input_dir() / "参考视频" / "解析.json"
     if not f.is_file():
-        return {"exists": False}
+        return {"exists": False, "transcribe": transcribe_mod.status()}
     try:
-        return {"exists": True, **json.loads(f.read_text(encoding="utf-8"))}
+        data = json.loads(f.read_text(encoding="utf-8"))
     except Exception:
-        return {"exists": False}
+        return {"exists": False, "transcribe": transcribe_mod.status()}
+    # ①确认框明示将发送的全帧张数/台词字数/估算（与实际发送同一计划）
+    plan = product_drama.reference_frame_plan(p.root)
+    data["frame_plan"] = {k: plan[k] for k in (
+        "count", "frames_total", "over_limit", "has_subtitle",
+        "has_transcript", "transcript_chars", "transcript_lines",
+        "transcript_source", "est_image_tokens", "est_text_tokens",
+        "est_cost_per_round")}
+    data["transcribe"] = transcribe_mod.status()
+    data["transcribing"] = bool(_REF_TRANSCRIBE_JOBS.get(pid, {}).get("running"))
+    data["transcribe_error"] = _REF_TRANSCRIBE_JOBS.get(pid, {}).get("error", "")
+    return {"exists": True, **data}
+
+
+# 参考视频补转写后台任务（pid → {running, error}），页面轮询状态
+_REF_TRANSCRIBE_JOBS: dict[str, dict] = {}
+
+
+@app.post("/api/projects/{pid}/product-drama/reference-transcribe")
+def product_drama_reference_transcribe(pid: str):
+    """对已解析参考视频补跑 SenseVoice 本地转写（后台，状态轮询）。"""
+    p = _project(pid)
+    if _REF_TRANSCRIBE_JOBS.get(pid, {}).get("running"):
+        return {"running": True}
+    if not transcribe_mod.status()["ready"]:
+        raise HTTPException(400, "本地转写未安装，先点「一键安装本地转写模型」")
+    _REF_TRANSCRIBE_JOBS[pid] = {"running": True, "error": ""}
+
+    def _run():
+        try:
+            product_drama.transcribe_reference(p.root)
+            _REF_TRANSCRIBE_JOBS[pid] = {"running": False, "error": ""}
+        except Exception as e:      # 页面明示失败原因，可重试
+            _REF_TRANSCRIBE_JOBS[pid] = {"running": False, "error": str(e)}
+
+    threading.Thread(target=_run, daemon=True,
+                     name=f"ref-transcribe-{pid}").start()
+    return {"running": True}
+
+
+@app.post("/api/product-drama/transcribe-install")
+def product_drama_transcribe_install():
+    """一键安装本地转写（sherpa-onnx + SenseVoice 模型，后台下载）。"""
+    return transcribe_mod.install_models_async()
+
+
+@app.get("/api/product-drama/transcribe-status")
+def product_drama_transcribe_status():
+    return transcribe_mod.status()
+
+
+class ReferenceTranscriptIn(BaseModel):
+    text: str
+
+
+@app.get("/api/projects/{pid}/product-drama/reference-transcript")
+def product_drama_reference_transcript_get(pid: str):
+    p = _project(pid)
+    f = p.input_dir() / "参考视频" / "解析.json"
+    if not f.is_file():
+        raise HTTPException(404, "还没有参考视频解析")
+    meta = json.loads(f.read_text(encoding="utf-8"))
+    text, source = product_drama.reference_transcript_text(p.root, meta)
+    return {"text": text, "source": source,
+            "edited": bool(meta.get("transcript_edited")),
+            "note": meta.get("transcript_note") or ""}
+
+
+@app.put("/api/projects/{pid}/product-drama/reference-transcript")
+def product_drama_reference_transcript_put(pid: str,
+                                          body: ReferenceTranscriptIn):
+    """保存用户修订台词（生成优先用修订版，等同手动字幕优先级）。"""
+    p = _project(pid)
+    d = p.input_dir() / "参考视频"
+    f = d / "解析.json"
+    if not f.is_file():
+        raise HTTPException(404, "还没有参考视频解析")
+    meta = json.loads(f.read_text(encoding="utf-8"))
+    (d / "转写台词.txt").write_text(body.text, encoding="utf-8")
+    meta["transcript_edited"] = True
+    f.write_text(json.dumps(meta, ensure_ascii=False, indent=2),
+                 encoding="utf-8")
+    return {"ok": True, "chars": len(body.text)}
 
 
 # ---- ④设定图生成进度（批量/单张 job 落库，刷新可恢复）----

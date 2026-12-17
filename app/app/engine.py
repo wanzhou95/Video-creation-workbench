@@ -496,6 +496,24 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                          "已存在的段号禁止重写/重复追加（系统会拒绝）；"
                          "每批最多 6 段，按剩余总时长规划段数，单段 5–28 秒按剧情变（默认约 12 秒），段头标秒数+起止时间码，每段代码块末尾带负向行，出镜具名人物（含反应镜头）必须挂对应造型设定图、单段参考图≤10 张（视频/音频≤5），总时长对齐目标即停。"})
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
+    if stage_id == "script-source" and (project.product_drama() or {}):
+        # 付费套真参考：全部关键帧 + 本地转写台词一起附进对话（每轮随
+        # 历史重发，token 计入 prompt 用量与文本成本账本）。超限/读图失败
+        # 明确抛错中止，不静默降级纯文本。
+        _cfg = project.product_drama() or {}
+        _parts, _plan = _pd.reference_frame_content(
+            project.root,
+            target_seconds=float(_cfg.get("target_seconds") or 0) or None)
+        if _parts:
+            messages.append({"role": "user", "content": _parts})
+            res.log.append(
+                f"已附参考视频关键帧 {_plan['count']} 张全发（detail=low）"
+                + (f" + 台词 {_plan['transcript_chars']} 字"
+                   f"（{_plan['transcript_source']}）"
+                   if _plan["has_transcript"] else "，无台词转写（台词推断）")
+                + f"，估算输入 token 约 "
+                  f"{_plan['est_image_tokens'] + _plan['est_text_tokens']}/轮，"
+                  "供 DeepSeek 还原原剧本")
     if client is None:
         from .config import settings as s
         client = LLMClient.from_settings(s)
@@ -539,6 +557,10 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             res.usage["completion"] = res.usage.get("completion", 0) + reply.usage.get("completion", 0)
             res.log.append("用户取消：当前模型调用已结束，其结果不回写")
             return res
+        if getattr(client, "used_degraded_vision", False) \
+                and not any("降级纯文本" in x for x in res.log):
+            res.log.append("⚠ 主通道失败已切兜底文本通道：兜底不支持看图，"
+                           "关键帧图片未发送，本次为纯文本降级生成")
         print(f"[{stage_id}] 第 {turn} 轮：工具调用 {len(reply.tool_calls)} 个"
               f"{'（已切换到兜底模型）' if getattr(client, 'used_fallback', False) else ''} "
               f"tokens={reply.usage.get('prompt', 0)}/{reply.usage.get('completion', 0)}", flush=True)

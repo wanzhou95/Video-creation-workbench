@@ -36,3 +36,6 @@ _bak/
 
 # ===== 内网穿透（frpc 二进制与令牌，不进版本库）=====
 tunnel/
+
+# ===== 本地转写模型（SenseVoice，约230MB，不进仓库，见 docs/本地转写SenseVoice安装说明.md）=====
+app/models/

@@ -59,6 +59,7 @@ class LLMClient:
         self.channels = channels
         self.model = channels[0]["model"]
         self.used_fallback = False            # 本实例是否切过兜底（日志/展示用）
+        self.used_degraded_vision = False     # 兜底剥掉图片降级纯文本（须明示）
         self.used_label = channels[0]["label"]
         self.used_model = channels[0]["model"]
         self.fallback_model = channels[1]["model"] if len(channels) > 1 else ""
@@ -88,7 +89,10 @@ class LLMClient:
                 if delay:
                     time.sleep(delay)
                 try:
-                    reply = self._call(idx, messages, tools)
+                    reply = self._call(idx, _messages_for(ch, messages), tools)
+                    if idx > 0 and _has_images(messages) \
+                            and not ch.get("supports_vision"):
+                        self.used_degraded_vision = True
                     self.used_fallback = idx > 0
                     self.used_label = ch["label"]
                     self.used_model = ch["model"]
@@ -97,6 +101,11 @@ class LLMClient:
                     self._record_cost(ch, reply)
                     return reply
                 except Exception as e:
+                    # 主通道明确拒绝图片输入：报错中止，不静默降级纯文本冒充看过
+                    if idx == 0 and _has_images(messages) and _image_rejected(e):
+                        raise RuntimeError(
+                            "DeepSeek 付费套拒绝关键帧图片输入，已中止生成"
+                            f"（未降级纯文本）：{e}") from e
                     last_err = e
                     balance_msg = balance_msg or _balance_msg_for(ch, e)
                     if not _retryable(e) or delay:
@@ -108,7 +117,8 @@ class LLMClient:
         # 全挂了，延迟 3 秒回到主通道再试一次
         time.sleep(3)
         try:
-            reply = self._call(0, messages, tools)
+            reply = self._call(0, _messages_for(self.channels[0], messages),
+                               tools)
             self.used_fallback = False
             self.used_label = self.channels[0]["label"]
             self.used_model = self.channels[0]["model"]
@@ -182,3 +192,46 @@ def _retryable(err: Exception) -> bool:
     if isinstance(status, int) and 500 <= status < 600:
         return True
     return False
+
+
+def _has_images(messages: list[dict]) -> bool:
+    return any(isinstance(m.get("content"), list)
+               and any(isinstance(p, dict) and p.get("type") == "image_url"
+                       for p in m["content"])
+               for m in messages)
+
+
+def _messages_for(channel: dict, messages: list[dict]) -> list[dict]:
+    """不支持看图的兜底通道：图片 part 换成明示降级的文字，不假装看过。"""
+    if channel.get("supports_vision") or not _has_images(messages):
+        return messages
+    out = []
+    for m in messages:
+        if isinstance(m.get("content"), list):
+            parts = []
+            dropped = 0
+            for p in m["content"]:
+                if isinstance(p, dict) and p.get("type") == "image_url":
+                    dropped += 1
+                else:
+                    parts.append(p)
+            if dropped:
+                parts.append({"type": "text", "text":
+                              f"（注：原附 {dropped} 张参考视频关键帧图片，"
+                              "当前兜底文本通道不支持看图，已降级纯文本，"
+                              "画面细节只能依据解析文字材料。）"})
+            out.append({**m, "content": parts})
+        else:
+            out.append(m)
+    return out
+
+
+def _image_rejected(err: Exception) -> bool:
+    """4xx 且错误信息指向图片/多模态不支持 → 主通道拒图。"""
+    status = getattr(err, "status_code", None) or getattr(
+        getattr(err, "response", None), "status_code", None)
+    if not (isinstance(status, int) and 400 <= status < 500):
+        return False
+    msg = str(err).lower()
+    return any(k in msg for k in ("image", "vision", "multimodal",
+                                  "图片", "图像", "多模态"))

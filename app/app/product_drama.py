@@ -1309,7 +1309,10 @@ def product_brief(cfg: dict, stage: str) -> str:
         if ref.get("file"):
             dur = f"，原片时长 {float(ref['duration']):.0f} 秒" if ref.get("duration") else ""
             lines.append(f"- 剧本来源：参考视频 {ref['file']}{dur}；"
-                         "解析材料在 输入/参考视频/解析.md 与关键帧目录")
+                         "解析材料在 输入/参考视频/解析.md；付费套生成时"
+                         "另附全部关键帧图片（带时间戳）+ 本地转写台词全文，"
+                         "尽量还原原剧本：台词原句保留、场次顺序不调、"
+                         "不新增情节，不确定处标注待确认")
         if str(cfg.get("inspiration") or "").strip():
             lines.append(f"- 灵感/想法：{str(cfg['inspiration']).strip()}")
     if prod.get("name") or prod.get("selling_points") or prod.get("price"):
@@ -1378,24 +1381,116 @@ def probe_video(path: Path, runner=None) -> dict:
                              for s in data.get("streams") or [])}
 
 
-def _transcribe(audio: Path) -> tuple[str, str]:
-    """音频转写：装了 faster-whisper 才跑；没装如实标注，不装包不编造。"""
+def _transcribe(audio: Path) -> tuple[str, str, list[dict]]:
+    """音频转写：SenseVoice 本地（见 transcribe.py）；未装如实标注，不编造。"""
+    from . import transcribe as _tr
     try:
-        from faster_whisper import WhisperModel
-    except Exception:
-        return "", "未安装 faster-whisper，未自动转写；可粘贴字幕文本到 输入/参考视频/字幕.txt，剧本还原会一并读取"
-    model = WhisperModel("small", device="cpu", compute_type="int8")
-    segments, _info = model.transcribe(str(audio), language="zh")
-    lines = [f"[{s.start:07.1f}s] {s.text.strip()}" for s in segments if s.text.strip()]
-    return "\n".join(lines), "faster-whisper small 本地转写"
+        segments, note = _tr.transcribe_audio(audio)
+    except Exception as e:
+        return "", f"未自动转写：{e}", []
+    return _tr.format_transcript(segments), note, segments
+
+
+def _write_reference_outputs(project_root: Path, result: dict) -> None:
+    """解析产物落盘：解析.json/md + 转写台词.txt + 时间轴.md（同源）。"""
+    out_dir = project_root / "输入" / "参考视频"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    transcript = str(result.get("transcript") or "")
+    if transcript:
+        (out_dir / "转写台词.txt").write_text(transcript, encoding="utf-8")
+    (out_dir / "解析.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    frame_rels = result.get("frames") or []
+    stamps = result.get("frame_timestamps") or []
+    md = [f"# 参考视频解析：{Path(str(result.get('file') or '')).name}", "",
+          f"- 原片时长：{float(result.get('duration') or 0):.1f} 秒"
+          f"（约 {float(result.get('duration') or 0) / 60:.1f} 分钟）",
+          f"- 画幅：{result.get('width')}×{result.get('height')}",
+          f"- 关键帧：{len(frame_rels)} 张（输入/参考视频/关键帧/，按时间顺序）",
+          f"- 音频：{result.get('audio') or '无'}",
+          f"- 转写：{result.get('transcript_note') or ''}", "",
+          "## 关键帧清单", ""]
+    for i, rel in enumerate(frame_rels):
+        ts = stamps[i] if i < len(stamps) else None
+        md.append(f"- {rel}" + (f"（{_fmt_clock(ts)}）" if ts is not None else ""))
+    md += ["", "## 台词转写", "", transcript or
+           "（无自动转写；还原剧本时结合关键帧，或先在①点「本地转写台词」/"
+           "把字幕文本粘贴到 输入/参考视频/字幕.txt）", ""]
+    (out_dir / "解析.md").write_text("\n".join(md), encoding="utf-8")
+    # 时间轴：关键帧与台词段按时间交错，供人核对/模型参考
+    events: list[tuple[float, str]] = []
+    for i, rel in enumerate(frame_rels):
+        ts = stamps[i] if i < len(stamps) else 0
+        events.append((float(ts or 0),
+                       f"[{_fmt_clock(float(ts or 0))}] 画面帧 {Path(rel).name}"))
+    for seg in result.get("transcript_segments") or []:
+        tags = "，".join(x for x in (seg.get("emotion"), seg.get("event")) if x)
+        events.append((float(seg.get("start") or 0),
+                       f"[{_fmt_clock(float(seg.get('start') or 0))}] 台词"
+                       + (f"（{tags}）" if tags else "")
+                       + f"：{seg.get('text') or ''}"))
+    events.sort(key=lambda e: e[0])
+    (out_dir / "时间轴.md").write_text(
+        "# 参考视频时间轴（关键帧 + 台词）\n\n" + "\n".join(e[1] for e in events)
+        + "\n", encoding="utf-8")
+
+
+def _fmt_clock(sec: float) -> str:
+    sec = max(0, int(round(sec)))
+    return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+def transcribe_reference(project_root: Path) -> dict:
+    """对已解析参考视频的音频.wav 补跑本地转写并更新落盘（不重抽帧）。"""
+    out_dir = Path(project_root) / "输入" / "参考视频"
+    meta_file = out_dir / "解析.json"
+    if not meta_file.is_file():
+        raise ValueError("还没有参考视频解析，先上传参考视频")
+    result = json.loads(meta_file.read_text(encoding="utf-8"))
+    audio = out_dir / "音频.wav"
+    if not audio.is_file():
+        raise ValueError("参考视频无音频文件（无音轨或解析不完整），无法转写")
+    transcript, note, segments = _transcribe(audio)
+    if not transcript:
+        raise ValueError(note or "转写失败")
+    result.update(transcript=transcript, transcript_note=note,
+                  transcript_segments=segments, transcript_edited=False)
+    _write_reference_outputs(Path(project_root), result)
+    return result
+
+
+def reference_transcript_text(project_root: Path, meta: dict) -> tuple[str, str]:
+    """台词文本来源（优先级）：用户修订转写台词.txt > 解析转写 > 字幕.txt。
+
+    返回 (文本, 来源说明)；无台词返回 ("", "")。
+    """
+    out_dir = Path(project_root) / "输入" / "参考视频"
+    edited = out_dir / "转写台词.txt"
+    if meta.get("transcript_edited") and edited.is_file():
+        text = edited.read_text(encoding="utf-8", errors="replace").strip()
+        if text:
+            return text, "用户修订转写台词"
+    if str(meta.get("transcript") or "").strip():
+        return str(meta["transcript"]).strip(), "SenseVoice 本地转写"
+    if edited.is_file():
+        text = edited.read_text(encoding="utf-8", errors="replace").strip()
+        if text:
+            return text, "转写台词文件"
+    sub = out_dir / "字幕.txt"
+    if sub.is_file():
+        text = sub.read_text(encoding="utf-8", errors="replace").strip()
+        if text:
+            return text, "用户粘贴字幕"
+    return "", ""
 
 
 def analyze_reference_video(project_root: Path, video_rel: str, *,
-                            max_frames: int = 160, runner=None) -> dict:
-    """参考视频 → 输入/参考视频/解析.md + 解析.json + 关键帧/ + 音频.wav。
+                            max_frames: int = 300, runner=None) -> dict:
+    """参考视频 → 输入/参考视频/解析.md/json + 关键帧/ + 音频.wav + 台词。
 
-    镜头切分用 ffmpeg scene 检测抽关键帧；帧太少时按时长均匀补抽。
-    转写可选（见 _transcribe）。产物供①剧本来源阶段还原完整剧本。
+    镜头切分用 ffmpeg scene 检测抽关键帧并用 showinfo 记真实时间戳；
+    帧太少时按时长均匀补抽（时间戳等比）。音频 SenseVoice 本地转写
+    （未装模型时如实标注，页面可一键安装后补转写）。产物供①还原剧本。
     """
     run = runner or _run
     video = (project_root / video_rel).resolve()
@@ -1408,48 +1503,201 @@ def analyze_reference_video(project_root: Path, video_rel: str, *,
     for old in frames_dir.glob("*.jpg"):
         old.unlink()
     ffmpeg = _ffmpeg_bin("ffmpeg")
-    # scene 检测抽帧（阈值 0.4），文件名带时间戳便于还原场次顺序
+    # scene 检测抽帧（阈值 0.4）+ showinfo 解析每帧真实 pts 时间
     r = run([ffmpeg, "-y", "-i", str(video), "-vf",
-             "select='gt(scene,0.4)',scale=640:-2", "-vsync", "vfr",
+             "select='gt(scene,0.4)',scale=640:-2,showinfo", "-vsync", "vfr",
              "-frames:v", str(max_frames), str(frames_dir / "f_%04d.jpg")])
     frames = sorted(frames_dir.glob("*.jpg"))
+    stamps = [round(float(x), 1) for x in
+              re.findall(r"pts_time:([0-9.]+)", r.stderr or "")]
     if len(frames) < 8:
-        # 镜头变化少：按总时长均匀抽约每 10 秒一帧兜底
+        # 镜头变化少：按总时长均匀抽帧兜底，时间戳等比
         for old in frames:
             old.unlink()
         step = max(2.0, info["duration"] / max_frames)
-        run([ffmpeg, "-y", "-i", str(video), "-vf", f"fps=1/{step:.1f},scale=640:-2",
+        run([ffmpeg, "-y", "-i", str(video), "-vf",
+             f"fps=1/{step:.1f},scale=640:-2",
              "-frames:v", str(max_frames), str(frames_dir / "f_%04d.jpg")])
         frames = sorted(frames_dir.glob("*.jpg"))
+        stamps = [round(i * step, 1) for i in range(len(frames))]
+    if len(stamps) != len(frames):
+        # showinfo 解析数对不上时等比估算（发送时标注「约」）
+        stamps = [round(info["duration"] * i / max(1, len(frames) - 1), 1)
+                  if len(frames) > 1 else 0.0 for i in range(len(frames))]
+        stamps_approx = True
+    else:
+        stamps_approx = False
     audio_rel = ""
-    transcript, transcript_note = "", "无音轨，未转写"
+    transcript, transcript_note, segments = "", "无音轨，未转写", []
     if info["has_audio"]:
         audio = out_dir / "音频.wav"
         r = run([ffmpeg, "-y", "-i", str(video), "-vn", "-ac", "1", "-ar", "16000",
                  str(audio)])
         if r.returncode == 0 and audio.is_file():
             audio_rel = audio.relative_to(project_root).as_posix()
-            transcript, transcript_note = _transcribe(audio)
+            transcript, transcript_note, segments = _transcribe(audio)
     frame_rels = [f.relative_to(project_root).as_posix() for f in frames]
     result = {"file": video_rel, "duration": info["duration"],
               "width": info["width"], "height": info["height"],
-              "frames": frame_rels, "audio": audio_rel,
+              "frames": frame_rels, "frame_timestamps": stamps,
+              "frame_timestamps_approx": stamps_approx,
+              "audio": audio_rel,
               "transcript": transcript, "transcript_note": transcript_note,
+              "transcript_segments": segments, "transcript_edited": False,
               "analyzed_at": time.strftime("%Y-%m-%d %H:%M:%S")}
-    (out_dir / "解析.json").write_text(
-        json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    md = [f"# 参考视频解析：{Path(video_rel).name}", "",
-          f"- 原片时长：{info['duration']:.1f} 秒（约 {info['duration'] / 60:.1f} 分钟）",
-          f"- 画幅：{info['width']}×{info['height']}",
-          f"- 关键帧：{len(frame_rels)} 张（输入/参考视频/关键帧/，按时间顺序）",
-          f"- 音频：{audio_rel or '无'}",
-          f"- 转写：{transcript_note}", "",
-          "## 关键帧清单", ""]
-    md += [f"- {rel}" for rel in frame_rels]
-    md += ["", "## 台词转写", "", transcript or "（无自动转写；还原剧本时结合关键帧，"
-           "或先把字幕文本粘贴到 输入/参考视频/字幕.txt）", ""]
-    (out_dir / "解析.md").write_text("\n".join(md), encoding="utf-8")
+    _write_reference_outputs(project_root, result)
     return result
+
+
+# ①付费套真参考：全部关键帧图片 + 本地转写台词一起发 DeepSeek 看图还原。
+# 用户定版（2026-12-17）：关键帧全发不采样，尽量还原原剧本。
+# 原视频不上传：模型单视频≤50MB 且听不到台词；帧图+台词时间对齐更准。
+FRAME_MAX = 300                        # 全发上限，超限明确提示不静默丢帧
+FRAME_EST_TOKENS_EACH = 160            # detail=low 实测单图约 150 token，取整估算
+FRAME_TOTAL_BYTES_MAX = 24 * 1024 * 1024   # base64 前总字节上限，远低于请求体 64MB
+
+
+def reference_frame_plan(project_root: Path) -> dict:
+    """①生成原剧本将发送计划（确认框与实际发送同源）：全帧+台词。
+
+    无解析返回 exists=False；帧超 FRAME_MAX 时 over_limit=True，
+    生成明确拦截请用户处理，不静默采样丢帧。
+    """
+    out_dir = Path(project_root) / "输入" / "参考视频"
+    plan = {"exists": False, "duration": 0, "frames_total": 0, "count": 0,
+            "frames": [], "over_limit": False,
+            "has_subtitle": False, "has_transcript": False,
+            "transcript_chars": 0, "transcript_lines": 0,
+            "transcript_source": "",
+            "est_image_tokens": 0, "est_text_tokens": 0,
+            "est_cost_per_round": 0.0}
+    meta_file = out_dir / "解析.json"
+    if not meta_file.is_file():
+        return plan
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    except Exception:
+        return plan
+    frames = [rel for rel in (meta.get("frames") or [])
+              if (Path(project_root) / rel).is_file()]
+    if not frames:
+        frames_dir = out_dir / "关键帧"
+        if frames_dir.is_dir():
+            frames = [p.relative_to(project_root).as_posix()
+                      for p in sorted(frames_dir.glob("*.jpg"))]
+    duration = float(meta.get("duration") or 0)
+    stamps = meta.get("frame_timestamps") or []
+    approx = bool(meta.get("frame_timestamps_approx")) or len(stamps) != len(frames)
+    frame_items = []
+    for i, rel in enumerate(frames):
+        if i < len(stamps):
+            ts = float(stamps[i])
+        elif len(frames) > 1 and duration > 0:
+            ts = duration * i / (len(frames) - 1)
+        else:
+            ts = 0.0
+        frame_items.append({"path": rel, "timestamp": round(ts, 1),
+                            "approx": approx})
+    transcript, source = reference_transcript_text(project_root, meta)
+    est_image = len(frames) * FRAME_EST_TOKENS_EACH
+    est_text = int(len(transcript) * 0.8)
+    plan.update(exists=True, duration=duration, frames_total=len(frames),
+                count=len(frames), frames=frame_items,
+                over_limit=len(frames) > FRAME_MAX,
+                has_subtitle=bool(transcript),
+                has_transcript=bool(transcript),
+                transcript_chars=len(transcript),
+                transcript_lines=transcript.count("\n") + 1 if transcript else 0,
+                transcript_source=source,
+                est_image_tokens=est_image, est_text_tokens=est_text,
+                # 高峰输入价 ¥2/百万 token 估算（每轮重发，轮数另计）
+                est_cost_per_round=round((est_image + est_text) * 2.0 / 1e6, 4))
+    return plan
+
+
+def _frame_data_url(path: Path) -> tuple[str, int]:
+    """关键帧 → data URL。能用 PIL 时缩到宽≤512、JPEG q72 控体积。"""
+    raw = path.read_bytes()
+    try:
+        import io as _io
+        from PIL import Image
+        img = Image.open(_io.BytesIO(raw)).convert("RGB")
+        if img.width > 512:
+            img = img.resize((512, max(1, round(img.height * 512 / img.width))))
+        buf = _io.BytesIO()
+        img.save(buf, format="JPEG", quality=72)
+        raw = buf.getvalue()
+    except Exception:
+        pass    # 无 PIL/坏图：原样发送，下面的总量上限仍兜底
+    return ("data:image/jpeg;base64," + base64.b64encode(raw).decode(),
+            len(raw))
+
+
+def reference_frame_content(project_root: Path, *,
+                            target_seconds: float | None = None
+                            ) -> tuple[list[dict], dict]:
+    """拼①真参考消息 content：还原规则 + 台词全文 + [时间戳+图片] 全帧交错。
+
+    无解析返回 ([], plan)。超限/读图失败明确抛 ValueError，不静默降级。
+    """
+    plan = reference_frame_plan(project_root)
+    if not plan["exists"]:
+        return [], plan
+    if plan["over_limit"]:
+        raise ValueError(
+            f"参考视频关键帧 {plan['frames_total']} 张超过全发上限 "
+            f"{FRAME_MAX} 张，未发送、已中止生成；请重新上传解析"
+            "（新解析最多抽 300 帧）或联系管理员调上限，不会静默丢帧")
+    meta = json.loads((Path(project_root) / "输入" / "参考视频" / "解析.json")
+                      .read_text(encoding="utf-8"))
+    transcript, source = reference_transcript_text(project_root, meta)
+    duration = plan["duration"]
+    if target_seconds and duration and target_seconds < duration * 0.9:
+        length_rule = (f"目标时长 {target_seconds:.0f} 秒短于原片 "
+                       f"{duration:.0f} 秒（用户主动选择压缩）：按剧情重要性"
+                       "删减合并，保留关键台词与反转点，剧本开头注明压缩说明。")
+    else:
+        length_rule = (f"目标时长与原片一致（约 {duration:.0f} 秒）：按原片"
+                       "场次顺序逐场还原，不合并场次、不调整剧情顺序、"
+                       "不新增原片没有的情节、不压缩。")
+    if transcript:
+        dialogue = (f"台词以随附的{source}全文为准：逐句对应到场次和说话人，"
+                    "原句保留，不得改写、不得编造转写里没有的台词；"
+                    "情绪/事件标签用于标注台词情绪；说话人结合画面人物与"
+                    "台词内容推断，不确定时标注「（说话人待确认）」。")
+    else:
+        dialogue = ("本次没有台词转写/字幕（本地转写未安装或失败）：台词只能"
+                    "按画面情境推断，不得声称是原视频原台词，推断处标注"
+                    "「（台词待确认）」。")
+    parts: list[dict] = [{"type": "text", "text": (
+        f"# 参考视频真参考材料（关键帧 {plan['count']} 张全发 + 台词文本）\n"
+        f"原片时长约 {duration:.0f} 秒。目标是尽量还原原来的剧本：场景、"
+        "人物长相与造型、动作、剧情顺序以关键帧画面为准，人物表造型以"
+        f"画面实际穿着为准；{dialogue}{length_rule}"
+        "画面/台词看不清听不清的细节不要编造，标注待确认。")}]
+    if transcript:
+        parts.append({"type": "text", "text":
+                      f"# 台词全文（{source}，带时间戳）\n{transcript}"})
+    total = 0
+    for i, item in enumerate(plan["frames"], 1):
+        ts = item["timestamp"]
+        parts.append({"type": "text",
+                      "text": f"[{_fmt_clock(ts)}{' 约' if item['approx'] else ''}"
+                              f" · 第 {i}/{plan['count']} 帧]"})
+        try:
+            url, size = _frame_data_url(Path(project_root) / item["path"])
+        except Exception as e:
+            raise ValueError(f"关键帧读取失败（{item['path']}）：{e}，"
+                             "未发送图片，已中止生成") from e
+        total += size
+        if total > FRAME_TOTAL_BYTES_MAX:
+            raise ValueError(
+                f"关键帧总体积超过 {FRAME_TOTAL_BYTES_MAX // 1024 // 1024}MB "
+                "上限，未发送图片，已中止生成（可重新解析参考视频降低帧体积）")
+        parts.append({"type": "image_url",
+                      "image_url": {"url": url, "detail": "low"}})
+    plan["total_bytes"] = total
+    return parts, plan
 
 
 # ------------------------------------------------------------ ④ 设定图

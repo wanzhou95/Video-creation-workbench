@@ -5236,7 +5236,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   /** ①②③顶部文本生成模型选择：方舟 DeepSeek/硅基/智谱/Muse ¥0，
    *  选择落盘 product_drama.text_provider，生成按所选通道排链首走。 */
   function ensurePdTextModelSelect(root, head) {
-    if (head.querySelector('#pdTextModel')) return;
+    const textSels = root.querySelectorAll('#pdTextModel');
+    textSels.forEach((el, i) => { if (i > 0) (el.closest('span') || el).remove(); });
+    if (textSels[0]) return;
     const wrap = document.createElement('span');
     wrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap';
     const cur = (META && META.generation_suite === 'muse') ? 'muse'
@@ -5279,7 +5281,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       ? (window.__REAL__.docs[doc] || '') : '';
     const exists = docContent.length > 10;
     // 已有按钮（切套/切步未重渲染时）更新文案与动作，不消失也不留旧套文案
-    const btn = head.querySelector('#genBtn') || document.createElement('button');
+    // ①②③按钮下移后不在 head 内，必须全 root 找，否则每次 enhance 都新建一个累积刷屏
+    const genBtns = root.querySelectorAll('#genBtn');
+    genBtns.forEach((el, i) => { if (i > 0) el.remove(); });
+    const btn = genBtns[0] || document.createElement('button');
     btn.id = 'genBtn'; btn.disabled = false;
     btn.className = 'btn btn-primary btn-sm';
     const isMuse = META && META.generation_suite === 'muse';
@@ -5657,6 +5662,27 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           lines.push('输入来源：' + (ref && ref.exists
             ? '参考视频解析（' + ref.file + '，原片 ' + ref.duration + 's）还原剧本'
             : '灵感原创' + (cfg.inspiration ? '：「' + String(cfg.inspiration).slice(0, 60) + '」' : '（未填灵感）')));
+          if (!isMuse && ref && ref.exists) {
+            const fp = ref.frame_plan || {};
+            if (fp.over_limit) {
+              lines.push('⚠ 参考视频关键帧 ' + fp.frames_total +
+                ' 张超过全发上限 300 张：生成将被拦截（不静默丢帧），请重新上传解析');
+            } else if (fp.count) {
+              lines.push('真参考：将发送全部关键帧 ' + fp.count +
+                ' 张（detail=low，带时间戳）' +
+                (fp.has_transcript
+                  ? ' + 台词全文 ' + fp.transcript_chars + ' 字（' +
+                    fp.transcript_source + '，原句保留）'
+                  : '；⚠ 无台词转写，本次只看画面、台词按画面推断') +
+                '给 DeepSeek 尽量还原原剧本；输入估算约 ' +
+                ((fp.est_image_tokens || 0) + (fp.est_text_tokens || 0)) +
+                ' token/轮（约 ¥' + Number(fp.est_cost_per_round || 0).toFixed(3) +
+                '/轮，生成多轮重发另计）；主通道拒图明确报错，切兜底时剥图降级并明示');
+            } else {
+              lines.push('真参考：无可用关键帧，本次纯文本生成（AI 看不到参考视频画面）' +
+                (fp.has_transcript ? '，台词文本仍会发送' : ''));
+            }
+          }
         } else if (stage === 'product-implant') {
           const prod = cfg.product || {};
           lines.push('输入来源：原剧本 + 商品植入（' + (prod.name || '未填产品名') +
@@ -6705,11 +6731,93 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         syncDur();
         const ref = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-video`).catch(() => null);
         const box = root.querySelector('#pdRefBox');
-        box.innerHTML = (ref && ref.exists
-          ? `<div class="hint">已解析：${esc(ref.file)} · 原片 ${ref.duration}s（约 ${(ref.duration / 60).toFixed(1)} 分钟）· 关键帧 ${ref.frames.length} 张 · ${esc(ref.transcript_note || '')}<br>生成时长按上方「目标时长」，可手动改覆盖原片时长。</div>`
-          : '<div class="hint">未上传参考视频（也可以只填灵感）</div>') +
+        const tr = (ref && ref.transcribe) || {};
+        const fp = (ref && ref.frame_plan) || {};
+        let refHint;
+        if (ref && ref.exists) {
+          refHint = `<div class="hint">已解析：${esc(ref.file)} · 原片 ${ref.duration}s（约 ${(ref.duration / 60).toFixed(1)} 分钟）· 关键帧 ${ref.frames.length} 张全发 · ` +
+            (ref.transcribing ? '台词转写中（SenseVoice 本地）…'
+              : fp.has_transcript
+                ? `台词已转写 ${fp.transcript_lines} 句（${esc(fp.transcript_source || '')}）`
+                : '⚠ 台词未转写：' + esc(ref.transcribe_error || ref.transcript_note || '无台词，生成时台词靠画面推断')) +
+            '<br>目标时长默认=原片时长（尽量还原），可手动改覆盖。</div>';
+        } else {
+          refHint = '<div class="hint">未上传参考视频（也可以只填灵感）' +
+            (tr.ready ? ' · 本地转写已就绪（SenseVoice）'
+              : tr.installing ? ' · 本地转写模型安装中：' + esc(tr.install_progress || '')
+              : ' · ⚠ 本地转写模型未安装，上传后无台词转写') + '</div>';
+        }
+        box.innerHTML = refHint +
           '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdUploadRef">上传参考视频并解析</button>' +
-          (ref && ref.exists ? '<button class="btn btn-ghost btn-sm" id="pdUseRefDur">目标时长用原片时长</button>' : '') + '</div>';
+          (ref && ref.exists ? '<button class="btn btn-ghost btn-sm" id="pdUseRefDur">目标时长用原片时长</button>' : '') +
+          (ref && ref.exists && fp.has_transcript
+            ? '<button class="btn btn-ghost btn-sm" id="pdViewTranscript">查看/编辑转写台词</button>' : '') +
+          (ref && ref.exists && !fp.has_transcript && tr.ready && !ref.transcribing
+            ? '<button class="btn btn-ghost btn-sm" id="pdRunTranscribe">本地转写台词</button>' : '') +
+          (!tr.ready && !tr.installing
+            ? '<button class="btn btn-ghost btn-sm" id="pdInstallTranscribe">一键安装本地转写模型（约230MB）</button>' : '') +
+          '</div>' +
+          (tr.install_error ? '<div class="hint" style="color:#f0b6b0">转写模型安装失败：' +
+            esc(tr.install_error) + '（可重试）</div>' : '');
+        const pollRef = () => setTimeout(async () => {
+          const r2 = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-video`).catch(() => null);
+          if (r2 && (r2.transcribing || (r2.transcribe && r2.transcribe.installing))) pollRef();
+          else await reload();
+        }, 4000);
+        if ((ref && ref.transcribing) || tr.installing) pollRef();
+        const instBtn = box.querySelector('#pdInstallTranscribe');
+        if (instBtn) instBtn.onclick = async () => {
+          instBtn.disabled = true; instBtn.textContent = '安装中（下载约230MB）…';
+          try {
+            await api('/api/product-drama/transcribe-install', { method: 'POST' });
+            notify('本地转写模型安装中，完成后自动刷新');
+            pollRef();
+          } catch (e) { notify('安装启动失败：' + e.message); await reload(); }
+        };
+        const runTrBtn = box.querySelector('#pdRunTranscribe');
+        if (runTrBtn) runTrBtn.onclick = async () => {
+          runTrBtn.disabled = true; runTrBtn.textContent = '转写中…';
+          try {
+            await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-transcribe`,
+              { method: 'POST' });
+            notify('SenseVoice 本地转写中（14分钟视频约1分钟），完成后自动刷新');
+            pollRef();
+          } catch (e) { notify('转写启动失败：' + e.message); await reload(); }
+        };
+        const viewTrBtn = box.querySelector('#pdViewTranscript');
+        if (viewTrBtn) viewTrBtn.onclick = async () => {
+          let view;
+          try {
+            view = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-transcript`);
+          } catch (e) { return notify('台词加载失败：' + e.message); }
+          const el = document.createElement('div');
+          el.className = 'modal on'; document.body.appendChild(el);
+          const close = () => { document.removeEventListener('keydown', onKey, true); el.remove(); };
+          const onKey = e => { if (e.key === 'Escape') close(); };
+          document.addEventListener('keydown', onKey, true);
+          el.onclick = e => { if (e.target === el) close(); };
+          el.innerHTML = '<div class="box" style="width:min(860px,96vw);max-height:92vh;overflow:auto">' +
+            '<h3>🎙 转写台词</h3><div class="sub">来源：' + esc(view.source || '') +
+            (view.edited ? '（用户修订版，生成优先用它）' : '') +
+            ' · ' + esc(view.note || '') + '<br>可直接改错字，保存后生成原剧本以修订版为准。</div>' +
+            '<textarea class="input" id="pdTranscriptText" rows="20" style="width:100%;box-sizing:border-box;' +
+            'font-family:ui-monospace,Consolas,monospace">' + esc(view.text || '') + '</textarea>' +
+            '<div class="cf-actions"><button class="btn btn-ghost" id="pdTranscriptClose">关闭</button>' +
+            '<button class="btn btn-primary" id="pdTranscriptSave">保存修订台词</button></div></div>';
+          el.querySelector('#pdTranscriptClose').onclick = close;
+          el.querySelector('#pdTranscriptSave').onclick = async (ev) => {
+            ev.target.disabled = true; ev.target.textContent = '保存中…';
+            try {
+              await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-transcript`,
+                { method: 'PUT', body: JSON.stringify({
+                  text: el.querySelector('#pdTranscriptText').value }) });
+              close(); notify('修订台词已保存，生成原剧本优先用它'); await reload();
+            } catch (e) {
+              ev.target.disabled = false; ev.target.textContent = '保存修订台词';
+              notify('保存失败：' + e.message);
+            }
+          };
+        };
         const useRef = box.querySelector('#pdUseRefDur');
         if (useRef) useRef.onclick = () => {
           const el = root.querySelector('#pdTargetMin');
@@ -6726,7 +6834,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           try {
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-video`,
               { method: 'POST', body: fd, headers: {} });
-            notify(`解析完成：原片 ${r.duration}s，关键帧 ${r.frames.length} 张`);
+            notify(`解析完成：原片 ${r.duration}s，关键帧 ${r.frames.length} 张，` +
+              (r.transcript ? '台词已转写' : '台词未转写（看参考视频区提示）') +
+              '，目标时长已设为原片时长');
             await reload();
           } catch (e) { notify('解析失败：' + e.message); }
         });

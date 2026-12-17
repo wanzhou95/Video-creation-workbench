@@ -68,7 +68,8 @@ class Settings:
             thinking = "enabled" if self.ark_text_thinking == "enabled" else "disabled"
             name = ("DeepSeek-V4.1-Flash" if self.ark_text_model.startswith("deepseek-v4-1-flash")
                     else self.ark_text_model)
-            chans = [{"provider": "ark", "label": f"{name}（火山方舟）",
+            chans = [{"provider": "ark", "supports_vision": True,
+                      "label": f"{name}（火山方舟）",
                       "model": self.ark_text_model, "base_url": self.ark_base_url,
                       "api_key": self.ark_api_key,
                       "extra_body": {"thinking": {"type": thinking}}}]
