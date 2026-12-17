@@ -2885,7 +2885,7 @@ def list_materials(p: Project) -> list[dict]:
     for a in list_assets(p):
         out.append({**a, "kind": "image", "pid": p.root.name, "origin": "asset"})
         seen.add(a.get("path"))
-    for base in [p.root / "设定集", p.root / "剧集", p.root / "输入"]:
+    for base in [p.root / "素材库", p.root / "设定集", p.root / "剧集", p.root / "输入"]:
         if not base.exists():
             continue
         for f in sorted(base.rglob("*")):
@@ -2900,11 +2900,66 @@ def list_materials(p: Project) -> list[dict]:
             # 未登记进设定集的这类文件多为修复前 MiniMax 误出，标注待用户处理。
             suspect = ("制作成果/图片/" in rel and f.stem.startswith("IMG-"))
             out.append({"kind": _MEDIA_EXT[f.suffix.lower()], "pid": p.root.name,
-                        "name": f.stem, "path": rel, "origin": "file",
+                        "name": f.stem, "path": rel,
+                        "origin": "upload" if rel.startswith("素材库/") else "file",
                         "size": f.stat().st_size, "updated_at": f.stat().st_mtime,
                         "suspect": suspect,
                         "suspect_reason": "未登记的旧锚点出图（修复前误出可能），疑似错图待处理" if suspect else ""})
     return out
+
+
+MATERIAL_UPLOAD_LIMITS = {"image": 30 * 1024 * 1024, "audio": 30 * 1024 * 1024,
+                          "video": 200 * 1024 * 1024}
+MATERIAL_UPLOAD_MAX_FILES = 100
+
+
+def upload_materials(p: Project, files: list[tuple[str, bytes]]) -> dict:
+    """素材库批量上传：落项目 素材库/ 目录，不做资产自动对应/命名映射。
+
+    保留原文件名（只取 basename 防路径穿越，非法字符替换），重名自动
+    加 _2/_3 后缀不覆盖。逐个校验类型/大小，单个失败不中断整批，
+    saved/failed 分开返回；上传后 list_materials 立即可见（④素材库
+    弹窗与节点素材库同源）。
+    """
+    if not files:
+        raise NodeError("没有选择文件")
+    if len(files) > MATERIAL_UPLOAD_MAX_FILES:
+        raise NodeError(f"一次最多上传 {MATERIAL_UPLOAD_MAX_FILES} 个文件，"
+                        f"本次 {len(files)} 个，请分批上传")
+    d = p.root / "素材库"
+    d.mkdir(parents=True, exist_ok=True)
+    saved, failed = [], []
+    for raw_name, data in files:
+        name = Path(raw_name or "").name.strip()
+        name = "".join(c if c not in '<>:"/\\|?*' and ord(c) >= 32 else "_"
+                       for c in name)
+        ext = Path(name).suffix.lower()
+        kind = _MEDIA_EXT.get(ext)
+        if not name or not kind:
+            failed.append({"name": raw_name or "(无文件名)",
+                           "error": "不支持的类型（仅图片 png/jpg/jpeg/webp、"
+                                    "视频 mp4/mov/webm、音频 mp3/wav/m4a）"})
+            continue
+        if not data:
+            failed.append({"name": name, "error": "文件为空"})
+            continue
+        limit = MATERIAL_UPLOAD_LIMITS[kind]
+        if len(data) > limit:
+            failed.append({"name": name,
+                           "error": f"文件过大（{kind} 单文件上限 "
+                                    f"{limit // 1024 // 1024}MB）"})
+            continue
+        stem, suffix = Path(name).stem or "素材", Path(name).suffix
+        target, n = d / name, 2
+        while target.exists():
+            target = d / f"{stem}_{n}{suffix}"
+            n += 1
+        target.write_bytes(data)
+        saved.append({"name": target.name, "kind": kind,
+                      "path": target.relative_to(p.root).as_posix(),
+                      "size": len(data), "renamed": target.name != name})
+    return {"saved": saved, "failed": failed,
+            "saved_count": len(saved), "failed_count": len(failed)}
 
 
 def list_audio(p: Project) -> list[dict]:

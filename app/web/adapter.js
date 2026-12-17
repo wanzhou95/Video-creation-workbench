@@ -203,6 +203,47 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     prev.onclick = () => go(cur - 1);
     next.onclick = () => go(cur + 1);
   };
+  /* 素材库批量上传（④素材库弹窗/每卡选图弹窗/节点素材库共用）：
+     多选图片/视频/音频直传本项目素材库，不自动对应设定图、不改名
+     映射（保留原文件名，重名后端自动加后缀）；XHR 显示上传进度，
+     成功/失败逐个明示，完成后回调刷新列表。 */
+  const MAT_UPLOAD_ACCEPT = '.png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.mp3,.wav,.m4a';
+  const matUploadBtnHtml = id =>
+    '<button class="btn btn-primary btn-sm" id="' + id + '" ' +
+    'title="批量上传到本项目素材库：不自动对应设定图，保留原文件名（重名自动改名不覆盖）；' +
+    '图片/音频单文件≤30MB，视频≤200MB，一次≤100个，支持 png/jpg/webp/mp4/mov/webm/mp3/wav/m4a">⬆ 批量上传</button>';
+  const uploadMaterialsBatch = (setStatus, onDone) => {
+    pickFiles(MAT_UPLOAD_ACCEPT, true, files => {
+      if (!files || !files.length) return;
+      const fd = new FormData();
+      [...files].forEach(f => fd.append('files', f, f.name));
+      const say = t => { if (setStatus) setStatus(t); };
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/projects/' + encodeURIComponent(PID) + '/materials/upload');
+      say('批量上传中 0%（' + files.length + ' 个文件，不自动对应）…');
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable)
+          say('批量上传中 ' + Math.round(e.loaded * 100 / e.total) +
+            '%（' + files.length + ' 个文件）…');
+      };
+      xhr.onload = async () => {
+        let r = {};
+        try { r = JSON.parse(xhr.responseText); } catch (e) { /* 非 JSON */ }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          const m = '批量上传失败：' + (r.detail || xhr.status);
+          say(m); notify(m); return;
+        }
+        const fail = (r.failed || []).map(x => x.name + '（' + x.error + '）');
+        const m = '批量上传完成：成功 ' + r.saved_count + ' 个' +
+          (r.saved_count ? '（' + r.saved.map(x => x.name).join('、') + '）' : '') +
+          (fail.length ? '；失败 ' + fail.length + ' 个：' + fail.join('；') : '');
+        say(m); notify(m);
+        if (onDone) await onDone(r);
+      };
+      xhr.onerror = () => { const m = '批量上传失败：网络错误'; say(m); notify(m); };
+      xhr.send(fd);
+    });
+  };
   /* ④从素材库选择（工作室/节点同源）：弹窗列本项目素材库图片
      （登记资产/设定图及历史版本/输入素材），预览+搜索+来源筛选，
      选中确认覆盖后复制落盘为该设定图，取消不改动。 */
@@ -222,8 +263,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           const d = await api('/api/projects/' + encodeURIComponent(PID) + '/materials');
           mats = (d.materials || []).filter(m => m.kind === 'image' && m.path);
         } catch (e) { notify('素材库加载失败：' + e.message); return; }
-        if (!mats.length) { notify('素材库里还没有图片，先生成或上传素材'); return; }
-        const srcOf = m => m.path.includes('/历史/') ? '历史版本'
+        const srcOf = m => m.path.startsWith('素材库/') ? '素材库上传'
+          : m.path.includes('/历史/') ? '历史版本'
           : m.path.includes('设定图') ? '设定图'
           : m.path.startsWith('输入/') ? '输入素材'
           : m.origin === 'asset' ? '登记资产' : '其他素材';
@@ -235,8 +276,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '<b style="font-size:15px;flex:1;min-width:200px">🗂 从素材库选择 → ' + esc(name) + '（' + esc(file) + '）</b>' +
           '<input id="pdLibSearch" placeholder="搜索名称/路径" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px 10px;min-width:180px">' +
           '<select id="pdLibFilter" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px">' +
-          ['全部', '设定图', '历史版本', '登记资产', '输入素材', '其他素材'].map(x =>
-            '<option value="' + x + '">' + x + '</option>').join('') + '</select></div>' +
+          ['全部', '素材库上传', '设定图', '历史版本', '登记资产', '输入素材', '其他素材'].map(x =>
+            '<option value="' + x + '">' + x + '</option>').join('') + '</select>' +
+          matUploadBtnHtml('pdLibUpload') + '</div>' +
+          '<div id="pdLibUpStatus" style="font-size:12px;color:var(--txt2,#9aa);margin-top:6px"></div>' +
           '<div id="pdLibGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));grid-auto-rows:max-content;align-content:start;gap:10px;overflow:auto;flex:1;min-height:0;margin:14px 0;padding-right:2px"></div>' +
           matPagerHtml('pdLibPage') +
           '<div style="display:flex;gap:10px;justify-content:flex-end;align-items:center;padding-top:10px">' +
@@ -265,7 +308,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             esc(m.name) + '</b> · ' + srcOf(m) + '</div>' +
             '<div title="' + esc(m.path) + '" style="font-size:11px;line-height:1.5;color:var(--txt2,#9aa);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
             esc(m.path) + '</div></div>').join('')
-            : '<p style="color:var(--txt2,#9aa)">没有符合的图片，换个关键词或筛选。</p>';
+            : '<p style="color:var(--txt2,#9aa)">' + (mats.length
+                ? '没有符合的图片，换个关键词或筛选。'
+                : '素材库暂无图片，点上方「批量上传」添加（不自动对应），上传后在这里选择。') + '</p>';
           grid.querySelectorAll('[data-lib-path]').forEach(card => {
             card.onclick = () => {
               selected = card.dataset.libPath;
@@ -275,6 +320,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             };
           });
         };
+        overlay.querySelector('#pdLibUpload').onclick = () => uploadMaterialsBatch(
+          t => { overlay.querySelector('#pdLibUpStatus').textContent = t; },
+          async () => {
+            try {
+              const d = await api('/api/projects/' + encodeURIComponent(PID) + '/materials');
+              mats = (d.materials || []).filter(m => m.kind === 'image' && m.path);
+            } catch (e) { notify('素材库刷新失败：' + e.message); }
+            page = 1; render();
+          });
         overlay.querySelector('#pdLibSearch').oninput = () => { page = 1; render(); };
         overlay.querySelector('#pdLibFilter').onchange = () => { page = 1; render(); };
         render();
@@ -400,8 +454,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '<select id="pdMatFilter" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px">' +
           [['', '全部类型'], ['image', '图片'], ['video', '视频'], ['audio', '音频']].map(([v, l]) =>
             '<option value="' + v + '">' + l + '</option>').join('') + '</select>' +
+          matUploadBtnHtml('pdMatUpload') +
           '<button class="btn btn-ghost btn-sm" id="pdMatClose">关闭</button></div>' +
-          '<div style="font-size:12px;color:var(--txt2,#9aa);margin-top:8px">浏览/下载/引用登记本项目素材；要把某张图用作设定图，关掉这里用对应卡片上的「素材库」按钮选图替换。</div>' +
+          '<div id="pdMatUpStatus" style="font-size:12px;color:var(--txt2,#9aa);margin-top:6px"></div>' +
+          '<div style="font-size:12px;color:var(--txt2,#9aa);margin-top:8px">浏览/下载/引用登记本项目素材；批量上传不自动对应设定图，上传后展示在这里；要把某张图用作设定图，关掉这里用对应卡片上的「素材库」按钮选图替换。</div>' +
           '<div id="pdMatGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));grid-auto-rows:max-content;align-content:start;gap:10px;overflow:auto;flex:1;min-height:0;margin:14px 0;padding-right:2px"></div>' +
           matPagerHtml('pdMatPage') + '</div>';
         document.body.appendChild(overlay);
@@ -450,6 +506,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             });
           });
         };
+        overlay.querySelector('#pdMatUpload').onclick = () => uploadMaterialsBatch(
+          t => { overlay.querySelector('#pdMatUpStatus').textContent = t; },
+          async () => {
+            try {
+              const d = await api('/api/projects/' + encodeURIComponent(PID) + '/materials');
+              mats = d.materials || [];
+            } catch (e) { notify('素材库刷新失败：' + e.message); }
+            page = 1; render();
+          });
         overlay.querySelector('#pdMatSearch').oninput = () => { page = 1; render(); };
         overlay.querySelector('#pdMatFilter').onchange = () => { page = 1; render(); };
         render();
@@ -3757,7 +3822,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     }
     if (NODE.view === 'materials') {
       const mats = d.materials || [];
-      return '<h3 style="margin:4px 0 10px">素材库（本项目聚合，图片可引用到节点）</h3>' +
+      return '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 10px">' +
+        '<h3 style="margin:0;flex:1;min-width:220px">素材库（本项目聚合，图片可引用到节点）</h3>' +
+        matUploadBtnHtml('nodeMatUpload') + '</div>' +
+        '<div id="nodeMatUpStatus" style="font-size:12px;color:var(--txt2);margin-bottom:8px"></div>' +
         '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">' +
         mats.map(m => '<div style="border:1px solid var(--line);border-radius:12px;padding:8px;min-width:0;overflow:hidden">' +
           (m.kind === 'image' ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
@@ -3776,7 +3844,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '<br>' + dl(m.path, PID + '_' + m.name) +
           (m.kind === 'image' ? '<button class="btn btn-ghost btn-sm" data-mat-ref="' + esc(m.path) + '">引用登记…</button>' : '') +
           '</div></div>').join('') + '</div>' +
-        (mats.length ? '' : '<p style="color:var(--txt2)">暂无素材，先在图片/视频/音频节点生成或上传。</p>') +
+        (mats.length ? '' : '<p style="color:var(--txt2)">暂无素材，点上方「批量上传」添加（不自动对应），或在图片/视频/音频节点生成。</p>') +
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
     }
     if (NODE.view === 'characters') {
@@ -4796,6 +4864,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         encodeURIComponent(b.dataset.trashRestore) + '/restore', { method: 'POST' });
       openNodeWorkbench();
     });
+    const nodeMatUp = body.querySelector('#nodeMatUpload');
+    if (nodeMatUp) nodeMatUp.onclick = () => uploadMaterialsBatch(
+      t => { const el = body.querySelector('#nodeMatUpStatus');
+        if (el) el.textContent = t; },
+      async () => { await openNodeWorkbench(); });
     body.querySelectorAll('[data-mat-ref]').forEach(b => b.onclick = () =>
       openMaterialReference(b.dataset.matRef, async r => {
         NODE.view = r.category === 'character' ? 'characters' : 'assets';

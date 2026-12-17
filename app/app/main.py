@@ -4264,6 +4264,16 @@ def get_materials(pid: str):
     return {"materials": node_layer.list_materials(_project(pid)),
             "audio": node_layer.list_audio(_project(pid))}
 
+@app.post("/api/projects/{pid}/materials/upload", status_code=201)
+async def upload_materials(pid: str, files: list[UploadFile] = File(...)):
+    """素材库批量上传：不自动对应资产，落本项目 素材库/ 后聚合可见。
+
+    账号隔离由中间件统一校验 pid 归属（他人项目 404）；逐个失败
+    不中断整批，saved/failed 分开返回。"""
+    payload = [(f.filename or "", await f.read()) for f in files]
+    return _node_call(lambda: node_layer.upload_materials(_project(pid), payload))
+
+
 @app.post("/api/projects/{pid}/materials/reference", status_code=201)
 def reference_material(pid: str, body: MaterialRefIn, request: Request):
     """素材引用到任意节点（跨项目复制登记为三层资产）；源项目无权则 404。"""
