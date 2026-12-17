@@ -77,7 +77,7 @@ def test_frontend_upload_auto_name_wiring():
                   "覆盖已有设定图", "旧图自动备份到历史/",
                   "pdBatchUpload", "nodePdBatchUpload", "批量上传（自动对应）",
                   "批量上传对应关系", "多出未对应未上传",
-                  "上传图片", "上传替换", "assetFileLine", "来源：③段"):
+                  "上传图片", "上传替换", "assetCardMeta", "来源：③段"):
         assert token in adapter, token
     assert "请上传同名文件" not in adapter
     assert "重新选同名文件" not in adapter

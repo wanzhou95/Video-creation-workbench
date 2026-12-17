@@ -177,13 +177,80 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     (r.unmatched.length ? '；多出未对应未上传 ' + r.unmatched.length +
       ' 张（' + r.unmatched.join('、') + '）' : '') +
     (r.failed.length ? '；失败 ' + r.failed.length + ' 张（' + r.failed.join('；') + '）' : '');
+  /* 素材弹窗分页（选图/浏览共用）：每页 24 项，避免百余项全渲染把
+     网格行压成细条；搜索/筛选后调用方把页码重置为 1。 */
+  const MAT_PAGE_SIZE = 24;
+  const matPagerHtml = id =>
+    '<div style="display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--line,#333)">' +
+    '<button class="btn btn-ghost btn-sm" id="' + id + 'Prev">上一页</button>' +
+    '<span id="' + id + 'Info" style="font-size:12px;color:var(--txt2,#9aa);min-width:150px;text-align:center"></span>' +
+    '<button class="btn btn-ghost btn-sm" id="' + id + 'Next">下一页</button></div>';
+  const matPageSlice = (list, page) => {
+    const pages = Math.max(1, Math.ceil(list.length / MAT_PAGE_SIZE));
+    const cur = Math.min(Math.max(1, page), pages);
+    return { pages, cur,
+      items: list.slice((cur - 1) * MAT_PAGE_SIZE, cur * MAT_PAGE_SIZE) };
+  };
+  const paintMatPager = (overlay, id, total, cur, pages, go) => {
+    const from = total ? (cur - 1) * MAT_PAGE_SIZE + 1 : 0;
+    const to = Math.min(total, cur * MAT_PAGE_SIZE);
+    overlay.querySelector('#' + id + 'Info').textContent =
+      '第 ' + cur + ' / ' + pages + ' 页 · 共 ' + total + ' 项' +
+      (total ? '（' + from + '–' + to + '）' : '');
+    const prev = overlay.querySelector('#' + id + 'Prev');
+    const next = overlay.querySelector('#' + id + 'Next');
+    prev.disabled = cur <= 1; next.disabled = cur >= pages;
+    prev.onclick = () => go(cur - 1);
+    next.onclick = () => go(cur + 1);
+  };
+  /* 素材库批量上传（④素材库弹窗/每卡选图弹窗/节点素材库共用）：
+     多选图片/视频/音频直传本项目素材库，不自动对应设定图、不改名
+     映射（保留原文件名，重名后端自动加后缀）；XHR 显示上传进度，
+     成功/失败逐个明示，完成后回调刷新列表。 */
+  const MAT_UPLOAD_ACCEPT = '.png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.mp3,.wav,.m4a';
+  const matUploadBtnHtml = id =>
+    '<button class="btn btn-primary btn-sm" id="' + id + '" ' +
+    'title="批量上传到本项目素材库：不自动对应设定图，保留原文件名（重名自动改名不覆盖）；' +
+    '图片/音频单文件≤30MB，视频≤200MB，一次≤100个，支持 png/jpg/webp/mp4/mov/webm/mp3/wav/m4a">⬆ 批量上传</button>';
+  const uploadMaterialsBatch = (setStatus, onDone) => {
+    pickFiles(MAT_UPLOAD_ACCEPT, true, files => {
+      if (!files || !files.length) return;
+      const fd = new FormData();
+      [...files].forEach(f => fd.append('files', f, f.name));
+      const say = t => { if (setStatus) setStatus(t); };
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/projects/' + encodeURIComponent(PID) + '/materials/upload');
+      say('批量上传中 0%（' + files.length + ' 个文件，不自动对应）…');
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable)
+          say('批量上传中 ' + Math.round(e.loaded * 100 / e.total) +
+            '%（' + files.length + ' 个文件）…');
+      };
+      xhr.onload = async () => {
+        let r = {};
+        try { r = JSON.parse(xhr.responseText); } catch (e) { /* 非 JSON */ }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          const m = '批量上传失败：' + (r.detail || xhr.status);
+          say(m); notify(m); return;
+        }
+        const fail = (r.failed || []).map(x => x.name + '（' + x.error + '）');
+        const m = '批量上传完成：成功 ' + r.saved_count + ' 个' +
+          (r.saved_count ? '（' + r.saved.map(x => x.name).join('、') + '）' : '') +
+          (fail.length ? '；失败 ' + fail.length + ' 个：' + fail.join('；') : '');
+        say(m); notify(m);
+        if (onDone) await onDone(r);
+      };
+      xhr.onerror = () => { const m = '批量上传失败：网络错误'; say(m); notify(m); };
+      xhr.send(fd);
+    });
+  };
   /* ④从素材库选择（工作室/节点同源）：弹窗列本项目素材库图片
      （登记资产/设定图及历史版本/输入素材），预览+搜索+来源筛选，
      选中确认覆盖后复制落盘为该设定图，取消不改动。 */
   const pdLibraryBtn = a =>
-    '<button class="btn btn-ghost btn-sm" style="flex:1 1 100%;padding-left:4px;padding-right:4px" ' +
+    '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;padding-left:4px;padding-right:4px" ' +
     'data-pd-library="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' +
-    (a.exists ? '1' : '') + '" title="从本项目素材库选一张图用作这张设定图（等同上传替换，旧图备份历史）">🗂 从素材库选择</button>';
+    (a.exists ? '1' : '') + '" title="从素材库选择：从本项目素材库选一张图用作这张设定图（等同上传替换，旧图备份历史）">🗂 素材库</button>';
   const bindPdLibraryPick = (scope, ep, reload) => {
     if (!scope) return;
     scope.querySelectorAll('[data-pd-library]').forEach(btn => {
@@ -196,44 +263,54 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           const d = await api('/api/projects/' + encodeURIComponent(PID) + '/materials');
           mats = (d.materials || []).filter(m => m.kind === 'image' && m.path);
         } catch (e) { notify('素材库加载失败：' + e.message); return; }
-        if (!mats.length) { notify('素材库里还没有图片，先生成或上传素材'); return; }
-        const srcOf = m => m.path.includes('/历史/') ? '历史版本'
+        const srcOf = m => m.path.startsWith('素材库/') ? '素材库上传'
+          : m.path.includes('/历史/') ? '历史版本'
           : m.path.includes('设定图') ? '设定图'
           : m.path.startsWith('输入/') ? '输入素材'
           : m.origin === 'asset' ? '登记资产' : '其他素材';
         const overlay = document.createElement('div');
         overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
         overlay.innerHTML =
-          '<div style="background:var(--panel,#1b1e28);color:var(--txt,#eee);border:1px solid var(--line,#333);border-radius:14px;max-width:920px;width:100%;max-height:88vh;display:flex;flex-direction:column;padding:16px">' +
+          '<div style="background:var(--panel,#1b1e28);color:var(--txt,#eee);border:1px solid var(--line,#333);border-radius:14px;max-width:920px;width:100%;height:min(88vh,860px);max-height:88vh;display:flex;flex-direction:column;padding:16px">' +
           '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
           '<b style="font-size:15px;flex:1;min-width:200px">🗂 从素材库选择 → ' + esc(name) + '（' + esc(file) + '）</b>' +
           '<input id="pdLibSearch" placeholder="搜索名称/路径" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px 10px;min-width:180px">' +
           '<select id="pdLibFilter" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px">' +
-          ['全部', '设定图', '历史版本', '登记资产', '输入素材', '其他素材'].map(x =>
-            '<option value="' + x + '">' + x + '</option>').join('') + '</select></div>' +
-          '<div id="pdLibGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;overflow:auto;margin:14px 0"></div>' +
-          '<div style="display:flex;gap:10px;justify-content:flex-end;align-items:center">' +
+          ['全部', '素材库上传', '设定图', '历史版本', '登记资产', '输入素材', '其他素材'].map(x =>
+            '<option value="' + x + '">' + x + '</option>').join('') + '</select>' +
+          matUploadBtnHtml('pdLibUpload') + '</div>' +
+          '<div id="pdLibUpStatus" style="font-size:12px;color:var(--txt2,#9aa);margin-top:6px"></div>' +
+          '<div id="pdLibGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));grid-auto-rows:max-content;align-content:start;gap:10px;overflow:auto;flex:1;min-height:0;margin:14px 0;padding-right:2px"></div>' +
+          matPagerHtml('pdLibPage') +
+          '<div style="display:flex;gap:10px;justify-content:flex-end;align-items:center;padding-top:10px">' +
           '<span id="pdLibSel" style="flex:1;font-size:12px;color:var(--txt2,#9aa)"></span>' +
           '<button class="btn btn-ghost btn-sm" id="pdLibCancel">取消</button>' +
           '<button class="btn btn-primary btn-sm" id="pdLibOk" disabled>用作这张设定图</button></div></div>';
         document.body.appendChild(overlay);
-        let selected = null;
+        let selected = null, page = 1;
         const grid = overlay.querySelector('#pdLibGrid');
         const render = () => {
           const q = overlay.querySelector('#pdLibSearch').value.trim().toLowerCase();
           const f = overlay.querySelector('#pdLibFilter').value;
           const list = mats.filter(m => (f === '全部' || srcOf(m) === f) &&
             (!q || (m.name + ' ' + m.path).toLowerCase().includes(q)));
-          grid.innerHTML = list.length ? list.map(m =>
+          const pg = matPageSlice(list, page); page = pg.cur;
+          paintMatPager(overlay, 'pdLibPage', list.length, pg.cur, pg.pages,
+            p => { page = p; render(); grid.scrollTop = 0; });
+          grid.innerHTML = pg.items.length ? pg.items.map(m =>
             '<div data-lib-path="' + esc(m.path) + '" style="border:2px solid ' +
             (selected === m.path ? '#7c6cff' : 'var(--line,#333)') +
             ';border-radius:10px;padding:6px;cursor:pointer;min-width:0">' +
             '<img src="/api/projects/' + encodeURIComponent(PID) +
             '/nodes/asset/file?path=' + encodeURIComponent(m.path) +
             '" style="width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px;display:block" loading="lazy">' +
-            '<div title="' + esc(m.path) + '" style="font-size:11px;line-height:1.5;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
-            esc(m.name) + ' · ' + srcOf(m) + '</div></div>').join('')
-            : '<p style="color:var(--txt2,#9aa)">没有符合的图片，换个关键词或筛选。</p>';
+            '<div title="' + esc(m.name) + '" style="font-size:11px;line-height:1.5;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>' +
+            esc(m.name) + '</b> · ' + srcOf(m) + '</div>' +
+            '<div title="' + esc(m.path) + '" style="font-size:11px;line-height:1.5;color:var(--txt2,#9aa);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+            esc(m.path) + '</div></div>').join('')
+            : '<p style="color:var(--txt2,#9aa)">' + (mats.length
+                ? '没有符合的图片，换个关键词或筛选。'
+                : '素材库暂无图片，点上方「批量上传」添加（不自动对应），上传后在这里选择。') + '</p>';
           grid.querySelectorAll('[data-lib-path]').forEach(card => {
             card.onclick = () => {
               selected = card.dataset.libPath;
@@ -243,8 +320,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             };
           });
         };
-        overlay.querySelector('#pdLibSearch').oninput = render;
-        overlay.querySelector('#pdLibFilter').onchange = render;
+        overlay.querySelector('#pdLibUpload').onclick = () => uploadMaterialsBatch(
+          t => { overlay.querySelector('#pdLibUpStatus').textContent = t; },
+          async () => {
+            try {
+              const d = await api('/api/projects/' + encodeURIComponent(PID) + '/materials');
+              mats = (d.materials || []).filter(m => m.kind === 'image' && m.path);
+            } catch (e) { notify('素材库刷新失败：' + e.message); }
+            page = 1; render();
+          });
+        overlay.querySelector('#pdLibSearch').oninput = () => { page = 1; render(); };
+        overlay.querySelector('#pdLibFilter').onchange = () => { page = 1; render(); };
         render();
         const close = () => overlay.remove();
         overlay.querySelector('#pdLibCancel').onclick = close;
@@ -268,12 +354,182 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       };
     });
   };
+  /* 素材库引用登记（节点素材库/④素材库入口共用）：大预览+推断类别+
+     登记名/REF 预览+锁定，确认才登记；onDone(r) 由调用方刷新/跳转。 */
+  const openMaterialReference = async (path, onDone) => {
+    const fileUrl = '/api/projects/' + encodeURIComponent(PID) +
+      '/nodes/asset/file?path=' + encodeURIComponent(path);
+    const ask = async extra => api('/api/projects/' + encodeURIComponent(PID) +
+      '/materials/reference/preview',
+      { method: 'POST', body: JSON.stringify({ path, ...extra }) });
+    let pv;
+    try { pv = await ask({}); }
+    catch (e) { notify('引用预览失败：' + e.message); return; }
+    const ov = document.createElement('div');
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px';
+    const selStyle = 'background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px';
+    ov.innerHTML = '<div style="background:var(--bg,#16181d);color:var(--txt,#eee);border:1px solid var(--line);border-radius:14px;max-width:640px;width:100%;max-height:92vh;overflow:auto;padding:16px">' +
+      '<h3 style="margin:0 0 10px">引用登记确认</h3>' +
+      '<a href="' + fileUrl + '" target="_blank" title="点击打开原图大图"><img src="' + fileUrl + '" style="width:100%;max-height:360px;object-fit:contain;border-radius:10px;background:#111;cursor:zoom-in"></a>' +
+      '<div style="font-size:12px;color:var(--txt2);margin:8px 0">来源：' + esc(path) + '<br>推断依据：<span id="mrFrom"></span></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<label style="font-size:12px">登记为 <select id="mrCat" style="' + selStyle + '">' +
+      [['character', '人物'], ['scene', '场景'], ['prop', '道具'], ['product', '商品']].map(([v, l]) =>
+        '<option value="' + v + '">' + l + '</option>').join('') + '</select></label>' +
+      '<label style="font-size:12px">登记名 <input id="mrName" style="' + selStyle + '"></label>' +
+      '<label style="font-size:12px" id="mrSlotWrap">槽位 <select id="mrSlot" style="' + selStyle + '">' +
+      [['turnaround', '三视图+4表情'], ['expression', '表情（补充）'], ['closeup', '特写'], ['identity', '身份图'], ['look', '造型图']].map(([v, l]) =>
+        '<option value="' + v + '">' + l + '</option>').join('') + '</select></label>' +
+      '<label style="font-size:12px"><input type="checkbox" id="mrLocked"> 引用后锁定（分镜自动挂载）</label></div>' +
+      '<div id="mrInfo" style="font-size:13px;margin:10px 0;line-height:1.7"></div>' +
+      '<div style="display:flex;gap:8px;justify-content:flex-end">' +
+      '<button class="btn btn-ghost btn-sm" id="mrCancel">取消</button>' +
+      '<button class="btn btn-primary btn-sm" id="mrOk">确认引用登记</button></div></div>';
+    document.body.appendChild(ov);
+    const $ = id => ov.querySelector('#' + id);
+    const paint = () => {
+      $('mrCat').value = pv.category; $('mrName').value = pv.name;
+      if (pv.slot) $('mrSlot').value = pv.slot;
+      $('mrSlotWrap').style.display = pv.category === 'character' ? '' : 'none';
+      $('mrFrom').textContent = pv.inferred_from || '';
+      $('mrInfo').innerHTML = '将登记为 <b>' + esc({ character: '人物', scene: '场景', prop: '道具', product: '商品' }[pv.category] || pv.category) +
+        '「' + esc(pv.name) + '」</b>，REF 编号预览 <b>' + esc(pv.ref_preview) + '</b>' +
+        (pv.existing ? '（已有同槽位登记，将更新为新版本）' : '（新登记）') +
+        '<br>引用后出现于：<span title="' + esc((pv.appears_in || []).join('、')) + '">' +
+        esc(listSummaryText(pv.appears_in || [], '处')) + '</span>' +
+        '<br>锁定状态：' + ($('mrLocked').checked ? '锁定' : '不锁定（之后可在人物保存区/图片创作锁定）');
+    };
+    paint();
+    const refresh = async () => {
+      try {
+        pv = await ask({ category: $('mrCat').value, name: $('mrName').value,
+          slot: pv.category === 'character' || $('mrCat').value === 'character' ? $('mrSlot').value : '',
+          locked: $('mrLocked').checked });
+        paint();
+      } catch (e) { notify('引用预览失败：' + e.message); }
+    };
+    $('mrCat').onchange = refresh; $('mrSlot').onchange = refresh;
+    $('mrName').onchange = refresh; $('mrLocked').onchange = paint;
+    $('mrCancel').onclick = () => ov.remove();
+    ov.onclick = e => { if (e.target === ov) ov.remove(); };
+    $('mrOk').onclick = async () => {
+      try {
+        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/materials/reference',
+          { method: 'POST', body: JSON.stringify({ path, category: $('mrCat').value,
+            name: $('mrName').value, slot: $('mrCat').value === 'character' ? $('mrSlot').value : '',
+            locked: $('mrLocked').checked }) });
+        ov.remove();
+        if (onDone) await onDone(r);
+      } catch (e) { notify('引用失败：' + e.message); }
+    };
+  };
+  /* ④素材库入口（浏览管理，与每卡「从素材库选择」选图替换区分）：
+     弹窗展示本项目素材库聚合（同节点素材库数据），预览+搜索+类型筛选，
+     可下载/引用登记；关闭不改动设定图。 */
+  const pdMaterialsBrowserBtn = () =>
+    '<button class="btn btn-ghost btn-sm" data-pd-materials-browser="1" ' +
+    'title="打开本项目素材库浏览全部素材（预览/搜索/下载/引用登记）；给某张设定图换图用卡片上的素材库按钮">🗂 素材库</button>';
+  const bindPdMaterialsBrowser = (scope, reload) => {
+    if (!scope) return;
+    scope.querySelectorAll('[data-pd-materials-browser]').forEach(btn => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.onclick = async () => {
+        let mats = [];
+        btn.disabled = true;
+        try {
+          const d = await api('/api/projects/' + encodeURIComponent(PID) + '/materials');
+          mats = d.materials || [];
+        } catch (e) { notify('素材库加载失败：' + e.message); return; }
+        finally { btn.disabled = false; }
+        const kindLabel = { image: '图片', video: '视频', audio: '音频' };
+        const overlay = document.createElement('div');
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9998;display:flex;align-items:center;justify-content:center;padding:16px';
+        overlay.innerHTML =
+          '<div style="background:var(--panel,#1b1e28);color:var(--txt,#eee);border:1px solid var(--line,#333);border-radius:14px;max-width:1040px;width:100%;height:min(90vh,900px);max-height:90vh;display:flex;flex-direction:column;padding:16px">' +
+          '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+          '<b style="font-size:15px;flex:1;min-width:220px">🗂 素材库（本项目聚合）</b>' +
+          '<span id="pdMatCount" style="font-size:12px;color:var(--txt2,#9aa)"></span>' +
+          '<input id="pdMatSearch" placeholder="搜索名称/路径" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px 10px;min-width:180px">' +
+          '<select id="pdMatFilter" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px">' +
+          [['', '全部类型'], ['image', '图片'], ['video', '视频'], ['audio', '音频']].map(([v, l]) =>
+            '<option value="' + v + '">' + l + '</option>').join('') + '</select>' +
+          matUploadBtnHtml('pdMatUpload') +
+          '<button class="btn btn-ghost btn-sm" id="pdMatClose">关闭</button></div>' +
+          '<div id="pdMatUpStatus" style="font-size:12px;color:var(--txt2,#9aa);margin-top:6px"></div>' +
+          '<div style="font-size:12px;color:var(--txt2,#9aa);margin-top:8px">浏览/下载/引用登记本项目素材；批量上传不自动对应设定图，上传后展示在这里；要把某张图用作设定图，关掉这里用对应卡片上的「素材库」按钮选图替换。</div>' +
+          '<div id="pdMatGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));grid-auto-rows:max-content;align-content:start;gap:10px;overflow:auto;flex:1;min-height:0;margin:14px 0;padding-right:2px"></div>' +
+          matPagerHtml('pdMatPage') + '</div>';
+        document.body.appendChild(overlay);
+        const grid = overlay.querySelector('#pdMatGrid');
+        let page = 1;
+        const fileUrl = m => '/api/projects/' + encodeURIComponent(PID) +
+          '/nodes/asset/file?path=' + encodeURIComponent(m.path);
+        const render = () => {
+          const q = overlay.querySelector('#pdMatSearch').value.trim().toLowerCase();
+          const f = overlay.querySelector('#pdMatFilter').value;
+          const list = mats.filter(m => (!f || m.kind === f) &&
+            (!q || (m.name + ' ' + m.path).toLowerCase().includes(q)));
+          overlay.querySelector('#pdMatCount').textContent =
+            '共 ' + mats.length + ' 项' + (list.length !== mats.length ? '，筛选后 ' + list.length + ' 项' : '');
+          const pg = matPageSlice(list, page); page = pg.cur;
+          paintMatPager(overlay, 'pdMatPage', list.length, pg.cur, pg.pages,
+            p => { page = p; render(); grid.scrollTop = 0; });
+          grid.innerHTML = pg.items.length ? pg.items.map(m =>
+            '<div style="border:1px solid var(--line,#333);border-radius:12px;padding:8px;min-width:0;overflow:hidden">' +
+            (m.kind === 'image'
+              ? '<a href="' + fileUrl(m) + '" target="_blank" title="点击打开原图大图"><img src="' + fileUrl(m) +
+                '" loading="lazy" style="width:100%;aspect-ratio:4/3;object-fit:contain;border-radius:8px;background:#111;cursor:zoom-in;display:block" onerror="this.style.display=\'none\'"></a>'
+              : m.kind === 'video'
+              ? '<video preload="metadata" controls src="' + fileUrl(m) +
+                '" style="width:100%;aspect-ratio:16/9;border-radius:8px;background:#111;display:block"></video>'
+              : '<div style="font-size:28px;padding:18px;text-align:center">🎵</div>') +
+            '<div style="font-size:12px;margin-top:6px;line-height:1.5">' +
+            '<div title="' + esc(m.name) + '" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>' +
+            esc(m.name) + '</b> · ' + esc(kindLabel[m.kind] || m.kind) + '</div>' +
+            '<div title="' + esc(m.path) + '" style="color:var(--txt2,#9aa);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+            esc(m.path) + '</div>' +
+            (m.suspect ? '<div title="' + esc(m.suspect_reason || '') + '" style="color:#f5c542;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">⚠ 疑似错图待处理：' +
+              esc(m.suspect_reason || '') + '</div>' : '') +
+            '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' +
+            '<a class="btn btn-ghost btn-sm" href="' + fileUrl(m) + '&download=1&dl_name=' +
+            encodeURIComponent(PID + '_' + m.name) + '" download>下载</a>' +
+            (m.kind === 'image'
+              ? '<button class="btn btn-ghost btn-sm" data-pd-mat-ref="' + esc(m.path) + '">引用登记…</button>' : '') +
+            '</div></div></div>').join('')
+            : '<p style="color:var(--txt2,#9aa)">' +
+              (mats.length ? '没有符合的素材，换个关键词或筛选。' : '素材库暂无素材，先生成或上传素材。') + '</p>';
+          grid.querySelectorAll('[data-pd-mat-ref]').forEach(b => {
+            b.onclick = () => openMaterialReference(b.dataset.pdMatRef, async r => {
+              notify('已引用登记为 ' + r.ref + '「' + r.name + '」' + (r.locked ? '（已锁定）' : ''));
+              if (reload) await reload();
+            });
+          });
+        };
+        overlay.querySelector('#pdMatUpload').onclick = () => uploadMaterialsBatch(
+          t => { overlay.querySelector('#pdMatUpStatus').textContent = t; },
+          async () => {
+            try {
+              const d = await api('/api/projects/' + encodeURIComponent(PID) + '/materials');
+              mats = d.materials || [];
+            } catch (e) { notify('素材库刷新失败：' + e.message); }
+            page = 1; render();
+          });
+        overlay.querySelector('#pdMatSearch').oninput = () => { page = 1; render(); };
+        overlay.querySelector('#pdMatFilter').onchange = () => { page = 1; render(); };
+        render();
+        const close = () => overlay.remove();
+        overlay.querySelector('#pdMatClose').onclick = close;
+        overlay.onclick = e => { if (e.target === overlay) close(); };
+      };
+    });
+  };
   /* ④设定图下载（工作室/节点//short 同源）：单张走文件接口
      download=1&dl_name=卡片显示文件名，后端 Content-Disposition 原名；
      缺图卡不渲染下载。批量打包已就绪图 zip（内含同名+清单），
      无已就绪时禁用并明示原因。 */
   const pdAssetDownloadBtn = a => (a.exists && a.path)
-    ? '<a class="btn btn-ghost btn-sm" style="flex:1 1 100%;padding-left:4px;padding-right:4px;text-align:center" href="/api/projects/' +
+    ? '<a class="btn btn-ghost btn-sm" style="flex:1 1 0;padding-left:4px;padding-right:4px;text-align:center" href="/api/projects/' +
       encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
       '&download=1&dl_name=' + encodeURIComponent(a.file) + '" download title="' +
       esc('下载 ' + a.file + '（文件名与卡片显示一致）') + '">⬇ 下载</a>'
@@ -297,7 +553,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     ['queued', 'running'].includes(a.job.status);
   const assetStatusText = a => {
     const j = a && a.job;
-    if (!j) return a && a.exists ? '✅ 已就绪' : '';
+    if (!j) return '';  // 已就绪不显示，缺图/排队/生成中/失败才显示
     if (j.status === 'queued' && j.phase === 'muse_task')
       return '⏳ Muse 队列排队中 · 等巡检生成回写后确认登记' +
         (j.task_id ? ' · 任务 ' + j.task_id : '') + ' · 不要重复点';
@@ -313,7 +569,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (j.status === 'cancelled')
       return '已取消：' + String(j.error || '未生成未计费').slice(0, 100);
     if (j.status === 'done')
-      return a.exists ? '✅ 已就绪' : '✅ 已生成';
+      return a.exists ? '' : '✅ 已生成';
     return '';
   };
   const assetProgressHtml = d => {
@@ -510,7 +766,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '<button class="btn btn-ghost btn-sm" data-pd-orphan-clean-all="1">' +
       '全部清理未引用旧图（' + list.length + ' 张）</button></div>' +
       '<div style="display:flex;flex-wrap:wrap;gap:10px">' + list.map(a =>
-        '<div style="width:150px;display:flex;flex-direction:column;gap:5px;opacity:.85">' +
+        '<div style="width:150px;display:flex;flex-direction:column;gap:4px;opacity:.85">' +
         '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
         encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) +
         '" target="_blank" title="' + esc(a.file) + '"><img src="/api/projects/' +
@@ -778,15 +1034,38 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   const truncLine = (text, extra) =>
     '<div title="' + esc(text) + '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
     'white-space:nowrap' + (extra || '') + '">' + esc(text) + '</div>';
-  /* ④卡片文件名完整换行显示（可选中复制）+ 来源明示：
-     ③哪几段引用、提示词里写的原始路径（外部资产包目录） */
-  const assetFileLine = a =>
-    '<div title="' + esc(a.file) + '" style="max-width:150px;word-break:break-all;' +
-    'user-select:text">' + esc(a.file) + '</div>' +
-    ((a.segments && a.segments.length)
-      ? truncLine('来源：③段' + a.segments.join('、') + '引用' +
-          (a.source ? '（' + a.source + '）' : ''))
-      : '');
+  /* ④设定图卡紧凑信息（工作室/节点同源）：文件名1行 + 类别/来源1行 +
+     警告合并1行；来源段全量/一致性锚点/上传提示/警告全文进 title 悬停，
+     信息不丢。已就绪不占行，状态行只报排队/生成中/失败。 */
+  const assetCardMeta = (a, kindText) => {
+    const segShort = (a.segments && a.segments.length)
+      ? '③段' + a.segments.slice(0, 3).join('、') +
+        (a.segments.length > 3 ? '…' : '') : '';
+    const detail = [a.file, kindText,
+      (a.segments && a.segments.length)
+        ? '来源：③段' + a.segments.join('、') + '引用' +
+          (a.source ? '（' + a.source + '）' : '') : '',
+      a.consistency_note || '',
+      '上传任意图片，自动按此名对应：' + a.file].filter(Boolean).join('\n');
+    const warns = [
+      a.style_stale ? ['⚠旧画风', '⚠ 旧画风·已过期，重新生成走当前画风'] : null,
+      a.character_table_stale
+        ? ['⚠人物表过期', '⚠ 人物表已更新·人物图过期，重新生成走新表'] : null,
+      a.prompt_note ? [(a.prompt_incomplete ? '⛔' : '⚠') + '提示词',
+        (a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note] : null,
+    ].filter(Boolean);
+    return '<div title="' + esc(detail) + '" style="max-width:150px;overflow:hidden;' +
+      'text-overflow:ellipsis;white-space:nowrap;user-select:text;font-weight:600;' +
+      'color:var(--txt)">' + esc(a.file) + '</div>' +
+      truncLine([kindText, segShort].filter(Boolean).join(' · ')) +
+      (warns.length
+        ? '<div title="' + esc(warns.map(w => w[1]).join('\n')) +
+          '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
+          'white-space:nowrap;color:' +
+          (a.prompt_incomplete ? '#ff8a8e;font-weight:600' : '#e8c476') + '">' +
+          esc(warns.map(w => w[0]).join(' · ')) + '</div>'
+        : '');
+  };
 
   /* ⑤段卡片紧凑网格（工作室⑤/节点③⑤共用）：68 段不再一字竖排整行高卡，
      宽屏多列、窄屏减列；顶部 sticky 工具条做状态统计/筛选/段号跳转。
@@ -3543,7 +3822,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     }
     if (NODE.view === 'materials') {
       const mats = d.materials || [];
-      return '<h3 style="margin:4px 0 10px">素材库（本项目聚合，图片可引用到节点）</h3>' +
+      return '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 10px">' +
+        '<h3 style="margin:0;flex:1;min-width:220px">素材库（本项目聚合，图片可引用到节点）</h3>' +
+        matUploadBtnHtml('nodeMatUpload') + '</div>' +
+        '<div id="nodeMatUpStatus" style="font-size:12px;color:var(--txt2);margin-bottom:8px"></div>' +
         '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">' +
         mats.map(m => '<div style="border:1px solid var(--line);border-radius:12px;padding:8px;min-width:0;overflow:hidden">' +
           (m.kind === 'image' ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
@@ -3562,7 +3844,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '<br>' + dl(m.path, PID + '_' + m.name) +
           (m.kind === 'image' ? '<button class="btn btn-ghost btn-sm" data-mat-ref="' + esc(m.path) + '">引用登记…</button>' : '') +
           '</div></div>').join('') + '</div>' +
-        (mats.length ? '' : '<p style="color:var(--txt2)">暂无素材，先在图片/视频/音频节点生成或上传。</p>') +
+        (mats.length ? '' : '<p style="color:var(--txt2)">暂无素材，点上方「批量上传」添加（不自动对应），或在图片/视频/音频节点生成。</p>') +
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
     }
     if (NODE.view === 'characters') {
@@ -3990,24 +4272,19 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               '>批量生成缺图（' + d.missing.length + ' 张）</button>' : '') +
             ' <label class="btn btn-ghost btn-sm" title="多选任意文件名图片，系统按③资产名自动对应命名；映射先确认">批量上传（自动对应）' +
             '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="nodePdBatchUpload"></label> ' +
-            pdAssetsDownloadZipBtn(d, ep) + '</p>' +
+            pdAssetsDownloadZipBtn(d, ep) + ' ' + pdMaterialsBrowserBtn() + '</p>' +
             assetProgressHtml(d) +
             '<div style="display:flex;flex-wrap:wrap;gap:12px">' + d.assets.map(a =>
-              '<div style="width:150px;display:flex;flex-direction:column;gap:5px">' + (a.exists
+              '<div style="width:150px;display:flex;flex-direction:column;gap:4px">' + (a.exists
                 ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
                   encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) + '" target="_blank" title="' + esc(a.file) + '"><img src="/api/projects/' +
                   encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) +
                   '" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>'
                 : missingAssetBox(a)) +
-              '<div style="font-size:12px;color:var(--txt2);line-height:1.5">' +
-              assetFileLine(a) +
-              truncLine((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) +
-                (a.role_label ? ' · ' + a.role_label : '') + (a.custom ? ' · 自定义' : '')) +
-              (a.consistency_note ? truncLine(a.consistency_note) : '') +
-              (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
-              (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
-              (a.prompt_note ? truncLine((a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note, a.prompt_incomplete ? ';color:#ff8a8e;font-weight:600' : ';color:#e8c476') : '') +
-              truncLine('上传任意图片，自动按此名对应：' + a.file, ';color:#e8c476') + '</div>' +
+              '<div style="font-size:12px;color:var(--txt2);line-height:1.4">' +
+              assetCardMeta(a, (kindLabel[a.kind] || a.kind) + ' · ' +
+                (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : '') +
+                (a.custom ? ' · 自定义' : '')) + '</div>' +
               '<div data-asset-status="' + esc(a.file) + '" style="font-size:12px;line-height:1.5;color:' +
               (a.job && a.job.status === 'error' ? '#ff8a8e' : 'var(--txt2)') + '">' +
               esc(assetStatusText(a)) + '</div>' +
@@ -4024,6 +4301,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>').join('') + '</div>' +
             pdUnreferencedHtml(d);
           bindPdLibraryPick(pdBox, ep, async () => openNodeWorkbench());
+          bindPdMaterialsBrowser(pdBox, async () => openNodeWorkbench());
           bindCharTableGen(pdBox, ep, async () => openNodeWorkbench());
           bindPdUnreferenced(pdBox, d, ep, async () => openNodeWorkbench());
           bindAssetCancel(pdBox, ep, async () => openNodeWorkbench());
@@ -4586,75 +4864,19 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         encodeURIComponent(b.dataset.trashRestore) + '/restore', { method: 'POST' });
       openNodeWorkbench();
     });
-    body.querySelectorAll('[data-mat-ref]').forEach(b => b.onclick = async () => {
-      // 引用确认框：大预览+来源+推断类别（人物图不默认场景）+登记名/REF预览+去向+锁定，确认才执行
-      const path = b.dataset.matRef;
-      const fileUrl = '/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(path);
-      const ask = async extra => api('/api/projects/' + encodeURIComponent(PID) + '/materials/reference/preview',
-        { method: 'POST', body: JSON.stringify({ path, ...extra }) });
-      try {
-        let pv = await ask({});
-        const ov = document.createElement('div');
-        ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9998;display:flex;align-items:center;justify-content:center;padding:16px';
-        const selStyle = 'background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px';
-        ov.innerHTML = '<div style="background:var(--bg,#16181d);border:1px solid var(--line);border-radius:14px;max-width:640px;width:100%;max-height:92vh;overflow:auto;padding:16px">' +
-          '<h3 style="margin:0 0 10px">引用登记确认</h3>' +
-          '<a href="' + fileUrl + '" target="_blank" title="点击打开原图大图"><img src="' + fileUrl + '" style="width:100%;max-height:360px;object-fit:contain;border-radius:10px;background:#111;cursor:zoom-in"></a>' +
-          '<div style="font-size:12px;color:var(--txt2);margin:8px 0">来源：' + esc(path) + '<br>推断依据：<span id="mrFrom"></span></div>' +
-          '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
-          '<label style="font-size:12px">登记为 <select id="mrCat" style="' + selStyle + '">' +
-          [['character', '人物'], ['scene', '场景'], ['prop', '道具'], ['product', '商品']].map(([v, l]) =>
-            '<option value="' + v + '">' + l + '</option>').join('') + '</select></label>' +
-          '<label style="font-size:12px">登记名 <input id="mrName" style="' + selStyle + '"></label>' +
-          '<label style="font-size:12px" id="mrSlotWrap">槽位 <select id="mrSlot" style="' + selStyle + '">' +
-          [['turnaround', '三视图+4表情'], ['expression', '表情（补充）'], ['closeup', '特写'], ['identity', '身份图'], ['look', '造型图']].map(([v, l]) =>
-            '<option value="' + v + '">' + l + '</option>').join('') + '</select></label>' +
-          '<label style="font-size:12px"><input type="checkbox" id="mrLocked"> 引用后锁定（分镜自动挂载）</label></div>' +
-          '<div id="mrInfo" style="font-size:13px;margin:10px 0;line-height:1.7"></div>' +
-          '<div style="display:flex;gap:8px;justify-content:flex-end">' +
-          '<button class="btn btn-ghost btn-sm" id="mrCancel">取消</button>' +
-          '<button class="btn btn-primary btn-sm" id="mrOk">确认引用登记</button></div></div>';
-        document.body.appendChild(ov);
-        const $ = id => ov.querySelector('#' + id);
-        const paint = () => {
-          $('mrCat').value = pv.category; $('mrName').value = pv.name;
-          if (pv.slot) $('mrSlot').value = pv.slot;
-          $('mrSlotWrap').style.display = pv.category === 'character' ? '' : 'none';
-          $('mrFrom').textContent = pv.inferred_from || '';
-          $('mrInfo').innerHTML = '将登记为 <b>' + esc({ character: '人物', scene: '场景', prop: '道具', product: '商品' }[pv.category] || pv.category) +
-            '「' + esc(pv.name) + '」</b>，REF 编号预览 <b>' + esc(pv.ref_preview) + '</b>' +
-            (pv.existing ? '（已有同槽位登记，将更新为新版本）' : '（新登记）') +
-            '<br>引用后出现于：<span title="' + esc((pv.appears_in || []).join('、')) + '">' +
-            esc(listSummaryText(pv.appears_in || [], '处')) + '</span>' +
-            '<br>锁定状态：' + ($('mrLocked').checked ? '锁定' : '不锁定（之后可在人物保存区/图片创作锁定）');
-        };
-        paint();
-        const refresh = async () => {
-          pv = await ask({ category: $('mrCat').value, name: $('mrName').value,
-            slot: pv.category === 'character' || $('mrCat').value === 'character' ? $('mrSlot').value : '',
-            locked: $('mrLocked').checked });
-          paint();
-        };
-        $('mrCat').onchange = refresh; $('mrSlot').onchange = refresh;
-        $('mrName').onchange = refresh; $('mrLocked').onchange = paint;
-        $('mrCancel').onclick = () => ov.remove();
-        ov.onclick = e => { if (e.target === ov) ov.remove(); };
-        $('mrOk').onclick = async () => {
-          try {
-            const r = await api('/api/projects/' + encodeURIComponent(PID) + '/materials/reference',
-              { method: 'POST', body: JSON.stringify({ path, category: $('mrCat').value,
-                name: $('mrName').value, slot: $('mrCat').value === 'character' ? $('mrSlot').value : '',
-                locked: $('mrLocked').checked }) });
-            ov.remove();
-            NODE.view = r.category === 'character' ? 'characters' : 'assets';
-            if (r.category !== 'character') NODE.cat = r.category;
-            await openNodeWorkbench();
-            msg('✅ 已引用登记为 ' + r.ref + '「' + r.name + '」' + (r.locked ? '（已锁定）' : '') +
-              '，已跳转到' + (r.category === 'character' ? '人物保存区' : '图片创作') + '查看');
-          } catch (e) { msg('引用失败：' + e.message); }
-        };
-      } catch (e) { msg('引用预览失败：' + e.message); }
-    });
+    const nodeMatUp = body.querySelector('#nodeMatUpload');
+    if (nodeMatUp) nodeMatUp.onclick = () => uploadMaterialsBatch(
+      t => { const el = body.querySelector('#nodeMatUpStatus');
+        if (el) el.textContent = t; },
+      async () => { await openNodeWorkbench(); });
+    body.querySelectorAll('[data-mat-ref]').forEach(b => b.onclick = () =>
+      openMaterialReference(b.dataset.matRef, async r => {
+        NODE.view = r.category === 'character' ? 'characters' : 'assets';
+        if (r.category !== 'character') NODE.cat = r.category;
+        await openNodeWorkbench();
+        msg('✅ 已引用登记为 ' + r.ref + '「' + r.name + '」' + (r.locked ? '（已锁定）' : '') +
+          '，已跳转到' + (r.category === 'character' ? '人物保存区' : '图片创作') + '查看');
+      }));
     body.querySelectorAll('[data-task-doc]').forEach(b => b.onclick = async () => {
       const pre = b.parentElement.querySelector('[data-task-doc-body]');
       if (!pre) return;
@@ -7119,20 +7341,18 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             : '') +
           ' <label class="btn btn-ghost btn-sm" title="多选任意文件名图片，系统按③资产名自动对应命名；映射先确认">批量上传（自动对应）' +
           '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="pdBatchUpload"></label> ' +
-          pdAssetsDownloadZipBtn(d, ep) + '</div>' +
+          pdAssetsDownloadZipBtn(d, ep) + ' ' + pdMaterialsBrowserBtn() + '</div>' +
           assetProgressHtml(d) +
           '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
           d.assets.map(a => {
             const img = a.exists
               ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" target="_blank" title="${esc(a.file)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>`
               : missingAssetBox(a);
-            return `<div style="width:150px;display:flex;flex-direction:column;gap:5px">${img}` +
-              `<div class="hint" style="line-height:1.5">${assetFileLine(a)}${truncLine((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : ''))}` +
-              (a.consistency_note ? truncLine(a.consistency_note) : '') +
-              (a.style_stale ? truncLine('⚠ 旧画风·已过期，重新生成走当前画风', ';color:#e8c476') : '') +
-              (a.character_table_stale ? truncLine('⚠ 人物表已更新·人物图过期，重新生成走新表', ';color:#e8c476') : '') +
-              (a.prompt_note ? truncLine((a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note, a.prompt_incomplete ? ';color:#ff8a8e;font-weight:600' : ';color:#e8c476') : '') +
-              `${truncLine('上传任意图片，自动按此名对应：' + a.file, ';color:#e8c476')}</div>` +
+            return `<div style="width:150px;display:flex;flex-direction:column;gap:4px">${img}` +
+              '<div class="hint" style="line-height:1.4">' +
+              assetCardMeta(a, (kindLabel[a.kind] || a.kind) + ' · ' +
+                (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : '')) +
+              '</div>' +
               `<div data-asset-status="${esc(a.file)}" style="font-size:12px;line-height:1.5;color:${a.job && a.job.status === 'error' ? '#ff8a8e' : 'var(--txt2)'}">${esc(assetStatusText(a))}</div>` +
               '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
@@ -7149,6 +7369,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>') +
           pdUnreferencedHtml(d);
         bindPdLibraryPick(box, ep, reload);
+        bindPdMaterialsBrowser(box, reload);
         bindCharTableGen(box, ep, reload);
         bindPdUnreferenced(box, d, ep, reload);
         box.querySelectorAll('[data-pd-studio-gen]').forEach(btn => btn.onclick = async () => {
