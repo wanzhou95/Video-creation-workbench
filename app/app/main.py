@@ -433,7 +433,10 @@ def _meta(p: Project) -> dict:
         # 顶部模型选择器与剧本生成标注同源：studio_model=当前选中通道，
         # llm_model=原配置套文本阶段实际模型（非密钥，可下发前端展示）
         "studio_model": _studio_model(cfg),
-        "llm_model": settings.text_model_label(),
+        "text_provider": (cfg.get("product_drama") or {}).get("text_provider") or "",
+        "text_models": settings.text_channel_options(),
+        "llm_model": settings.text_model_label(
+            prefer=(cfg.get("product_drama") or {}).get("text_provider") or None),
         "llm_fallback_model": settings.text_fallback_label(),
         "note": cfg.get("note", "") or "",
         "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员
@@ -1157,7 +1160,10 @@ def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""
     try:
         brief_file = p.resolve("输入/卖点.md")
         brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
+        from .llm import LLMClient as _LLM
+        _prefer = (p.product_drama() or {}).get("text_provider") or None
         r = run_stage(p, ep, stage, brief, marketing=True,
+                      client=_LLM.from_settings(settings, prefer=_prefer),
                       duration_range=(settings.video_duration_min, settings.video_duration_max)
                       if stage == "storyboard" else None,
                       on_turn=_emit, user_instruction=user_instruction,
@@ -2178,6 +2184,7 @@ class ProductDramaIn(BaseModel):
     inspiration: str | None = None
     instruction: str | None = None
     product: dict | None = None
+    text_provider: str | None = None  # ark|siliconflow|zhipu|muse（①②③文本模型）
 
 
 @app.get("/api/projects/{pid}/product-drama/settings")
@@ -2204,12 +2211,28 @@ def product_drama_settings(pid: str):
                     p.root, "EP001")["characters"]),
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
-            "llm_model": settings.text_model_label()}
+            "text_models": settings.text_channel_options(),
+            "llm_model": settings.text_model_label(
+                prefer=cfg.get("text_provider") or None)}
 
 
 @app.put("/api/projects/{pid}/product-drama/settings")
-def product_drama_settings_put(pid: str, body: ProductDramaIn):
+def product_drama_settings_put(pid: str, body: ProductDramaIn,
+                               request: Request):
     p = _project(pid)
+    if body.text_provider:
+        tp = body.text_provider.strip().lower()
+        if tp not in ("ark", "siliconflow", "zhipu", "muse"):
+            raise HTTPException(400, f"未知文本模型通道: {tp}")
+        if tp == "muse":
+            node_layer.set_project_suite(p, "muse")
+        else:
+            _require_paid(request)
+            opt = next((o for o in settings.text_channel_options()
+                        if o["id"] == tp), None)
+            if not opt or not opt["configured"]:
+                raise HTTPException(400, f"文本通道 {tp} 未配置 key，不能选")
+            node_layer.set_project_suite(p, "api")
     if body.target_model and body.target_model != PD_MODEL:
         raise HTTPException(400, PD_MODEL_MSG + f"（收到 {body.target_model}）")
     old_cfg = p.product_drama() or {}

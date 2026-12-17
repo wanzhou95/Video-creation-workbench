@@ -462,7 +462,11 @@ def _run_text_stage_api(p, ep, stage, cancel_event) -> dict:
     snapshot = target.read_bytes() if target.is_file() else None
     brief_file = p.resolve("输入/卖点.md")
     brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
-    r = run_stage(p, ep, stage, brief, marketing=True, cancel_event=cancel_event)
+    from .config import settings as _s
+    from .llm import LLMClient as _LLM
+    _prefer = (p.product_drama() or {}).get("text_provider") or None
+    r = run_stage(p, ep, stage, brief, marketing=True, cancel_event=cancel_event,
+                  client=_LLM.from_settings(_s, prefer=_prefer))
     if cancel_event.is_set() or getattr(r, "cancelled", False):
         try:
             if snapshot is None:

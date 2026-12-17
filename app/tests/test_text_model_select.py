@@ -1,0 +1,37 @@
+"""①②③文本模型选择 + 生成按钮下移（2026-12-17 用户要求）。
+
+顶部原生成按钮位置改文本模型下拉（方舟 DeepSeek/硅基/智谱/Muse ¥0），
+选择落盘 product_drama.text_provider，生成按所选通道排链首；
+生成按钮挪到各步输入/上传区同行。
+"""
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+ADAPTER = (ROOT / "app" / "web" / "adapter.js").read_text(encoding="utf-8")
+INDEX = (ROOT / "app" / "web" / "index.html").read_text(encoding="utf-8")
+CONFIG = (ROOT / "app" / "app" / "config.py").read_text(encoding="utf-8")
+MAIN = (ROOT / "app" / "app" / "main.py").read_text(encoding="utf-8")
+
+
+def test_text_channel_prefer_and_options():
+    assert "def text_channel_options" in CONFIG
+    assert "prefer" in CONFIG and "c.get(\"provider\") == prefer" in CONFIG
+    assert "DeepSeek-V4.1-Flash（火山方舟）" in CONFIG
+
+
+def test_text_provider_persisted_and_used():
+    assert "text_provider: str | None" in MAIN
+    assert '"text_models": settings.text_channel_options()' in MAIN
+    assert "prefer=_prefer" in MAIN  # _run_job 按所选通道建 client
+    assert "未知文本模型通道" in MAIN
+
+
+def test_gen_button_moved_and_text_select_on_top():
+    assert "ensurePdTextModelSelect" in ADAPTER
+    assert "id=\"pdTextModel\"" in ADAPTER or "'pdTextModel'" in ADAPTER
+    assert "文本模型" in ADAPTER
+    # ①上传参考视频行 / ②保存行 / ③上传提示词行
+    assert "#pdUploadRef" in ADAPTER and "#pdSave2" in ADAPTER
+    assert "#pdUploadPrompts" in ADAPTER
+    assert "点右上角生成原剧本" not in ADAPTER
+    assert "点右上角生成原剧本" not in INDEX

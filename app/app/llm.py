@@ -68,8 +68,9 @@ class LLMClient:
         self.cost_context: tuple | None = None
 
     @classmethod
-    def from_settings(cls, settings, model_override: str | None = None) -> "LLMClient":
-        return cls(channels=settings.text_channels(model_override))
+    def from_settings(cls, settings, model_override: str | None = None,
+                      prefer: str | None = None) -> "LLMClient":
+        return cls(channels=settings.text_channels(model_override, prefer=prefer))
 
     def _client_for(self, idx: int):
         if idx not in self._clients:

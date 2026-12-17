@@ -860,7 +860,7 @@ function pdTextModelNote(){
   const m = (window.__REAL__ && window.__REAL__.meta) || {};
   return m.generation_suite==='muse'
     ? '剧本生成：Muse 任务 ¥0（建任务后巡检自动生成回写，页面确认）'
-    : '剧本生成：' + (m.llm_model || '原配置文本模型') + ' API（顶部选的是视频模型，不写剧本）';
+    : '剧本生成：' + (m.llm_model || '原配置文本模型') + ' API（顶部文本模型可选，视频模型不写剧本）';
 }
 /* price 为 null = 官方价未核，界面显示「待核价」，不参与费用估算。
    unit 缺省时只返回数字文本，避免 null 档位之外的模型拼出 "0.16undefined"。 */
@@ -1174,7 +1174,7 @@ function s1Drama(p){
     '<input class="input" id="pdTargetMin" type="number" min="0.5" max="30" step="0.5" value="'+(((window.__REAL__&&window.__REAL__.meta&&window.__REAL__.meta.product_drama&&window.__REAL__.meta.product_drama.target_seconds)||600)/60)+'" style="width:90px"> 分钟'+
     '<span class="hint" id="pdPlanHint" style="margin:0">改时长后失焦即保存，生成确认框按新时长</span></div>'+
     '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdSave1">保存设置</button>'+
-    '<span class="hint" style="margin:0">保存后点右上角生成原剧本；商品图可在下方上传（可选，作剧情铺垫参考）</span></div>'+
+    '<span class="hint" style="margin:0">保存后点上方上传参考视频同行的生成原剧本；商品图可在下方上传（可选，作剧情铺垫参考）</span></div>'+
     '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdUploadSourceDoc">⬆ 上传原剧本</button>'+
     '<span class="hint" style="margin:0">已有现成原剧本可直接上传 .md/.txt（建议文件名「原剧本.md」），'+
     '先预览统计字数/场次，确认后导入并备份旧版；不计费、不自动生成</span></div></div>';
@@ -1190,11 +1190,11 @@ function s2Drama(p){
     '<div class="field-label">剧本修改意见（改人名/改结局/剧情要求，最高优先级）</div>'+
     '<textarea class="input" id="pdInstruction" style="min-height:80px" placeholder="例：男主改名阿强；结尾女主自己开店，不要复合"></textarea>'+
     '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdSave2">保存产品与意见</button>'+
-    '<span class="hint" style="margin:0">商品图在①上传（包装用原图不重画）；保存后点右上角生成植入版剧本</span></div>'+
+    '<span class="hint" style="margin:0">商品图在①上传（包装用原图不重画）；保存后点本行生成植入版剧本</span></div>'+
     '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdUploadImplantDoc">⬆ 上传剧本</button>'+
     '<span class="hint" style="margin:0">已有现成植入版剧本可直接上传 .md/.txt（建议文件名「剧本.md」），'+
     '先预览统计字数/场次，确认后导入并备份旧版；不计费、不自动生成</span></div></div>';
-  h += pdDocPanel('植入版剧本', '剧本.md', '还没有植入版剧本：生成需要①原剧本 + 本步产品信息，填好后点右上角生成；或用上方「上传剧本」直接导入现成的 .md/.txt。');
+  h += pdDocPanel('植入版剧本', '剧本.md', '还没有植入版剧本：生成需要①原剧本 + 本步产品信息，填好后点上方本行生成；或用上方「上传剧本」直接导入现成的 .md/.txt。');
   h += '</div><aside class="ws-side">'+skillCard('product-implant','商品植入','替换原产品 · 改介绍台词 · 铺垫清单')+'</aside></div>';
   return h;
 }
@@ -1208,7 +1208,7 @@ function s3Drama(p){
     '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdUploadPrompts">⬆ 上传视频提示词</button>'+
     '<span class="hint" style="margin:0">已有现成段提示词可直接上传 .md/.txt（建议文件名「视频提示词.md」），'+
     '先预览校验段数/素材/格式，确认后导入并备份旧版；不计费、不自动生成</span></div></div>';
-  h += pdDocPanel('视频提示词', '视频提示词.md', '还没有段提示词：点右上角按②植入版剧本生成，或用上方「上传视频提示词」直接导入现成的 .md/.txt。');
+  h += pdDocPanel('视频提示词', '视频提示词.md', '还没有段提示词：点上方上传行同行的生成段提示词（按②植入版剧本），或用上方「上传视频提示词」直接导入现成的 .md/.txt。');
   h += '</div><aside class="ws-side">'+skillCard('segment-prompts','段提示词','Wan/HappyWan/Seedance 按模型出词')+'</aside></div>';
   return h;
 }

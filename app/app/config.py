@@ -58,7 +58,8 @@ class Settings:
                           "api_key": self.llm_fallback_api_key, "extra_body": None})
         return chans
 
-    def text_channels(self, model_override: str | None = None) -> list[dict]:
+    def text_channels(self, model_override: str | None = None,
+                      prefer: str | None = None) -> list[dict]:
         """文本通道链（主→兜底），只含已配置 key+model 的通道。
         节点页显式指定 model 时按旧链路走（该模型名是旧通道的）。"""
         if model_override:
@@ -74,11 +75,32 @@ class Settings:
             chans += self._legacy_text_channels()
         else:
             chans = self._legacy_text_channels()
-        return [c for c in chans if c["api_key"] and c["model"]]
+        chans = [c for c in chans if c["api_key"] and c["model"]]
+        if prefer:  # 项目选的文本通道排链首，其余仍作兜底（失败自动切并明示）
+            chans.sort(key=lambda c: 0 if c.get("provider") == prefer else 1)
+        return chans
 
-    def text_model_label(self) -> str:
+    def text_channel_options(self) -> list[dict]:
+        """①②③文本模型下拉选项：现有通道（方舟/硅基/智谱），未配 key 置灰。"""
+        seen, out = set(), []
+        for c in self.text_channels():
+            pid = c.get("provider") or ""
+            if pid in seen:
+                continue
+            seen.add(pid)
+            out.append({"id": pid, "label": c["label"], "configured": True})
+        # 未配置的已知通道也列出并置灰，不假装可用
+        known = [("ark", "DeepSeek-V4.1-Flash（火山方舟）"),
+                 ("siliconflow", f"{self.llm_model}（硅基流动）"),
+                 ("zhipu", f"{self.llm_fallback_model or 'glm-4.7-flash'}（智谱）")]
+        for pid, label in known:
+            if pid not in seen:
+                out.append({"id": pid, "label": label, "configured": False})
+        return out
+
+    def text_model_label(self, prefer: str | None = None) -> str:
         """页面标注用：实际主通道的模型+平台（方舟 key 未配时如实显示兜底通道）。"""
-        chans = self.text_channels()
+        chans = self.text_channels(prefer=prefer)
         if chans:
             return chans[0]["label"]
         return self.ark_text_model if self.text_provider == "ark" else self.llm_model

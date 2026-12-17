@@ -664,10 +664,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           }
           const ok = await appConfirm({ icon: '👥', title: '补生成人物表',
             okText: '确认生成', cancelText: '取消',
-            message: '模型：' + (pv.model || '') +
-              '\n费用：' + (pv.cost_note || '') +
-              '\n覆盖人物：' + ((pv.characters || []).join('、') || '剧本全部人物') +
-              '\n写回：' + (pv.target || '人物表.md') + '（不覆盖剧本）' });
+            rows: [{ label: '模型', value: pv.model || '' },
+              { label: '费用', value: pv.cost_note || '', tone: 'cost' },
+              { label: '覆盖人物', value: (pv.characters || []).join('、') || '剧本全部人物' },
+              { label: '写回', value: (pv.target || '人物表.md') + '（不覆盖剧本）' }] });
           if (!ok) { btn.disabled = false; btn.textContent = label0; return; }
           btn.textContent = pv.suite === 'muse' ? '建任务中…' : '生成中…';
           const r = await api(base, { method: 'POST',
@@ -807,13 +807,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const v = await appForm({
       title: (seg.versions && seg.versions.length ? '重新生成本段' : '生成本段'),
       okText: o.isMuse ? '建任务生成' : '确认计费生成',
-      sub: '段' + seg.index + '《' + (seg.title || '') + '》· ' +
-        (o.modelLabel || '') + ' · ' + (o.resolution || '') + ' · ' +
-        seg.duration + 's · ' + price +
-        ' · 挂载素材不变' + (mounts ? '（' + mounts + '）' : '') +
-        ' · 新版不覆盖旧片，旧提示词备份可查' +
-        (hist ? ' · 已有提示词历史 ' + hist + ' 版' : '') +
-        (o.extraWarn || ''),
+      sub: '新版不覆盖旧片，旧提示词备份可查' +
+        (hist ? ' · 已有提示词历史 ' + hist + ' 版' : ''),
+      rows: [
+        { label: '段', value: '段' + seg.index + '《' + (seg.title || '') + '》' },
+        { label: '模型', value: (o.modelLabel || '') +
+          (o.resolution ? ' · ' + o.resolution : '') },
+        { label: '时长 / 费用', value: seg.duration + 's · ' + price, tone: 'cost' },
+        { label: '挂载素材', value: mounts ? mounts + '（不变）' : '无（不变）' },
+        ...(o.extraWarn ? [{ label: '提示', value: String(o.extraWarn).replace(/^\s*[·⚠]\s*/, '') }] : []),
+      ],
       fields: [
         { key: 'prompt', label: '本段提示词（可编辑，改后保存为当前提示词）',
           type: 'textarea', value: seg.prompt || '',
@@ -1160,9 +1163,36 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     _cfStyleDone = true;
     const s = document.createElement('style');
     s.textContent = `
-      #appConfirm .box{width:min(460px,100%)}
-      #appConfirm h3{font-size:14.5px;margin-bottom:6px}
-      #appConfirm .cf-msg{font-size:13px;line-height:1.65;color:var(--txt);white-space:pre-wrap}
+      #appConfirm .box,#appForm .box{padding:22px 22px 18px}
+      #appConfirm .box{width:min(500px,100%)}
+      #appConfirm h3,#appForm h3{font-size:16px;font-weight:650;margin-bottom:4px}
+      #appConfirm .sub,#appForm .sub{font-size:12px;color:var(--txt2);margin-bottom:14px;
+        line-height:1.65;padding:8px 11px;border-radius:9px;
+        background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
+      #appConfirm .cf-msg{font-size:13px;line-height:1.7;color:var(--txt);white-space:pre-wrap}
+      .cf-rows{display:flex;flex-direction:column;gap:2px;margin:4px 0 2px;
+        background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);
+        border-radius:12px;padding:8px 12px}
+      .cf-row{display:grid;grid-template-columns:88px minmax(0,1fr);gap:12px;
+        padding:6px 0;font-size:13px;line-height:1.6;align-items:start}
+      .cf-row+.cf-row{border-top:1px solid rgba(255,255,255,.05)}
+      .cf-row .cf-k{color:var(--txt2);font-size:12px;padding-top:1px;white-space:nowrap}
+      .cf-row .cf-v{color:var(--txt);word-break:break-word;min-width:0}
+      .cf-row .cf-v.cf-trunc{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .cf-row.cf-cost .cf-v{color:#ffd08a;font-weight:600}
+      .cf-note{margin-top:10px;padding:9px 12px;border-radius:10px;font-size:12.5px;
+        line-height:1.65;color:var(--txt2);background:rgba(120,160,255,.08);
+        border:1px solid rgba(120,160,255,.22);white-space:pre-wrap;word-break:break-word}
+      .cf-note.cf-warn{color:#f5c98a;background:rgba(245,179,1,.08);
+        border-color:rgba(245,179,1,.30)}
+      .cf-note.cf-danger-note{color:#f0b6b0;background:rgba(226,105,95,.10);
+        border-color:rgba(226,105,95,.35)}
+      @media (max-width:560px){
+        #appConfirm .box,#appForm .box{padding:18px 16px 14px}
+        .cf-row{grid-template-columns:72px minmax(0,1fr);gap:9px}
+        .cf-actions{flex-wrap:wrap}
+        .cf-actions .btn{flex:1 1 auto}
+      }
       #appConfirm .cf-detail{margin-top:10px;padding:9px 11px;border-radius:9px;font-size:11.5px;line-height:1.6;
         background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);color:var(--txt2);
         max-height:132px;overflow:auto;word-break:break-word}
@@ -1178,9 +1208,47 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     document.head.appendChild(s);
   }
 
+  /* 确认框结构化信息行：rows=[{label,value,tone:'cost'|''}] 渲染标签-值两列；
+     长值（路径/文件名）单行截断、悬停 title 看全。message 里「标签：值」行
+     自动结构化（旧调用不用改），⚠/⛔ 行进警告色块，其余行进说明色块。 */
+  function _cfRowHtml(r) {
+    const v = String(r.value == null ? '' : r.value);
+    const trunc = r.trunc || v.length > 52;
+    return '<div class="cf-row' + (r.tone === 'cost' ? ' cf-cost' : '') + '">' +
+      '<span class="cf-k">' + esc(r.label) + '</span>' +
+      '<span class="cf-v' + (trunc ? ' cf-trunc' : '') + '"' +
+      (trunc ? ' title="' + esc(v) + '"' : '') + '>' + esc(v) + '</span></div>';
+  }
+  function _cfRowsHtml(rows) {
+    const list = (rows || []).filter(r => r && r.label && String(r.value == null ? '' : r.value) !== '');
+    return list.length ? '<div class="cf-rows">' + list.map(_cfRowHtml).join('') + '</div>' : '';
+  }
+  function _cfMessageHtml(message) {
+    const lines = String(message || '').split('\n').map(x => x.trim()).filter(Boolean);
+    if (!lines.length) return '';
+    let html = '', rows = [];
+    const flush = () => { html += _cfRowsHtml(rows); rows = []; };
+    lines.forEach(ln => {
+      const m = ln.match(/^([^\s：:，。；、⚠⛔]{2,14}(?:（[^）]{1,10}）)?)[：:]\s*(.+)$/);
+      if (/^[⚠⛔]/.test(ln)) {
+        flush();
+        html += '<div class="cf-note ' + (ln.startsWith('⛔') ? 'cf-danger-note' : 'cf-warn') +
+          '">' + esc(ln) + '</div>';
+      } else if (m) {
+        rows.push({ label: m[1], value: m[2],
+          tone: /费用|总价|价格|预计|预估/.test(m[1]) ? 'cost' : '' });
+      } else {
+        flush();
+        html += '<div class="cf-note">' + esc(ln) + '</div>';
+      }
+    });
+    flush();
+    return html;
+  }
+
   /**
    * 应用内确认框。用法：const ok = await appConfirm({title, message, okText, danger});
-   * 支持 Enter 确认 / Esc 取消 / 点遮罩取消，关闭后焦点回到触发元素。
+   * 支持 rows 结构化信息行、note 说明色块；Enter 确认 / Esc 取消 / 点遮罩取消。
    */
   function appConfirm(opts) {
     const o = Object.assign({
@@ -1196,7 +1264,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       el.innerHTML = '<div class="box">' +
         '<h3>' + o.icon + ' ' + esc(o.title) + '</h3>' +
         (o.sub ? '<div class="sub">' + esc(o.sub) + '</div>' : '') +
-        (o.message ? '<div class="cf-msg">' + esc(o.message) + '</div>' : '') +
+        _cfRowsHtml(o.rows) +
+        (o.message ? _cfMessageHtml(o.message) : '') +
+        (o.note ? '<div class="cf-note' + (o.danger ? ' cf-warn' : '') + '">' +
+          esc(o.note) + '</div>' : '') +
         (o.detail ? '<div class="cf-detail">' + esc(o.detail) + '</div>' : '') +
         '<div class="cf-actions">' +
           (o.extraAction ? '<button class="btn btn-ghost" data-cf="extra" style="margin-right:auto">' +
@@ -1303,6 +1374,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       el.innerHTML = '<div class="box">' +
         '<h3>' + o.icon + ' ' + esc(o.title) + '</h3>' +
         (o.sub ? '<div class="sub">' + esc(o.sub) + '</div>' : '') +
+        '<div class="cf-rows-slot">' + _cfRowsHtml(o.rows) + '</div>' +
         body +
         '<div class="cf-err" id="cfErr"></div>' +
         '<div class="cf-actions">' +
@@ -1360,6 +1432,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         el,
         collect,
         setSub: (t) => { const n = el.querySelector('.sub'); if (n) n.textContent = t; },
+        setRows: (rows) => { const n = el.querySelector('.cf-rows-slot');
+          if (n) n.innerHTML = _cfRowsHtml(rows); },
         setOkText: (t) => { const n = el.querySelector('[data-cf="1"]'); if (n) n.textContent = t; },
         set: (k, val) => { const n = el.querySelector('#cf_' + k); if (n && 'value' in n) n.value = val; },
         note: (msg, isErr) => { errBox.style.display = msg ? 'block' : 'none'; errBox.textContent = msg || '';
@@ -2395,8 +2469,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         validate: x => x.prompt ? '' : '提示词不能为空' });
       if (!v) return;
       if (!isMuse && !(await appConfirm({ title: '确认计费重新生成',
-        message: modelLabel + ' · ' + r.duration + '秒 · ' + r.resolution +
-          '，预计 ' + cost + '，确认后立即调用生成新记录，旧片保留。',
+        rows: [{ label: '模型', value: modelLabel },
+          { label: '规格', value: r.duration + '秒 · ' + r.resolution },
+          { label: '预计费用', value: cost, tone: 'cost' }],
+        note: '确认后立即调用生成新记录，旧片保留。',
         okText: '确认计费' }))) return;
       b.disabled = true;
       try {
@@ -2481,14 +2557,20 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       title: isMuse ? '用 Muse 生成（¥0）'
         : (price.estimated_cost === 0 ? '确认生成（注册价 ¥0）' : '确认计费生成'),
       icon: '🎬',
-      message: CV.kind === 'image'
-        ? `${price.label} · ${p.aspect}\n` + (isMuse
-          ? '建 Muse 队列任务，巡检自动生成回写，不花钱。'
-          : `预计 ¥${price.estimated_cost.toFixed(2)}/张，确认后立即调用 ${price.label} 生成，不走 Muse 队列。`)
-        : `${price.label} · ${CV_MODE_LABEL[p.mode]} · ${p.aspect} · ${p.duration}秒 · ${p.resolution}\n` +
-        (isMuse
-          ? '建 Muse 队列任务，巡检自动生成回写，不花钱。'
-          : `预计 ¥${price.estimated_cost.toFixed(2)}${price.price_estimated ? '（token 换算估算）' : ''}（¥${price.unit_price_per_second}/秒），确认后立即调用 ${price.label} 生成，不走 Muse 队列。`),
+      rows: CV.kind === 'image'
+        ? [{ label: '模型', value: price.label },
+           { label: '画幅', value: p.aspect },
+           { label: '预计费用', tone: 'cost', value: isMuse ? '¥0（Muse 队列）'
+             : '¥' + price.estimated_cost.toFixed(2) + '/张' }]
+        : [{ label: '模型', value: price.label },
+           { label: '模式', value: CV_MODE_LABEL[p.mode] },
+           { label: '规格', value: p.aspect + ' · ' + p.duration + '秒 · ' + p.resolution },
+           { label: '预计费用', tone: 'cost', value: isMuse ? '¥0（Muse 队列）'
+             : '¥' + price.estimated_cost.toFixed(2) +
+               (price.price_estimated ? '（token 换算估算）' : '') +
+               '（¥' + price.unit_price_per_second + '/秒）' }],
+      note: isMuse ? '建 Muse 队列任务，巡检自动生成回写，不花钱。'
+        : '确认后立即调用 ' + price.label + ' 生成，不走 Muse 队列。',
       okText: isMuse ? '建任务生成' : (price.estimated_cost === 0 ? '确认生成' : '确认计费'),
       cancelText: '取消' });
     if (!ok) return;
@@ -5151,6 +5233,38 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     return (STEP_STAGE[curPage] || STEP_STAGE.minsu)[step];
   }
 
+  /** ①②③顶部文本生成模型选择：方舟 DeepSeek/硅基/智谱/Muse ¥0，
+   *  选择落盘 product_drama.text_provider，生成按所选通道排链首走。 */
+  function ensurePdTextModelSelect(root, head) {
+    if (head.querySelector('#pdTextModel')) return;
+    const wrap = document.createElement('span');
+    wrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap';
+    const cur = (META && META.generation_suite === 'muse') ? 'muse'
+      : ((META && META.text_provider) || 'ark');
+    const opts = ((META && META.text_models) || []).map(o =>
+      '<option value="' + esc(o.id) + '"' + (o.id === cur ? ' selected' : '') +
+      (o.configured ? '' : ' disabled') + '>' + esc(o.label) +
+      (o.configured ? '' : '（未配置）') + '</option>').join('');
+    wrap.innerHTML = '<label style="font-size:12.5px;color:var(--txt2)">文本模型</label>' +
+      '<select class="select" id="pdTextModel" title="①②③剧本/段提示词的文本生成模型；' +
+      'Muse ¥0 建任务巡检回写，付费通道按 token 计费、失败自动切兜底并明示" ' +
+      'style="width:auto;padding:5px 28px 5px 8px;font-size:12.5px">' +
+      opts + '<option value="muse"' + (cur === 'muse' ? ' selected' : '') +
+      '>Muse · ¥0 半自动</option></select>';
+    head.insertBefore(wrap, head.firstChild);
+    wrap.querySelector('#pdTextModel').onchange = async (ev) => {
+      const v = ev.target.value;
+      try {
+        await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/settings',
+          { method: 'PUT', body: JSON.stringify({ text_provider: v }) });
+        notify(v === 'muse' ? '文本模型已切 Muse ¥0（建任务巡检回写）'
+          : '文本模型已切换，①②③生成按所选通道走');
+        await reload();
+      } catch (e) { notify('切换文本模型失败：' + e.message); await reload(); }
+    };
+  }
+
   /** 在当前步骤的标题栏插入「生成/重新生成」按钮；已有产物时按钮文案换成「重新生成」。 */
   function addGenButton(root) {
     const conf = curStageConf();
@@ -5173,7 +5287,20 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                              : (exists ? '重新生成' : '生成') + label +
                                '（' + ((META && META.llm_model) || '文本模型') + '）';
     btn.onclick = () => runStage(stage, label, btn);
-    if (!btn.parentElement) head.insertBefore(btn, head.firstChild);
+    const dramaStep = curPage === 'product' && META && META.product_drama &&
+      META.product_drama.flow === 'drama10' &&
+      ['script-source', 'product-implant', 'segment-prompts'].includes(stage);
+    if (dramaStep) {
+      // ①②③生成按钮下移到该步输入/上传区同行；顶部原位置放文本模型选择
+      ensurePdTextModelSelect(root, head);
+      const anchor = stage === 'script-source'
+        ? (root.querySelector('#pdUploadRef') || {}).parentElement
+        : stage === 'product-implant'
+          ? (root.querySelector('#pdSave2') || {}).parentElement
+          : (root.querySelector('#pdUploadPrompts') || {}).parentElement;
+      if (anchor) anchor.appendChild(btn);
+      else if (!btn.parentElement) head.insertBefore(btn, head.firstChild);
+    } else if (!btn.parentElement) head.insertBefore(btn, head.firstChild);
     checkRunLock(btn, head);
     if (isMuse) checkMuseStageTask(btn, head, stage, label);
   }
@@ -6199,6 +6326,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     } catch (e) { /* 轮询失败静默，下次 enhance 再试 */ }
   }
   async function pdAutoOpenDialog(root, presetTarget) {
+    _ensureConfirmStyle();
     const ep = (META && META.episode) || 'EP001';
     let target = presetTarget || 5;
     const el = document.createElement('div');
@@ -6229,17 +6357,20 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           : s.done ? '✓ 已完成（跳过）' : '将执行'}</span></label>`).join('');
       el.innerHTML = '<div class="box" style="width:min(560px,100%)">' +
         '<h3>🤖 一键自动化</h3>' +
-        `<div class="hint">当前套：${pv.suite === 'muse' ? 'Muse 半自动 ¥0（建任务巡检回写）'
-          : 'API 付费（文本 ' + esc(pv.llm_model) + ' · 视频 ' + esc(pv.model_label) + '）'}。` +
-        '已完成且未过期步自动跳过；已过期步及其下游重新生成；checker 不过会停在该步说明，不硬闯。</div>' +
+        _cfRowsHtml([{ label: '当前套', value: pv.suite === 'muse'
+            ? 'Muse 半自动 ¥0（建任务巡检回写）'
+            : 'API 付费（文本 ' + pv.llm_model + ' · 视频 ' + pv.model_label + '）' },
+          ...(pv.suite !== 'muse'
+            ? [{ label: '预估合计', value: '图片+视频约 ¥' + pv.estimate.total +
+                '（文本 token 另计）', tone: 'cost' }] : [])]) +
+        '<div class="cf-note">已完成且未过期步自动跳过；已过期步及其下游重新生成；' +
+        'checker 不过会停在该步说明，不硬闯。' +
+        (pv.suite !== 'muse' ? '确认即一次性确认总预估，不再逐段弹框。'
+          : '确认即授权自动化自动确认 Muse 回写并推进到所选步。') + '</div>' +
         stepRows +
         (pv.notes.length ? `<div class="cf-detail">${pv.notes.map(esc).join('<br>')}</div>` : '') +
-        (pv.suite !== 'muse'
-          ? `<div class="hint" style="margin-top:8px">图片+视频预估合计约 <strong>¥${pv.estimate.total}</strong>` +
-            '（文本 token 另计）；确认即一次性确认总预估，不再逐段弹框。</div>'
-          : '<div class="hint" style="margin-top:8px">确认即授权自动化自动确认 Muse 回写并推进到所选步。</div>') +
         (pv.blockers.length
-          ? `<div class="hint" style="color:#ff8a8e;margin-top:8px">⚠ ${pv.blockers.map(esc).join('<br>⚠ ')}</div>` : '') +
+          ? `<div class="cf-note cf-danger-note">⚠ ${pv.blockers.map(esc).join('<br>⚠ ')}</div>` : '') +
         '<div class="cf-actions"><button class="btn btn-ghost" data-x="close">先不跑</button>' +
         `<button class="btn btn-primary" data-x="go" ${pv.blockers.length || pv.running ? 'disabled' : ''}>` +
         `${pv.running ? '自动化运行中' : '确认开始自动化'}</button></div></div>`;
@@ -6264,16 +6395,20 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     paint();
   }
   function pdAutoEnsure(root) {
-    // 顶部按钮 + 进度面板：五步页面都在，切换步骤不消失，刷新恢复状态
-    const act = root.querySelector('.sact');
-    if (act && !act.querySelector('#pdAutoBtn')) {
+    // 一键自动化按钮放在流程步骤行（①…⑤）末尾 + 进度面板：
+    // 五步页面都在，切换步骤不消失，刷新恢复状态；窄屏步骤行换行不挤压步骤
+    const stepsRow = root.querySelector('.studio-head .steps');
+    const act = stepsRow || root.querySelector('.sact');
+    if (stepsRow) { stepsRow.style.flexWrap = 'wrap'; stepsRow.style.overflowX = 'visible'; }
+    if (act && !root.querySelector('#pdAutoBtn')) {
       const b = document.createElement('button');
       b.id = 'pdAutoBtn';
       b.className = 'btn btn-primary btn-sm';
+      b.style.cssText = 'margin-left:auto;flex:0 0 auto;align-self:center';
       b.textContent = '🤖 一键自动化';
       b.title = '选跑到哪一步，自动按流程推进（可取消）';
       b.onclick = () => pdAutoOpenDialog(root, 5);
-      act.insertBefore(b, act.firstChild);
+      act.appendChild(b);
     }
     const head = root.querySelector('.studio-head');
     if (head && !root.querySelector('#pdAutoPanel')) {
@@ -6580,6 +6715,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           const el = root.querySelector('#pdTargetMin');
           if (el) { el.value = Math.max(0.5, Math.round(ref.duration / 6) / 10);
             el.dispatchEvent(new Event('change')); } };
+        const genBtn1 = root.querySelector('#genBtn');
+        const upRow = box.querySelector('#pdUploadRef').parentElement;
+        if (genBtn1 && upRow) upRow.appendChild(genBtn1);
         box.querySelector('#pdUploadRef').onclick = () => pickFiles('video/*', false, async (files) => {
           if (!files || !files.length) return;
           const fd = new FormData();
@@ -6602,7 +6740,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               if (typeof state !== 'undefined') state.model = root.querySelector('#pdModel').value;
               if (META) { META.generation_suite = 'api'; META.studio_model = state.model; }
             }
-            notify('设置已保存，点右上角生成原剧本');
+            notify('设置已保存，点上传参考视频同行的生成原剧本');
             await reload();
           } catch (e) { notify('保存失败：' + e.message); }
         };
@@ -6634,7 +6772,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                          price: root.querySelector('#pdProdPrice').value,
                          selling_points: root.querySelector('#pdProdPoints').value },
               instruction: root.querySelector('#pdInstruction').value });
-            notify('产品与修改意见已保存，点右上角生成植入版剧本');
+            notify('产品与修改意见已保存，点本行生成植入版剧本');
             await reload();
           } catch (e) { notify('保存失败：' + e.message); }
         };
@@ -7095,7 +7233,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             (mountSegs.length
               ? '\n⚠ ' + mountSegs.length + ' 段出镜漏挂（不阻断生成，脸可能不一致；可先回③一键补挂）' : '');
           if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-            message: `API 套一键生成全部可生成段${skippedN ? `（${skippedN} 段缺图/超限将跳过）` : ''}\n${d.model_label} · ${d.resolution}\n预览总价 ¥${d.preview_total_cost}` + batchWarn }))) return;
+            rows: [{ label: '范围', value: 'API 套一键生成全部可生成段' +
+                (skippedN ? '（' + skippedN + ' 段缺图/超限将跳过）' : '') },
+              { label: '模型', value: d.model_label + ' · ' + d.resolution },
+              { label: '预览总价', value: '¥' + d.preview_total_cost, tone: 'cost' }],
+            message: batchWarn.trim() }))) return;
           if (isMuse && batchWarn && !(await appConfirm({ icon: '⚠', title: '漏挂/超限提示',
             okText: '照常建任务', cancelText: '先处理',
             message: batchWarn.trim() }))) return;
@@ -8529,8 +8671,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       icon: '💸',
       title: (kind === '批量' ? '批量' : '') + '生产确认',
       sub: '真实扣费 · 从 MiniMax 账户余额扣除',
-      message: '即将生成：' + label,
-      detail: '提交后会立刻开始计费，中途取消不退。成片可在第 7 步队列里查看与取回。',
+      rows: [{ label: '即将生成', value: label }],
+      note: '提交后会立刻开始计费，中途取消不退。成片可在第 7 步队列里查看与取回。',
       okText: '确认生产',
       danger: true
     });
@@ -9242,16 +9384,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       (pv && pv.price_estimated ? '（估算）' : '');
     return appConfirm({ icon: '🎬', title: '确认生成本段',
       okText: '确认生成并扣费',
+      rows: [{ label: '模型', value: 'Seedance 2.5（Ciyuan）' },
+        { label: '规格', value: seg.resolution + ' · ' + seg.duration + 's · ' + seg.aspect },
+        { label: '挂图', value: refs },
+        { label: '预计费用', value: cost, tone: 'cost' }],
       message: (seg.legacy_model
           ? '⚠ 本段是旧模型（' + seg.model + '），确认后迁移到 ' +
             'Seedance 2.5（Ciyuan）并按新模型计费。\n' : '') +
-        '模型：Seedance 2.5（Ciyuan）' +
-        '\n分辨率：' + seg.resolution + ' ｜ 时长：' + seg.duration +
-        's ｜ 画幅：' + seg.aspect + '\n挂图：' + refs +
-        '\n预计费用：' + cost +
-        (pv && pv.duration_note ? '\n' + pv.duration_note : '') +
+        (pv && pv.duration_note ? pv.duration_note + '\n' : '') +
         (pv && pv.warnings && pv.warnings.length
-          ? '\n⚠ ' + pv.warnings.join('\n⚠ ') : '') });
+          ? '⚠ ' + pv.warnings.join('\n⚠ ') : '') });
   }
 
   async function vpGenerate(sid) {
@@ -9514,9 +9656,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         } catch (e) { notify('预览失败：' + e.message); return; }
         if (!await appConfirm({ icon: '🎬', title: '生成全部未完成',
           okText: '确认排队生成',
-          message: '模型：Seedance 2.5（Ciyuan）\n共 ' + todo.length +
-            ' 段顺序生成，预计总费用 ' + vpMoney(total) + '。\n' +
-            (legacy.length ? '⚠ 其中 ' + legacy.length +
+          rows: [{ label: '模型', value: 'Seedance 2.5（Ciyuan）' },
+            { label: '段数', value: todo.length + ' 段顺序生成' },
+            { label: '预计总费用', value: vpMoney(total), tone: 'cost' }],
+          message: (legacy.length ? '⚠ 其中 ' + legacy.length +
               ' 段是旧模型，确认后迁移到 Seedance 2.5 并按新模型计费。\n' : '') +
             '生成中段卡显示状态，不要重复提交。' })) return;
         try {
