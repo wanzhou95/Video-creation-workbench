@@ -3232,14 +3232,40 @@ def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
             "path": dst.relative_to(p.root).as_posix(), "asset": entry}
 
 
-def update_segment_prompt(p, ep: str, index: int, prompt: str) -> dict:
-    """节点页③⑤页内改单段提示词：只替换该段代码块，写回 视频提示词.md 同源文档。"""
+def _record_segment_prompt_history(p, ep: str, index: int, prompt: str,
+                                   instruction: str = "",
+                                   source: str = "regen") -> list:
+    """段提示词版本记录进段版本.json：每次改提示词/带修改意见重生留痕，
+    旧提示词可查不丢失（文档旧版另备份 历史/视频提示词_vN.md）。"""
+    with _SEG_REGISTRY_LOCK:
+        reg = _load_seg_registry(p.root, ep)
+        entry = reg.setdefault(str(index), {"versions": [], "selected": 0})
+        hist = entry.setdefault("prompt_history", [])
+        item = {"prompt": prompt, "instruction": (instruction or "").strip(),
+                "source": source,
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        if hist and hist[-1].get("prompt") == item["prompt"] \
+                and hist[-1].get("instruction") == item["instruction"]:
+            return hist
+        hist.append(item)
+        del hist[:-50]
+        _save_seg_registry(p.root, ep, reg)
+        return hist
+
+
+def update_segment_prompt(p, ep: str, index: int, prompt: str, *,
+                          instruction: str = "",
+                          source: str = "edit") -> dict:
+    """改单段提示词：只替换该段代码块写回 视频提示词.md（上传素材清单不动）；
+    改动前旧文档备份 历史/，新旧提示词进段版本.json 历史。未改动不备份。"""
     f = _prompts_path(p.root, ep)
     if not f.is_file():
         raise ValueError("还没有视频提示词.md，先在节点页生成段提示词")
     prompt = str(prompt or "").strip()
     if not prompt:
         raise ValueError("段提示词不能为空")
+    if "```" in prompt:
+        raise ValueError("段提示词不能包含 ``` 代码块标记")
     text = f.read_text(encoding="utf-8", errors="replace")
     heads = list(_SEG_HEAD.finditer(text))
     for i, h in enumerate(heads):
@@ -3247,13 +3273,51 @@ def update_segment_prompt(p, ep: str, index: int, prompt: str) -> dict:
             continue
         start, end = h.end(), (heads[i + 1].start() if i + 1 < len(heads) else len(text))
         body = text[start:end]
-        if _CODE_BLOCK.search(body):
-            body = _CODE_BLOCK.sub(lambda m: "```text\n" + prompt + "\n```", body, count=1)
+        m = _CODE_BLOCK.search(body)
+        old_prompt = m.group(1).strip() if m else ""
+        if old_prompt == prompt:
+            _record_segment_prompt_history(p, ep, index, prompt,
+                                           instruction, source)
+            return {"index": index, "prompt": prompt, "changed": False,
+                    "backup": "",
+                    "segments": segments_status(p, ep)["segments"]}
+        if m:
+            body = _CODE_BLOCK.sub(lambda mm: "```text\n" + prompt + "\n```", body, count=1)
         else:
             body = body.rstrip() + "\n\n```text\n" + prompt + "\n```\n"
+        backup = _backup_doc_version(p, f)
         f.write_text(text[:start] + body + text[end:], encoding="utf-8")
-        return {"index": index, "segments": segments_status(p, ep)["segments"]}
+        if old_prompt:
+            _record_segment_prompt_history(p, ep, index, old_prompt, "",
+                                           "previous")
+        _record_segment_prompt_history(p, ep, index, prompt,
+                                       instruction, source)
+        return {"index": index, "prompt": prompt, "changed": True,
+                "backup": backup,
+                "segments": segments_status(p, ep)["segments"]}
     raise ValueError(f"段{index} 不存在")
+
+
+def _apply_segment_prompt_override(p, ep: str, index: int,
+                                   prompt_override, instruction: str = "",
+                                   current_prompt: str = "") -> bool:
+    """重生确认框改的提示词落盘为该段当前提示词；None=不改（旧调用兼容），
+    空串明确报错不静默按旧提示词生成。只填修改意见也留历史。"""
+    if prompt_override is None:
+        if (instruction or "").strip() and current_prompt:
+            _record_segment_prompt_history(p, ep, index, current_prompt,
+                                           instruction, "regen")
+        return False
+    prompt = str(prompt_override or "").strip()
+    if not prompt:
+        raise ValueError("段提示词不能为空（取消重生则原提示词不变）")
+    if current_prompt and prompt == current_prompt.strip():
+        _record_segment_prompt_history(p, ep, index, prompt,
+                                       instruction, "regen")
+        return False
+    out = update_segment_prompt(p, ep, index, prompt,
+                                instruction=instruction, source="regen")
+    return bool(out.get("changed"))
 
 
 # ------------------------------------------------------------ ③ 上传视频提示词
@@ -3493,17 +3557,20 @@ _SEG_REGISTRY_LOCK = threading.Lock()  # 并发完成登记串行，防版本表
 
 def register_segment_version(p, ep: str, index: int, path: Path, *,
                              model: str = "", cost: float = 0.0,
-                             source: str = "api", select: bool = True) -> dict:
+                             source: str = "api", select: bool = True,
+                             prompt: str = "", instruction: str = "") -> dict:
     with _SEG_REGISTRY_LOCK:
         return _register_segment_version_locked(
             p, ep, index, path, model=model, cost=cost,
-            source=source, select=select)
+            source=source, select=select, prompt=prompt,
+            instruction=instruction)
 
 
 def _register_segment_version_locked(p, ep: str, index: int, path: Path, *,
                                      model: str = "", cost: float = 0.0,
                                      source: str = "api",
-                                     select: bool = True) -> dict:
+                                     select: bool = True, prompt: str = "",
+                                     instruction: str = "") -> dict:
     reg = _load_seg_registry(p.root, ep)
     key = str(index)
     entry = reg.setdefault(key, {"versions": [], "selected": 0})
@@ -3512,6 +3579,8 @@ def _register_segment_version_locked(p, ep: str, index: int, path: Path, *,
         version = len(entry["versions"]) + 1
         entry["versions"].append({"version": version, "path": rel, "model": model,
                                   "cost": cost, "source": source,
+                                  "prompt": prompt,
+                                  "instruction": (instruction or "").strip(),
                                   "created_at": time.strftime("%Y-%m-%d %H:%M:%S")})
         if select or not entry.get("selected"):
             entry["selected"] = version
@@ -3642,6 +3711,7 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                                           for d in resolved["dropped"]],
                          "ref_warnings": resolved["warnings"],
                          "price": price, "versions": versions,
+                         "prompt_history": entry.get("prompt_history") or [],
                          "selected": entry["selected"],
                          "muse_task": task_by_seg.get(s["index"])})
     splice_file = (p.ep_dir(ep) / "制作成果" / "成片"
@@ -3988,7 +4058,8 @@ def _poll_and_download(client, *, poll_url: str, headers: dict, out: Path,
 
 def run_segment_api(p, ep: str, index: int, *, model: str,
                     resolution: str | None = None,
-                    instruction: str = "", client=None, progress_cb=None) -> dict:
+                    instruction: str = "", prompt_override=None,
+                    client=None, progress_cb=None) -> dict:
     """API 套单段生成（调用方已过 confirm 门禁）：提交→轮询→下载→登记版本。"""
     import httpx
     from . import media, nodes
@@ -4014,6 +4085,20 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
             "+产品，反应/背景人物与小道具先取舍）后再生成")
     if seg["missing"]:
         raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
+    # 重生改提示词：校验通过后才落盘为当前提示词（旧版备份+历史），
+    # 再按新提示词重算挂载/缺图/超限，确认框素材口径不变
+    if _apply_segment_prompt_override(p, ep, index, prompt_override,
+                                      instruction, seg.get("prompt") or ""):
+        status = segments_status(p, ep, model=model, resolution=resolution)
+        seg = next((x for x in status["segments"] if x["index"] == index), None)
+        if not seg:
+            raise ValueError(f"段{index} 不存在")
+        if seg.get("ref_over_limit"):
+            raise ValueError(
+                f"段{index} 改后提示词参考素材超限 {seg.get('ref_counts')}，"
+                "提交已拦截不扣费：回③拆段或减挂后再生成")
+        if seg["missing"]:
+            raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     spec = model_spec(model)
     _charged = {"charged": False, "provider_task_id": "", "refunded": None}
     _orig_cb = progress_cb
@@ -4180,7 +4265,9 @@ def _run_segment_provider(p, ep, index, *, model, spec, seg, status, prompt,
     actual_model = (settings.ciyuanart_seedance_model
                     if spec["provider"] == "ciyuan" else spec["model_id"])
     entry = register_segment_version(p, ep, index, out, model=actual_model,
-                                     cost=price["cost"], source="api")
+                                     cost=price["cost"], source="api",
+                                     prompt=seg.get("prompt") or "",
+                                     instruction=instruction)
     try:
         media._record_job(id=f"SEG-{index:02d}-v{version}-{int(time.time())}",
                           pid=p.root.name, ep=ep, shot=f"SEG-{index:02d}",
@@ -4277,7 +4364,8 @@ def resume_segment_api(p, ep: str, index: int, *, model: str,
             "recovered": True}
 
 
-def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "") -> dict:
+def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
+                             prompt_override=None) -> dict:
     """Muse 套单段：建视频任务进队列（巡检生成回写，≤6 段/批由巡检控制）。"""
     from . import nodes
     status = segments_status(p, ep)
@@ -4291,6 +4379,12 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "") -
             "建任务已拦截：回③拆段或减挂后再生成")
     if seg["missing"]:
         raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
+    if _apply_segment_prompt_override(p, ep, index, prompt_override,
+                                      instruction, seg.get("prompt") or ""):
+        status = segments_status(p, ep)
+        seg = next((x for x in status["segments"] if x["index"] == index), None)
+        if not seg or seg["missing"] or seg.get("ref_over_limit"):
+            raise ValueError(f"段{index} 改后提示词缺图或参考素材超限，建任务已拦截")
     from . import pd_looks as _looks
     prompt = _looks.rewrite_ref_numbers(seg["prompt"], seg.get("refs") or [],
                                         word="图")
@@ -4303,7 +4397,9 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "") -
                           node_type="segment", node_id=f"SEG-{index:02d}",
                           label=f"段{index} {seg['title']}",
                           params={"duration": int(round(seg["duration"])),
-                                  "user_instruction": instruction},
+                                  "user_instruction": instruction,
+                                  "prompt_edited": prompt_override is not None,
+                                  "segment_prompt": seg["prompt"]},
                           references=refs)
 
 

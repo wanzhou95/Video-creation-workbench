@@ -2715,6 +2715,8 @@ class SegmentGenerateIn(BaseModel):
     suite: str | None = None
     confirm: bool = False
     instruction: str = ""
+    # 单段重生确认框改的提示词：None=不改；传了落盘为该段当前提示词
+    prompt_override: str | None = None
     only_missing: bool = True
 
 
@@ -2982,7 +2984,8 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
         seg_res = _pd_resolution(model, body.resolution, cfg)
         if suite == "muse":
             out = product_drama.create_segment_muse_task(
-                p, ep, index, instruction=body.instruction)
+                p, ep, index, instruction=body.instruction,
+                prompt_override=body.prompt_override)
             return {"suite": "muse", "task": out["task"]}
         _require_paid(request)
         if not body.confirm:
@@ -3017,6 +3020,8 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
                  "episode": ep, "status": "running", "started": time.time(),
                  "pid": pid, "segment": index, "model": model,
                  "resolution": seg_res, "cost": seg["price"]["cost"],
+                 "instruction": body.instruction,
+                 "prompt_edited": body.prompt_override is not None,
                  "phase": "submitting", "provider_status": ""}
 
     def _run():
@@ -3024,6 +3029,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
             res = product_drama.run_segment_api(
                 Project(settings.projects_root / pid), ep, index, model=model,
                 resolution=seg_res, instruction=body.instruction,
+                prompt_override=body.prompt_override,
                 progress_cb=lambda **kw: JOBS[jid].update(**kw))
             JOBS[jid].update(status="done", ok=True, result=res,
                              finished=time.time())
@@ -3037,6 +3043,9 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
 def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                                         request: Request, ep: str = "EP001"):
     """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台并发10生成。"""
+    if body.prompt_override is not None:
+        raise HTTPException(400, "一键生成全部不支持单段改提示词："
+                                 "逐段点「重新生成本段」改，或只填统一修改意见")
     p = _project(pid)
     cfg = p.product_drama() or {}
     model = body.model or PD_MODEL
@@ -3722,6 +3731,33 @@ def create_video_retry(rid: str, request: Request):
     _gate_creation_record(request, rid)
     try:
         return create_video.retry_record(_auth_user(request) or {}, rid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class CreateRegenerateIn(BaseModel):
+    prompt: str | None = None      # None=原提示词；传了为编辑后正文
+    instruction: str = ""          # 修改意见（最高优先级）
+    confirm: bool = False
+
+
+@app.post("/api/create-video/records/{rid}/regenerate")
+def create_video_regenerate(rid: str, body: CreateRegenerateIn,
+                            request: Request):
+    """创作视频重新生成：克隆新记录（旧片保留），可改提示词+修改意见；
+    付费模型必须 confirm 且有付费权限（已完成记录重生同样计费）。"""
+    user = _auth_user(request) or {}
+    try:
+        rec = create_video.get_record(user, rid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if rec.get("model") != "muse":
+        _require_paid(request)
+        if not body.confirm:
+            raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会重新计费生成")
+    try:
+        return create_video.regenerate_record(
+            user, rid, prompt=body.prompt, instruction=body.instruction)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

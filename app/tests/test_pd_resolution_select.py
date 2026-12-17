@@ -92,7 +92,7 @@ def test_generate_passes_resolution(env, monkeypatch):
     seen = {}
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
-                 progress_cb=None):
+                 prompt_override=None, progress_cb=None):
         seen.update(model=model, resolution=resolution, index=index)
         return {"version": 1, "cost": 2.13, "path": "x.mp4"}
 

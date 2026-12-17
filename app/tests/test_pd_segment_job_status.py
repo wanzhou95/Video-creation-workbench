@@ -68,7 +68,7 @@ def test_running_job_visible_and_duplicate_blocked(env, monkeypatch):
     release = threading.Event()
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
-                 progress_cb=None):
+                 prompt_override=None, progress_cb=None):
         if progress_cb:
             progress_cb(phase="polling", provider_task_id="task_abc",
                         provider_status="processing")
@@ -109,7 +109,7 @@ def test_failed_job_error_visible(env, monkeypatch):
     from app import product_drama as pd
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
-                 progress_cb=None):
+                 prompt_override=None, progress_cb=None):
         raise ValueError("Ciyuan 视频任务失败（积分自动退）: 内容审核未通过")
 
     monkeypatch.setattr(pd, "run_segment_api", fake_run)
@@ -128,7 +128,7 @@ def test_batch_child_jobs_and_progress(env, monkeypatch):
     seen = []
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
-                 progress_cb=None):
+                 prompt_override=None, progress_cb=None):
         seen.append(index)
         if progress_cb:
             progress_cb(phase="polling", provider_task_id=f"t{index}",
@@ -226,7 +226,7 @@ def test_failed_refund_pending_state(env, monkeypatch):
     from app import product_drama as pd
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
-                 progress_cb=None):
+                 prompt_override=None, progress_cb=None):
         progress_cb(phase="failed", provider_task_id="task_f",
                     provider_status="failed", refunded=None)
         raise ValueError("Ciyuan 视频任务失败（积分自动退 refunded=None）: 审核未通过")
@@ -374,7 +374,7 @@ def test_batch_transient_circuit_breaker(env, monkeypatch):
     seen = []
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
-                 progress_cb=None):
+                 prompt_override=None, progress_cb=None):
         seen.append(index)
         raise pd.CiyuanTransientError("Ciyuan 提交失败 HTTP 404", 404)
 
@@ -408,7 +408,7 @@ def test_batch_cancel_queued_not_submitted(env, monkeypatch):
     release = threading.Event()
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
-                 progress_cb=None):
+                 prompt_override=None, progress_cb=None):
         seen.append(index)
         if not release.is_set():
             release.wait(5)

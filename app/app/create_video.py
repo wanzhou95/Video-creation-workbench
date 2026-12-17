@@ -358,6 +358,49 @@ def retry_record(user: dict, rid: str) -> dict:
     return confirm_record(user, rid)
 
 
+def _effective_prompt(rec: dict) -> str:
+    """修改意见最高优先级硬约束置顶（与商品短剧⑤同口径）；记录里 prompt
+    保存用户编辑后的正文，instruction 单独留痕，生成时才拼。"""
+    instr = str(rec.get("instruction") or "").strip()
+    if not instr:
+        return rec["prompt"]
+    from .checker import video_instruction_block
+    block = video_instruction_block(instr)
+    return (block + "\n" + rec["prompt"]) if block else rec["prompt"]
+
+
+def regenerate_record(user: dict, rid: str, *, prompt: str | None = None,
+                      instruction: str = "") -> dict:
+    """视频重新生成：克隆为新记录生成（旧记录/旧片保留可查），
+    提示词预填可改、修改意见最高优先级，参考图原样复制挂载不变。
+    调用方已过 confirm/付费权限闸门。"""
+    import shutil
+    old = get_record(user, rid)
+    if old["status"] == "generating":
+        raise ValueError("该创作正在生成中，等完成或失败后再重新生成")
+    new_prompt = old["prompt"] if prompt is None else str(prompt or "").strip()
+    if not new_prompt:
+        raise ValueError("提示词不能为空（取消重生则原记录不变）")
+    home = creation_home()
+    images = []
+    for rel in old.get("images") or []:
+        f = home / rel
+        if f.is_file():
+            images.append((f.name, f.read_bytes()))
+    if old.get("kind") == "image":
+        rec = create_image_record(user, prompt=new_prompt, model=old["model"],
+                                  mode=old["mode"], aspect=old["aspect"],
+                                  images=images)
+    else:
+        rec = create_record(user, prompt=new_prompt, model=old["model"],
+                            mode=old["mode"], duration=old["duration"],
+                            aspect=old["aspect"],
+                            resolution=old["resolution"], images=images)
+    _update(rec["id"], instruction=(instruction or "").strip(),
+            parent_id=rid, prompt_edited=new_prompt != old["prompt"])
+    return confirm_record(user, rec["id"])
+
+
 def _create_muse_task(rec: dict) -> dict:
     """Muse 套：创作专属任务文件（creation_media/.muse-tasks，巡检全树扫描可达）。
 
@@ -385,7 +428,7 @@ def _create_muse_task(rec: dict) -> dict:
         "task_id": task_id, "suite": "muse", "kind": "image" if is_image else "video", "mode": mode,
         "project": "__creation__", "episode": "",
         "node": {"type": "create", "id": rec["id"], "label": f"创作页 {rec['id']}"},
-        "asset": None, "prompt": rec["prompt"],
+        "asset": None, "prompt": _effective_prompt(rec),
         "generation_instruction": (
             f"创作页独立图片（无项目）：按提示词生成 {rec['aspect']} 画幅图片，"
             "写回 target.path（仓库相对路径）；参考图在 references，角色见 role。"
@@ -396,7 +439,10 @@ def _create_muse_task(rec: dict) -> dict:
         "skill_refs": SKILL_REFS["image" if is_image else "video"],
         "aspect_ratio": rec["aspect"], "negative_prompt": "", "style": None,
         "params": {"duration": rec.get("duration", 0), "aspect_ratio": rec["aspect"],
-                   "create_id": rec["id"]},
+                   "create_id": rec["id"],
+                   "user_instruction": str(rec.get("instruction") or ""),
+                   "parent_id": rec.get("parent_id") or "",
+                   "segment_prompt": rec["prompt"]},
         "references": refs, "dialogue_voice": True, "chain_prev": "",
         "continuous_with_prev": False, "first_frame_source": "",
         "blocked_by": "", "stale": False, "history": [],
@@ -435,7 +481,7 @@ def run_paid(rec: dict, client=None) -> str:
             cfg.write_text(json.dumps({"title": "创作页", "aspect_ratio": rec["aspect"]},
                                       ensure_ascii=False), encoding="utf-8")
         spec = media.VideoJobSpec(
-            prompt=rec["prompt"], duration=rec["duration"], ratio=rec["aspect"],
+            prompt=_effective_prompt(rec), duration=rec["duration"], ratio=rec["aspect"],
             resolution=rec["resolution"], provider="minimax-h3", mode=rec["mode"],
             first_frame=rec["images"][0].split("/", 1)[1] if rec["images"] else None,
             node_id=rec["id"])
@@ -452,7 +498,7 @@ def run_paid(rec: dict, client=None) -> str:
     spec = product_drama.model_spec(rec["model"])
     if spec["provider"] == "dashscope":
         payload = product_drama.dashscope_payload(
-            rec["model"], rec["prompt"], image_paths, duration=rec["duration"],
+            rec["model"], _effective_prompt(rec), image_paths, duration=rec["duration"],
             ratio=rec["aspect"], resolution=rec["resolution"])
         for item, role in zip(payload["input"]["media"], role_list):
             item["type"] = role
@@ -474,12 +520,12 @@ def run_paid(rec: dict, client=None) -> str:
         last = image_paths[1] if rec["mode"] == "first_last_frame" and len(image_paths) > 1 else None
         refs = image_paths if rec["mode"] == "reference_image" else []
         payload = product_drama.ciyuan_payload(
-            rec["prompt"], refs, duration=rec["duration"], ratio=rec["aspect"],
+            _effective_prompt(rec), refs, duration=rec["duration"], ratio=rec["aspect"],
             resolution=rec["resolution"], first_frame=first, last_frame=last)
         product_drama.run_ciyuan_video(client, payload, out)
     else:
         payload = product_drama.seedance_payload(
-            rec["model"], rec["prompt"], image_paths, duration=rec["duration"],
+            rec["model"], _effective_prompt(rec), image_paths, duration=rec["duration"],
             ratio=rec["aspect"], resolution=rec["resolution"])
         for item, role in zip(payload["content"][1:], role_list):
             item["role"] = role
@@ -571,7 +617,7 @@ def run_paid_image(rec: dict) -> str:
     spec = CREATE_IMAGE_MODELS[rec["model"]]
     home = creation_home()
     ref = str(home / rec["images"][0]) if rec["images"] else None
-    job = media.run_image(rec["prompt"], pid="__creation__", ep="EP001",
+    job = media.run_image(_effective_prompt(rec), pid="__creation__", ep="EP001",
                           aspect_ratio=rec["aspect"], image_model=spec["model"],
                           shot="output", out_dir=home / rec["id"],
                           node_type="create_image", provider=spec["provider"],

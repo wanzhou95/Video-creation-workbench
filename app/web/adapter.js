@@ -794,6 +794,38 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (b.note) return ' · ' + b.note;
     return '';
   };
+  /* 视频重新生成对话框（同图片重新生成口径）：提示词预填可编辑 +
+     修改意见最高优先级；确认才提交，取消不改原提示词不建任务。
+     sub 明示模型/时长/价格/挂载素材不变，新版不覆盖旧片。 */
+  const segRegenForm = async (seg, opts) => {
+    const o = opts || {};
+    const mounts = (seg.uploads || []).map(u => '图' + u.n + ' ' + u.name).join('、');
+    const price = o.isMuse ? 'Muse ￥0'
+      : ('￥' + ((seg.price || {}).cost ?? '') +
+         ((seg.price || {}).duration_note ? '（' + seg.price.duration_note + '）' : ''));
+    const hist = (seg.prompt_history || []).length;
+    const v = await appForm({
+      title: (seg.versions && seg.versions.length ? '重新生成本段' : '生成本段'),
+      okText: o.isMuse ? '建任务生成' : '确认计费生成',
+      sub: '段' + seg.index + '《' + (seg.title || '') + '》· ' +
+        (o.modelLabel || '') + ' · ' + (o.resolution || '') + ' · ' +
+        seg.duration + 's · ' + price +
+        ' · 挂载素材不变' + (mounts ? '（' + mounts + '）' : '') +
+        ' · 新版不覆盖旧片，旧提示词备份可查' +
+        (hist ? ' · 已有提示词历史 ' + hist + ' 版' : '') +
+        (o.extraWarn || ''),
+      fields: [
+        { key: 'prompt', label: '本段提示词（可编辑，改后保存为当前提示词）',
+          type: 'textarea', value: seg.prompt || '',
+          placeholder: '本段提示词，可直接修改' },
+        { key: 'instruction', label: '修改意见（可选，最高优先级）',
+          type: 'textarea', value: o.instruction || '',
+          placeholder: '如：镜头再慢一点 / 不要有人物 / 招牌文字保持清晰\n留空 = 只按上面提示词生成',
+          hint: '意见作为最高优先级硬约束拼在生成提示词顶部，Muse 队列卡上可核对' }],
+      validate: x => x.prompt ? '' : '提示词不能为空' });
+    if (!v) return null;
+    return { prompt: v.prompt, instruction: (v.instruction || '').trim() };
+  };
   /* ⑤段生成轮询：每 5 秒拉状态增量更新段卡文字/标签/计数/筛选，
      不整页重渲染、不闪空白、滚动/筛选/展开提示词/视频播放不重置。
      只有结构变化（新版本按钮等补不齐）才刷新，且刷新前保存并恢复
@@ -2326,12 +2358,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           ${r.kind === 'image' ? '图片' : '视频'} · ${esc(((r.kind === 'image' ? CV.imageModels : CV.models) || {})[r.model]?.label || r.model)} · ${CV_MODE_LABEL[r.mode] || ({text_to_image:'文生图',reference_image:'参考图生图'})[r.mode] || r.mode}<br>
           ${esc(r.aspect)}${r.kind === 'image' ? '' : ' · ' + r.duration + '秒 · ' + esc(r.resolution)} · ${cost} · ${st}${task}${r.attached ? ' · 已挂 ' + esc(r.attached.project_id) : ''}<br>${when}
         </div>
+        ${r.instruction ? `<div style="color:#c4b5fd;font-size:12px;margin-top:6px">修改意见（最高优先级）：${esc(r.instruction)}</div>` : ''}
+        ${r.parent_id ? `<div style="color:#9fb3c8;font-size:11.5px;margin-top:4px">由 ${esc(r.parent_id)} 重新生成，旧片保留</div>` : ''}
         ${imgs ? `<div style="display:flex;gap:6px;margin-top:6px">${imgs}</div>` : ''}
         ${err}
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
           ${r.status === 'succeeded' ? `<a class="btn btn-ghost btn-sm" href="/api/create-video/records/${r.id}/file?kind=output&download=1">⬇ 下载</a>
           <button class="btn btn-primary btn-sm" data-cv-attach="${r.id}" data-cv-kind="${r.kind || 'video'}">挂到项目</button>` : ''}
-          ${r.status === 'failed' ? `<button class="btn btn-primary btn-sm" data-cv-retry="${r.id}">重试</button>` : ''}
+          ${(r.kind || 'video') === 'video' && r.status !== 'generating' ? `<button class="btn btn-primary btn-sm" data-cv-regen="${r.id}">重新生成</button>` : ''}
           <button class="btn btn-ghost btn-sm" data-cv-reuse="${r.id}">复用提示词</button>
           ${r.status !== 'generating' ? `<button class="btn btn-ghost btn-sm" data-cv-delrec="${r.id}" style="color:#ff9d94">删除</button>` : ''}
         </div></div>`;
@@ -2339,11 +2373,39 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     box.querySelectorAll('[data-cv-attach]').forEach(b => b.onclick = () => {
       if (window.__attachCreation) window.__attachCreation(b.dataset.cvAttach, b.dataset.cvKind, cvPaintRecords);
     });
-    box.querySelectorAll('[data-cv-retry]').forEach(b => b.onclick = async () => {
+    box.querySelectorAll('[data-cv-regen]').forEach(b => b.onclick = async () => {
+      const r = list.find(x => x.id === b.dataset.cvRegen);
+      if (!r) return;
+      const isMuse = r.model === 'muse';
+      const modelLabel = ((CV.models || {})[r.model] || {}).label || r.model;
+      const cost = r.estimated_cost === 0 ? '￥0'
+        : '￥' + Number(r.estimated_cost).toFixed(2) + (r.price_estimated ? '（估算）' : '');
+      const v = await appForm({
+        title: '重新生成视频', okText: isMuse ? '建任务生成' : '确认计费生成',
+        sub: modelLabel + ' · ' + (CV_MODE_LABEL[r.mode] || r.mode) + ' · ' +
+          r.aspect + ' · ' + r.duration + '秒 · ' + r.resolution + ' · ' + cost +
+          ' · 参考图 ' + (r.images || []).length + ' 张挂载不变 · 新记录生成，旧片保留',
+        fields: [
+          { key: 'prompt', label: '提示词（可编辑）', type: 'textarea',
+            value: r.prompt || '', placeholder: '原提示词，可直接修改' },
+          { key: 'instruction', label: '修改意见（可选，最高优先级）',
+            type: 'textarea', value: r.instruction || '',
+            placeholder: '如：镜头再慢一点 / 不要有人物\n留空 = 只按上面提示词生成',
+            hint: '意见作为最高优先级硬约束拼在生成提示词顶部，Muse 队列卡上可核对' }],
+        validate: x => x.prompt ? '' : '提示词不能为空' });
+      if (!v) return;
+      if (!isMuse && !(await appConfirm({ title: '确认计费重新生成',
+        message: modelLabel + ' · ' + r.duration + '秒 · ' + r.resolution +
+          '，预计 ' + cost + '，确认后立即调用生成新记录，旧片保留。',
+        okText: '确认计费' }))) return;
+      b.disabled = true;
       try {
-        await api(`/api/create-video/records/${b.dataset.cvRetry}/retry`, { method: 'POST' });
-        notify('已重新提交生成'); cvPaintRecords(); cvPoll();
-      } catch (e) { notify('重试失败：' + e.message); }
+        const rec = await api(`/api/create-video/records/${r.id}/regenerate`,
+          { method: 'POST', body: JSON.stringify({ prompt: v.prompt,
+            instruction: (v.instruction || '').trim(), confirm: !isMuse }) });
+        notify(isMuse ? '已建 Muse 重新生成任务，旧片保留' : '已提交重新生成，旧片保留');
+        cvPaintRecords(); cvPoll();
+      } catch (e) { notify('重新生成失败：' + e.message); b.disabled = false; }
     });
     box.querySelectorAll('[data-cv-reuse]').forEach(b => b.onclick = () => {
       const r = list.find(x => x.id === b.dataset.cvReuse);
@@ -3657,15 +3719,32 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       }
       const suite = segSuiteVal();
       const useMuse = suite === 'muse' || (!suite && (NODE.data || {}).suite === 'muse');
-      if (!useMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-        message: 'API 套生成段' + idx + '，将调用付费模型生成本段视频。' }))) return;
+      const ep = (NODE.data || {}).episode || 'EP001';
+      let seg = null, sd = null;
+      try {
+        sd = await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/segments?ep=' + encodeURIComponent(ep));
+        seg = (sd.segments || []).find(x => x.index === idx);
+      } catch (e) { msg('段数据加载失败：' + e.message); return; }
+      if (!seg) { msg('段' + idx + ' 不存在，刷新后再试'); return; }
+      if (seg.ref_over_limit) {
+        msg('段' + idx + ' 参考素材超限（图片≤10/视频≤5/音频≤5），回③拆段或减挂后再生成。');
+        return;
+      }
+      const form = await segRegenForm(seg, { isMuse: useMuse,
+        modelLabel: sd.model_label, resolution: segResVal() || sd.resolution,
+        instruction: segInstrVal(),
+        extraWarn: (seg.mount_missing || []).length
+          ? ' · 出镜漏挂：' + seg.mount_missing.map(x => x.name + (x.look || '')).join('、') +
+            '（不阻断，脸可能不一致）' : '' });
+      if (!form) return;
       b.disabled = true;
       try {
-        const ep = (NODE.data || {}).episode || 'EP001';
         const r = await api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/segments/' + idx + '/generate?ep=' + encodeURIComponent(ep),
           { method: 'POST', body: JSON.stringify({ confirm: !useMuse, suite,
-            model: segModelVal(), resolution: segResVal(), instruction: segInstrVal() }) });
+            model: segModelVal(), resolution: segResVal(),
+            instruction: form.instruction, prompt_override: form.prompt }) });
         msg(useMuse ? '段' + idx + ' 已建 Muse 任务，巡检生成回写后确认选版'
                    : '段' + idx + ' 已提交生成（job ' + r.id + '），段卡显示生成中并自动更新，不要重复点');
         setTimeout(openNodeWorkbench, 800);
@@ -6897,7 +6976,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               `<div style="display:flex;gap:5px;flex-wrap:wrap">${thumbs}</div>` +
               `<div data-seg-status="${s.index}" style="color:var(--txt2);font-size:12px">${esc(segStatusText(s))}</div>` +
               segMissingHtml(s, '<button class="btn btn-ghost btn-sm pdGoStep4Card">去④补齐</button>') +
-              `<details><summary class="hint" style="cursor:pointer">提示词</summary><pre style="white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto">${esc(s.prompt)}</pre></details>` +
+              `<details><summary class="hint" style="cursor:pointer">提示词${(s.prompt_history || []).length ? ' · 历史 ' + s.prompt_history.length + ' 版' : ''}</summary><pre style="white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto">${esc(s.prompt)}</pre>` +
+              ((s.prompt_history || []).length
+                ? `<div class="hint">提示词历史：${s.prompt_history.map(h => esc(h.created_at) + (h.instruction ? ' 修改意见「' + esc(h.instruction.slice(0, 40)) + '」' : '')).join('；')}</div>` : '') +
+              '</details>' +
               `${video}<div class="seg-actions">${segJobUnknown(s) && !s.job.provider_task_id ? `<button class="btn btn-ghost btn-sm pdResolveUnknown" data-seg="${s.index}">已核对，解除拦截</button>` : ''}${segJobRecoverable(s) ? `<button class="btn btn-ghost btn-sm pdRecoverSeg" data-seg="${s.index}">按平台任务号恢复下载</button>` : ''}<button class="btn btn-primary btn-sm pdGenSeg" data-seg="${s.index}"${segJobActive(s) ? ' disabled title="本段生成中，不要重复提交以免重复扣费"' : ''}>${segJobUnknown(s) ? '⚠ 状态不明' : (segJobActive(s) ? '⏳ 生成中…' : (s.versions.length ? '重新生成本段' : '生成本段'))}</button>${vers}${dl}</div></div>`;
           }).join('') + '</div>';
         const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
@@ -6930,18 +7012,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 msg: `段${idx} 还缺设定图：${seg.missing.join('、')}。先去④设定图补齐，再回来生成本段。` });
             }
             const mountWarn = seg && (seg.mount_missing || []).length
-              ? '\n⚠ 本段出镜漏挂：' + seg.mount_missing.map(x => x.name + (x.look || '')).join('、') +
-                '（不阻断生成，脸可能不一致；可先回③一键补挂）' : '';
-            if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-              message: `API 套生成段${idx}：${d.model_label} · ${d.resolution} · ${seg.duration}s · ¥${seg.price.cost}` +
-                (seg.price.duration_note ? '\n' + seg.price.duration_note : '') + mountWarn }))) return;
-            if (isMuse && mountWarn && !(await appConfirm({ icon: '⚠', title: '出镜漏挂提示',
-              okText: '照常建任务', cancelText: '先去补挂',
-              message: '段' + idx + mountWarn }))) return;
+              ? ' · 出镜漏挂：' + seg.mount_missing.map(x => x.name + (x.look || '')).join('、') +
+                '（不阻断，脸可能不一致）' : '';
+            const form = await segRegenForm(seg, { isMuse,
+              modelLabel: d.model_label, resolution: d.resolution,
+              instruction: instruction(), extraWarn: mountWarn });
+            if (!form) return;
             b.disabled = true;
             try {
               const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/${idx}/generate?ep=${ep}`,
-                { method: 'POST', body: JSON.stringify({ confirm: !isMuse, resolution: d.resolution, instruction: instruction() }) });
+                { method: 'POST', body: JSON.stringify({ confirm: !isMuse, resolution: d.resolution,
+                  instruction: form.instruction, prompt_override: form.prompt }) });
               notify(isMuse ? `段${idx} 已建 Muse 任务，巡检生成回写后确认选版` : `段${idx} 已提交生成（job ${r.id}），段卡会显示生成中并自动更新，不要重复点`);
               await reload();
             } catch (e) { notify('生成失败：' + e.message); b.disabled = false; }
