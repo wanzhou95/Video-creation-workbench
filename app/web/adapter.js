@@ -177,6 +177,32 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     (r.unmatched.length ? '；多出未对应未上传 ' + r.unmatched.length +
       ' 张（' + r.unmatched.join('、') + '）' : '') +
     (r.failed.length ? '；失败 ' + r.failed.length + ' 张（' + r.failed.join('；') + '）' : '');
+  /* 素材弹窗分页（选图/浏览共用）：每页 24 项，避免百余项全渲染把
+     网格行压成细条；搜索/筛选后调用方把页码重置为 1。 */
+  const MAT_PAGE_SIZE = 24;
+  const matPagerHtml = id =>
+    '<div style="display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--line,#333)">' +
+    '<button class="btn btn-ghost btn-sm" id="' + id + 'Prev">上一页</button>' +
+    '<span id="' + id + 'Info" style="font-size:12px;color:var(--txt2,#9aa);min-width:150px;text-align:center"></span>' +
+    '<button class="btn btn-ghost btn-sm" id="' + id + 'Next">下一页</button></div>';
+  const matPageSlice = (list, page) => {
+    const pages = Math.max(1, Math.ceil(list.length / MAT_PAGE_SIZE));
+    const cur = Math.min(Math.max(1, page), pages);
+    return { pages, cur,
+      items: list.slice((cur - 1) * MAT_PAGE_SIZE, cur * MAT_PAGE_SIZE) };
+  };
+  const paintMatPager = (overlay, id, total, cur, pages, go) => {
+    const from = total ? (cur - 1) * MAT_PAGE_SIZE + 1 : 0;
+    const to = Math.min(total, cur * MAT_PAGE_SIZE);
+    overlay.querySelector('#' + id + 'Info').textContent =
+      '第 ' + cur + ' / ' + pages + ' 页 · 共 ' + total + ' 项' +
+      (total ? '（' + from + '–' + to + '）' : '');
+    const prev = overlay.querySelector('#' + id + 'Prev');
+    const next = overlay.querySelector('#' + id + 'Next');
+    prev.disabled = cur <= 1; next.disabled = cur >= pages;
+    prev.onclick = () => go(cur - 1);
+    next.onclick = () => go(cur + 1);
+  };
   /* ④从素材库选择（工作室/节点同源）：弹窗列本项目素材库图片
      （登记资产/设定图及历史版本/输入素材），预览+搜索+来源筛选，
      选中确认覆盖后复制落盘为该设定图，取消不改动。 */
@@ -204,35 +230,41 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const overlay = document.createElement('div');
         overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
         overlay.innerHTML =
-          '<div style="background:var(--panel,#1b1e28);color:var(--txt,#eee);border:1px solid var(--line,#333);border-radius:14px;max-width:920px;width:100%;max-height:88vh;display:flex;flex-direction:column;padding:16px">' +
+          '<div style="background:var(--panel,#1b1e28);color:var(--txt,#eee);border:1px solid var(--line,#333);border-radius:14px;max-width:920px;width:100%;height:min(88vh,860px);max-height:88vh;display:flex;flex-direction:column;padding:16px">' +
           '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
           '<b style="font-size:15px;flex:1;min-width:200px">🗂 从素材库选择 → ' + esc(name) + '（' + esc(file) + '）</b>' +
           '<input id="pdLibSearch" placeholder="搜索名称/路径" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px 10px;min-width:180px">' +
           '<select id="pdLibFilter" style="background:transparent;color:inherit;border:1px solid var(--line,#444);border-radius:8px;padding:7px">' +
           ['全部', '设定图', '历史版本', '登记资产', '输入素材', '其他素材'].map(x =>
             '<option value="' + x + '">' + x + '</option>').join('') + '</select></div>' +
-          '<div id="pdLibGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;overflow:auto;margin:14px 0"></div>' +
-          '<div style="display:flex;gap:10px;justify-content:flex-end;align-items:center">' +
+          '<div id="pdLibGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));grid-auto-rows:max-content;align-content:start;gap:10px;overflow:auto;flex:1;min-height:0;margin:14px 0;padding-right:2px"></div>' +
+          matPagerHtml('pdLibPage') +
+          '<div style="display:flex;gap:10px;justify-content:flex-end;align-items:center;padding-top:10px">' +
           '<span id="pdLibSel" style="flex:1;font-size:12px;color:var(--txt2,#9aa)"></span>' +
           '<button class="btn btn-ghost btn-sm" id="pdLibCancel">取消</button>' +
           '<button class="btn btn-primary btn-sm" id="pdLibOk" disabled>用作这张设定图</button></div></div>';
         document.body.appendChild(overlay);
-        let selected = null;
+        let selected = null, page = 1;
         const grid = overlay.querySelector('#pdLibGrid');
         const render = () => {
           const q = overlay.querySelector('#pdLibSearch').value.trim().toLowerCase();
           const f = overlay.querySelector('#pdLibFilter').value;
           const list = mats.filter(m => (f === '全部' || srcOf(m) === f) &&
             (!q || (m.name + ' ' + m.path).toLowerCase().includes(q)));
-          grid.innerHTML = list.length ? list.map(m =>
+          const pg = matPageSlice(list, page); page = pg.cur;
+          paintMatPager(overlay, 'pdLibPage', list.length, pg.cur, pg.pages,
+            p => { page = p; render(); grid.scrollTop = 0; });
+          grid.innerHTML = pg.items.length ? pg.items.map(m =>
             '<div data-lib-path="' + esc(m.path) + '" style="border:2px solid ' +
             (selected === m.path ? '#7c6cff' : 'var(--line,#333)') +
             ';border-radius:10px;padding:6px;cursor:pointer;min-width:0">' +
             '<img src="/api/projects/' + encodeURIComponent(PID) +
             '/nodes/asset/file?path=' + encodeURIComponent(m.path) +
             '" style="width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px;display:block" loading="lazy">' +
-            '<div title="' + esc(m.path) + '" style="font-size:11px;line-height:1.5;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
-            esc(m.name) + ' · ' + srcOf(m) + '</div></div>').join('')
+            '<div title="' + esc(m.name) + '" style="font-size:11px;line-height:1.5;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>' +
+            esc(m.name) + '</b> · ' + srcOf(m) + '</div>' +
+            '<div title="' + esc(m.path) + '" style="font-size:11px;line-height:1.5;color:var(--txt2,#9aa);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+            esc(m.path) + '</div></div>').join('')
             : '<p style="color:var(--txt2,#9aa)">没有符合的图片，换个关键词或筛选。</p>';
           grid.querySelectorAll('[data-lib-path]').forEach(card => {
             card.onclick = () => {
@@ -243,8 +275,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             };
           });
         };
-        overlay.querySelector('#pdLibSearch').oninput = render;
-        overlay.querySelector('#pdLibFilter').onchange = render;
+        overlay.querySelector('#pdLibSearch').oninput = () => { page = 1; render(); };
+        overlay.querySelector('#pdLibFilter').onchange = () => { page = 1; render(); };
         render();
         const close = () => overlay.remove();
         overlay.querySelector('#pdLibCancel').onclick = close;
@@ -360,7 +392,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const overlay = document.createElement('div');
         overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9998;display:flex;align-items:center;justify-content:center;padding:16px';
         overlay.innerHTML =
-          '<div style="background:var(--panel,#1b1e28);color:var(--txt,#eee);border:1px solid var(--line,#333);border-radius:14px;max-width:1040px;width:100%;max-height:90vh;display:flex;flex-direction:column;padding:16px">' +
+          '<div style="background:var(--panel,#1b1e28);color:var(--txt,#eee);border:1px solid var(--line,#333);border-radius:14px;max-width:1040px;width:100%;height:min(90vh,900px);max-height:90vh;display:flex;flex-direction:column;padding:16px">' +
           '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
           '<b style="font-size:15px;flex:1;min-width:220px">🗂 素材库（本项目聚合）</b>' +
           '<span id="pdMatCount" style="font-size:12px;color:var(--txt2,#9aa)"></span>' +
@@ -370,9 +402,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             '<option value="' + v + '">' + l + '</option>').join('') + '</select>' +
           '<button class="btn btn-ghost btn-sm" id="pdMatClose">关闭</button></div>' +
           '<div style="font-size:12px;color:var(--txt2,#9aa);margin-top:8px">浏览/下载/引用登记本项目素材；要把某张图用作设定图，关掉这里用对应卡片上的「素材库」按钮选图替换。</div>' +
-          '<div id="pdMatGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;overflow:auto;margin:14px 0"></div></div>';
+          '<div id="pdMatGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));grid-auto-rows:max-content;align-content:start;gap:10px;overflow:auto;flex:1;min-height:0;margin:14px 0;padding-right:2px"></div>' +
+          matPagerHtml('pdMatPage') + '</div>';
         document.body.appendChild(overlay);
         const grid = overlay.querySelector('#pdMatGrid');
+        let page = 1;
         const fileUrl = m => '/api/projects/' + encodeURIComponent(PID) +
           '/nodes/asset/file?path=' + encodeURIComponent(m.path);
         const render = () => {
@@ -382,7 +416,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             (!q || (m.name + ' ' + m.path).toLowerCase().includes(q)));
           overlay.querySelector('#pdMatCount').textContent =
             '共 ' + mats.length + ' 项' + (list.length !== mats.length ? '，筛选后 ' + list.length + ' 项' : '');
-          grid.innerHTML = list.length ? list.map(m =>
+          const pg = matPageSlice(list, page); page = pg.cur;
+          paintMatPager(overlay, 'pdMatPage', list.length, pg.cur, pg.pages,
+            p => { page = p; render(); grid.scrollTop = 0; });
+          grid.innerHTML = pg.items.length ? pg.items.map(m =>
             '<div style="border:1px solid var(--line,#333);border-radius:12px;padding:8px;min-width:0;overflow:hidden">' +
             (m.kind === 'image'
               ? '<a href="' + fileUrl(m) + '" target="_blank" title="点击打开原图大图"><img src="' + fileUrl(m) +
@@ -413,8 +450,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             });
           });
         };
-        overlay.querySelector('#pdMatSearch').oninput = render;
-        overlay.querySelector('#pdMatFilter').onchange = render;
+        overlay.querySelector('#pdMatSearch').oninput = () => { page = 1; render(); };
+        overlay.querySelector('#pdMatFilter').onchange = () => { page = 1; render(); };
         render();
         const close = () => overlay.remove();
         overlay.querySelector('#pdMatClose').onclick = close;

@@ -100,3 +100,17 @@ def test_frontend_materials_browser_entry_on_assets_page():
     assert adapter.count("pdMaterialsBrowserBtn()") == 2  # 工作室+节点两处工具栏
     # 节点素材库引用登记走共享函数，不再有第二份预览逻辑
     assert adapter.count("materials/reference/preview") == 1
+
+
+def test_frontend_material_dialogs_paginate_not_squish():
+    """124 项全渲染曾把网格行压成细条：两弹窗都分页 24/页+行高不压缩。"""
+    adapter = (Path(__file__).resolve().parent.parent / "web"
+               / "adapter.js").read_text(encoding="utf-8")
+    for token in ("MAT_PAGE_SIZE = 24", "matPagerHtml('pdLibPage')",
+                  "matPagerHtml('pdMatPage')", "上一页", "下一页",
+                  "grid-auto-rows:max-content", "align-content:start",
+                  "page = 1; render()"):
+        assert token in adapter, token
+    # 两个网格都走分页切片，不再 list.map 全量渲染
+    assert adapter.count("pg.items.map") == 2
+    assert adapter.count("loading=\"lazy\"") >= 2
