@@ -5233,7 +5233,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     return (STEP_STAGE[curPage] || STEP_STAGE.minsu)[step];
   }
 
-  /** ①②③顶部文本生成模型选择：方舟 DeepSeek/硅基/智谱/Muse ¥0，
+  /** ①②③顶部文本生成模型选择：方舟 DeepSeek/智谱/Muse ¥0（硅基流动不显示），
    *  选择落盘 product_drama.text_provider，生成按所选通道排链首走。 */
   function ensurePdTextModelSelect(root, head) {
     const textSels = root.querySelectorAll('#pdTextModel');
@@ -5252,7 +5252,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       'Muse ¥0 建任务巡检回写，付费通道按 token 计费、失败自动切兜底并明示" ' +
       'style="width:auto;padding:5px 28px 5px 8px;font-size:12.5px">' +
       opts + '<option value="muse"' + (cur === 'muse' ? ' selected' : '') +
-      '>Muse · ¥0 半自动</option></select>';
+      '>Muse · ¥0 半自动</option></select>' +
+      ((META && META.text_provider_notice)
+        ? '<span style="font-size:12px;color:var(--warn,#e0a800)">' + esc(META.text_provider_notice) + '</span>' : '');
     head.insertBefore(wrap, head.firstChild);
     wrap.querySelector('#pdTextModel').onchange = async (ev) => {
       const v = ev.target.value;

@@ -183,3 +183,20 @@ git diff --stat                 # 核对改动范围
 - 打 tag 必须带附注（`git tag -a`），不要轻量 tag——轻量 tag 没有说明，等于没写。
 - 打 tag 的时机：功能完整可用、上线前、大重构前后。改到一半/测试不过时**不打**。
 - **每次打 tag 必须同步更新 `VERSIONS.md`**，否则下次没人知道这个 tag 是什么。
+
+### 8.11 分支与环境规则（2026-12-17 起生效，系统已上线给别人用）
+
+- **目录/端口**：`F:\AItool\aivideo` = 线上，`main` 分支，8000 端口；
+  `F:\AItool\aivideo-dev` = 测试，`dev` 分支（git worktree 共用仓库），8001 端口，
+  双击 `启动测试8001.bat` 启动。两边数据目录独立（app/data、projects），互不污染；
+  测试目录共用线上 venv 与 SenseVoice 模型（环境变量指向线上 app/models）。
+- **main = 线上稳定版**：只接受合并，禁止直接在 main 上改代码/提交日常开发。
+- **dev = 日常开发**：新功能、改 UI、修普通 bug 都在 aivideo-dev 的 dev 分支做，
+  8001 验证 + 全量测试通过后才合并到 main。dev 可正常 commit/push。
+- **hotfix**：线上紧急 bug 从 main 拉 `hotfix/<简述>` 分支修，修完合并回 main 并同步回 dev。
+- **发布**：合并 dev→main 后打 annotated 标签（如 `v2026.12.17-1`，同步更新 VERSIONS.md），
+  线上目录拉取后重启 8000，避开使用高峰，发布前备份数据目录。
+- **回滚**：线上出问题回滚到上一个发布标签，几分钟恢复；不许用 reset --hard 清理（见 8.4），
+  回滚用 revert 或切回标签版本部署。
+- 8.5/8.6 提交规则在 dev 同样适用；8.7「默认不 push」对 dev 放宽为可 push dev，
+  push main 仍只在发布合并时。

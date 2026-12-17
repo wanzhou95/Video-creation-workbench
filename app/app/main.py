@@ -417,14 +417,19 @@ def _doc_path(p: Project, name: str, ep: str = "EP001") -> Path:
     raise HTTPException(404, f"未知文档: {name}")
 
 
-def _meta(p: Project) -> dict:
-    """项目概要：配置 + 各文档存在性 + 分镜数。前端首页卡片与项目页头都用它。"""
+def _meta(p: Project, light: bool = False) -> dict:
+    """项目概要：配置 + 各文档存在性 + 分镜数。前端首页卡片与项目页头都用它。
+
+    light=True（项目列表/换项目弹窗）：只读项目配置返回卡片字段，
+    不算文档清单/封面/画风/过期与④⑤状态——那些进项目后再算。
+    否则列表对每个商品短剧项目跑 segments_status 逐视频 ffprobe，
+    视频越多列表越慢（2026-12-17 实测冷 11.3s）。"""
     cfg = json.loads(p.config_path.read_text(encoding="utf-8"))
     fmt = cfg.get("format", {})
     eps = [d.name for d in (p.root / "剧集").iterdir() if d.is_dir()] if (p.root / "剧集").exists() else []
     ep = sorted(eps)[0] if eps else "EP001"
     docs = []
-    for name in EP_DOCS:
+    for name in (() if light else EP_DOCS):
         f = p.ep_dir(ep) / name
         docs.append({"name": name, "exists": f.exists(), "size": f.stat().st_size if f.exists() else 0,
                      "mtime": int(f.stat().st_mtime) if f.exists() else 0})
@@ -435,7 +440,7 @@ def _meta(p: Project) -> dict:
     # 封面：优先实景照片，其次单镜产物，都没有就用前端占位图
     cover = ""
     photo_dir = p.input_dir() / "实景"
-    if photo_dir.exists():
+    if not light and photo_dir.exists():
         photos = sorted(f.name for f in photo_dir.iterdir()
                         if f.is_file() and f.suffix.lower() in ALLOWED_IMAGE_EXT)
         if photos:
@@ -450,7 +455,11 @@ def _meta(p: Project) -> dict:
         # 顶部模型选择器与剧本生成标注同源：studio_model=当前选中通道，
         # llm_model=原配置套文本阶段实际模型（非密钥，可下发前端展示）
         "studio_model": _studio_model(cfg),
-        "text_provider": (cfg.get("product_drama") or {}).get("text_provider") or "",
+        # 硅基流动已从文本模型下拉移除：旧选择回落火山方舟并明示（后端兜底保留）
+        "text_provider": ("ark" if (cfg.get("product_drama") or {}).get("text_provider") == "siliconflow"
+                          else (cfg.get("product_drama") or {}).get("text_provider") or ""),
+        "text_provider_notice": ("原选硅基流动已下线，已回落火山方舟 DeepSeek"
+                                 if (cfg.get("product_drama") or {}).get("text_provider") == "siliconflow" else ""),
         "text_models": settings.text_channel_options(),
         "llm_model": settings.text_model_label(
             prefer=(cfg.get("product_drama") or {}).get("text_provider") or None),
@@ -459,12 +468,12 @@ def _meta(p: Project) -> dict:
         "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员
         "form": p.form(),
         "product_drama": p.product_drama(),
-        "style": styles.style_payload(p, ep),
-        "stage_stale": node_layer.stage_stale_map(p, ep),
+        "style": {} if light else styles.style_payload(p, ep),
+        "stage_stale": {} if light else node_layer.stage_stale_map(p, ep),
         # 商品短剧④⑤过期（④按设定图内容指纹、⑤按成片时间）：步骤条黄点同源，
         # 带原因（哪张图/为什么）与完成态，图齐未过期时④显示✓不再挂黄点
         **(_pd_step_state(p, ep)
-           if (p.product_drama() or {}).get("flow") == "drama10"
+           if not light and (p.product_drama() or {}).get("flow") == "drama10"
            else {"pd_step_stale": {}, "pd_step_stale_reason": {},
                  "pd_step_done": {}}),
         "prompt_language": fmt.get("prompt_language", "en"),
@@ -763,9 +772,11 @@ def admin_set_role(username: str, body: RoleIn, request: Request):
 
 @app.get("/api/projects")
 def projects(request: Request):
-    """项目列表（首页卡片）：普通用户只看自己的，admin 看全部。"""
+    """项目列表（首页卡片/换项目弹窗）：轻量字段，普通用户只看自己的，
+    admin 看全部。④⑤状态等重计算进项目后由单项目接口返回。"""
     user = _auth_user(request) or {}
-    return [_meta(p) for p in list_projects() if _can_access(user, p.root.name)]
+    return [_meta(p, light=True) for p in list_projects()
+            if _can_access(user, p.root.name)]
 
 
 _PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -2209,6 +2220,10 @@ def product_drama_settings(pid: str):
     p = _project(pid)
     cfg = p.product_drama()
     model = PD_MODEL  # 旧 target 自动回退，不改旧项目文档本身
+    _sf_notice = ""
+    if cfg.get("text_provider") == "siliconflow":
+        cfg = {**cfg, "text_provider": "ark"}
+        _sf_notice = "原选硅基流动已下线，已回落火山方舟 DeepSeek"
     cfg = {**cfg, "target_model": PD_MODEL, "resolution": PD_RESOLUTION}
     target = float(cfg.get("target_seconds") or product_drama.DEFAULT_TARGET_SECONDS)
     full = json.loads(p.config_path.read_text(encoding="utf-8"))
@@ -2229,6 +2244,7 @@ def product_drama_settings(pid: str):
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
             "text_models": settings.text_channel_options(),
+            "text_provider_notice": _sf_notice,
             "llm_model": settings.text_model_label(
                 prefer=cfg.get("text_provider") or None)}
 
@@ -2239,7 +2255,10 @@ def product_drama_settings_put(pid: str, body: ProductDramaIn,
     p = _project(pid)
     if body.text_provider:
         tp = body.text_provider.strip().lower()
-        if tp not in ("ark", "siliconflow", "zhipu", "muse"):
+        if tp == "siliconflow":
+            tp = "ark"
+            body.text_provider = "ark"
+        if tp not in ("ark", "zhipu", "muse"):
             raise HTTPException(400, f"未知文本模型通道: {tp}")
         if tp == "muse":
             node_layer.set_project_suite(p, "muse")

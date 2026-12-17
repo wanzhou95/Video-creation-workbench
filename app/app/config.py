@@ -77,22 +77,25 @@ class Settings:
         else:
             chans = self._legacy_text_channels()
         chans = [c for c in chans if c["api_key"] and c["model"]]
+        if prefer == "siliconflow":  # 旧选择已下线显示，自动回落火山方舟（硅基仍作后端兜底）
+            prefer = "ark"
         if prefer:  # 项目选的文本通道排链首，其余仍作兜底（失败自动切并明示）
             chans.sort(key=lambda c: 0 if c.get("provider") == prefer else 1)
         return chans
 
     def text_channel_options(self) -> list[dict]:
-        """①②③文本模型下拉选项：现有通道（方舟/硅基/智谱），未配 key 置灰。"""
+        """①②③文本模型下拉选项：只显示方舟/智谱（硅基流动不显示，仅作后端兜底），未配 key 置灰。"""
         seen, out = set(), []
         for c in self.text_channels():
             pid = c.get("provider") or ""
+            if pid == "siliconflow" or pid in seen:  # 硅基流动不进下拉
+                continue
             if pid in seen:
                 continue
             seen.add(pid)
             out.append({"id": pid, "label": c["label"], "configured": True})
         # 未配置的已知通道也列出并置灰，不假装可用
         known = [("ark", "DeepSeek-V4.1-Flash（火山方舟）"),
-                 ("siliconflow", f"{self.llm_model}（硅基流动）"),
                  ("zhipu", f"{self.llm_fallback_model or 'glm-4.7-flash'}（智谱）")]
         for pid, label in known:
             if pid not in seen:

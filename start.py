@@ -8,6 +8,11 @@ APP_DIR = os.path.join(ROOT, "app")
 
 # 强制用项目 venv 的 python（PATH 上是 anaconda，直接跑会缺依赖/跑错环境）
 _VENV_PY = os.path.join(APP_DIR, ".venv", "Scripts", "python.exe")
+if not os.path.exists(_VENV_PY):
+    # 测试目录(aivideo-dev)无独立 venv 时共用线上目录的 venv
+    _sibling = os.path.join(os.path.dirname(ROOT), "aivideo", "app", ".venv", "Scripts", "python.exe")
+    if os.path.exists(_sibling):
+        _VENV_PY = _sibling
 if os.path.exists(_VENV_PY) and os.path.abspath(sys.executable).lower() != os.path.abspath(_VENV_PY).lower():
     import subprocess
     sys.exit(subprocess.call([_VENV_PY, os.path.abspath(__file__)] + sys.argv[1:]))
@@ -27,7 +32,7 @@ def main():
     os.chdir(APP_DIR)
     sys.path.insert(0, APP_DIR)
 
-    PORT = 8000
+    PORT = int(os.environ.get("PORT", "8000"))  # 线上默认8000；测试目录启动脚本设 PORT=8001
     HOST = "0.0.0.0"
     URL = f"http://127.0.0.1:{PORT}/"
 
