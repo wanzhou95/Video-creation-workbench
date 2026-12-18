@@ -201,3 +201,42 @@ def test_generate_assets_auto_paid_uses_differentiated(tmp_path, monkeypatch):
     tasks = [json.loads(f.read_text(encoding="utf-8")) for f in
              (p.root / "剧集" / "EP001" / ".muse-tasks").glob("*.json")]
     assert any("【人物差异】" in json.dumps(t, ensure_ascii=False) for t in tasks)
+
+
+def test_regen_clears_stale_with_differentiation(tmp_path, monkeypatch):
+    """2026-12-18：差异化三层下单张/批量重生后不得仍标人物表过期。"""
+    p = _proj(tmp_path, monkeypatch)
+    product_drama.generate_character_prompts(
+        p, "EP001", confirm=True, client=_Client(_payload(p)))
+
+    def fake_run_image(prompt, **kw):
+        out = Path(kw["out_dir"]) / f"{kw['anchor_label']}_v1.jpeg"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"img-" + prompt[:8].encode())
+        return {"output_path": str(out), "version": 1}
+
+    monkeypatch.setattr(media, "run_image", fake_run_image)
+    # 单张重新生成（确认框提示词为三层组装）
+    cur = {a["file"]: a for a in
+           product_drama.assets_status(p, "EP001")["assets"]}
+    product_drama.custom_asset(
+        p, "EP001", kind="character", name="张佳琳",
+        file_id="01_张佳琳.jpg", suite="api", confirm=True,
+        prompt=cur["01_张佳琳.jpg"]["prompt"])
+    a = {x["file"]: x for x in
+         product_drama.assets_status(p, "EP001")["assets"]}["01_张佳琳.jpg"]
+    assert a["exists"] and not a["prompt_stale"], a
+    assert not a.get("character_table_stale"), a
+    # 批量改词重生：指纹按当前汇总记，不按改词记
+    product_drama.generate_assets(
+        p, "EP001", suite="api", confirm=True, files=["02_万鑫.jpg"],
+        prompt_overrides={"02_万鑫.jpg": "用户改过的提示词 XYZ"})
+    b = {x["file"]: x for x in
+         product_drama.assets_status(p, "EP001")["assets"]}["02_万鑫.jpg"]
+    assert b["exists"] and not b["prompt_stale"], b
+    # 真过期：人物表改版后仍准确标过期
+    (p.root / "剧集" / "EP001" / "剧本.md").write_text(
+        TABLE.replace("素色针织衫", "红色大衣"), encoding="utf-8")
+    a2 = {x["file"]: x for x in
+          product_drama.assets_status(p, "EP001")["assets"]}["01_张佳琳.jpg"]
+    assert a2["prompt_stale"], a2

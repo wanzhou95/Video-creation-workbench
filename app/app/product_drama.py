@@ -2871,6 +2871,36 @@ def _compose_character_prompt(raw: str, cache: dict, file: str) -> tuple[str, st
     return body, "differentiated"
 
 
+def _current_asset_raw(a: dict, parsed, cfg, style, characters,
+                       prompt_cache: dict) -> tuple[str, str, str]:
+    """当前④提示词汇总 raw（状态展示/指纹记录共用同一口径）。
+
+    人物含差异化三层组装，场景/道具含全剧风格色调。2026-12-18
+    修复：单张重生指纹曾只记基础总结、状态却按三层组装比对，
+    重生后永远标「人物表过期」。所有记录指纹处必须走这里或
+    assets_status 的 prompt_raw，禁止另算一份。
+    """
+    if a["kind"] == "product":
+        return "", "", "template"
+    raw, note = summarize_asset_prompt(a, parsed, cfg, style,
+                                       characters=characters)
+    prompt_source = "template"
+    if a["kind"] == "character":
+        raw, prompt_source = _compose_character_prompt(
+            raw, prompt_cache, a["file"])
+        if prompt_source == "template_fallback":
+            note = (note + "；" if note else "") + (
+                "差异化提示词" + ("已过期" if prompt_cache["status"] == "stale"
+                                  else "未生成")
+                + "，差异化提示词自动生成中/待确认，完成前暂回落"
+                  "固定模板（易同风格同脸）")
+    elif a["kind"] in ("scene", "prop") and prompt_cache["status"] == "fresh":
+        dna = _style_dna_text(prompt_cache.get("style_dna"))
+        if dna:
+            raw = raw.rstrip("。") + "。全剧风格色调：" + dna + "。"
+    return raw, note, prompt_source
+
+
 def save_character_prompts(p, ep: str = "EP001", *, style_dna=None,
                            prompts: dict | None = None) -> dict:
     """查看/编辑后保存差异化提示词（免费）；保存即按当前剧本生效。"""
@@ -2939,10 +2969,17 @@ def generate_character_prompts(p, ep: str = "EP001", *,
         "style_dna 从①②剧本提取全剧风格：时代/地域/阶层氛围/色调/"
         "光线/服装质感/妆发程度，全剧人物共用保证同一世界。\n"
         "每人 difference 写差异轴：年龄感/脸型/五官特征/身材/气质/"
-        "发型/服装档次/标志物；同剧人物之间必须互斥分配（圆脸与长脸、"
+        "发型/服装档次/标志物；同剧不同人物之间必须互斥分配（圆脸与长脸、"
         "高瘦与壮实、素颜与浓妆等拉开），与人物表年龄造型不矛盾，"
         "不编造剧本没有的身份。negative 排除其他人物的显著特征与"
         "标志服饰，并排除网红脸/精修统一妆容。\n"
+        "同一人物多造型文件（如 01_苏总_前期 与 01_苏总_换装后）是"
+        "同一人：各套 difference 必须共享同一脸型/五官/标志特征与"
+        "年龄锚点，互斥只在不同人物之间、绝不能把同人两套拉成两张脸；"
+        "每套 difference 必须写明本套年龄，多造型按剧情时间顺序年龄"
+        "只能顺向变化（童年→成年→老年递进），后期不得比前期年轻，"
+        "同期间换装前后同龄（如约60岁换装后仍约60岁）；同人后套"
+        "negative 必须排除换脸、变年轻、年轻化磨皮。\n"
         "state 按该造型在剧情中的处境写常态生活痕迹与情绪气质"
         "（落魄/翻身/前期/后期），临时雨淋/脏污/泪痕/单场状态不写。\n"
         "必须覆盖全部文件，键名逐字一致：" + "、".join(files) + "\n"
@@ -3147,24 +3184,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
             f = resolve_asset_path(home, a["file"])
         # 缺图预备：从③引用段总结专属图片提示词（场景空镜/人物外貌），
         # ③变更后未生成图的总结随之更新；提取不足带 prompt_note 提醒补充
-        raw, note = (("", "") if a["kind"] == "product"
-                     else summarize_asset_prompt(a, parsed, cfg, _style,
-                                                 characters=characters))
-        prompt_source = "template"
-        if a["kind"] == "character":
-            raw, prompt_source = _compose_character_prompt(
-                raw, prompt_cache, a["file"])
-            if prompt_source == "template_fallback":
-                note = (note + "；" if note else "") + (
-                    "差异化提示词" + ("已过期" if prompt_cache["status"] == "stale"
-                                      else "未生成")
-                    + "，差异化提示词自动生成中/待确认，完成前暂回落"
-                      "固定模板（易同风格同脸）")
-        elif a["kind"] in ("scene", "prop") and \
-                prompt_cache["status"] == "fresh":
-            dna = _style_dna_text(prompt_cache.get("style_dna"))
-            if dna:
-                raw = raw.rstrip("。") + "。全剧风格色调：" + dna + "。"
+        raw, note, prompt_source = _current_asset_raw(
+            a, parsed, cfg, _style, characters, prompt_cache)
         char_base = _looks.normalize_character_name(
             a.get("character") or a["name"], a["file"])[0] \
             if a["kind"] == "character" else ""
@@ -3207,6 +3228,29 @@ def assets_status(p, ep: str = "EP001") -> dict:
                        "prompt": ("产品图用上传原图，不 AI 重画" if a["kind"] == "product"
                                   else _final_asset_prompt(
                                       p, ep, {**a, "prompt_raw": raw}, cfg))})
+    # 首套重生后后套标过期提醒：后套是按旧首套保脸生成的，
+    # 首套图更新后需按新首套重生，否则同人两张脸
+    _by_char: dict[str, list[dict]] = {}
+    for a in assets:
+        if a["kind"] == "character" and a.get("character"):
+            _by_char.setdefault(a["character"], []).append(a)
+    for _group in _by_char.values():
+        if len(_group) < 2:
+            continue
+        _group.sort(key=lambda x: (x.get("look_index") or 0,
+                                   _looks.tag_order(x.get("look_tag") or "")
+                                   or 0))
+        _first = _group[0]
+        for a in _group[1:]:
+            a["reference_stale"] = bool(
+                a["exists"] and _first["exists"]
+                and (_first.get("mtime") or 0) > (a.get("mtime") or 0))
+            if a["reference_stale"]:
+                a["character_table_stale"] = True
+                warn = (f"首套造型图 {_first['file']} 已更新，"
+                        "本套需按新首套重新生成保同一张脸")
+                a["prompt_note"] = ((a["prompt_note"] + "；")
+                                    if a.get("prompt_note") else "") + warn
     # 空提示词拦截标记：只剩模板空句/道具无描述的图批量不生成不扣费；
     # 不同资产总结提示词完全相同多半是描述丢失，报警
     from collections import defaultdict as _dd
@@ -3639,6 +3683,11 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             body += ("。不要穿戴非本造型服饰：不要"
                      + "、不要".join(negative[:16])
                      + "，只穿本套造型服装")
+        if a.get("look_tag") or (info and len(info.get("looks") or []) > 1):
+            from . import pd_looks as _looks4
+            body += "。" + _looks4.identity_age_constraint(
+                base_name, (info or {}).get("age") or "",
+                a.get("look_tag") or "")
         body += "。" + _NEUTRAL_EXPRESSION
         body += "。干净浅灰背景，不带具体场景剧情，无文字无水印。"
         if not clues and not info:
@@ -3854,6 +3903,25 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
             "warning": warning}
 
 
+
+def _same_face_ref_instruction(ref_file: str) -> str:
+    """提交提示词追加：参考图是同人首套，必须同一张脸只换造型。"""
+    return (f"【同脸参考·最高优先级】参考图 {ref_file} 是同一人物的"
+            "首套造型图：本图必须是同一人同一张脸，五官、脸型、"
+            "标志特征与参考图一致，仅服装、发型、年龄状态按本套"
+            "造型变化；年龄按剧情顺向、后期不得比前期年轻，"
+            "同期间换装同龄；不要换脸、不要变成另一个人、"
+            "不要年轻化磨皮。")
+
+
+def _image_channel_supports_reference(provider: str, model: str) -> bool:
+    from . import media as _media
+    cap = _media.IMAGE_PROVIDERS.get(provider) or {}
+    if not cap.get("reference_image"):
+        return False
+    models = cap.get("reference_models")
+    return not models or model in models
+
 def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                     confirm: bool = False, files: list[str] | None = None,
                     force: bool = False, provider: str | None = None,
@@ -3904,6 +3972,22 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
         # 计费门禁整批前置：未确认不复制产品图、不生成任何一张
         if not confirm and any(a["kind"] != "product" for a in todo):
             raise ValueError("A 套设定图生成需 confirm=true（计费闸门）")
+    # 批量顺序保证首套先出：同人物后套排到首套之后（API 落盘后
+    # 后套挂参考；Muse 后套任务 blocked_by 首套任务串行认领）
+    from . import pd_looks as _looks_order
+    _ordered: list[dict] = []
+    for a in todo:
+        if a["kind"] == "character" and _looks_order.is_later_look(a):
+            _first_idx = next(
+                (i for i, x in enumerate(todo)
+                 if x["kind"] == "character"
+                 and x.get("character") == a.get("character")
+                 and not _looks_order.is_later_look(x)), None)
+            if _first_idx is not None and todo[_first_idx] not in _ordered:
+                _ordered.append(todo[_first_idx])
+        if a not in _ordered:
+            _ordered.append(a)
+    todo = _ordered
     results = []
     stopped = None
     for a in todo:
@@ -3953,13 +4037,50 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 refs = [{"path": imgs[0], "role": "reference_image",
                          "label": "商品原图（包装以此为准）"}]
         elif a["kind"] == "character":
-            # 后套造型以首套人物图为参考保脸只换服装；批量顺序首套在前，
-            # API 套刚落盘即可用，Muse 任务引用同路径
+            # 后套造型强制以首套人物图为参考保脸只换服装；批量顺序
+            # 首套在前，API 落盘后可用，Muse 后套 blocked_by 首套
             from . import pd_looks as _looks
             gen_ref = _looks.generation_reference(a, home, p.root)
-            if gen_ref and (gen_ref["exists"] or suite == "muse"):
+            if gen_ref and gen_ref["exists"]:
                 refs = [{"path": gen_ref["path"], "role": "reference_image",
                          "label": gen_ref["label"]}]
+                prompt = prompt.rstrip("。") + "。" + \
+                    _same_face_ref_instruction(gen_ref["file"])
+            elif gen_ref:
+                _first_task = next(
+                    (r.get("task_id") for r in results
+                     if r.get("file") == gen_ref["file"]
+                     and r.get("status") == "muse_task"), "")
+                _first_in_list = any(
+                    x.get("file") == gen_ref["file"]
+                    for x in status["assets"])
+                if suite == "muse" and _first_task:
+                    refs = [{"path": gen_ref["path"],
+                             "role": "reference_image",
+                             "label": gen_ref["label"]}]
+                    prompt = prompt.rstrip("。") + "。" + \
+                        _same_face_ref_instruction(gen_ref["file"])
+                    a = {**a, "_blocked_by_task": _first_task}
+                elif _first_in_list:
+                    # 首套还没生成/刚失败：后套不无参考硬生成另一张脸
+                    results.append({**a, "status": "waiting_reference",
+                                    "error": f"保脸参考图 {gen_ref['file']} "
+                                             "还没生成，本套未生成未计费；"
+                                             "先生成首套再生成本套",
+                                    "note": "等待首套造型图，未生成未计费"})
+                    continue
+                else:
+                    a = {**a, "_no_first_look_note":
+                         f"清单无首套造型图 {gen_ref['file']}，"
+                         "本套靠提示词同脸约束生成"}
+            if refs and suite != "muse" and not \
+                    _image_channel_supports_reference(provider, model):
+                results.append({**a, "status": "failed",
+                                "error": f"通道 {provider}/{model} 不支持"
+                                         "参考图，无法保同一张脸，未生成"
+                                         "未计费；请换火山 Seedream 或 "
+                                         "Muse ¥0 通道"})
+                continue
         if suite == "muse":
             out = nodes.generate(p, ep=ep, suite="muse", kind="image",
                                  mode="image_to_image" if refs else "text_to_image",
@@ -3979,12 +4100,19 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                               "version": 1}
             task["baseline"] = nodes._target_baseline(
                 p, task["target"]["path"])
+            if a.get("_blocked_by_task"):
+                # 后套等首套回写落盘后再认领，巡检不乱序无参考生成
+                task["blocked_by"] = a["_blocked_by_task"]
             nodes._save_task(p, ep, task)
             _record_asset_prompt(
                 p, ep, a["file"], prompt, pending=True,
+                summary_raw=a.get("prompt_raw") or prompt,
                 image_mtime=(home / a["file"]).stat().st_mtime
                 if (home / a["file"]).is_file() else 0)
-            results.append({**a, "status": "muse_task", "task_id": task["task_id"]})
+            results.append({**a, "status": "muse_task",
+                            "task_id": task["task_id"],
+                            **({"note": a["_no_first_look_note"]}
+                               if a.get("_no_first_look_note") else {})})
         else:
             if not confirm:
                 raise ValueError("A 套设定图生成需 confirm=true（计费闸门）")
@@ -4032,6 +4160,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 source="api", slot=(a.get("asset_role") or "sheet")
                 if a["kind"] == "character" else "")
             _record_asset_prompt(p, ep, a["file"], prompt,
+                                 summary_raw=a.get("prompt_raw") or prompt,
                                  image_mtime=dst.stat().st_mtime)
             results.append({**a, "status": "generated", "job": res, "asset": entry})
     out = {"suite": suite, "character_prompts_auto": cp_auto,
@@ -4142,18 +4271,26 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     # 指纹按当前③总结记（用户改过生成提示词也不误标过期）
     summary_raw = prompt
     try:
-        parsed_s = load_segments(p.root, ep)
-        hit_s = hit
-        for x in extract_assets(parsed_s):
-            cands = (_looks.expand_character_asset(x, characters)
-                     if x["kind"] == "character" else [x])
-            for ex in cands:
-                if ex["file"] == fname:
-                    hit_s = ex
-        from . import styles as _styles4
-        summary_raw = summarize_asset_prompt(
-            hit_s, parsed_s, p.product_drama() or {},
-            _styles4.project_style(p, ep), characters=characters)[0] or prompt
+        # 与 assets_status 完全同口径（含差异化三层/风格色调），
+        # 否则重生后指纹与当前汇总永远对不上、过期标记不消
+        cur = next((x for x in assets_status(p, ep)["assets"]
+                    if x["file"] == fname), None)
+        if cur and cur.get("prompt_raw"):
+            summary_raw = cur["prompt_raw"]
+        else:
+            parsed_s = load_segments(p.root, ep)
+            hit_s = hit
+            for x in extract_assets(parsed_s):
+                cands = (_looks.expand_character_asset(x, characters)
+                         if x["kind"] == "character" else [x])
+                for ex in cands:
+                    if ex["file"] == fname:
+                        hit_s = ex
+            from . import styles as _styles4
+            summary_raw = _current_asset_raw(
+                hit_s, parsed_s, p.product_drama() or {},
+                _styles4.project_style(p, ep), characters,
+                character_prompt_cache(p, ep))[0] or prompt
     except Exception:  # noqa: BLE001 指纹总结失败退回生成提示词
         summary_raw = prompt
     refs = []
@@ -4173,12 +4310,24 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         if gen_ref and gen_ref["exists"]:
             refs = [{"path": gen_ref["path"], "role": "reference_image",
                      "label": gen_ref["label"]}]
+            prompt = prompt.rstrip("。") + "。" + \
+                _same_face_ref_instruction(gen_ref["file"])
             prompt_note = (prompt_note + "；" if prompt_note else "") + \
                 "生成参考：" + gen_ref["label"]
         elif gen_ref:
-            prompt_note = (prompt_note + "；" if prompt_note else "") + \
-                f"保脸参考图 {gen_ref['file']} 还没生成，先生成它再生成本图" \
-                "同一张脸更稳（也可直接生成，靠提示词）"
+            _first_in_list = any(
+                x.get("file") == gen_ref["file"]
+                for x in assets_status(p, ep)["assets"])
+            if _first_in_list and not preview:
+                raise ValueError(
+                    f"保脸参考图 {gen_ref['file']} 还没生成：后套造型"
+                    "必须参考首套保同一张脸，未生成未计费；"
+                    "先生成首套再生成本套")
+            prompt_note = (prompt_note + "；" if prompt_note else "") + (
+                f"保脸参考图 {gen_ref['file']} 还没生成，先生成首套"
+                "再生成本套保同一张脸" if _first_in_list else
+                f"清单无首套造型图 {gen_ref['file']}，"
+                "本套靠提示词同脸约束生成")
     # 空提示词拦截：只剩模板空句时预览明示、生成需二次确认
     # allow_incomplete，防扣费出自由发挥图
     incomplete = _prompt_template_only(prompt) or bool(
@@ -4192,6 +4341,11 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     mode = "image_to_image" if refs else "text_to_image"
     # 确认框选的通道在此校验（注册清单外模型直接拒绝，不静默换通道）
     provider, model = media.validate_image_channel(provider, model)
+    if refs and suite != "muse" and not \
+            _image_channel_supports_reference(provider, model):
+        raise ValueError(
+            f"通道 {provider}/{model} 不支持参考图，无法保同一张脸/"
+            "保包装，未生成未计费；请换火山 Seedream 或 Muse ¥0 通道")
     params = {"provider": provider, "model": model,
               "aspect_ratio": aspect or None, "target_file": fname,
               "asset_kind": kind}

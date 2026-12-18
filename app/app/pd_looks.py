@@ -81,6 +81,60 @@ def look_tag(label: str) -> str:
     return re.sub(r"\s+", "", m.group(1)) if m else ""
 
 
+# 造型标签剧情时间顺序：年龄只能顺向（童年→成年→老年），
+# 换装前/后是同期间换装（同龄），不是变年轻
+_TAG_ORDER = {"童年": 0, "少年": 1, "青年": 2, "初期": 3, "前期": 3,
+              "换装前": 3, "变装前": 3, "中期": 4, "中年": 5,
+              "后期": 6, "末期": 6, "换装后": 6, "变装后": 6,
+              "老年": 7}
+_CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+           "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def tag_order(tag: str) -> int | None:
+    """造型标签 → 剧情顺序值；造型二/造型2 → 10+序号。"""
+    tag = (tag or "").strip()
+    if tag in _TAG_ORDER:
+        return _TAG_ORDER[tag]
+    m = re.fullmatch(r"造型([一二三四五六七八九十\d]+)", tag)
+    if m:
+        n = _CN_NUM.get(m.group(1)) or (
+            int(m.group(1)) if m.group(1).isdigit() else 1)
+        return 10 + n
+    return None
+
+
+def is_later_look(a: dict) -> bool:
+    """是否非首套造型（需参考首套保脸）。
+
+    清单已拆造型且人物表造型标签对不上时 look_index 曾全为 0，
+    换装后图因此没挂前期参考、生成另一张脸（2026-12-18 苏总
+    实测）；标签本身是后期类（换装后/后期/老年/造型二…）即后套。
+    """
+    if (a.get("look_index") or 0) > 0:
+        return True
+    order = tag_order(a.get("look_tag") or
+                      normalize_character_name(
+                          a.get("character") or a.get("name") or "",
+                          a.get("file") or "")[1])
+    return order is not None and order > 3
+
+
+def identity_age_constraint(name: str, age: str = "",
+                            look_tag_text: str = "") -> str:
+    """同人多造型同脸+年龄顺向硬约束（进④人物图提示词汇总）。"""
+    age_part = f"本套年龄{age}，" if str(age or "").strip() else ""
+    tag_part = f"（{look_tag_text}造型）" if look_tag_text else ""
+    return (
+        f"【同人同脸·年龄顺向】{name}{tag_part}与同人物其他造型是"
+        f"同一人同一张脸：五官、脸型、标志特征（眉形/法令纹/痣/"
+        f"疤痕等）必须一致，仅服装、发型、年龄状态按本套造型变；"
+        f"{age_part}多造型按剧情时间顺序年龄只能顺向变化"
+        f"（童年→成年→老年递进），后期造型不得比前期年轻，"
+        f"同期间换装前后同龄、不得年轻化磨皮；不要换脸、"
+        f"不要变成另一个人、不要变年轻")
+
+
 def character_looks(info: dict | None) -> list[dict]:
     """人物表造型列表；无表/无造型时一套默认造型（不编造服装）。"""
     looks = [x for x in ((info or {}).get("looks") or []) if x.get("desc")]
@@ -133,8 +187,14 @@ def expand_character_asset(a: dict, characters: dict | None) -> list[dict]:
     }
     if tag:
         idx = next((i for i, lk in enumerate(looks)
-                    if look_tag(lk.get("label") or "") == tag), 0)
-        look = looks[idx] if looks else {}
+                    if look_tag(lk.get("label") or "") == tag), None)
+        if idx is None:
+            # 人物表标签对不上清单造型名（如表里前期/后期、清单
+            # 前期/换装后）：后期类标签仍是后套，必须参考首套保脸，
+            # 不能 idx=0 当首套无参考生成另一张脸
+            order = tag_order(tag)
+            idx = 1 if (order is not None and order > 3) else 0
+        look = looks[idx] if idx < len(looks) else {}
         return [{**a, **common,
                  "name": (f"{base}{file_tag}" if base and file_tag
                           else base or a.get("name") or ""),
@@ -195,9 +255,15 @@ def character_body(name: str, role: str = "sheet", *, photoreal: bool,
 
 def generation_reference(a: dict, home: Path, project_root: Path) -> dict | None:
     """造型图生成保脸参考：非首套造型以首套人物图为参考，只换服装。"""
-    if a.get("kind") != "character" or (a.get("look_index") or 0) == 0:
+    if a.get("kind") != "character" or not is_later_look(a):
         return None
-    base = a.get("base_file") or ""
+    base = a.get("base_file") or a.get("file") or ""
+    # 清单已拆造型时 base_file 是本套文件（01_苏总_换装后.jpg），
+    # 先剥掉本套造型段再拼首套，否则拼成 01_苏总_换装后_前期.jpg
+    # 永远不存在、参考图挂不上（2026-12-18 苏总两张脸根因之一）
+    stem = Path(base).stem
+    stem = re.sub(r"_(?:" + _LOOK_TAG + r")$", "", stem)
+    base = stem + (Path(base).suffix or ".jpg")
     ref_file = look_asset_file(base, "前期")
     if not (home / ref_file).is_file():
         alt = look_asset_file(base, "造型1")
@@ -210,8 +276,14 @@ def generation_reference(a: dict, home: Path, project_root: Path) -> dict | None
             a.get("character") or a.get("name") or "", a.get("file") or "")
         if char and home.is_dir():
             for pat in (f"*_{char}_前期.*", f"{char}_前期.*",
+                        f"*_{char}_初期.*", f"{char}_初期.*",
                         f"*_{char}_换装前.*", f"{char}_换装前.*",
-                        f"*_{char}_造型1.*", f"{char}_造型1.*"):
+                        f"*_{char}_变装前.*", f"{char}_变装前.*",
+                        f"*_{char}_童年.*", f"{char}_童年.*",
+                        f"*_{char}_少年.*", f"{char}_少年.*",
+                        f"*_{char}_青年.*", f"{char}_青年.*",
+                        f"*_{char}_造型1.*", f"{char}_造型1.*",
+                        f"*_{char}_造型一.*", f"{char}_造型一.*"):
                 hit = next((f for f in sorted(home.glob(pat))
                             if f.is_file() and f.name != a.get("file")
                             and not re.search(r"_v\d+$", f.stem)), None)
