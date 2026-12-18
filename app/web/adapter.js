@@ -658,7 +658,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const j = a.job || {};
     return [a.file, a.exists ? 1 : 0, a.mtime || 0, a.size || 0,
       a.character_table_stale ? 1 : 0, a.reference_stale ? 1 : 0,
-      a.style_stale ? 1 : 0,
+      a.style_stale ? 1 : 0, a.prompt_manual_locked ? 1 : 0,
+      (a.prompt_variable || '').length,
       j.id || '', j.status || '', j.phase || '', j.error || ''].join(':');
   }).join('|') + '#' + ((d.batch_job || {}).status || '') + ':' +
     ((d.batch_job || {}).done || 0) + ':' +
@@ -732,6 +733,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               if (up.dataset.pdAssetUpload) up.dataset.pdAssetUpload = parts.join('|');
             }
           }
+          const promptBtn = card.querySelector('[data-pd-asset-prompt]');
+          if (promptBtn) promptBtn.textContent = a.prompt_manual_locked
+            ? '✎ 提示词·已手动修改' : '提示词双框';
+          const restoreBtn = card.querySelector(
+            '[data-pd-asset-prompt-restore]');
+          if (restoreBtn) restoreBtn.style.display =
+            a.prompt_manual_locked ? '' : 'none';
           const actions0 = card.querySelector('[data-asset-actions]');
           const rdBtn = card.querySelector('[data-pd-asset-redownload]');
           if (assetDownloadFailed(a) && !rdBtn && actions0) {
@@ -1211,7 +1219,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
        本会话不再弹（回落固定模板已标注，可点重试生成）。
        同项目+集+源哈希只自动尝试一次，防渲染循环重复调用。 */
     const cpAuto = (d && d.character_prompts) || {};
-    const hasChar = ((d && d.assets) || []).some(a => a.kind === 'character');
+    const hasChar = ((d && d.assets) || []).some(
+      a => a.kind === 'character' && !a.prompt_manual_locked);
     if (d && hasChar && cpAuto.status && cpAuto.status !== 'fresh') {
       window.__cpAutoTried = window.__cpAutoTried || {};
       const key = PID + '|' + ep + '|' + (cpAuto.source_hash || cpAuto.status);
@@ -1309,6 +1318,129 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       };
     });
   };
+  /* ④提示词双框（工作室/节点/批量/卡片共用）：固定框只读可
+     展开（画风硬约束/三视图/空镜/负向等系统组装），差异框
+     可编辑（本图具体内容，改后手动锁定），底部拼接全文预览
+     只读且随差异框实时更新，提交与预览逐字一致。 */
+  const pdPromptParts = a => (a && a.prompt_parts) || {
+    fixed: (a && a.prompt_fixed) || '',
+    variable: (a && a.prompt_variable) || '',
+    system_variable: (a && a.prompt_system_variable) || '',
+    full: (a && a.prompt_full) || (a && a.prompt) || '',
+    manual_locked: !!(a && a.prompt_manual_locked) };
+  const pdDualFields = (prefix, a, opts) => {
+    const o = opts || {};
+    const parts = pdPromptParts(a);
+    const tag = o.fileLabel ? ' · ' + a.file : '';
+    const lockedTag = parts.manual_locked ? '（已手动修改·锁定）' : '';
+    return [
+      { key: prefix + '_fixed', type: 'textarea', readonly: true,
+        collapsed: true, open: !o.collapseFixed, rows: 6,
+        summary: '展开固定框（系统自动添加，只读）',
+        label: '① 固定框（系统自动添加，只读）' + tag,
+        value: parts.fixed || '',
+        hint: '画风硬约束/规格/负向等系统组装，生成时自动带入，不用改' },
+      { key: prefix + '_variable', type: 'textarea', rows: 5,
+        label: '② 差异框（本图具体内容，可改）' + tag + lockedTag,
+        value: parts.variable || '',
+        placeholder: '补充本图具体内容：人物年龄/发型/服装、场景环境陈设、道具材质形状等',
+        hint: parts.manual_locked
+          ? '已手动修改并锁定：系统重新汇总不覆盖；改回系统内容或点恢复汇总解除'
+          : '改后即手动锁定，系统重新汇总不覆盖，可一键恢复系统汇总' },
+      ...(o.instructionKey ? [{ key: o.instructionKey,
+        label: '修改意见（可选，最高优先级）', type: 'textarea', rows: 3,
+        placeholder: '如：不要有人物 / 换成夜景 / 服装改红色' }] : []),
+      { key: prefix + '_full', type: 'textarea', readonly: true, rows: 6,
+        label: '拼接后完整提示词预览（只读，提交与此逐字一致）' + tag,
+        value: parts.full || '',
+        previewOf: { fixed: prefix + '_fixed',
+                     variable: prefix + '_variable',
+                     instruction: o.instructionKey || '' } },
+    ];
+  };
+  const pdAssetPromptBtns = a => (a.kind === 'product' ? '' :
+    '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;' +
+    'padding-right:4px" data-pd-asset-prompt="' + esc(a.file) +
+    '" title="查看/编辑提示词双框：固定框只读，差异框可改并锁定">' +
+    (a.prompt_manual_locked ? '✎ 提示词·已手动修改' : '提示词双框') +
+    '</button>' +
+    '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;' +
+    'padding-right:4px' + (a.prompt_manual_locked ? '' : ';display:none') +
+    '" data-pd-asset-prompt-restore="' + esc(a.file) +
+    '" title="清除手动锁定，差异框恢复系统汇总">恢复汇总</button>');
+  const bindAssetPromptCards = (root, ep, onDone) => {
+    if (!root) return;
+    const base = '/api/projects/' + encodeURIComponent(PID) +
+      '/product-drama/assets/prompt-manual';
+    const qs = '?ep=' + encodeURIComponent(ep);
+    root.querySelectorAll('[data-pd-asset-prompt-restore]').forEach(btn => {
+      if (btn.dataset.pdPromptBound) return;
+      btn.dataset.pdPromptBound = '1';
+      btn.onclick = async () => {
+        const file = btn.dataset.pdAssetPromptRestore;
+        if (!(await appConfirm({ icon: '↩', title: '恢复系统汇总',
+            msg: file + ' 的差异框将清除手动锁定，恢复当前系统汇总提示词。继续吗？',
+            okText: '恢复汇总' }))) return;
+        btn.disabled = true;
+        try {
+          await api(base + '/clear' + qs, { method: 'POST',
+            body: JSON.stringify({ file }) });
+          notify('已恢复系统汇总：' + file);
+          if (onDone) await onDone();
+        } catch (e) {
+          notify('恢复失败：' + e.message); btn.disabled = false;
+        }
+      };
+    });
+    root.querySelectorAll('[data-pd-asset-prompt]').forEach(btn => {
+      if (btn.dataset.pdPromptBound) return;
+      btn.dataset.pdPromptBound = '1';
+      btn.onclick = async () => {
+        const file = btn.dataset.pdAssetPrompt;
+        btn.disabled = true;
+        try {
+          const d = await api('/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/assets?ep=' + encodeURIComponent(ep));
+          const a = (d.assets || []).find(x => x.file === file);
+          if (!a) return notify('清单里没有 ' + file + '，刷新后再试');
+          const parts = pdPromptParts(a);
+          const v = await appForm({
+            title: '提示词双框 · ' + file, icon: '🖼',
+            sub: (parts.manual_locked
+              ? '已手动修改并锁定，系统重新汇总不覆盖；'
+              : '当前为系统汇总；') +
+              '保存只锁定差异框，不生成不计费',
+            okText: '保存并锁定',
+            fields: pdDualFields('prompt', a, {}),
+            extraAction: parts.manual_locked ? {
+              label: '恢复系统汇总',
+              onClick: async helpers => {
+                await api(base + '/clear' + qs, { method: 'POST',
+                  body: JSON.stringify({ file }) });
+                notify('已恢复系统汇总：' + file);
+                helpers.close({ restored: true });
+                if (onDone) await onDone();
+              } } : undefined,
+          });
+          if (!v || v.restored) return;
+          const variable = (v.prompt_variable || '').trim();
+          if (!variable) return notify('差异框不能为空，未保存');
+          if (variable === String(parts.system_variable || '').trim()) {
+            await api(base + '/clear' + qs, { method: 'POST',
+              body: JSON.stringify({ file }) });
+            notify('与系统汇总一致，已解除手动锁定：' + file);
+          } else {
+            await api(base + qs, { method: 'PUT',
+              body: JSON.stringify({ file, variable }) });
+            notify('差异框已保存并手动锁定：' + file +
+              '，系统汇总不覆盖，可点恢复汇总');
+          }
+          if (onDone) await onDone();
+        } catch (e) { notify('提示词保存失败：' + e.message); }
+        finally { btn.disabled = false; }
+      };
+    });
+  };
   /* 单行截断（长文件名/类别行）：省略号兜底，全名靠 title */
   const truncLine = (text, extra) =>
     '<div title="' + esc(text) + '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
@@ -1336,6 +1468,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         ? '素材库未匹配到同名/同词干图片，待选图或生成' : '',
       '上传任意图片，自动按此名对应：' + a.file].filter(Boolean).join('\n');
     const warns = [
+      a.prompt_manual_locked
+        ? ['✎已手动修改', '差异框已手动修改并锁定，系统重新汇总不覆盖；点「恢复汇总」回到系统提示词']
+        : null,
       a.style_stale ? ['⚠旧画风', '⚠ 旧画风·已过期，重新生成走当前画风'] : null,
       a.reference_stale
         ? ['⚠首套已更新', '⚠ 首套造型图已更新，本套需按新首套重新生成保同一张脸']
@@ -2322,8 +2457,21 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 '<span>' + esc(op.label || op.value) + '</span>' +
               '</div>').join('') + '</div>';
         } else if (f.type === 'textarea') {
-          ctrl = '<textarea class="input" id="' + id + '" rows="5" placeholder="' +
-            esc(f.placeholder || '') + '">' + esc(f.value || '') + '</textarea>';
+          const pv = f.previewOf
+            ? ' data-pv-fixed="cf_' + esc(f.previewOf.fixed || '') +
+              '" data-pv-variable="cf_' + esc(f.previewOf.variable || '') +
+              '" data-pv-instruction="cf_' +
+              esc(f.previewOf.instruction || '') + '"' : '';
+          ctrl = '<textarea class="input" id="' + id + '" rows="' +
+            (f.rows || 5) + '"' + (f.readonly ? ' readonly' : '') + pv +
+            ' placeholder="' + esc(f.placeholder || '') + '">' +
+            esc(f.value || '') + '</textarea>';
+          if (f.collapsed) {
+            ctrl = '<details' + (f.open ? ' open' : '') +
+              '><summary style="cursor:pointer;font-size:12px;' +
+              'color:var(--txt2)">' + esc(f.summary || '展开查看') +
+              '</summary>' + ctrl + '</details>';
+          }
         } else if (f.type === 'select') {
           ctrl = '<select id="' + id + '">' + (f.options || []).map(op =>
             '<option value="' + esc(op.value) + '"' + (op.value === f.value ? ' selected' : '') +
@@ -2406,8 +2554,31 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           errBox.style.borderColor = isErr ? 'rgba(226,105,95,.35)' : 'rgba(120,160,255,.35)';
           errBox.style.color = isErr ? '#f0b6b0' : '#bcd2ff';
           if (msg) { try { errBox.scrollIntoView({ block: 'nearest' }); } catch (e) {} } },
-        alive: () => !settled
+        alive: () => !settled,
+        close: (val) => finish(val === undefined ? null : val)
       };
+      /* 双框全文预览：固定框+差异框(+修改意见)实时拼接，
+         与后端 _assemble_asset_prompt 同口径，预览=提交 */
+      el.querySelectorAll('[data-pv-fixed]').forEach(pvEl => {
+        const upd = () => {
+          const g = id2 => {
+            const n = id2 && el.querySelector('#' + id2);
+            return n ? n.value.trim() : '';
+          };
+          let full = g(pvEl.dataset.pvFixed);
+          const varText = g(pvEl.dataset.pvVariable);
+          if (varText) full = full ? full + '\n' + varText : varText;
+          const instr = g(pvEl.dataset.pvInstruction);
+          if (instr) full += '\n【修改意见·最高优先级，必须遵守】' + instr;
+          pvEl.value = full;
+        };
+        [pvEl.dataset.pvFixed, pvEl.dataset.pvVariable,
+         pvEl.dataset.pvInstruction].forEach(id2 => {
+          const n = id2 && el.querySelector('#' + id2);
+          if (n) n.addEventListener('input', upd);
+        });
+        upd();
+      });
       el.querySelectorAll('[data-cf]').forEach(b => {
         b.onclick = async () => {
           if (b.dataset.cf === 'extra') {
@@ -4868,12 +5039,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               '<label class="btn btn-ghost btn-sm" title="' + esc('上传任意图片，自动按资产名对应：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
               'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' + (a.exists ? '1' : '') + '"></label>' +
+              pdAssetPromptBtns(a) +
               pdRedownloadBtn(a) + pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>').join('') + '</div>' +
             pdUnreferencedHtml(d);
           bindPdRedownload(pdBox, ep, async () => openNodeWorkbench());
           bindPdLibraryPick(pdBox, ep, async () => openNodeWorkbench());
           bindPdMaterialsBrowser(pdBox, async () => openNodeWorkbench());
           bindCharTableGen(pdBox, ep, async () => openNodeWorkbench()); bindCharPrompts(pdBox, ep, async () => openNodeWorkbench(), d);
+          bindAssetPromptCards(pdBox, ep, async () => openNodeWorkbench());
           bindPdUnreferenced(pdBox, d, ep, async () => openNodeWorkbench());
           bindAssetCancel(pdBox, ep, async () => openNodeWorkbench(), () =>
             api('/api/projects/' + encodeURIComponent(PID) +
@@ -5034,6 +5207,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (pdMissingBtn) pdMissingBtn.onclick = async () => {
       const ep = (NODE.data || {}).episode || 'EP001';
       let chan;
+      let promptVariableOverrides = {};
       try {
         const dd = await api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/assets?ep=' + encodeURIComponent(ep));
@@ -5046,25 +5220,35 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const subOf = c => `生成全部缺图 ${(dd.missing || []).length} 张（其中计费 ${billable.length} 张）· ` +
           pdChannelCostText(c, billable.length) + (c.note ? ' · ' + c.note : '') +
           (incomplete.length ? ` · ⛔ 提示词不完整 ${incomplete.length} 张将跳过不计费（${incomplete.map(a => a.file).join('、')}），补充描述后单张生成` : '') +
-          (dd.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '');
+          (dd.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '') +
+          ' · 每张提示词双框：固定框折叠只读，差异框可改（改后锁定）';
         const v = await appForm({
           title: '生成全部缺图', icon: '🖼', sub: subOf(def),
           okText: def.provider === 'muse' ? '建 Muse 任务' : '确认计费生成',
           fields: [{ key: 'channel', label: '生图模型（整批统一）', type: 'select',
             value: def.value,
             options: pdChannelOptions(channels, dd.paid_allowed, needsRef),
-            hint: '默认火山 Seedream；火山欠费时可换 Muse ¥0 或其他通道，选择会记住' }],
+            hint: '默认火山 Seedream；火山欠费时可换 Muse ¥0 或其他通道，选择会记住' },
+            ...billable.flatMap((a, i) => pdDualFields(
+              'prompt_' + i, a, { collapseFixed: true, fileLabel: true }))],
           onOpen: helpers => pdBindChannelForm(helpers, channels, billable.length, subOf),
         });
         if (!v) return;
         chan = pdChannelOf(channels, v.channel);
         pdRememberChannel(chan.value);
+        billable.forEach((a, i) => {
+          const t = String(v['prompt_' + i + '_variable'] || '').trim();
+          if (t !== String(a.prompt_variable || '').trim()) {
+            promptVariableOverrides[a.file] = t;
+          }
+        });
       } catch (e) { msg('生成缺图失败：' + e.message); return; }
       pdMissingBtn.disabled = true;
       try {
         const r = await api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/assets/generate?ep=' + encodeURIComponent(ep),
           { method: 'POST', body: JSON.stringify({ confirm: chan.provider !== 'muse',
+              prompt_variable_overrides: promptVariableOverrides,
               ...pdChannelBody(chan) }) });
         msg('批量生成已提交（共 ' + r.total + ' 张 · ' + (r.model_label || '') +
           '），看进度面板 x/N 与当前张，可取消未开始的');
@@ -8074,6 +8258,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               `<label class="btn btn-ghost btn-sm" title="${esc('上传任意图片，自动按资产名对应：' + a.file)}" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">` +
               `${a.exists ? '上传替换' : '上传图片'}` +
               `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}|${a.exists ? '1' : ''}"></label>` +
+              pdAssetPromptBtns(a) +
               pdRedownloadBtn(a) + pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>';
           }).join('') + '</div>' +
           (d.missing.length
@@ -8085,6 +8270,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         bindPdLibraryPick(box, ep, reload);
         bindPdMaterialsBrowser(box, reload);
         bindCharTableGen(box, ep, reload); bindCharPrompts(box, ep, reload, d);
+        bindAssetPromptCards(box, ep, reload);
         bindPdUnreferenced(box, d, ep, reload);
         box.querySelectorAll('[data-pd-studio-gen]').forEach(btn => btn.onclick = async () => {
           const [file, kind, name] = btn.dataset.pdStudioGen.split('|');
@@ -8103,7 +8289,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (kind === 'product_use' ? ' · 以商品原图为参考，包装不改' : '') +
               (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '') +
               pdStudioSavedNote(channels) +
-              (a.prompt_note ? (a.prompt_incomplete ? ' · ⛔ 提示词不完整：' : ' · ⚠ ') + a.prompt_note : ' · 提示词已按人物表+③段提示词总结，可改');
+              (a.prompt_manual_locked ? ' · ✎ 差异框已手动修改锁定' : '') +
+              (a.prompt_note ? (a.prompt_incomplete ? ' · ⛔ 提示词不完整：' : ' · ⚠ ') + a.prompt_note : ' · 提示词已按人物表+③段提示词总结，双框：固定框只读，差异框可改');
             const v = await appForm({
               title: (a.exists ? '重新生成设定图' : '生成设定图'), icon: '🖼',
               sub: subOf(def),
@@ -8112,19 +8299,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 { key: 'channel', label: '生图模型', type: 'select', value: def.value,
                   options: pdChannelOptions(channels, d.paid_allowed, needsRef),
                   hint: '工作室只保留 Seedream / Muse；火山欠费时可换 Muse ¥0，选择会记住' },
-                { key: 'prompt', label: '设定提示词（可改）', type: 'textarea', value: a.prompt || '' },
-                { key: 'instruction', label: '修改意见（可选，最高优先级）', type: 'textarea',
-                  placeholder: '如：不要有人物 / 换成夜景 / 服装改红色' },
+                ...pdDualFields('prompt', a, { instructionKey: 'instruction' }),
               ],
               onOpen: helpers => pdBindChannelForm(helpers, channels, 1, subOf),
             });
             if (!v) { restore(); return; }
             const chan = pdChannelOf(channels, v.channel);
             pdRememberChannel(chan.value);
-            const prompt = (v.prompt || '').trim() +
-              ((v.instruction || '').trim() ? '\n【修改意见·最高优先级，必须遵守】' + v.instruction.trim() : '');
+            const variable = (v.prompt_variable || '').trim();
             let allowIncomplete = false;
-            if (a.prompt_incomplete || /道具图[:：]场景首帧/.test(prompt)) {
+            if ((a.prompt_incomplete && variable.length < 4) ||
+                /道具图[:：]场景首帧/.test(variable)) {
               if (!(await appConfirm({ icon: '⛔', title: '提示词不完整',
                   msg: '这张图的提示词只剩模板空句、没有主体描述，生成会自由发挥（曾因此连出三张错图）。建议先在提示词里补充地点/陈设/材质再生成。仍要按当前提示词生成吗？',
                   okText: '仍要生成' }))) { restore(); return; }
@@ -8132,7 +8317,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             }
             btn.textContent = chan.provider === 'muse' ? '建任务中…' : '生成中…';
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/custom?ep=${ep}`,
-              { method: 'POST', body: JSON.stringify({ kind, name, file_id: file, prompt,
+              { method: 'POST', body: JSON.stringify({ kind, name, file_id: file,
+                  prompt_variable: variable,
+                  instruction: (v.instruction || '').trim(),
                   confirm: chan.provider !== 'muse', scene: 'studio',
                   allow_incomplete: allowIncomplete, ...pdChannelBody(chan) }) });
             notify(r.suite === 'muse'
@@ -8186,8 +8373,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             pdChannelCostText(c, billable.length) + (c.note ? ' · ' + c.note : '') +
             (incomplete.length ? ` · ⛔ 提示词不完整 ${incomplete.length} 张将跳过不计费（${incomplete.map(a => a.file).join('、')}），补充描述后单张生成` : '') +
             pdStudioSavedNote(channels) +
-            ((d.character_prompts || {}).status !== 'fresh' && billable.some(a => a.kind === 'character')
+            ((d.character_prompts || {}).status !== 'fresh' && billable.some(a => a.kind === 'character' && !a.prompt_manual_locked)
               ? ' · 含自动生成差异化提示词' + (c.provider === 'muse' ? '（Muse ¥0）' : '文本费约几分钱，缓存后不再收') : '') +
+            ' · 每张提示词双框：固定框折叠只读，差异框可改（改后锁定）' +
             (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '');
           const v = await appForm({
             title: '生成全部缺图', icon: '🖼', sub: subOf(def),
@@ -8196,9 +8384,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               value: def.value,
               options: pdChannelOptions(channels, d.paid_allowed, needsRef),
               hint: '工作室只保留 Seedream / Muse；火山欠费时可换 Muse ¥0，选择会记住' },
-              ...billable.map((a, i) => ({ key: 'prompt_' + i,
-                label: '提示词（可改，改后即提交）· ' + a.file, type: 'textarea',
-                value: a.prompt_raw || a.prompt || '' }))],
+              ...billable.flatMap((a, i) => pdDualFields(
+                'prompt_' + i, a, { collapseFixed: true, fileLabel: true }))],
             onOpen: helpers => pdBindChannelForm(helpers, channels, billable.length, subOf),
           });
           if (!v) return;
@@ -8206,14 +8393,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           pdRememberChannel(chan.value);
           genBtn.disabled = true;
           try {
-            const promptOverrides = {};
+            const promptVariableOverrides = {};
             billable.forEach((a, i) => {
-              const t = String(v['prompt_' + i] || '').trim();
-              if (t && t !== String(a.prompt_raw || '').trim()) promptOverrides[a.file] = t;
+              const t = String(v['prompt_' + i + '_variable'] || '').trim();
+              if (t !== String(a.prompt_variable || '').trim()) {
+                promptVariableOverrides[a.file] = t;
+              }
             });
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/generate?ep=${ep}`,
               { method: 'POST', body: JSON.stringify({ confirm: chan.provider !== 'muse',
-                  scene: 'studio', prompt_overrides: promptOverrides,
+                  scene: 'studio',
+                  prompt_variable_overrides: promptVariableOverrides,
                   ...pdChannelBody(chan) }) });
             notify('批量生成已提交（共 ' + r.total + ' 张 · ' +
               (r.model_label || '') + '），看④顶部进度面板 x/N 与当前张，可取消未开始的');

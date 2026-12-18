@@ -272,6 +272,26 @@ def _strip_conflicting_terms(prompt: str, style: dict) -> str:
     return re.sub(r"[ \t]{2,}", " ", body).strip(" ，,；;")
 
 
+def strip_style_conflicts(text: str, style: dict | None) -> str:
+    """只剥与画风冲突的词/动漫版式词（不加硬约束头）。
+
+    ④双框组装用：固定框/系统差异段先剥干净再拼，拼接全文与
+    apply_style_to_prompt(原文) 的正文一致，不重复堆叠。"""
+    if not style:
+        return (text or "").strip()
+    body = _strip_conflicting_terms((text or "").strip(), style)
+    if is_photoreal(style):
+        body = _strip_sheet_layout(body)
+    return body
+
+
+def style_head(style: dict | None) -> str:
+    """画风硬约束头（apply_style_to_prompt 的前置块），无画风返回空。"""
+    if not style or not (style.get("prompt") or style.get("name")):
+        return ""
+    return apply_style_to_prompt("", style)
+
+
 def apply_style_to_prompt(prompt: str, style: dict | None) -> str:
     """图片/视频生成提示词带画风硬约束：前置强约束句 + 冲突风格词剔除。
 
