@@ -1376,6 +1376,8 @@ def product_brief(cfg: dict, stage: str) -> str:
                      f"价格「{prod.get('price') or ''}」；"
                      "包装以 输入/商品图/ 上传原图为准，不 AI 重画")
     if stage in ("script-source", "product-implant"):
+        # ③可识别格式硬要求两套同注入：②产物必须能被③直接拆段
+        lines.append("- " + SCRIPT_FORMAT_RULE)
         # 人物表硬要求两套同注入：④人物图靠它取年龄/造型/气质
         lines.append("- " + CHARACTER_TABLE_RULE
                      + ("②植入不得删除/删减人物表，涉及人物同步更新。"
@@ -1787,6 +1789,81 @@ def load_segments(project_root: Path, ep: str = "EP001") -> dict:
     if not f.is_file():
         return {"negative": "", "segments": [], "total_seconds": 0.0}
     return parse_segment_prompts(f.read_text(encoding="utf-8", errors="replace"))
+
+
+# -------------------------------------------------- ③可识别剧本格式
+# 用户 2026-12-18：①生成②时必须产出③可识别的格式。②曾写成 SC 镜头稿，
+# ③段解析认不出、4s 又低于段下限，靠模型临场合并易丢结构。
+# 故②格式写死 + 生成后结构校验打回。
+SCRIPT_FORMAT_RULE = (
+    "③可识别格式（硬要求，①②产物必须能被③直接拆段，不丢结构）："
+    "文件头含剧名/目标时长/五列人物表/场景表/梗概；正文按幕/场组织——"
+    "幕标题「### 第一幕 标题（0:00–2:50）」、场标题必须用"
+    "「#### 第1场｜场名 0:00–1:10」或「### 场1｜场名｜0:00–1:10」"
+    "（带起止时间码，全片时间码连续、总和对齐目标时长）；"
+    "每场紧跟两行「**场景**｜内景/外景·地点·时间·氛围」与"
+    "「**人物**｜出场人物（与人物表同名）」；场内按段落/镜头写动作与台词，"
+    "每段标注时长（如【段落 12s】或镜头【SC001-1｜4s｜景别】均可），"
+    "但必须注明③合并口径：相邻短镜头（<5s）合并成 5–28s 一段、"
+    "同场同场景优先合并，合并后单段不超过 28s；"
+    "对白统一「**人物名**：（语气/动作）台词」一行一句、台词逐字可取，"
+    "旁白/画外音标注（旁白）/（画外音）；广告植入段标注「【广告植入】」、"
+    "铺垫处标注「【铺垫】」。禁止只写散文梗概、禁止无场标题无时间码、"
+    "禁止人物名与人物表不一致。"
+)
+
+
+def script_structure_errors(text: str, target_seconds: float = 0) -> list[str]:
+    """①②剧本③可识别结构校验：场次/场景人物行/人物表/时长总和。
+
+    返回错误列表（空=合格），生成后打回模型修正（overwrite 补结构，
+    正文保留），不合格不静默放行到③。"""
+    text = text or ""
+    errs: list[str] = []
+    scene_heads = list(re.finditer(
+        r"(?m)^#{1,4}\s*(?:第\s*\d+\s*场|场\s*\d+)\b[^\n]*", text))
+    if not scene_heads:
+        errs.append("③可识别格式不合格：没有可识别场标题（须用"
+                    "「#### 第1场｜场名 0:00–1:10」或「### 场1｜场名｜0:00–1:10」），"
+                    "③无法拆段；请 overwrite 补场次结构、正文保留")
+        return errs
+    missing_scene = missing_people = 0
+    for i, m in enumerate(scene_heads):
+        block = text[m.end():(scene_heads[i + 1].start()
+                              if i + 1 < len(scene_heads) else len(text))]
+        if not re.search(r"场景\s*[*]*\s*[｜|:：]", block):
+            missing_scene += 1
+        if not re.search(r"人物\s*[*]*\s*[｜|:：]", block):
+            missing_people += 1
+    if missing_scene or missing_people:
+        errs.append(
+            f"③可识别格式不合格：共 {len(scene_heads)} 场，"
+            f"{missing_scene} 场缺「**场景**｜…」行、"
+            f"{missing_people} 场缺「**人物**｜…」行，③拆段会丢场景/出镜名单；"
+            "请 overwrite 给每场补齐两行、正文保留")
+    chars = parse_character_table(text)
+    if not chars:
+        errs.append("③可识别格式不合格：文件头缺五列人物表"
+                    "（人物|年龄|身份|造型|性格/功能），④人物图无依据；"
+                    "请 overwrite 补人物表、正文保留")
+    else:
+        no_look = [n for n, c in chars.items()
+                   if not str(c.get("look") or "").strip()]
+        if no_look:
+            errs.append("③可识别格式不合格：人物表缺造型列："
+                        + "、".join(no_look[:8])
+                        + "；请 overwrite 补造型（服装/发型/妆容/标志物）")
+    ends = [int(a) * 60 + int(b) for a, b in
+            re.findall(r"[–—-]\s*(\d+)[:：](\d{2})", text)]
+    if target_seconds and ends and max(ends) < target_seconds * 0.8:
+        errs.append(f"场次时长覆盖不足：剧本只到 {max(ends)}s/目标 "
+                    f"{target_seconds:.0f}s、{len(scene_heads)} 场，"
+                    "须 append 续写后续场次到目标时长（场标题带时间码）")
+    elif target_seconds and not ends:
+        errs.append("③可识别格式不合格：场标题无起止时间码，"
+                    "无法校验时长总和；请 overwrite 给每场补时间码"
+                    "（如 0:00–1:10，全片连续对齐目标时长）")
+    return errs
 
 
 # ------------------------------------------------------------ 人物表
