@@ -245,7 +245,13 @@ _SEG_HEAD = re.compile(
     r"(?:场\s*(\d+)\s*[｜|:：]\s*)?(.+?)\s*$", re.M)
 _PD_SCENE_HEAD = re.compile(
     r"^(?:##\s*)?场\s*(\d+)\s*[｜|:：]\s*(.+?)\s*$", re.M)
-_UPLOAD_LINE = re.compile(r"^\**上传素材\**\s*[:：]\s*(.+)$", re.M)
+# 上传行兼容外部文件写法「**上传素材（按顺序）**：@图片1 = …」
+# （2026-12-18 丝瓜抹布上传③：括号限定语让整行匹配失败，56 段
+# uploads 全空、④清单为零、165 处假漏挂）。括号限定语可选，
+# 「上传素材清单」同认；冒号仍必需，防正文提及误认。
+_UPLOAD_LINE = re.compile(
+    r"^\**上传素材(?:清单)?(?:\s*[（(][^）)]*[）)])?\**\s*[:：]\s*(.+)$",
+    re.M)
 # 上传素材两种写法：图1=`01_小林.jpg`（小林）/ 图 1 = `S01`（编码素材，
 # 无括号名无扩展名，名字从代码块「图2（张佳琳）」引用里取）
 _UPLOAD_ITEM = re.compile(
@@ -298,11 +304,20 @@ def _segment_parse_diagnosis(text: str) -> str:
             "或单独一行「段N」「小节N（约Xs）」后跟场景/镜号行")
 
 
+def _clean_upload_name(name: str) -> str:
+    """上传清单括号名清洗：外部文件常写嵌套括号描述
+    「（沈知夏（十年前：…））」「（周记面馆（十年前，雨夜））」，
+    括号正则只能截到第一个右括号，名字会带一串描述、匹配不到
+    人物表。取第一个括号/分号/逗号/冒号前的本体名。"""
+    t = re.split(r"[（(；;，,：:]", str(name or ""), maxsplit=1)[0]
+    return t.strip(" *、")
+
+
 def _upload_name_from_prompt(prompt: str, n: int) -> str:
     """编码素材无括号名时，从代码块「图N（名字）」引用取素材名。"""
     m = re.search(r"(?:图|图片)\s*" + str(n) + r"\s*[（(]([^）)]+)[）)]",
                   prompt or "")
-    return m.group(1).strip() if m else ""
+    return _clean_upload_name(m.group(1)) if m else ""
 
 
 def parse_segment_prompts(text: str) -> dict:
@@ -408,7 +423,7 @@ def parse_segment_prompts(text: str) -> dict:
                 # 编码素材（C01/S01/P00）无扩展名：落盘文件名补 .jpg。
                 fname = Path(code).name if Path(code).suffix.lower() \
                     in _IMG_EXTS else f"{Path(code).stem}.jpg"
-                uname = (name or "").strip() \
+                uname = _clean_upload_name(name) \
                     or _upload_name_from_prompt(prompt, int(n))
                 if not uname:
                     if re.match(r"S\d+$", code):
@@ -711,17 +726,27 @@ def segment_mount_report(parsed: dict, characters: dict | None = None,
         mounted_chars: dict[str, list[str]] = {}
         mounted_files = set()
         has_scene = False
+        scene_names: list[str] = []
         for u in uploads:
             mounted_files.add(u["file"])
             kind = asset_kind(u.get("source") or u["file"], u["name"])
             if kind == "scene":
                 has_scene = True
+                scene_names += [u.get("name") or "",
+                                _stem_descriptive(u["file"])]
             elif kind == "character":
                 base = u.get("character") or _looks.normalize_character_name(
                     u["name"], u["file"])[0]
                 mounted_chars.setdefault(base, []).append(
                     u.get("look_tag") or "")
         texts = _visible_shot_text(s)
+        # 场景名里含人物简称时不算出镜（永福日用品厂≠周永福出镜，
+        # 2026-12-18 丝瓜抹布 19 处假漏挂源于此）：校验前剔除
+        # 本段场景名，人物真被叫简称出镜仍能命中
+        for _sn in sorted(set(scene_names + [s.get("scene") or ""]),
+                          key=len, reverse=True):
+            if len(_sn) >= 3:
+                texts = [t.replace(_sn, "") for t in texts]
         joined = "\n".join(texts)
         missing: list[dict] = []
         for name, ent in roster.items():
@@ -1961,13 +1986,15 @@ def parse_character_table(text: str) -> dict:
     lines = (text or "").splitlines()
     in_table = False
     header: list[str] = []
-    for raw_line in lines:
+    for idx, raw_line in enumerate(lines):
         line = raw_line.strip()
-        if re.search(r"人物表|角色表|人物设定", line) and line.startswith("#"):
-            in_table = True
+        if line.startswith("#"):
+            # 任何新标题都重置表头状态：剧本末尾「与原作逐场对应」
+            # 等其他表格不能沿用人物表表头被误注册成人物
+            # （2026-12-18 丝瓜抹布②：38 处假漏挂源于此）
+            in_table = bool(re.search(r"人物表|角色表|人物设定", line))
+            header = []
             continue
-        if in_table and line.startswith("#"):
-            in_table = False
         # Markdown 表格行
         if line.startswith("|") and line.endswith("|"):
             cells = [_clean_cell(c) for c in line.strip("|").split("|")]
@@ -1977,6 +2004,17 @@ def parse_character_table(text: str) -> dict:
                     any(k in "".join(cells) for k in ("年龄", "造型", "身份")):
                 header = cells
                 in_table = True
+                continue
+            # 下一行是分隔行 = 本行是某张表的表头；非人物表表头
+            # （逐场对应/场景表等）重置 header，其数据行不再按
+            # 人物表登记（无标题分隔时同样防误注册）
+            _nxt = next((ln.strip() for ln in lines[idx + 1:]
+                         if ln.strip()), "")
+            if _nxt.startswith("|") and _nxt.endswith("|") and all(
+                    re.fullmatch(r":?-{2,}:?", c or "-")
+                    for c in (_clean_cell(c)
+                              for c in _nxt.strip("|").split("|"))):
+                header = []
                 continue
             if header and len(cells) >= 2 and cells[0]:
                 row = dict(zip(header, cells))
@@ -3169,7 +3207,26 @@ def assets_status(p, ep: str = "EP001") -> dict:
     assets = []
     from . import pd_looks as _looks
     expanded = []
-    for a in extract_assets(parsed):
+    _extracted = extract_assets(parsed)
+    # 商品图映射：外部③把商品写成 p1_<商品名>.jpg 等道具编码、
+    # 括号名只写商品名时，按项目产品名识别为产品图，用上传原图
+    # 不 AI 重绘包装（既有口径）。只认名称归一后互含且足够长、
+    # 且清单里还没有产品图时映射，不为单个文件名写死特例。
+    _prod_name = str(((cfg.get("product") or {}).get("name")
+                      if isinstance(cfg.get("product"), dict) else "")
+                     or "").strip()
+    _prod_key = _norm_match_key(_prod_name)
+    if _prod_key and not any(a["kind"] == "product" for a in _extracted):
+        for a in _extracted:
+            if a["kind"] != "prop":
+                continue
+            _keys = {_norm_match_key(a.get("name") or ""),
+                     _norm_match_key(_stem_descriptive(a.get("file") or ""))}
+            if any(len(k) >= 3 and (k in _prod_key or _prod_key in k)
+                   for k in _keys if k):
+                a["kind"] = "product"
+                break
+    for a in _extracted:
         # 人物按造型展开：每套造型一张图（三视图+人脸同图）；清单
         # 已拆造型（01_张佳琳_前期/02_张佳琳_后期、C01/C02）只返回
         # 本套一张，造型按归一化人名+造型标签对人物表取，不二次展开
@@ -4719,6 +4776,17 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
     _orphans_after = (_scan_unreferenced_assets(
         asset_home(p.root, ep), _known, p.root)
         if parsed["segments"] else [])
+    # 硬警告：有段但素材清单一张没识别时不再静默导入——④将为空、
+    # ⑤挂载为空（2026-12-18 丝瓜抹布：预览只看段数，用户导入后
+    # 才发现④没有清单）。仍可由用户确认导入，但后果必须明示。
+    warnings = []
+    if parsed["segments"] and not assets:
+        warnings.append(
+            "素材清单未识别，④将为空：共 %d 段但引用素材 0 张，"
+            "每段需有「上传素材：图 N = 文件名（名字）」清单行；"
+            "照常导入后④没有设定图清单、⑤每段挂载为空，"
+            "请核对清单行写法或改好文件再上传"
+            % len(parsed["segments"]))
     return {
         "filename": Path(str(filename or "")).name,
         "save_as": "视频提示词.md",
@@ -4734,6 +4802,7 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
             a.get("file_count", 1) for a in _orphans_after),
         "unreferenced_after_files": [a["file"] for a in _orphans_after],
         "errors": errors,
+        "warnings": warnings,
         "mount_missing_count": _mount["missing_count"],
         "mount_missing_items": _mount["missing_items"],
         "ref_over_limit_segments": _mount["over_limit_segments"],
