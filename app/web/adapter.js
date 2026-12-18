@@ -523,6 +523,36 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '&download=1&dl_name=' + encodeURIComponent(a.file) + '" download title="' +
       esc('下载 ' + a.file + '（文件名与卡片显示一致）') + '">⬇ 下载</a>'
     : '';
+  /* 已生成待下载：图片已生成并扣费、只是下载落盘失败，URL已保存；
+     点重新下载零生成调用不重复扣费，区别于生成失败重试生成。 */
+  const assetDownloadFailed = a => !!(a && (a.download_failed ||
+    (a.job && a.job.phase === 'download_failed')));
+  const pdRedownloadBtn = a => assetDownloadFailed(a)
+    ? '<button class="btn btn-primary btn-sm" style="flex:1 1 100%;padding-left:4px;padding-right:4px" data-pd-asset-redownload="' +
+      esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) +
+      '" title="图片已生成并扣费，只是下载失败；重新下载不重新生成、不重复扣费（URL约24小时内有效）">⬇ 重新下载（不扣费）</button>'
+    : '';
+  const bindPdRedownload = (scope, ep, refresh) => {
+    if (!scope) return;
+    scope.querySelectorAll('[data-pd-asset-redownload]').forEach(btn => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.onclick = async () => {
+        const [file, kind, name] = btn.dataset.pdAssetRedownload.split('|');
+        btn.disabled = true; btn.textContent = '重新下载中…';
+        try {
+          const r = await api('/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/assets/redownload?ep=' + encodeURIComponent(ep),
+            { method: 'POST', body: JSON.stringify({ kind, name, file_id: file }) });
+          notify(r.note || ('已重新下载 ' + file + '，未重复扣费'));
+          if (refresh) await refresh();
+        } catch (e) {
+          notify('重新下载失败：' + e.message);
+          btn.disabled = false; btn.textContent = '⬇ 重新下载（不扣费）';
+        }
+      };
+    });
+  };
   const pdAssetsDownloadZipBtn = (d, ep) => {
     const ready = (d.assets || []).filter(a => a.exists && a.path).length;
     return ready
@@ -542,6 +572,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     ['queued', 'running'].includes(a.job.status);
   const assetStatusText = a => {
     const j = a && a.job;
+    if (assetDownloadFailed(a) && !assetJobActive(a))
+      return '⚠ 已生成待下载：图片已生成并扣费，只是下载失败，' +
+        '点「重新下载」找回，不重新生成不重复扣费（URL约24小时内有效）';
     if (!j) return '';  // 已就绪不显示，缺图/排队/生成中/失败才显示
     if (j.status === 'queued' && j.phase === 'muse_task')
       return '⏳ Muse 队列排队中 · 等巡检生成回写后确认登记' +
@@ -682,7 +715,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               btn.disabled = !!active;
               btn.textContent = active
                 ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…')
-                : (a.job && a.job.status === 'error' ? '重试生成'
+                : (a.job && a.job.status === 'error' && !assetDownloadFailed(a) ? '重试生成'
                   : (a.exists ? (btn.dataset.assetGenReady || '重新生成')
                     : (btn.dataset.assetGenMissing || '生成图片')));
               if (active) btn.title = '本图生成中，不要重复提交以免重复扣费';
@@ -698,6 +731,18 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               if (up.dataset.pdStudioUpload) up.dataset.pdStudioUpload = parts.join('|');
               if (up.dataset.pdAssetUpload) up.dataset.pdAssetUpload = parts.join('|');
             }
+          }
+          const actions0 = card.querySelector('[data-asset-actions]');
+          const rdBtn = card.querySelector('[data-pd-asset-redownload]');
+          if (assetDownloadFailed(a) && !rdBtn && actions0) {
+            const tmp2 = document.createElement('div');
+            tmp2.innerHTML = pdRedownloadBtn(a);
+            if (tmp2.firstChild) actions0.prepend(tmp2.firstChild);
+            bindPdRedownload(card, ep, async () => {
+              if (fetchFresh) await refreshAssetCards(ep, fetchFresh, null);
+            });
+          } else if (!assetDownloadFailed(a) && rdBtn) {
+            rdBtn.remove();
           }
           const dl = card.querySelector('a[download]');
           if (a.exists && a.path && !dl) {
@@ -4525,12 +4570,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 : '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
                   '|' + esc(a.name) + '" data-asset-gen-ready="改提示词重生" data-asset-gen-missing="传提示词生成"' + (assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交"' : '') + '>' +
                   (assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…')
-                    : (a.job && a.job.status === 'error' ? '重试生成' : (a.exists ? '改提示词重生' : '传提示词生成'))) + '</button>') +
+                    : (a.job && a.job.status === 'error' && !assetDownloadFailed(a) ? '重试生成' : (a.exists ? '改提示词重生' : '传提示词生成'))) + '</button>') +
               '<label class="btn btn-ghost btn-sm" title="' + esc('上传任意图片，自动按资产名对应：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
               'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' + (a.exists ? '1' : '') + '"></label>' +
-              pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>').join('') + '</div>' +
+              pdRedownloadBtn(a) + pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>').join('') + '</div>' +
             pdUnreferencedHtml(d);
+          bindPdRedownload(pdBox, ep, async () => openNodeWorkbench());
           bindPdLibraryPick(pdBox, ep, async () => openNodeWorkbench());
           bindPdMaterialsBrowser(pdBox, async () => openNodeWorkbench());
           bindCharTableGen(pdBox, ep, async () => openNodeWorkbench()); bindCharPrompts(pdBox, ep, async () => openNodeWorkbench(), d);
@@ -7594,17 +7640,18 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               '<div data-asset-actions style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
                 ? '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
-                : `<button class="btn btn-primary btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-studio-gen="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}" data-asset-gen-ready="重新生成" data-asset-gen-missing="生成图片"${assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交以免重复扣费"' : ''}>${assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…') : (a.job && a.job.status === 'error' ? '重试生成' : (a.exists ? '重新生成' : '生成图片'))}</button>`) +
+                : `<button class="btn btn-primary btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-studio-gen="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}" data-asset-gen-ready="重新生成" data-asset-gen-missing="生成图片"${assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交以免重复扣费"' : ''}>${assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…') : (a.job && a.job.status === 'error' && !assetDownloadFailed(a) ? '重试生成' : (a.exists ? '重新生成' : '生成图片'))}</button>`) +
               `<label class="btn btn-ghost btn-sm" title="${esc('上传任意图片，自动按资产名对应：' + a.file)}" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">` +
               `${a.exists ? '上传替换' : '上传图片'}` +
               `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}|${a.exists ? '1' : ''}"></label>` +
-              pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>';
+              pdRedownloadBtn(a) + pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>';
           }).join('') + '</div>' +
           (d.missing.length
             ? '<div class="btn-row"><button class="btn btn-primary btn-sm pdGenAssetsBtn">批量生成缺图（' + d.missing.length + ' 张）</button>' +
               '<span class="hint" style="margin:0">确认模型/总价后后台逐张生成，进度面板看 x/N 与当前张，可取消未开始的；产品图直接复制上传原图</span></div>'
             : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>') +
           pdUnreferencedHtml(d);
+        bindPdRedownload(box, ep, reload);
         bindPdLibraryPick(box, ep, reload);
         bindPdMaterialsBrowser(box, reload);
         bindCharTableGen(box, ep, reload); bindCharPrompts(box, ep, reload, d);
