@@ -594,7 +594,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     """
     stage = STAGES[stage_id]
     from . import product_drama as _pd
-    _pb = _pd.product_brief(project.product_drama() or {}, stage_id)
+    _pb = _pd.product_brief(project.product_drama() or {}, stage_id,
+                            _pd.load_script_text(project.root, "EP001"))
     if _pb:
         brief = (brief.rstrip() + "\n\n" + _pb) if brief.strip() else _pb
     # 每个阶段启动前都把实景目录 hash 文件名回填到场景登记.md —— 引擎运行看到的永远是最新场景

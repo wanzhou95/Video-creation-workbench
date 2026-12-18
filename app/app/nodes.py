@@ -2110,7 +2110,7 @@ def _product_drama_brief(p: Project, stage: str) -> str:
         cfg = p.product_drama() or {}
     except Exception:  # noqa: BLE001 配置异常不阻断建任务
         cfg = {}
-    return pd.product_brief(cfg, stage)
+    return pd.product_brief(cfg, stage, pd.load_script_text(p.root, "EP001"))
 
 
 def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,

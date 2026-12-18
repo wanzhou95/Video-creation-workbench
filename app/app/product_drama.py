@@ -1894,58 +1894,78 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
 """
 
 
-def effective_target_seconds(cfg: dict, script_text: str | None = None) -> dict:
-    """时长口径：参考视频实际时长 > 上传剧本标注/台词估算 > 页面设定。
+def _script_annotated_seconds(script_text: str) -> float:
+    """剧本标注时长：只认本剧标注，不读改编说明里的原作时长。"""
+    head = (script_text or "")[:6000]
+    m = re.search(r"(\d{1,2})分(\d{2})秒[^\n]{0,24}(?:短剧|剧本)", head)
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    m = re.search(r"时长压到\s*\*{0,2}(\d{1,2}):(\d{2})", head)
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    for line in head.splitlines():
+        if "总时长" in line and line.strip().startswith("|"):
+            times = re.findall(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", line)
+            if times:
+                h, mi, sec = times[-1]
+                return (int(h) * 3600 + int(mi) * 60 + int(sec)) if sec else int(h) * 60 + int(mi)
+    for line in head.splitlines():
+        if "原作" in line:
+            continue
+        m = re.search(r"(?:总时长|全剧时长|目标时长)[^0-9]{0,6}(\d{1,2}):(\d{2})(?::(\d{2}))?", line)
+        if m:
+            if m.group(3):
+                return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+            return int(m.group(1)) * 60 + int(m.group(2))
+    return 0
 
-    只有灵感原创（无参考视频/无剧本）才用页面目标时长。旧项目不自动
-    改写配置，只在读取规划/校验时按来源明示；不一致给警告。
+
+def effective_target_seconds(cfg: dict, script_text: str | None = None) -> dict:
+    """时长口径：手动填写 > 参考视频实际 > 剧本标注/台词估算 > 系统默认。
+
+    手动值默认空：新建/①留空不存手动值，自动按上传实际时长；
+    手动填了才覆盖实际并明示。已有已填值保留（无标记旧值不擅自清除）；
+    清空（manual=False）后回实际来源。灵感原创未填用系统默认约10分钟。
     """
     cfg = cfg or {}
-    configured = float(cfg.get("target_seconds") or DEFAULT_TARGET_SECONDS)
+    manual = float(cfg.get("target_seconds") or 0)
+    has_manual = manual > 0 and cfg.get("target_seconds_manual") is not False
     ref = cfg.get("reference") if isinstance(cfg.get("reference"), dict) else {}
+    actual, src, label = 0.0, "", ""
     if ref.get("duration"):
         actual = float(ref["duration"])
-        warn = ""
-        if configured and abs(configured - actual) / actual > 0.1:
-            warn = (f"页面设定{configured:.0f}s与参考视频实际{actual:.0f}s"
-                    "不一致，按参考视频实际时长为准；显式改目标即压缩/扩写指令")
-        return {"seconds": actual, "source": "reference",
-                "label": f"按参考视频实际时长 {actual:.0f}s",
-                "configured": configured, "warning": warn}
-    if script_text:
-        m = re.search(r"(?:总时长|全剧时长|目标时长)[^0-9]{0,6}"
-                      r"(\d{1,2}):(\d{2})(?::(\d{2}))?", script_text)
-        if m:
-            actual = int(m.group(1)) * 60 + int(m.group(2)) + \
-                (int(m.group(3)) if m.group(3) else 0)
-            if m.group(3):
-                actual = int(m.group(1)) * 3600 + int(m.group(2)) * 60 \
-                    + int(m.group(3))
-            src, label = "script_annotated", f"按剧本标注时长 {actual:.0f}s"
+        src, label = "reference", f"按参考视频实际时长 {actual:.0f}s"
+    elif script_text:
+        annotated = _script_annotated_seconds(script_text)
+        if annotated:
+            actual = float(annotated)
+            src, label = "script_annotated", f"按上传剧本标注时长 {actual:.0f}s"
         else:
             lines = extract_script_dialogues(script_text)
             chars = sum(len(x["normalized"]) for x in lines)
             if chars >= 200:
-                # 台词自然时长 + 动作/反应约35%：估算口径明示
                 actual = round(chars / SPEECH_RATES["平静叙事"] * 1.35)
                 src = "script_estimated"
                 label = (f"按剧本台词量估算约{actual:.0f}s"
                          f"（{chars}字÷5.6字/秒×1.35动作反应，估算）")
-            else:
-                actual = 0
-        if actual:
-            warn = ""
-            if configured and abs(configured - actual) / actual > 0.1:
-                warn = (f"页面设定{configured:.0f}s与剧本实际约{actual:.0f}s"
-                        "不一致，按剧本实际为准；显式改目标即压缩/扩写指令")
-            return {"seconds": float(actual), "source": src, "label": label,
-                    "configured": configured, "warning": warn}
-    return {"seconds": configured, "source": "configured",
-            "label": f"按页面目标时长设定 {configured:.0f}s（灵感原创）",
-            "configured": configured, "warning": ""}
+    if has_manual:
+        warn = ""
+        if actual and abs(manual - actual) / actual > 0.1:
+            warn = (f"手动设定{manual:.0f}s与实际约{actual:.0f}s不一致，"
+                    "按手动设定为准（压缩/扩写指令）；清空手动时长即回实际来源")
+        return {"seconds": manual, "source": "manual",
+                "label": f"按手动设定时长 {manual:.0f}s（创建/页面手动填写，覆盖实际）",
+                "configured": manual, "warning": warn}
+    if actual:
+        return {"seconds": float(actual), "source": src, "label": label,
+                "configured": 0, "warning": ""}
+    return {"seconds": float(DEFAULT_TARGET_SECONDS), "source": "default",
+            "label": (f"未填手动时长且无上传实际时长，"
+                      f"按系统默认约10分钟 {DEFAULT_TARGET_SECONDS}s（灵感原创）"),
+            "configured": 0, "warning": ""}
 
-
-def product_brief(cfg: dict, stage: str) -> str:
+def product_brief(cfg: dict, stage: str,
+                  script_text: str | None = None) -> str:
     """商品短剧阶段简报：项目设置（时长/模型/产品/意见）注入两套生成。
 
     非新流程阶段返回空串，不影响民宿/漫剧/旧商品链。
@@ -1957,7 +1977,7 @@ def product_brief(cfg: dict, stage: str) -> str:
     model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
 
     prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
-    _dur = effective_target_seconds(cfg)
+    _dur = effective_target_seconds(cfg, script_text)
     target = _dur["seconds"]
     lines = ["# 商品短剧设置（项目配置，硬约束）",
              f"- 目标时长：{target:.0f} 秒（约 {target / 60:.1f} 分钟；"
@@ -4084,6 +4104,22 @@ def assets_status(p, ep: str = "EP001") -> dict:
             expanded.extend(_looks.expand_character_asset(a, characters))
         else:
             expanded.append(a)
+    # 同一文件名只保留一张卡：清单基名按人物表展开与清单已拆
+    # 造型条目可能指向同一文件（如 01_苏晚 展开前期 + 清单
+    # 01_苏晚_前期），重复条目会让缺图统计/批量生成把同一张
+    # 图生成两次重复扣费；保留首现条目并合并引用段。
+    _deduped: list[dict] = []
+    _expanded_by_file: dict[str, dict] = {}
+    for a in expanded:
+        hit = _expanded_by_file.get(a["file"])
+        if hit is None:
+            _expanded_by_file[a["file"]] = a
+            _deduped.append(a)
+        else:
+            for seg_idx in a.get("segments") or []:
+                if seg_idx not in (hit.get("segments") or []):
+                    hit.setdefault("segments", []).append(seg_idx)
+    expanded = _deduped
     # 多造型引用段按造型拆分：后期卡不再重复标全部段引用
     _looks.assign_look_segments(expanded, parsed["segments"], characters)
     # 图片只进素材库：③清单缺图先按文件名/资产名/词干自动关联
@@ -4959,12 +4995,25 @@ def _image_channel_supports_reference(provider: str, model: str) -> bool:
     models = cap.get("reference_models")
     return not models or model in models
 
+def _dedupe_assets_by_file(assets: list[dict]) -> list[dict]:
+    """同一文件名只生成一次（防重复条目重复扣费），保留首现顺序。"""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for a in assets:
+        if a["file"] in seen:
+            continue
+        seen.add(a["file"])
+        out.append(a)
+    return out
+
+
 def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                     confirm: bool = False, files: list[str] | None = None,
                     force: bool = False, provider: str | None = None,
                     model: str | None = None,
                     prompt_overrides: dict | None = None,
-                    prompt_variable_overrides: dict | None = None) -> dict:
+                    prompt_variable_overrides: dict | None = None,
+                    character_prompts_auto: bool = True) -> dict:
     """缺图生成：产品图直接复制上传原图登记；其余 Muse 建任务 / API 生图（confirm 门禁）。
 
     API 生图产物复制归位到 设定图/<素材文件名> 并登记资产表；
@@ -4977,7 +5026,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     cfg = p.product_drama() or {}
     home = asset_home(p.root, ep)
     pool = status["assets"] if force else status["missing"]
-    todo = [a for a in pool if not files or a["file"] in files]
+    todo = _dedupe_assets_by_file(
+        [a for a in pool if not files or a["file"] in files])
     # 生成时校验前置（步骤可任意打开）：缺③段提示词/缺商品图整批先拦，
     # 不建孤儿任务、不计费；单张重生（files 指定）不受段提示词缺失影响。
     if not status["segment_count"] and not files:
@@ -4994,17 +5044,22 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     # 建任务；付费套 confirm 已含文本费口径，前端确认框明示）。
     # 用户已逐张改提示词（overrides 覆盖全部人物图）则不自动生成。
     # 失败明示回落不阻塞场景/道具；成功后刷新状态按三层提示词组装。
+    # character_prompts_auto=False（批量逐张调用的后续张）：整批
+    # 只尝试一次，失败回落（缓存仍非 fresh）不再逐张重复付费
+    # 文本调用，后续张直接用已生成缓存或固定模板。
     char_todo = [a for a in todo if a["kind"] == "character"
                  and not (prompt_overrides or {}).get(a["file"])
                  and a["file"] not in (prompt_variable_overrides or {})
                  and not a.get("prompt_manual_locked")]
     cp_auto = None
-    if char_todo and status.get("character_prompts", {}).get("status") != "fresh":
+    if character_prompts_auto and char_todo and \
+            status.get("character_prompts", {}).get("status") != "fresh":
         cp_auto = ensure_character_prompts(p, ep, suite=suite, confirm=confirm)
         if cp_auto.get("status") == "generated":
             status = assets_status(p, ep)
             pool = status["assets"] if force else status["missing"]
-            todo = [a for a in pool if not files or a["file"] in files]
+            todo = _dedupe_assets_by_file(
+                [a for a in pool if not files or a["file"] in files])
     # 批量整批统一通道：确认框选的 provider/model 在此校验后全批共用；
     # Muse 套不走付费通道，provider/model 忽略
     if suite != "muse":
@@ -5023,9 +5078,11 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                  if x["kind"] == "character"
                  and x.get("character") == a.get("character")
                  and not _looks_order.is_later_look(x)), None)
-            if _first_idx is not None and todo[_first_idx] not in _ordered:
+            if _first_idx is not None and all(
+                    x["file"] != todo[_first_idx]["file"]
+                    for x in _ordered):
                 _ordered.append(todo[_first_idx])
-        if a not in _ordered:
+        if all(x["file"] != a["file"] for x in _ordered):
             _ordered.append(a)
     todo = _ordered
     results = []

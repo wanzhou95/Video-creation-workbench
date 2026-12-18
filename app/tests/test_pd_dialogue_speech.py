@@ -243,18 +243,38 @@ def test_quality_gate_and_state_consistency(tmp_path):
 
 
 def test_duration_source_priority():
+    # 手动留空：按参考视频实际
     ref = pd.effective_target_seconds(
-        {"target_seconds": 600,
-         "reference": {"file": "x.mp4", "duration": 850}})
+        {"reference": {"file": "x.mp4", "duration": 850}})
     assert ref["source"] == "reference" and ref["seconds"] == 850
-    assert "参考视频实际时长" in ref["label"] and ref["warning"]
+    assert "参考视频实际时长" in ref["label"]
+    # 手动留空：按剧本标注；改编说明原作 14:13/853 不得误读
     scr = pd.effective_target_seconds(
-        {"target_seconds": 600}, "总时长 11:00\n" + SCRIPT)
+        {}, "## 11分00秒竖屏带货短剧 · 仿写剧本\n"
+            "> **原作**：《两根油条》（14分13秒）\n"
+            "| 总时长 | 14:13（853 秒） | **11:00（660 秒）** |\n" + SCRIPT)
     assert scr["source"] == "script_annotated" and scr["seconds"] == 660
-    est = pd.effective_target_seconds({"target_seconds": 600}, SCRIPT * 8)
+    scr2 = pd.effective_target_seconds({}, "总时长 11:00\n" + SCRIPT)
+    assert scr2["source"] == "script_annotated" and scr2["seconds"] == 660
+    est = pd.effective_target_seconds({}, SCRIPT * 8)
     assert est["source"] == "script_estimated" and est["seconds"] > 0
-    insp = pd.effective_target_seconds({"target_seconds": 600})
-    assert insp["source"] == "configured" and insp["seconds"] == 600
+    # 灵感原创留空：系统默认约10分钟并明示
+    insp = pd.effective_target_seconds({})
+    assert insp["source"] == "default" and insp["seconds"] == 600
+    assert "系统默认" in insp["label"]
+    # 手动填了：覆盖实际并警告；已有旧值（无标记）保留不清除
+    man = pd.effective_target_seconds(
+        {"target_seconds": 660, "target_seconds_manual": True},
+        "总时长 14:13\n" + SCRIPT)
+    assert man["source"] == "manual" and man["seconds"] == 660
+    assert "手动设定" in man["label"] and man["warning"]
+    legacy = pd.effective_target_seconds({"target_seconds": 660})
+    assert legacy["source"] == "manual" and legacy["seconds"] == 660
+    # 清空手动：回实际来源
+    cleared = pd.effective_target_seconds(
+        {"target_seconds": 660, "target_seconds_manual": False},
+        "总时长 11:00\n" + SCRIPT)
+    assert cleared["source"] == "script_annotated" and cleared["seconds"] == 660
 
 
 def test_cost_fuse_and_prune_keeps_dialogue_checklist():
