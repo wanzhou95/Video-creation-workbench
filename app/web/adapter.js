@@ -3269,8 +3269,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             <select id="pfAspect" style="${FIELD_CSS}">${aspectOpts}</select>
           </div>
           <div style="flex:1">
-            <div class="muted" style="font-size:11.5px;margin-bottom:4px">目标时长（秒）</div>
-            <input id="pfSeconds" type="number" min="5" max="300" value="${proj && (proj.seconds || proj.target_seconds) || 22}" style="${FIELD_CSS}">
+            <div class="muted" style="font-size:11.5px;margin-bottom:4px">${curForm === '商品短剧' ? '目标时长（秒，可选；留空按上传剧本/视频实际，灵感原创留空默认约10分钟）' : '目标时长（秒）'}</div>
+            <input id="pfSeconds" type="number" min="5" max="${curForm === '商品短剧' ? 3600 : 300}" placeholder="${curForm === '商品短剧' ? '留空=实际时长' : ''}" value="${proj && (proj.seconds || proj.target_seconds) || (curForm === '商品短剧' ? '' : 22)}" style="${FIELD_CSS}">
           </div>
         </div>
         <div>
@@ -3313,7 +3313,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       const body = {
         title: q('pfTitle').value.trim(),
         aspect: q('pfAspect').value,
-        target_seconds: parseInt(q('pfSeconds').value, 10) || 22,
+        target_seconds: q('pfForm').value === '商品短剧'
+          ? (parseInt(q('pfSeconds').value, 10) || null)
+          : (parseInt(q('pfSeconds').value, 10) || 22),
         form: q('pfForm').value,
         note: q('pfNote').value.trim(),
       };
@@ -6738,8 +6740,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const durEl = document.querySelector('#pdTargetMin');
         if (stage === 'script-source' && durEl) {
           const mins = parseFloat(durEl.value);
-          if (mins > 0) await pdSaveSettings({
-            target_seconds: Math.round(mins * 60),
+          await pdSaveSettings({
+            target_seconds: mins > 0 ? Math.round(mins * 60) : 0,
+            target_seconds_manual: mins > 0,
             inspiration: (document.querySelector('#pdInspiration') || {}).value || '' });
         }
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
@@ -6778,9 +6781,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         } else {
           lines.push('输入来源：植入版剧本 → 按目标模型硬格式拆段提示词');
         }
-        const tsec = cfg.target_seconds || pd.target_seconds || 600;
+        const ds = d.duration_source || {};
+        const tsec = ds.seconds || cfg.target_seconds || 600;
         lines.push('目标时长：' + (tsec / 60).toFixed(1).replace(/\.0$/, '') + ' 分钟（' + tsec +
-          ' 秒）· 目标视频模型：' + (cfg.target_model || pd.target_model || '未选'));
+          ' 秒，来源：' + (ds.label || '页面设定') + '）' +
+          (ds.warning ? '；⚠' + ds.warning : '') +
+          ' · 目标视频模型：' + (cfg.target_model || pd.target_model || '未选'));
       } catch (e) { /* 设置拉不到不阻塞确认，基础信息已够 */ }
     }
     if (opts && opts.instruction) lines.push('修改意见（最高优先级）：' + opts.instruction);
@@ -7832,11 +7838,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const durEl = root.querySelector('#pdTargetMin');
         const planEl = root.querySelector('#pdPlanHint');
         const modelsRef = { models: {}, model: 'seedance-2.5',
-                            seconds: (META.product_drama || {}).target_seconds || 600 };
+                            seconds: (META.product_drama || {}).target_seconds || 0, label: '' };
         const syncDur = () => {
           if (!durEl) return;
-          const mins = parseFloat(durEl.value) || 10;
-          if (planEl) planEl.textContent = pdPlanText(mins, modelsRef.models,
+          const mins = parseFloat(durEl.value) || (modelsRef.seconds / 60) || 10;
+          if (planEl) planEl.textContent = (durEl.value ? '' :
+            '手动时长留空：' + (modelsRef.label || '按上传剧本/视频实际时长') + '。') +
+            pdPlanText(mins, modelsRef.models,
             (root.querySelector('#pdModel') || {}).value || modelsRef.model);
           root.querySelectorAll('.pdDurPreset').forEach(b => {
             const on = Number(b.dataset.min) === mins;
@@ -7847,12 +7855,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           durEl.addEventListener('input', syncDur);
           durEl.addEventListener('change', async () => {
             let mins = parseFloat(durEl.value);
-            if (!mins || mins <= 0) { durEl.value = modelsRef.seconds / 60; syncDur();
-              return notify('目标时长请填大于 0 的分钟数'); }
+            if (!mins || mins <= 0) {
+              durEl.value = ''; syncDur();
+              try { await pdSaveSettings({ target_seconds: 0, target_seconds_manual: false });
+                notify('手动时长已清空，按上传剧本/视频实际时长'); }
+              catch (e) { notify('时长保存失败：' + e.message); }
+              return; }
             mins = Math.min(30, Math.max(0.5, mins)); durEl.value = mins; syncDur();
-            try { await pdSaveSettings({ target_seconds: Math.round(mins * 60) });
+            try { await pdSaveSettings({ target_seconds: Math.round(mins * 60),
+                    target_seconds_manual: true });
               modelsRef.seconds = Math.round(mins * 60);
-              notify('目标时长已保存：' + mins + ' 分钟'); }
+              notify('手动目标时长已保存：' + mins + ' 分钟（覆盖实际）'); }
             catch (e) { notify('时长保存失败：' + e.message); }
           });
           root.querySelectorAll('.pdDurPreset').forEach(b => {
@@ -7870,12 +7883,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
         const cfg = d.settings || {};
         modelsRef.models = d.models || {}; modelsRef.model = 'seedance-2.5';
-        modelsRef.seconds = cfg.target_seconds || 600;
+        modelsRef.seconds = (d.duration_source || {}).seconds || cfg.target_seconds || 600;
+        modelsRef.label = (d.duration_source || {}).label || '';
         pdBox1.innerHTML =
           '<div class="field-label">目标视频模型</div>' +
           `<select class="select" id="pdModel">${pdModelOptions(d.models, 'seedance-2.5')}</select>`;
         if (insp && document.activeElement !== insp) insp.value = cfg.inspiration || '';
-        if (durEl && document.activeElement !== durEl) durEl.value = modelsRef.seconds / 60;
+        if (durEl && document.activeElement !== durEl)
+          durEl.value = (cfg.target_seconds && cfg.target_seconds_manual !== false)
+            ? cfg.target_seconds / 60 : '';
         const modelEl = root.querySelector('#pdModel');
         if (modelEl) modelEl.addEventListener('change', syncDur);
         syncDur();
@@ -7890,7 +7906,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               : fp.has_transcript
                 ? `台词已转写 ${fp.transcript_lines} 句（${esc(fp.transcript_source || '')}）`
                 : '⚠ 台词未转写：' + esc(ref.transcribe_error || ref.transcript_note || '无台词，生成时台词靠画面推断')) +
-            '<br>目标时长默认=原片时长（尽量还原），可手动改覆盖。</div>';
+            '<br>手动时长留空时按原片实际时长（尽量还原），手动填写才覆盖。</div>';
         } else {
           refHint = '<div class="hint">未上传参考视频（也可以只填灵感）' +
             (tr.ready ? ' · 本地转写已就绪（SenseVoice）'
@@ -7986,14 +8002,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               { method: 'POST', body: fd, headers: {} });
             notify(`解析完成：原片 ${r.duration}s，关键帧 ${r.frames.length} 张，` +
               (r.transcript ? '台词已转写' : '台词未转写（看参考视频区提示）') +
-              '，目标时长已设为原片时长');
+              '，手动时长留空时按原片实际时长');
             await reload();
           } catch (e) { notify('解析失败：' + e.message); }
         });
         root.querySelector('#pdSave1').onclick = async () => {
           try {
+            const _mins = parseFloat(root.querySelector('#pdTargetMin').value);
             await pdSaveSettings({
-              target_seconds: Math.round(parseFloat(root.querySelector('#pdTargetMin').value || '10') * 60),
+              target_seconds: _mins > 0 ? Math.round(_mins * 60) : 0,
+              target_seconds_manual: _mins > 0,
               target_model: root.querySelector('#pdModel').value,
               inspiration: root.querySelector('#pdInspiration').value });
             if (root.querySelector('#pdModel').value !== (cfg.target_model || 'seedance-2.5')) {

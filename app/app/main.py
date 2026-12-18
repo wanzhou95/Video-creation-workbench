@@ -348,7 +348,7 @@ class ProjectIn(BaseModel):
     id: str
     title: str
     aspect: str = "9:16"
-    target_seconds: int | None = 22
+    target_seconds: int | None = None
     form: str = ""
     note: str = ""
 
@@ -832,7 +832,8 @@ def create_project(body: ProjectIn, request: Request):
         if any(k in (body.form or "") for k in _PRODUCT_KEYS):
             # 商品短剧新项目默认进重构五步流程（旧项目无此标记，保持旧链）
             p.set_product_drama({"flow": "drama10",
-                                 "target_seconds": body.target_seconds or 600,
+                                 "target_seconds": body.target_seconds or None,
+                                 "target_seconds_manual": bool(body.target_seconds),
                                  "target_model": PD_MODEL,
                                  "resolution": PD_RESOLUTION})
             # 商品短剧默认画风：超写实真人剧（右上角可切换）
@@ -2218,6 +2219,7 @@ class ProductDramaIn(BaseModel):
     """商品短剧设置写回：只传要改的字段。"""
     flow: str | None = None
     target_seconds: float | None = None
+    target_seconds_manual: bool | None = None
     target_model: str | None = None
     resolution: str | None = None
     inspiration: str | None = None
@@ -2290,6 +2292,8 @@ def product_drama_settings_put(pid: str, body: ProductDramaIn,
     old_model = str(old_cfg.get("target_model") or "")
     eff_model = PD_MODEL
     data = body.model_dump(exclude_none=True)
+    if body.target_seconds is not None and body.target_seconds_manual is None:
+        data["target_seconds_manual"] = body.target_seconds > 0
     if body.resolution is not None:
         try:
             data["resolution"] = _pd_resolution(eff_model, body.resolution)
@@ -2330,10 +2334,8 @@ async def product_drama_reference_upload(pid: str, file: UploadFile = File(...))
         result = product_drama.analyze_reference_video(p.root, rel)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    # 尽量还原原剧本：目标时长默认 = 原片时长（页面可手动改覆盖）
-    p.set_product_drama({"reference": {"file": rel, "duration": result["duration"]},
-                         "target_seconds": int(round(result["duration"]))})
-    p.update_basic(target_seconds=int(round(result["duration"])))
+    # 尽量还原原剧本：手动时长留空时按原片实际时长，不写手动值
+    p.set_product_drama({"reference": {"file": rel, "duration": result["duration"]}})
     result["target_seconds"] = int(round(result["duration"]))
     return result
 

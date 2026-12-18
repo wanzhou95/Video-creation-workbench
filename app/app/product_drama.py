@@ -1894,58 +1894,78 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
 """
 
 
-def effective_target_seconds(cfg: dict, script_text: str | None = None) -> dict:
-    """时长口径：参考视频实际时长 > 上传剧本标注/台词估算 > 页面设定。
+def _script_annotated_seconds(script_text: str) -> float:
+    """剧本标注时长：只认本剧标注，不读改编说明里的原作时长。"""
+    head = (script_text or "")[:6000]
+    m = re.search(r"(\d{1,2})分(\d{2})秒[^\n]{0,24}(?:短剧|剧本)", head)
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    m = re.search(r"时长压到\s*\*{0,2}(\d{1,2}):(\d{2})", head)
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    for line in head.splitlines():
+        if "总时长" in line and line.strip().startswith("|"):
+            times = re.findall(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", line)
+            if times:
+                h, mi, sec = times[-1]
+                return (int(h) * 3600 + int(mi) * 60 + int(sec)) if sec else int(h) * 60 + int(mi)
+    for line in head.splitlines():
+        if "原作" in line:
+            continue
+        m = re.search(r"(?:总时长|全剧时长|目标时长)[^0-9]{0,6}(\d{1,2}):(\d{2})(?::(\d{2}))?", line)
+        if m:
+            if m.group(3):
+                return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+            return int(m.group(1)) * 60 + int(m.group(2))
+    return 0
 
-    只有灵感原创（无参考视频/无剧本）才用页面目标时长。旧项目不自动
-    改写配置，只在读取规划/校验时按来源明示；不一致给警告。
+
+def effective_target_seconds(cfg: dict, script_text: str | None = None) -> dict:
+    """时长口径：手动填写 > 参考视频实际 > 剧本标注/台词估算 > 系统默认。
+
+    手动值默认空：新建/①留空不存手动值，自动按上传实际时长；
+    手动填了才覆盖实际并明示。已有已填值保留（无标记旧值不擅自清除）；
+    清空（manual=False）后回实际来源。灵感原创未填用系统默认约10分钟。
     """
     cfg = cfg or {}
-    configured = float(cfg.get("target_seconds") or DEFAULT_TARGET_SECONDS)
+    manual = float(cfg.get("target_seconds") or 0)
+    has_manual = manual > 0 and cfg.get("target_seconds_manual") is not False
     ref = cfg.get("reference") if isinstance(cfg.get("reference"), dict) else {}
+    actual, src, label = 0.0, "", ""
     if ref.get("duration"):
         actual = float(ref["duration"])
-        warn = ""
-        if configured and abs(configured - actual) / actual > 0.1:
-            warn = (f"页面设定{configured:.0f}s与参考视频实际{actual:.0f}s"
-                    "不一致，按参考视频实际时长为准；显式改目标即压缩/扩写指令")
-        return {"seconds": actual, "source": "reference",
-                "label": f"按参考视频实际时长 {actual:.0f}s",
-                "configured": configured, "warning": warn}
-    if script_text:
-        m = re.search(r"(?:总时长|全剧时长|目标时长)[^0-9]{0,6}"
-                      r"(\d{1,2}):(\d{2})(?::(\d{2}))?", script_text)
-        if m:
-            actual = int(m.group(1)) * 60 + int(m.group(2)) + \
-                (int(m.group(3)) if m.group(3) else 0)
-            if m.group(3):
-                actual = int(m.group(1)) * 3600 + int(m.group(2)) * 60 \
-                    + int(m.group(3))
-            src, label = "script_annotated", f"按剧本标注时长 {actual:.0f}s"
+        src, label = "reference", f"按参考视频实际时长 {actual:.0f}s"
+    elif script_text:
+        annotated = _script_annotated_seconds(script_text)
+        if annotated:
+            actual = float(annotated)
+            src, label = "script_annotated", f"按上传剧本标注时长 {actual:.0f}s"
         else:
             lines = extract_script_dialogues(script_text)
             chars = sum(len(x["normalized"]) for x in lines)
             if chars >= 200:
-                # 台词自然时长 + 动作/反应约35%：估算口径明示
                 actual = round(chars / SPEECH_RATES["平静叙事"] * 1.35)
                 src = "script_estimated"
                 label = (f"按剧本台词量估算约{actual:.0f}s"
                          f"（{chars}字÷5.6字/秒×1.35动作反应，估算）")
-            else:
-                actual = 0
-        if actual:
-            warn = ""
-            if configured and abs(configured - actual) / actual > 0.1:
-                warn = (f"页面设定{configured:.0f}s与剧本实际约{actual:.0f}s"
-                        "不一致，按剧本实际为准；显式改目标即压缩/扩写指令")
-            return {"seconds": float(actual), "source": src, "label": label,
-                    "configured": configured, "warning": warn}
-    return {"seconds": configured, "source": "configured",
-            "label": f"按页面目标时长设定 {configured:.0f}s（灵感原创）",
-            "configured": configured, "warning": ""}
+    if has_manual:
+        warn = ""
+        if actual and abs(manual - actual) / actual > 0.1:
+            warn = (f"手动设定{manual:.0f}s与实际约{actual:.0f}s不一致，"
+                    "按手动设定为准（压缩/扩写指令）；清空手动时长即回实际来源")
+        return {"seconds": manual, "source": "manual",
+                "label": f"按手动设定时长 {manual:.0f}s（创建/页面手动填写，覆盖实际）",
+                "configured": manual, "warning": warn}
+    if actual:
+        return {"seconds": float(actual), "source": src, "label": label,
+                "configured": 0, "warning": ""}
+    return {"seconds": float(DEFAULT_TARGET_SECONDS), "source": "default",
+            "label": (f"未填手动时长且无上传实际时长，"
+                      f"按系统默认约10分钟 {DEFAULT_TARGET_SECONDS}s（灵感原创）"),
+            "configured": 0, "warning": ""}
 
-
-def product_brief(cfg: dict, stage: str) -> str:
+def product_brief(cfg: dict, stage: str,
+                  script_text: str | None = None) -> str:
     """商品短剧阶段简报：项目设置（时长/模型/产品/意见）注入两套生成。
 
     非新流程阶段返回空串，不影响民宿/漫剧/旧商品链。
@@ -1957,7 +1977,7 @@ def product_brief(cfg: dict, stage: str) -> str:
     model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
 
     prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
-    _dur = effective_target_seconds(cfg)
+    _dur = effective_target_seconds(cfg, script_text)
     target = _dur["seconds"]
     lines = ["# 商品短剧设置（项目配置，硬约束）",
              f"- 目标时长：{target:.0f} 秒（约 {target / 60:.1f} 分钟；"

@@ -35,7 +35,10 @@ def test_gen_button_survives_suite_switch():
 
 
 def test_duration_autosave_and_confirm_flush():
-    assert "pdSaveSettings({ target_seconds: Math.round(mins * 60) })" in JS
+    assert "target_seconds_manual: true" in JS
+    assert "target_seconds: 0, target_seconds_manual: false" in JS  # 清空回实际
+    assert "留空=实际" in HTML and "留空按上传剧本/视频实际" in HTML
+    assert "duration_source" in JS and "来源：" in JS  # 确认框标来源
     assert "目标时长用原片时长" in JS  # 参考视频可改覆盖
     assert "确认框前先落盘" in JS
 
