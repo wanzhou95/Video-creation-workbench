@@ -2871,6 +2871,36 @@ def _compose_character_prompt(raw: str, cache: dict, file: str) -> tuple[str, st
     return body, "differentiated"
 
 
+def _current_asset_raw(a: dict, parsed, cfg, style, characters,
+                       prompt_cache: dict) -> tuple[str, str, str]:
+    """当前④提示词汇总 raw（状态展示/指纹记录共用同一口径）。
+
+    人物含差异化三层组装，场景/道具含全剧风格色调。2026-12-18
+    修复：单张重生指纹曾只记基础总结、状态却按三层组装比对，
+    重生后永远标「人物表过期」。所有记录指纹处必须走这里或
+    assets_status 的 prompt_raw，禁止另算一份。
+    """
+    if a["kind"] == "product":
+        return "", "", "template"
+    raw, note = summarize_asset_prompt(a, parsed, cfg, style,
+                                       characters=characters)
+    prompt_source = "template"
+    if a["kind"] == "character":
+        raw, prompt_source = _compose_character_prompt(
+            raw, prompt_cache, a["file"])
+        if prompt_source == "template_fallback":
+            note = (note + "；" if note else "") + (
+                "差异化提示词" + ("已过期" if prompt_cache["status"] == "stale"
+                                  else "未生成")
+                + "，差异化提示词自动生成中/待确认，完成前暂回落"
+                  "固定模板（易同风格同脸）")
+    elif a["kind"] in ("scene", "prop") and prompt_cache["status"] == "fresh":
+        dna = _style_dna_text(prompt_cache.get("style_dna"))
+        if dna:
+            raw = raw.rstrip("。") + "。全剧风格色调：" + dna + "。"
+    return raw, note, prompt_source
+
+
 def save_character_prompts(p, ep: str = "EP001", *, style_dna=None,
                            prompts: dict | None = None) -> dict:
     """查看/编辑后保存差异化提示词（免费）；保存即按当前剧本生效。"""
@@ -3147,24 +3177,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
             f = resolve_asset_path(home, a["file"])
         # 缺图预备：从③引用段总结专属图片提示词（场景空镜/人物外貌），
         # ③变更后未生成图的总结随之更新；提取不足带 prompt_note 提醒补充
-        raw, note = (("", "") if a["kind"] == "product"
-                     else summarize_asset_prompt(a, parsed, cfg, _style,
-                                                 characters=characters))
-        prompt_source = "template"
-        if a["kind"] == "character":
-            raw, prompt_source = _compose_character_prompt(
-                raw, prompt_cache, a["file"])
-            if prompt_source == "template_fallback":
-                note = (note + "；" if note else "") + (
-                    "差异化提示词" + ("已过期" if prompt_cache["status"] == "stale"
-                                      else "未生成")
-                    + "，差异化提示词自动生成中/待确认，完成前暂回落"
-                      "固定模板（易同风格同脸）")
-        elif a["kind"] in ("scene", "prop") and \
-                prompt_cache["status"] == "fresh":
-            dna = _style_dna_text(prompt_cache.get("style_dna"))
-            if dna:
-                raw = raw.rstrip("。") + "。全剧风格色调：" + dna + "。"
+        raw, note, prompt_source = _current_asset_raw(
+            a, parsed, cfg, _style, characters, prompt_cache)
         char_base = _looks.normalize_character_name(
             a.get("character") or a["name"], a["file"])[0] \
             if a["kind"] == "character" else ""
@@ -3982,6 +3996,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             nodes._save_task(p, ep, task)
             _record_asset_prompt(
                 p, ep, a["file"], prompt, pending=True,
+                summary_raw=a.get("prompt_raw") or prompt,
                 image_mtime=(home / a["file"]).stat().st_mtime
                 if (home / a["file"]).is_file() else 0)
             results.append({**a, "status": "muse_task", "task_id": task["task_id"]})
@@ -4032,6 +4047,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 source="api", slot=(a.get("asset_role") or "sheet")
                 if a["kind"] == "character" else "")
             _record_asset_prompt(p, ep, a["file"], prompt,
+                                 summary_raw=a.get("prompt_raw") or prompt,
                                  image_mtime=dst.stat().st_mtime)
             results.append({**a, "status": "generated", "job": res, "asset": entry})
     out = {"suite": suite, "character_prompts_auto": cp_auto,
@@ -4142,18 +4158,26 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     # 指纹按当前③总结记（用户改过生成提示词也不误标过期）
     summary_raw = prompt
     try:
-        parsed_s = load_segments(p.root, ep)
-        hit_s = hit
-        for x in extract_assets(parsed_s):
-            cands = (_looks.expand_character_asset(x, characters)
-                     if x["kind"] == "character" else [x])
-            for ex in cands:
-                if ex["file"] == fname:
-                    hit_s = ex
-        from . import styles as _styles4
-        summary_raw = summarize_asset_prompt(
-            hit_s, parsed_s, p.product_drama() or {},
-            _styles4.project_style(p, ep), characters=characters)[0] or prompt
+        # 与 assets_status 完全同口径（含差异化三层/风格色调），
+        # 否则重生后指纹与当前汇总永远对不上、过期标记不消
+        cur = next((x for x in assets_status(p, ep)["assets"]
+                    if x["file"] == fname), None)
+        if cur and cur.get("prompt_raw"):
+            summary_raw = cur["prompt_raw"]
+        else:
+            parsed_s = load_segments(p.root, ep)
+            hit_s = hit
+            for x in extract_assets(parsed_s):
+                cands = (_looks.expand_character_asset(x, characters)
+                         if x["kind"] == "character" else [x])
+                for ex in cands:
+                    if ex["file"] == fname:
+                        hit_s = ex
+            from . import styles as _styles4
+            summary_raw = _current_asset_raw(
+                hit_s, parsed_s, p.product_drama() or {},
+                _styles4.project_style(p, ep), characters,
+                character_prompt_cache(p, ep))[0] or prompt
     except Exception:  # noqa: BLE001 指纹总结失败退回生成提示词
         summary_raw = prompt
     refs = []
