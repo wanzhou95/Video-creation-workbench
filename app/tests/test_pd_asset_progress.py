@@ -232,5 +232,12 @@ def test_frontend_progress_wiring():
     for token in ("批量生成缺图（", "assetProgressHtml", "data-asset-progress",
                   "data-asset-status", "assetPollIfRunning", "bindAssetCancel",
                   "取消批量生成", "当前：", "已用时", "重试生成",
-                  "assets/generate/cancel", "不要重复提交"):
+                  "assets/generate/cancel", "不要重复提交",
+                  "updateAssetCards", "refreshAssetCards", "data-asset-card",
+                  "data-asset-thumb", "data-asset-meta", "data-asset-count"):
         assert token in adapter, token
+    # 闪烁修复：轮询状态变化只增量更新卡片，不整页 refresh/滚动恢复
+    poll = adapter.split("const assetPollIfRunning", 1)[1].split("};", 1)[0]
+    assert "updateAssetCards(fresh" in poll
+    assert "await refresh()" not in poll
+    assert "scrollTo" not in poll
