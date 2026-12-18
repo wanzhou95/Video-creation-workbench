@@ -139,16 +139,17 @@ STAGES: dict[str, Stage] = {
     "script-source": Stage(
         "script-source", PRODUCT_SCRIPT_SOURCE, "原剧本.md",
         inputs=("short-drama.json", "输入/参考视频/*", "输入/灵感*", "输入/商品图/*",
-                "输入/卖点*", "项目文档/*"),
+                "输入/卖点*", "项目文档/*", "素材库/*"),
     ),
     "product-implant": Stage(
         "product-implant", PRODUCT_IMPLANT, "剧本.md",
         inputs=("short-drama.json", "剧集/*/原剧本.md", "输入/商品图/*", "输入/卖点*",
-                "输入/产品信息*", "项目文档/*"),
+                "输入/产品信息*", "项目文档/*", "素材库/*"),
     ),
     "segment-prompts": Stage(
         "segment-prompts", PRODUCT_SEGMENT_PROMPTS, "视频提示词.md",
-        inputs=("short-drama.json", "剧集/*/剧本.md", "剧集/*/原剧本.md", "输入/商品图/*"),
+        inputs=("short-drama.json", "剧集/*/剧本.md", "剧集/*/原剧本.md", "输入/商品图/*",
+                "素材库/*"),
     ),
     # --- 漫剧前置阶段（民宿跳过 / 商品短剧可跳过或复用 develop）---
     "novel-analyze": Stage(

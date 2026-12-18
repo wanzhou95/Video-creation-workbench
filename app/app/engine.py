@@ -85,6 +85,71 @@ _NO_CHECK_STAGES = {"image-prompts", "video-prompts", "novel-analyze", "develop"
                     "script-source", "product-implant", "segment-prompts"}
 _NO_CHECK_TOOLS = [t for t in TOOLS if t["function"]["name"] != "run_check"]
 
+# 上下文防护（2026-12-18 羊年垃圾袋③超 1M token 事故）：
+# 输入清单含商品图 PNG，模型 read_file 把 1.6MB 图片当文本读进历史，
+# 下一轮 prompt 直接超 DeepSeek 1,048,568 上限；且每批重读剧本
+# （约 10k token/次）旧结果从不清理，历史滚雪球。
+_BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
+                    ".mp4", ".mov", ".webm", ".mp3", ".wav", ".m4a",
+                    ".zip", ".pdf", ".db", ".sqlite"}
+_READ_CHAR_CAP = 120_000          # 单次 read_file 返回上限（字）
+CONTEXT_SOFT_LIMIT = 180_000      # 历史预估 token 软上限：超了先剪旧工具结果
+CONTEXT_HARD_LIMIT = 950_000      # 剪完仍超：调用前拦截明示，不发付费请求
+
+
+def estimate_tokens(messages: list[dict]) -> int:
+    """粗估对话 token：CJK 每字约 1，其余每 4 字约 1；图片 part 按
+    detail=low 约 300/张估。只用于剪枝/拦截，不作计费口径。"""
+    total = 0
+    for m in messages:
+        c = m.get("content")
+        texts = []
+        if isinstance(c, str):
+            texts.append(c)
+        elif isinstance(c, list):
+            for part in c:
+                if isinstance(part, dict):
+                    if part.get("type") == "image_url":
+                        total += 300
+                    elif isinstance(part.get("text"), str):
+                        texts.append(part["text"])
+        for tc in m.get("tool_calls") or []:
+            texts.append(str((tc.get("function") or {}).get("arguments") or ""))
+        for t in texts:
+            cjk = sum(1 for ch in t if "\u4e00" <= ch <= "\u9fff")
+            total += cjk + (len(t) - cjk) // 4
+    return total
+
+
+def prune_history(messages: list[dict],
+                  limit: int = CONTEXT_SOFT_LIMIT) -> int:
+    """历史超软上限时，从最旧的工具结果开始换成短指针（正文已落盘/
+    可重读），再不够剪旧 assistant 正文。system/首轮 user 不动。
+    返回剪掉的条数。"""
+    pruned = 0
+    while estimate_tokens(messages) > limit:
+        target = None
+        for i, m in enumerate(messages):
+            if m.get("role") == "tool" and isinstance(m.get("content"), str) \
+                    and len(m["content"]) > 500:
+                target = i
+                break
+        if target is None:
+            for i, m in enumerate(messages):
+                if m.get("role") == "assistant" \
+                        and isinstance(m.get("content"), str) \
+                        and len(m["content"]) > 500:
+                    target = i
+                    break
+        if target is None:
+            break
+        old = messages[target]["content"]
+        messages[target] = {**messages[target],
+                            "content": f"[早期结果已省略 {len(old)} 字，"
+                                       "需要时重新 read_file]"}
+        pruned += 1
+    return pruned
+
 # 分镜「输入参考图」硬规则——无实景照片分支（当前默认；0.4 实测踩坑后固化下来的版本）
 STORYBOARD_SYNTAX_NO_PHOTO = """# 开工前（只做一次）
 先用 read_file 读 `references/format-spec.md`（只读这一份，一次即可，不要反复读；stage-contract 不需要读）。
@@ -195,6 +260,7 @@ class _Toolkit:
             return p
         dev_dir = (self.project.root / "项目开发").resolve()
         if (self.project.input_dir().resolve() in p.parents) or ((self.project.root / "项目文档").resolve() in p.parents) \
+                or ((self.project.root / "素材库").resolve() in p.parents) \
                 or (dev_dir in p.parents) or p == self.project.config_path:
             return p
         raise PermissionError(f"不在读取白名单内: {path}")
@@ -206,7 +272,21 @@ class _Toolkit:
             return f"[不存在] {path}"
         if p.is_dir():
             return "[目录] " + ", ".join(sorted(x.name for x in p.iterdir()))
-        return p.read_text(encoding="utf-8", errors="replace")
+        if p.suffix.lower() in _BINARY_SUFFIXES:
+            return (f"[二进制文件] {path}（{p.stat().st_size} 字节）是图片/"
+                    "视频/音频，不能用 read_file 读文本（会把二进制灌进"
+                    "上下文超限）。商品图信息以简报为准，图片由系统挂载，"
+                    "不要再读此文件。")
+        raw = p.read_bytes()
+        if b"\x00" in raw[:65536]:
+            return (f"[二进制文件] {path}（{len(raw)} 字节）含二进制内容，"
+                    "已拒绝按文本读取，不要再读此文件。")
+        text = raw.decode("utf-8", errors="replace")
+        if len(text) > _READ_CHAR_CAP:
+            return (text[:_READ_CHAR_CAP]
+                    + f"\n[已截断：全文 {len(text)} 字，只返回前 "
+                      f"{_READ_CHAR_CAP} 字]")
+        return text
 
     def write_file(self, path: str, content: str, mode: str = "overwrite") -> str:
         """write_file 工具实现：只允许写本阶段目标文档；append 追加、overwrite 覆盖。"""
@@ -301,7 +381,12 @@ class _Toolkit:
             if "*" in pattern:
                 for p in sorted(self.project.root.glob(pattern)):
                     if p.is_file():
-                        lines.append(f"- {p.relative_to(self.project.root).as_posix()}  ({p.stat().st_size} 字节)")
+                        # 图片只进素材库、不进文本模型：清单只列文件名/路径，
+                        # ③资产清单出来后系统按同名/词干自动关联④
+                        note = ("（素材库图片：只列文件名/路径，勿用 read_file "
+                                "读内容、不进文本模型；③清单出来后系统自动关联④）"
+                                if p.suffix.lower() in _BINARY_SUFFIXES else "")
+                        lines.append(f"- {p.relative_to(self.project.root).as_posix()}  ({p.stat().st_size} 字节){note}")
             elif (self.project.root / pattern).exists():
                 lines.append(f"- {pattern}")
         return "\n".join(dict.fromkeys(lines)) or "（无）"
@@ -314,7 +399,7 @@ _STAGE_TASKS = {
     # --- M2 漫剧前置（民宿跳过 / 商品短剧可跳过或复用 develop）---
     "script-source": "任务：按简报的剧本来源写出《原剧本.md》：有参考视频解析（输入/参考视频/解析.md）时按解析材料还原完整剧本，目标时长以简报为准；无参考视频时根据灵感原创。约 10 分钟故事性短剧：文件头（剧名/目标时长/人物表/场景表/梗概）+ 场次正文（动作+台词），开场 30 秒立冲突。人物表（硬要求，Markdown 表格五列：人物 | 年龄 | 身份 | 造型 | 性格/功能）：每个出场人物一行。身份写清关系+职业+隐藏信息（如继承人隐瞒身份做普工、丈夫爱赌博、之子农村小学生），决定气质与服装档次；造型写到可直接生成人物图且带生活质感——服装款式颜色材质与状态（起球卫衣/洗得发白的校服/脏球鞋/袖口常卷起）、发型（低马尾/头发盘起）、妆容（几乎素颜/唇色转正红）、鞋、配饰标志物（粗金链/手机壳发黄/黑框眼镜+公文包/挂工牌+围裙袖套/脸蛋冻得通红），禁止「普通服装/日常打扮」空话；多造型分阶段标注场景（如前期（工厂/家里）…；后期（公司）…）每套写完整不混写；性格/功能先性格词再用「；」隔开剧情功能（如唯唯诺诺、老实本分；产品的制作人）。造型只写基础造型常态，场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白/哭花妆/临时披外套等单场状态留给正文与段提示词，否则人物图生成湿漉漉的样子）。人物表是④人物图生成依据，缺造型列视为不合格。简报含商品信息时只做剧情铺垫不写硬广。写完停下即可。",
     "product-implant": "任务：读《原剧本.md》与产品输入，写出植入版《剧本.md》：广告段落全片 60%–70%，前面至少 2 处铺垫，产品是剧情解法；原产品整体替换、介绍台词改写，卖点/价格逐字来自输入不编造；简报的剧本修改意见是最高优先级硬约束（改名全局一致）。文件头必须完整保留原剧本人物表（人物/年龄/身份/造型/性格功能五列，身份含关系与隐藏信息，造型含服装状态/发型/妆容/配饰标志物等生活质感细节，多造型分前期/后期标注场景，性格与剧情功能用「；」分开），不得删除或删减造型列、不得把造型改写成「普通服装」空话，造型只写基础造型常态、场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白等单场状态不写进人物表）；商品植入涉及人物（改名/换造型/新增人物）时同步更新人物表对应行。文件头后加植入说明（广告位置/铺垫点/卖点落点/意见落实）。写完停下即可。",
-    "segment-prompts": "任务：读植入版《剧本.md》，按简报注入的目标模型【硬格式·段提示词】写出《视频提示词.md》：文件头英文通用负向词 + 逐段（段头标本段秒数与起止时间码、上传素材清单图N=文件名 + 代码块整体描述/引用/六分镜时间戳台词/音效/风格/每段负向行）。单段时长按剧情变、严格 5–28 秒（默认约 12 秒），总时长对齐目标、段数不固定。出镜必挂：每段分镜出镜具名人物（含反应/背景/段尾入场）必须挂对应造型阶段设定图，台词仅提及不挂、无名群演不挂，场景/关键道具实物出镜同理；单段参考图≤10 张（视频≤5 条/音频≤5 条）生成时就限制，冲突时优先主出镜人物+场景+产品、反应/小道具取舍或拆段。台词逐字取自剧本，素材文件名全片一致，写完按硬格式自检清单逐段核对出镜名单与挂载再结束。",
+    "segment-prompts": "任务：读植入版《剧本.md》，按简报注入的目标模型【硬格式·段提示词】写出《视频提示词.md》：文件头英文通用负向词 + 逐段（段头标本段秒数与起止时间码、上传素材清单图N=文件名 + 代码块整体描述/引用/六分镜时间戳台词/音效/风格/每段负向行）。单段时长按剧情变、严格 5–28 秒（默认约 12 秒），总时长对齐目标、段数不固定。出镜必挂：每段分镜出镜具名人物（含反应/背景/段尾入场）必须挂对应造型阶段设定图，台词仅提及不挂、无名群演不挂，场景/关键道具实物出镜同理；单段参考图≤10 张（视频≤5 条/音频≤5 条）生成时就限制，冲突时优先主出镜人物+场景+产品、反应/小道具取舍或拆段。台词逐字取自剧本，素材文件名全片一致，写完按硬格式自检清单逐段核对出镜名单与挂载再结束。输入清单里的素材库图片只列文件名、不要读内容；上传素材清单的文件名/资产名尽量与素材库已有图片同名或同词干（如素材库有「医院缴费窗口.jpg」就写 s4b_医院缴费窗口.jpg），系统会在④按同名/词干自动关联那张图，匹配不上才需要生成。",
     "novel-analyze": "任务：分析小说/原著的改编可行性（triage.md）：给出核心看点、爽点梳理、主要改编难点、建议拆解区间。短篇直接快评，长篇先读前几章再给建议拆解范围。只读输入/ 下的原著文件，不要改写原文。",
     "develop": "任务：根据原著分析（若有）或创意点子，写出《creative-brief.md》：项目定位、核心看点、题材落位、核心冲突引擎、人物关系网、分集创意（每集一句话梗概）。轻量项目可合一简纲直接给方向，长篇连载建议写 episode-map.jsonl。写完停下即可。",
     # --- M1 民宿已有 / M2 漫剧共用 ---
@@ -496,6 +581,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                          "已存在的段号禁止重写/重复追加（系统会拒绝）；"
                          "每批最多 6 段，按剩余总时长规划段数，单段 5–28 秒按剧情变（默认约 12 秒），段头标秒数+起止时间码，每段代码块末尾带负向行，出镜具名人物（含反应镜头）必须挂对应造型设定图、单段参考图≤10 张（视频/音频≤5），总时长对齐目标即停。"})
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
+    _read_msg_index: dict[str, int] = {}   # read_file 路径 -> 历史消息下标
     if stage_id == "script-source" and (project.product_drama() or {}):
         # 付费套真参考：全部关键帧 + 本地转写台词一起附进对话（每轮随
         # 历史重发，token 计入 prompt 用量与文本成本账本）。超限/读图失败
@@ -549,6 +635,16 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         if time.monotonic() > deadline:
             res.log.append(f"超过单阶段时限 {int(budget)}s，早停转「待人工」（已产生费用不再继续）")
             return res
+        _pruned = prune_history(messages)
+        if _pruned:
+            res.log.append(f"上下文剪枝：省略 {_pruned} 条早期工具结果，"
+                           f"预估 token 降至约 {estimate_tokens(messages)}")
+        _est = estimate_tokens(messages)
+        if _est > CONTEXT_HARD_LIMIT:
+            raise ValueError(
+                f"输入预估约 {_est} token，超过模型上下文上限"
+                "（约 104 万），已在调用前拦截、未发送付费请求。"
+                "请缩短剧本/输入文档，或分批生成。")
         reply: Reply = client.chat(messages, _NO_CHECK_TOOLS if stage_id in _NO_CHECK_STAGES else TOOLS)
         if _cancelled():
             # 当前模型调用无法强杀（该轮 token 已产生），但其工具调用/写文件一律不执行
@@ -590,6 +686,15 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             except Exception as e:  # noqa: BLE001 —— 工具错误要回喂给模型，不能让流程崩
                 out = f"[工具出错] {type(e).__name__}: {e}"
             res.log.append(f"T{turn} {tc.name}({list(tc.arguments)[:2]}) -> {out[:120]!r}")
+            if tc.name == "read_file":
+                _rp = str(tc.arguments.get("path") or "")
+                _old_i = _read_msg_index.get(_rp)
+                if _old_i is not None and _old_i < len(messages) \
+                        and messages[_old_i].get("role") == "tool":
+                    messages[_old_i] = {
+                        **messages[_old_i],
+                        "content": "[同文件已重新读取，旧结果省略]"}
+                _read_msg_index[_rp] = len(messages)
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": out})
         if reply.tool_calls:
             continue

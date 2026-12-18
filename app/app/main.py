@@ -4275,7 +4275,7 @@ def get_materials(pid: str):
 
 @app.post("/api/projects/{pid}/materials/upload", status_code=201)
 async def upload_materials(pid: str, files: list[UploadFile] = File(...)):
-    """素材库批量上传：不自动对应资产，落本项目 素材库/ 后聚合可见。
+    """素材库批量上传：落本项目 素材库/ 后聚合可见，③清单同名/词干自动关联④。
 
     账号隔离由中间件统一校验 pid 归属（他人项目 404）；逐个失败
     不中断整批，saved/failed 分开返回。"""

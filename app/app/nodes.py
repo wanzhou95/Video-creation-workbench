@@ -2914,7 +2914,7 @@ MATERIAL_UPLOAD_MAX_FILES = 100
 
 
 def upload_materials(p: Project, files: list[tuple[str, bytes]]) -> dict:
-    """素材库批量上传：落项目 素材库/ 目录，不做资产自动对应/命名映射。
+    """素材库批量上传（只收图片）：落项目 素材库/ 目录，③清单出来后按同名/词干自动关联④。
 
     保留原文件名（只取 basename 防路径穿越，非法字符替换），重名自动
     加 _2/_3 后缀不覆盖。逐个校验类型/大小，单个失败不中断整批，
@@ -2935,10 +2935,10 @@ def upload_materials(p: Project, files: list[tuple[str, bytes]]) -> dict:
                        for c in name)
         ext = Path(name).suffix.lower()
         kind = _MEDIA_EXT.get(ext)
-        if not name or not kind:
+        if not name or kind != "image":
             failed.append({"name": raw_name or "(无文件名)",
-                           "error": "不支持的类型（仅图片 png/jpg/jpeg/webp、"
-                                    "视频 mp4/mov/webm、音频 mp3/wav/m4a）"})
+                           "error": "素材库只收图片（png/jpg/jpeg/webp），"
+                                    "视频/音频不支持，已跳过"})
             continue
         if not data:
             failed.append({"name": name, "error": "文件为空"})

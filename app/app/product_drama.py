@@ -2501,6 +2501,190 @@ def _heal_missing_asset(home: Path, fname: str,
     return False
 
 
+# -------------------------------------------------- 素材库图片自动关联④
+# 2026-12-18 用户定版：图片只进素材库、不进文本模型；③资产清单
+# 出来后系统按文件名/资产名/词干把素材库图片自动关联到④对应
+# 资产（等同从素材库选择落盘就绪），匹配不上/多候选明示待选
+# 不乱配。只补缺图，已有图绝不被自动关联覆盖（旧图不丢）。
+def _library_link_state_path(project_root: Path, ep: str) -> Path:
+    return project_root / "剧集" / ep / ".asset-library-links.json"
+
+
+def _load_library_links(project_root: Path, ep: str) -> dict:
+    try:
+        data = json.loads(_library_link_state_path(
+            project_root, ep).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001 无记录=还没自动关联过
+        return {}
+
+
+def _norm_match_key(text: str) -> str:
+    """匹配键归一：去分隔符/通用后缀，03_苏语安_童年 与 苏语安童年造型 同键。"""
+    t = re.sub(r"[\s_\-·・/\\]+", "", str(text or "")).lower()
+    for suffix in ("场景首帧图", "场景首帧", "人物三视图", "三视图",
+                   "人物图", "设定图", "造型图", "造型", "道具图",
+                   "道具", "图片", "首帧"):
+        if t.endswith(suffix) and len(t) > len(suffix):
+            t = t[:-len(suffix)]
+    return t
+
+
+def _asset_match_keys(a: dict) -> set[str]:
+    keys = set()
+    for raw in (Path(str(a.get("file") or "")).stem,
+                _stem_descriptive(a.get("file") or ""),
+                a.get("name") or "",
+                (a.get("character") or "") + (a.get("look_tag") or "")):
+        k = _norm_match_key(raw)
+        if k and k not in _GENERIC_ASSET_NAMES:
+            keys.add(k)
+    return keys
+
+
+def _library_image_candidates(p) -> list[dict]:
+    """自动关联候选：素材库上传 + 输入素材（商品图等）+ 设定集登记图。
+
+    不含剧集/设定图本身与历史版本（那是关联目标，防自匹配/旧版乱配），
+    不含参考视频关键帧。聚合展示口径与 nodes.list_materials 一致，
+    这里只取可自动关联的来源。"""
+    out = []
+    for base in (p.root / "素材库", p.root / "输入", p.root / "设定集"):
+        if not base.is_dir():
+            continue
+        for f in sorted(base.rglob("*")):
+            if not f.is_file() or f.suffix.lower() not in _IMG_EXTS:
+                continue
+            rel = f.relative_to(p.root).as_posix()
+            if "参考视频" in rel or f.stat().st_size <= 0:
+                continue
+            out.append({"path": rel, "file": f, "name": f.name,
+                        "stem": f.stem,
+                        "keys": {_norm_match_key(f.stem),
+                                 _norm_match_key(_stem_descriptive(f.name))}
+                        - {""}})
+    return out
+
+
+def _match_library_image(a: dict, candidates: list[dict],
+                         product_first: str = "") -> dict:
+    """分级匹配：商品原图优先 > 精确文件名/词干 > 资产名/词干归一。
+
+    最高级唯一候选才关联；多候选 ambiguous 待用户选，零候选 none，
+    绝不按相似度乱配。"""
+    if a.get("kind") == "product" and product_first:
+        hit = next((c for c in candidates
+                    if c["path"] == product_first), None)
+        if hit:
+            return {"match": "linked", "candidate": hit,
+                    "matched_by": "商品原图优先"}
+    stem = Path(str(a.get("file") or "")).stem
+    by_name = [c for c in candidates
+               if c["name"] == Path(str(a.get("file") or "")).name]
+    if len(by_name) == 1:
+        return {"match": "linked", "candidate": by_name[0],
+                "matched_by": "文件名精确匹配"}
+    if len(by_name) > 1:
+        return {"match": "ambiguous", "candidates": by_name,
+                "matched_by": "文件名精确匹配"}
+    exact = [c for c in candidates if c["stem"] == stem]
+    if len(exact) == 1:
+        return {"match": "linked", "candidate": exact[0],
+                "matched_by": "文件名精确匹配"}
+    if len(exact) > 1:
+        return {"match": "ambiguous", "candidates": exact,
+                "matched_by": "文件名精确匹配"}
+    keys = _asset_match_keys(a)
+    hits = [c for c in candidates if keys & c["keys"]]
+    if len(hits) == 1:
+        return {"match": "linked", "candidate": hits[0],
+                "matched_by": "资产名/词干匹配"}
+    if len(hits) > 1:
+        return {"match": "ambiguous", "candidates": hits,
+                "matched_by": "资产名/词干匹配"}
+    return {"match": "none", "candidates": []}
+
+
+def _auto_link_library_assets(p, ep: str, expanded: list[dict],
+                              home: Path) -> dict:
+    """③清单资产缺图时自动关联素材库图片落盘就绪（免费、不扣费）。
+
+    返回 {资产file: {match, source_path, matched_by, candidates}}；
+    已有图只回读既往关联来源（文件大小/mtime 对得上才标自动关联，
+    被重生/替换过不再冒充）。落盘等同从素材库选择：复制为资产
+    文件、登记资产表、源文件保留；只补缺图不覆盖已有图。"""
+    from . import media as _media, nodes as _nodes
+    links = _load_library_links(p.root, ep)
+    candidates = _library_image_candidates(p)
+    product_imgs = _media.product_images(p.root)
+    product_first = product_imgs[0] if product_imgs else ""
+    out: dict[str, dict] = {}
+    changed = False
+    for a in expanded:
+        fname = a["file"]
+        f = resolve_asset_path(home, fname)
+        if f.is_file():
+            rec = links.get(Path(fname).stem) or {}
+            if rec.get("source_path") and rec.get("size") == f.stat().st_size \
+                    and abs(float(rec.get("mtime") or 0)
+                            - f.stat().st_mtime) < 2:
+                out[fname] = {"match": "linked",
+                              "source_path": rec["source_path"],
+                              "matched_by": rec.get("matched_by") or "",
+                              "candidates": []}
+            continue
+        m = _match_library_image(a, candidates, product_first)
+        if m["match"] != "linked":
+            out[fname] = {"match": m["match"], "source_path": "",
+                          "matched_by": m.get("matched_by") or "",
+                          "candidates": [c["path"]
+                                         for c in m.get("candidates") or []]}
+            continue
+        src = m["candidate"]["file"]
+        home.mkdir(parents=True, exist_ok=True)
+        dst = home / (Path(fname).stem + src.suffix.lower())
+        try:
+            # 缺图口径下同 stem 不应有图；万一有异扩展名旧图先备份
+            for ext in _IMG_EXTS:
+                old = home / (Path(fname).stem + ext)
+                if old.is_file():
+                    _backup_asset_file(home, old.name)
+                    if old.name != dst.name:
+                        old.unlink()
+            shutil.copyfile(src, dst)
+        except OSError:
+            out[fname] = {"match": "none", "source_path": "",
+                          "matched_by": "", "candidates": []}
+            continue
+        category = _KIND_CATEGORY.get(a["kind"], "prop")
+        try:
+            _nodes.register_asset(
+                p, category=category, name=a["name"], file_path=dst,
+                version=_next_asset_version(p, category, a["name"]),
+                source="library_auto", locked=(a["kind"] == "product"))
+        except Exception:  # noqa: BLE001 登记失败不阻断落盘就绪
+            pass
+        links[Path(fname).stem] = {
+            "source_path": m["candidate"]["path"],
+            "matched_by": m["matched_by"], "file": dst.name,
+            "size": dst.stat().st_size, "mtime": dst.stat().st_mtime,
+            "ts": time.time()}
+        changed = True
+        out[fname] = {"match": "linked",
+                      "source_path": m["candidate"]["path"],
+                      "matched_by": m["matched_by"], "candidates": [],
+                      "just_linked": True}
+    if changed:
+        try:
+            path = _library_link_state_path(p.root, ep)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(links, ensure_ascii=False, indent=2),
+                            encoding="utf-8")
+        except Exception:  # noqa: BLE001 来源记录失败不阻断关联
+            pass
+    return out
+
+
 def assets_status(p, ep: str = "EP001") -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
     parsed = load_segments(p.root, ep)
@@ -2538,6 +2722,9 @@ def assets_status(p, ep: str = "EP001") -> dict:
             expanded.append(a)
     # 多造型引用段按造型拆分：后期卡不再重复标全部段引用
     _looks.assign_look_segments(expanded, parsed["segments"], characters)
+    # 图片只进素材库：③清单缺图先按文件名/资产名/词干自动关联
+    # 素材库图片落盘就绪（免费），匹配不上/多候选卡面明示待选
+    library_links = _auto_link_library_assets(p, ep, expanded, home)
     for a in expanded:
         f = resolve_asset_path(home, a["file"])
         if not f.is_file():
@@ -2553,7 +2740,13 @@ def assets_status(p, ep: str = "EP001") -> dict:
         char_base = _looks.normalize_character_name(
             a.get("character") or a["name"], a["file"])[0] \
             if a["kind"] == "character" else ""
+        link = library_links.get(a["file"]) or {}
         prompt_stale = _asset_prompt_stale(prompt_state, a, raw, f)
+        if link.get("just_linked") and f.is_file():
+            # 素材库自动关联图视为用户确认图，记指纹消过期（同上传替换）
+            prompt_stale = False
+            _record_asset_prompt(p, ep, f.name, raw,
+                                 image_mtime=f.stat().st_mtime)
         assets.append({**a, "prompt_file": a["file"],
                        "file": f.name if f.is_file() else a["file"],
                        "exists": f.is_file(),
@@ -2570,6 +2763,11 @@ def assets_status(p, ep: str = "EP001") -> dict:
                            and f.stat().st_mtime
                            < float(ct_state.get("updated_at") or 0))),
                        "prompt_raw": raw, "prompt_note": note,
+                       "library_auto_linked": link.get("match") == "linked",
+                       "library_source": link.get("source_path") or "",
+                       "library_matched_by": link.get("matched_by") or "",
+                       "library_match": link.get("match") or "",
+                       "library_candidates": link.get("candidates") or [],
                        "reference": _looks.generation_reference(
                            a, home, p.root),
                         "has_character_table": bool(

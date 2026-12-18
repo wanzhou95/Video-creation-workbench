@@ -266,8 +266,8 @@ def test_product_image_blocker_and_upload_recognized(tmp_path):
     assert not any("上传商品图" in b for b in pv["blockers"])
     prod = next(a for a in pd.assets_status(p)["assets"]
                 if a["kind"] == "product")
-    out = pd.generate_assets(p, "EP001", suite="muse", files=[prod["file"]])
-    assert out["results"][0]["status"] == "copied_original"
+    # 商品原图已自动关联落盘就绪，不再走生成复制
+    assert prod["exists"] and prod["library_auto_linked"]
     assert (home / prod["file"]).read_bytes() == b"\xff\xd8fakejpg"
 
 

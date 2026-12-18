@@ -92,12 +92,12 @@ def test_frontend_materials_browser_entry_on_assets_page():
     for token in ("data-pd-materials-browser", "pdMaterialsBrowserBtn()",
                   "bindPdMaterialsBrowser(box, reload)",
                   "bindPdMaterialsBrowser(pdBox",
-                  "pdMatSearch", "pdMatFilter", "pdMatGrid",
-                  "素材库（本项目聚合）", "data-pd-mat-ref",
+                  "pdMatSearch", "pdMatGrid",
+                  "素材库（本项目图片）", "data-pd-mat-ref",
                   "openMaterialReference"):
         assert token in adapter, token
     # 入口按钮出现在批量下载旁（工作室 </div> 与节点 </p> 两种工具栏）
-    assert adapter.count("pdMaterialsBrowserBtn()") == 2  # 工作室+节点两处工具栏
+    assert adapter.count("pdMaterialsBrowserBtn()") == 4  # 工作室+节点工具栏与空状态
     # 节点素材库引用登记走共享函数，不再有第二份预览逻辑
     assert adapter.count("materials/reference/preview") == 1
 
