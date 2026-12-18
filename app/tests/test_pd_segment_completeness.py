@@ -74,7 +74,10 @@ def test_stage_completeness_segment_and_script(tmp_path):
     errs = _stage_completeness(p, "EP001", "script-source")
     assert any("覆盖不足" in e for e in errs)
     (ep / "原剧本.md").write_text(
-        "### 场 8｜老街｜8:50–10:10\n" + "正文台词。" * 500, encoding="utf-8")
+        "## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+            "|---|---|---|---|---|\n| 小满 | 30 | 店主 | 米白大衣低马尾 | 坚定；主角 |\n"
+            "### 场 8｜老街｜8:50–10:10\n**场景**｜外景·老街·清晨\n"
+            "**人物**｜小满\n" + "正文台词。" * 500, encoding="utf-8")
     assert _stage_completeness(p, "EP001", "script-source") == []
 
 
@@ -223,7 +226,10 @@ def test_script_completeness_auto_cleans_placeholder(tmp_path):
     p.set_product_drama({"flow": "drama10", "target_seconds": 630,
                          "target_model": "seedance-2.5"})
     ep = p.ep_dir("EP001")
-    body = "### 场 8｜老街｜8:50–10:10\n" + "正文台词。" * 500
+    body = ("## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+            "|---|---|---|---|---|\n| 小满 | 30 | 店主 | 米白大衣低马尾 | 坚定；主角 |\n"
+            "### 场 8｜老街｜8:50–10:10\n**场景**｜外景·老街·清晨\n"
+            "**人物**｜小满\n" + "正文台词。" * 500)
     (ep / "原剧本.md").write_text(body + NEW_PH * 3, encoding="utf-8")
     # 占位行系统自动清理（备份历史/），不再打回烧 token
     assert _stage_completeness(p, "EP001", "script-source") == []

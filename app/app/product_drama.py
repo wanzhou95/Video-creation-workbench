@@ -1376,6 +1376,8 @@ def product_brief(cfg: dict, stage: str) -> str:
                      f"价格「{prod.get('price') or ''}」；"
                      "包装以 输入/商品图/ 上传原图为准，不 AI 重画")
     if stage in ("script-source", "product-implant"):
+        # ③可识别格式硬要求两套同注入：②产物必须能被③直接拆段
+        lines.append("- " + SCRIPT_FORMAT_RULE)
         # 人物表硬要求两套同注入：④人物图靠它取年龄/造型/气质
         lines.append("- " + CHARACTER_TABLE_RULE
                      + ("②植入不得删除/删减人物表，涉及人物同步更新。"
@@ -1789,6 +1791,81 @@ def load_segments(project_root: Path, ep: str = "EP001") -> dict:
     return parse_segment_prompts(f.read_text(encoding="utf-8", errors="replace"))
 
 
+# -------------------------------------------------- ③可识别剧本格式
+# 用户 2026-12-18：①生成②时必须产出③可识别的格式。②曾写成 SC 镜头稿，
+# ③段解析认不出、4s 又低于段下限，靠模型临场合并易丢结构。
+# 故②格式写死 + 生成后结构校验打回。
+SCRIPT_FORMAT_RULE = (
+    "③可识别格式（硬要求，①②产物必须能被③直接拆段，不丢结构）："
+    "文件头含剧名/目标时长/五列人物表/场景表/梗概；正文按幕/场组织——"
+    "幕标题「### 第一幕 标题（0:00–2:50）」、场标题必须用"
+    "「#### 第1场｜场名 0:00–1:10」或「### 场1｜场名｜0:00–1:10」"
+    "（带起止时间码，全片时间码连续、总和对齐目标时长）；"
+    "每场紧跟两行「**场景**｜内景/外景·地点·时间·氛围」与"
+    "「**人物**｜出场人物（与人物表同名）」；场内按段落/镜头写动作与台词，"
+    "每段标注时长（如【段落 12s】或镜头【SC001-1｜4s｜景别】均可），"
+    "但必须注明③合并口径：相邻短镜头（<5s）合并成 5–28s 一段、"
+    "同场同场景优先合并，合并后单段不超过 28s；"
+    "对白统一「**人物名**：（语气/动作）台词」一行一句、台词逐字可取，"
+    "旁白/画外音标注（旁白）/（画外音）；广告植入段标注「【广告植入】」、"
+    "铺垫处标注「【铺垫】」。禁止只写散文梗概、禁止无场标题无时间码、"
+    "禁止人物名与人物表不一致。"
+)
+
+
+def script_structure_errors(text: str, target_seconds: float = 0) -> list[str]:
+    """①②剧本③可识别结构校验：场次/场景人物行/人物表/时长总和。
+
+    返回错误列表（空=合格），生成后打回模型修正（overwrite 补结构，
+    正文保留），不合格不静默放行到③。"""
+    text = text or ""
+    errs: list[str] = []
+    scene_heads = list(re.finditer(
+        r"(?m)^#{1,4}\s*(?:第\s*\d+\s*场|场\s*\d+)\b[^\n]*", text))
+    if not scene_heads:
+        errs.append("③可识别格式不合格：没有可识别场标题（须用"
+                    "「#### 第1场｜场名 0:00–1:10」或「### 场1｜场名｜0:00–1:10」），"
+                    "③无法拆段；请 overwrite 补场次结构、正文保留")
+        return errs
+    missing_scene = missing_people = 0
+    for i, m in enumerate(scene_heads):
+        block = text[m.end():(scene_heads[i + 1].start()
+                              if i + 1 < len(scene_heads) else len(text))]
+        if not re.search(r"场景\s*[*]*\s*[｜|:：]", block):
+            missing_scene += 1
+        if not re.search(r"人物\s*[*]*\s*[｜|:：]", block):
+            missing_people += 1
+    if missing_scene or missing_people:
+        errs.append(
+            f"③可识别格式不合格：共 {len(scene_heads)} 场，"
+            f"{missing_scene} 场缺「**场景**｜…」行、"
+            f"{missing_people} 场缺「**人物**｜…」行，③拆段会丢场景/出镜名单；"
+            "请 overwrite 给每场补齐两行、正文保留")
+    chars = parse_character_table(text)
+    if not chars:
+        errs.append("③可识别格式不合格：文件头缺五列人物表"
+                    "（人物|年龄|身份|造型|性格/功能），④人物图无依据；"
+                    "请 overwrite 补人物表、正文保留")
+    else:
+        no_look = [n for n, c in chars.items()
+                   if not str(c.get("look") or "").strip()]
+        if no_look:
+            errs.append("③可识别格式不合格：人物表缺造型列："
+                        + "、".join(no_look[:8])
+                        + "；请 overwrite 补造型（服装/发型/妆容/标志物）")
+    ends = [int(a) * 60 + int(b) for a, b in
+            re.findall(r"[–—-]\s*(\d+)[:：](\d{2})", text)]
+    if target_seconds and ends and max(ends) < target_seconds * 0.8:
+        errs.append(f"场次时长覆盖不足：剧本只到 {max(ends)}s/目标 "
+                    f"{target_seconds:.0f}s、{len(scene_heads)} 场，"
+                    "须 append 续写后续场次到目标时长（场标题带时间码）")
+    elif target_seconds and not ends:
+        errs.append("③可识别格式不合格：场标题无起止时间码，"
+                    "无法校验时长总和；请 overwrite 给每场补时间码"
+                    "（如 0:00–1:10，全片连续对齐目标时长）")
+    return errs
+
+
 # ------------------------------------------------------------ 人物表
 # 根因（2026-12-16 用户核查）：①生成规则只写「文件头含人物表」，
 # 没要求造型列，实测人物表只有年龄/身份/性格、无发型服装；②植入
@@ -1837,7 +1914,8 @@ def _split_looks(look: str) -> list[dict]:
     text = (look or "").strip()
     if not text:
         return []
-    parts = re.split(r"(?=(?:童年|少年|青年|中年|老年|伪装|前期|后期|"
+    parts = re.split(r"(?=(?:换装前|换装后|变装前|变装后|童年|少年|青年|"
+                     r"中年|老年|伪装|前期|后期|"
                      r"造型\s*[一二三四五六七八九十\d]+|"
                      r"初期|中期|末期)\s*[（(：:])", text)
     looks = []
@@ -1845,7 +1923,7 @@ def _split_looks(look: str) -> list[dict]:
         part = part.strip(" ；;，,")
         if not part:
             continue
-        m = re.match(r"(童年|少年|青年|中年|老年|伪装|前期|后期|初期|中期|末期|造型\s*[一二三四五六七八九十\d]+)"
+        m = re.match(r"(换装前|换装后|变装前|变装后|童年|少年|青年|中年|老年|伪装|前期|后期|初期|中期|末期|造型\s*[一二三四五六七八九十\d]+)"
                      r"\s*(?:[（(]([^）)]*)[）)])?\s*[：:]?\s*(.*)$", part, re.S)
         if m and (m.group(3) or m.group(2)):
             label = m.group(1) + (f"（{m.group(2)}）" if m.group(2) else "")
@@ -1859,6 +1937,19 @@ def _split_looks(look: str) -> list[dict]:
 def _clean_cell(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").replace("<br>", "；")
                   .replace("<br/>", "；")).strip(" |")
+
+
+def _register_character(out: dict, info: dict) -> None:
+    """人物表登记：苏总（苏父）双键（苏总/苏父）+原名都可命中，
+    同一 info 对象，视图按 id 去重不重复计人数。"""
+    name = info.get("name") or ""
+    keys = [name]
+    m = re.match(r"^(.+?)[（(]([^）)]+)[）)]$", name)
+    if m:
+        keys += [m.group(1).strip(), m.group(2).strip()]
+    for k in keys:
+        if k:
+            out[k] = info
 
 
 def parse_character_table(text: str) -> dict:
@@ -1896,7 +1987,7 @@ def parse_character_table(text: str) -> dict:
                     for k, v in row.items():
                         if "造型" in k or "外貌" in k or "服装" in k:
                             look = v
-                    out[name] = {
+                    _register_character(out, {
                         "name": name,
                         "age": _clean_cell(row.get("年龄", "")),
                         "identity": _clean_cell(row.get("身份", "")),
@@ -1904,7 +1995,7 @@ def parse_character_table(text: str) -> dict:
                         "personality": _clean_cell(
                             row.get("性格/功能") or row.get("性格")
                             or row.get("功能") or ""),
-                        "raw": "；".join(c for c in cells[1:] if c)}
+                        "raw": "；".join(c for c in cells[1:] if c)})
                 continue
         # 纯文本列：制表符或 2+ 空格分隔，首列人名、次列年龄
         if in_table and ("\t" in raw_line or re.search(r"\S\s{2,}\S", line)):
@@ -1913,12 +2004,12 @@ def parse_character_table(text: str) -> dict:
             if len(cells) >= 3 and re.search(r"\d", cells[1]):
                 name = cells[0].strip("-* ")
                 look = cells[3] if len(cells) > 3 else ""
-                out[name] = {
+                _register_character(out, {
                     "name": name, "age": cells[1],
                     "identity": cells[2] if len(cells) > 2 else "",
                     "look": look, "looks": _split_looks(look),
                     "personality": cells[4] if len(cells) > 4 else "",
-                    "raw": "；".join(cells[1:])}
+                    "raw": "；".join(cells[1:])})
                 continue
         # 列表行：- 名：28 岁，身份描述。性格…（造型可能混在描述里）
         if in_table:
@@ -1931,12 +2022,12 @@ def parse_character_table(text: str) -> dict:
                               if any(w in c for w in _APPEAR_WORDS)
                               and "岁" not in c]
                 look = "，".join(look_clues)
-                out[name] = {
+                _register_character(out, {
                     "name": name,
                     "age": (age_m.group(1) + "岁") if age_m else "",
                     "identity": desc, "look": look,
                     "looks": _split_looks(look), "personality": "",
-                    "raw": desc}
+                    "raw": desc})
     return out
 
 
@@ -2054,7 +2145,7 @@ def character_table_view(p, ep: str = "EP001") -> dict:
         raw = text[span[0]:span[1]].strip() if span else ""
         rows = [{k: info.get(k, "") for k in
                  ("name", "age", "identity", "look", "personality")}
-                for info in table.values()]
+                for info in {id(v): v for v in table.values()}.values()]
         return {"found": True, "parse_ok": bool(rows),
                 "source": fname,
                 "source_label": _CHARACTER_SOURCE_LABEL[fname],
@@ -2096,7 +2187,7 @@ def save_character_table(p, ep: str = "EP001", *, rows=None,
                              "人物/年龄/身份/造型/性格），未保存")
         rows = [{k: info.get(k, "") for k in
                  ("name", "age", "identity", "look", "personality")}
-                for info in parsed.values()]
+                for info in {id(v): v for v in parsed.values()}.values()]
     clean, warnings = _validate_character_rows(rows)
     target = ep_dir / fname
     old_text = (target.read_text(encoding="utf-8", errors="replace")
@@ -2835,7 +2926,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
                 "source_label": ct_view["source_label"],
                 "parse_ok": ct_view["parse_ok"],
                 "sources": char_table["sources"],
-                "names": sorted(characters),
+                "names": sorted({(v.get("name") or k)
+                                  for k, v in characters.items()}),
                 "missing_characters": [n for n in dict.fromkeys(char_names)
                                        if n not in characters]},
             "ready": bool(assets) and not missing,
@@ -3169,7 +3261,8 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
                                a.get("asset_role") or "sheet",
                                a.get("look_label") or "")
         # 人物表优先（年龄/本套造型/气质），段提示词线索叠加在后
-        info = (characters or {}).get(base_name)
+        from . import pd_looks as _looks3
+        info = _looks3.character_info(characters, base_name)
         notes = []
         if info:
             part, look_note = character_table_prompt_part(
@@ -3293,14 +3386,17 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
         raise ValueError("还没有①原剧本/②剧本/③段提示词，"
                          "先生成或上传剧本，再补生成人物表")
     parsed = load_segments(p.root, ep)
-    names = [(a.get("character") or a["name"])
+    names = [((a.get("character") or "") + (a.get("look_tag") or ""))
+             or a["name"]
              for a in extract_assets(parsed) if a["kind"] == "character"]
     existing = load_character_table(p.root, ep)
     instruction = (
         "根据现有剧本文档补生成人物表，只输出 Markdown 人物表，"
         "不要解释、不要代码围栏。\n"
         + CHARACTER_TABLE_RULE + "\n"
-        + ("必须覆盖这些人物（④设定图清单）："
+        + ("必须覆盖这些人物及造型（④设定图清单，人名与清单一致、"
+           "不要只写括号别名；每套造型在造型列用标签分开写，如"
+           "前期（场景）：…；换装后（场景）：…）："
            + "、".join(dict.fromkeys(names)) + "\n" if names else "")
         + "已有文档写明的年龄/身份/隐藏信息/外貌逐字保留；文档没写明"
           "的造型按人物身份、年龄与剧情合理推断（服装状态/发型/妆容/"
@@ -3387,11 +3483,36 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
     if not text.startswith("#"):
         text = "# 人物表\n\n" + text
     target.write_text(text + "\n", encoding="utf-8")
+    parsed_table = parse_character_table(text)
+    from . import pd_looks as _looks4
+    missing_chars, missing_looks = [], []
+    for raw_name in dict.fromkeys(names):
+        base, tag = _looks4.normalize_character_name(raw_name)
+        info = _looks4.character_info(parsed_table, base)
+        if not info:
+            if base and base not in missing_chars:
+                missing_chars.append(base)
+        elif tag and tag not in {
+                _looks4.look_tag(x.get("label") or "")
+                for x in info.get("looks") or []}:
+            missing_looks.append(f"{base}{tag}")
+    warning = ""
+    if missing_chars or missing_looks:
+        warning = ("补生成人物表覆盖不全："
+                   + ("缺人物 " + "、".join(missing_chars) + "；"
+                      if missing_chars else "")
+                   + ("缺造型条目 " + "、".join(missing_looks) + "；"
+                      if missing_looks else "")
+                   + "④仍会报缺，请再点补生成或手动编辑人物表补齐")
     return {"suite": "api", "status": "generated",
             "model": getattr(client, "used_label", ""),
             "usage": getattr(reply, "usage", {}),
             "target": f"剧集/{ep}/人物表.md",
-            "characters": sorted(parse_character_table(text))}
+            "characters": sorted({v.get("name") or k
+                                   for k, v in parsed_table.items()}),
+            "missing_characters": missing_chars,
+            "missing_looks": missing_looks,
+            "warning": warning}
 
 
 def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,

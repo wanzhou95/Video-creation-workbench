@@ -409,3 +409,77 @@ def test_character_clues_skip_transient_state():
     assert "礼服裙" in raw
     for token in ("打湿", "滴水", "雨水", "散乱"):
         assert token not in raw, (token, raw)
+
+
+def test_alias_and_change_look_recognition(tmp_path, monkeypatch):
+    # 真实命名回归（2026-12-18 羊年垃圾袋）：资产 苏总前期造型/
+    # 01_苏总_换装后.jpg，人物表 苏总（苏父）一行同格前期+换装后，
+    # 旧解析三处对不上仍报缺造型。
+    from app import pd_looks
+    assert pd_looks.normalize_character_name("苏总前期造型") == ("苏总", "前期")
+    assert pd_looks.normalize_character_name(
+        "苏总换装后造型", "01_苏总_换装后.jpg") == ("苏总", "换装后")
+    assert pd_looks.parse_look_asset_file("01_苏总_换装后.jpg")["tag"] == "换装后"
+    table = (
+        "## 人物表\n\n"
+        "| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+        "|---|---|---|---|---|\n"
+        "| 苏总（苏父） | 约60岁 | 企业家，寻子30年 | "
+        "前期（雪街/店内）：黑色羊绒长大衣、黑色高领毛衣、深灰西裤、黑色皮鞋，"
+        "花白短发向后梳齐、两鬓霜白；换装后（第8场入店起）：藏青色旧蓝布工装外套"
+        "（洗得发白、肘部磨亮）、深灰补丁工装裤、黑布棉鞋，同一块旧钢表带不摘 "
+        "| 有魄力、讲体面；亲手试袋 |\n"
+        "| 苏婉晴 | 28 | 女主 | 前期：米白大衣；换装后：蓝色工装 | 坚定 |\n")
+    t = product_drama.parse_character_table(table)
+    assert t["苏总"] is t["苏父"]  # 括号别名双键
+    looks = t["苏总"]["looks"]
+    assert [pd_looks.look_tag(x["label"]) for x in looks] == ["前期", "换装后"]
+    assert "羊绒长大衣" in looks[0]["desc"] and "工装外套" not in looks[0]["desc"]
+    assert "工装外套" in looks[1]["desc"] and "羊绒" not in looks[1]["desc"]
+    prompts = (
+        "## 段 1｜场 1｜雪街 · 开场\n\n"
+        "**上传素材**：图 1 = `01_苏总_前期.jpg`（苏总前期造型）、"
+        "图 2 = `01_苏总_换装后.jpg`（苏总换装后造型）、"
+        "图 3 = `02_苏婉晴_前期.jpg`（苏婉晴前期造型）、"
+        "图 4 = `02_苏婉晴_换装后.jpg`（苏婉晴换装后造型）\n\n"
+        "```text\n写实短剧，雪街。12 秒。苏总站在店门口。\n```\n")
+    p = _proj(tmp_path, monkeypatch, script=table)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        prompts, encoding="utf-8")
+    d = product_drama.assets_status(p, "EP001")
+    assert d["character_table"]["missing_characters"] == []
+    assert d["character_table"]["count"] == 2  # 别名不重复计人数
+    by_file = {x["file"]: x for x in d["assets"]}
+    assert "羊绒长大衣" in by_file["01_苏总_前期.jpg"]["prompt_raw"]
+    assert "工装外套" in by_file["01_苏总_换装后.jpg"]["prompt_raw"]
+    assert "羊绒" not in by_file["01_苏总_换装后.jpg"]["prompt_raw"]
+
+
+def test_generate_character_table_coverage_warning(tmp_path, monkeypatch):
+    # 补生成后覆盖校验：模型漏人物/漏造型明示，不静默落盘
+    prompts = (
+        "## 段 1｜场 1｜雪街\n\n"
+        "**上传素材**：图 1 = `01_苏总_换装后.jpg`（苏总换装后造型）\n\n"
+        "```text\n苏总进店。\n```\n")
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        prompts, encoding="utf-8")
+    (p.root / "剧集" / "EP001" / "剧本.md").write_text(
+        "# 剧\n苏总进店试袋。\n", encoding="utf-8")
+
+    class _Reply:
+        text = ("## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+                "|---|---|---|---|---|\n"
+                "| 苏总（苏父） | 约60岁 | 企业家 | 前期：黑色长大衣 | 有魄力 |\n")
+        usage = {}
+
+    class _Client:
+        used_label = "mock"
+        def chat(self, messages, tools=None):
+            return _Reply()
+
+    out = product_drama.generate_character_table(
+        p, "EP001", confirm=True, client=_Client())
+    assert out["missing_characters"] == []
+    assert out["missing_looks"] == ["苏总换装后"]
+    assert "覆盖不全" in out["warning"] and "苏总换装后" in out["warning"]

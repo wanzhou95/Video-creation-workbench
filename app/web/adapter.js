@@ -1010,7 +1010,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             body: JSON.stringify({ confirm: pv.suite !== 'muse' }) });
           notify(r.status === 'muse_task'
             ? '已建 Muse 人物表任务 ' + r.task_id + '，巡检回写后刷新④，人物图提示词自动带人物表'
-            : '人物表已生成：' + r.target + '，刷新④后人物图提示词带年龄/造型');
+            : '人物表已生成：' + r.target + '，刷新④后人物图提示词带年龄/造型'
+              + (r.warning ? '。⚠️ ' + r.warning : ''));
           if (onDone) await onDone();
         } catch (e) {
           notify('补生成人物表失败：' + e.message + retrySuffix(e.message));
@@ -6152,8 +6153,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         await reload();
         notify(`《${label}》已生成并回写 · ${j.turns} 轮 · ${(Date.now() - t0) / 1000 | 0}s`);
       } else if (j.status === 'done') {
-        if (err) { err.style.display = 'block'; err.textContent = j.check_output || '校验未通过'; }
-        notify('校验未通过，错误已显示在页面上');
+        await reload();
+        if (err && document.contains(err)) { err.style.display = 'block'; err.textContent = (j.incomplete_reason ? j.incomplete_reason + '\n' : '') + (j.check_output || '校验未通过'); }
+        notify(j.incomplete_reason || '校验未通过，错误已显示在页面上');
       } else {
         notify('运行失败：' + (j.error || '未知错误'));
       }

@@ -1216,7 +1216,9 @@ def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""
         elif job.get("status") == "running":
             # 只回传最近 12 条日志给前端展示；完整日志在 CLI 模式才落 .engine-<stage>.log
             job.update(status="done", ok=r.ok, turns=r.turns, tokens=r.usage,
-                       check_output=r.check_output, log=r.log[-12:], finished=time.time())
+                       check_output=r.check_output, log=r.log[-12:],
+                       incomplete_reason=getattr(r, "incomplete_reason", ""),
+                       finished=time.time())
     except Exception as e:  # noqa: BLE001 —— 线程内异常必须落到 job，否则前端轮询永远 running
         if cancel_event.is_set() and job.get("status") == "running":
             job.update(status="cancelled", ok=False, cancelling=False,
