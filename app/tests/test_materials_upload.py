@@ -24,20 +24,24 @@ def test_upload_keeps_name_renames_dup_and_lists(tmp_path):
         ("片段.mp4", b"vid"), ("配音.mp3", b"aud"),
         ("说明.txt", b"text"), ("空图.png", b""),
         ("../穿越.png", b"safe")])
-    assert out["saved_count"] == 5 and out["failed_count"] == 2
+    # 只收图片：mp4/mp3/txt/空文件都失败并明示，图片原名保留/重名改名
+    assert out["saved_count"] == 3 and out["failed_count"] == 4
     names = [s["name"] for s in out["saved"]]
-    assert names == ["医院窗口.jpg", "医院窗口_2.jpg", "片段.mp4",
-                     "配音.mp3", "穿越.png"]  # 原名保留/重名改名/去路径
+    assert names == ["医院窗口.jpg", "医院窗口_2.jpg",
+                     "穿越.png"]  # 原名保留/重名改名/去路径
+    assert not (p.root / "素材库" / "片段.mp4").exists()
+    assert not (p.root / "素材库" / "配音.mp3").exists()
     assert (p.root / "素材库" / "医院窗口.jpg").read_bytes() == b"img1"
     assert (p.root / "素材库" / "医院窗口_2.jpg").read_bytes() == b"img2"
     assert not (tmp_path / "穿越.png").exists()
     fails = {f["name"]: f["error"] for f in out["failed"]}
-    assert "不支持" in fails["说明.txt"] and "为空" in fails["空图.png"]
+    assert "只收图片" in fails["说明.txt"] and "为空" in fails["空图.png"]
+    assert "只收图片" in fails["片段.mp4"] and "只收图片" in fails["配音.mp3"]
     # 聚合可见：origin=upload，④选图/浏览与节点素材库同源
     mats = nodes.list_materials(p)
     ups = [m for m in mats if m["origin"] == "upload"]
     assert {m["path"] for m in ups} == {s["path"] for s in out["saved"]}
-    assert {m["kind"] for m in ups} == {"image", "video", "audio"}
+    assert {m["kind"] for m in ups} == {"image"}
 
 
 def test_upload_limits(tmp_path, monkeypatch):
@@ -101,3 +105,8 @@ def test_frontend_upload_wiring():
         assert token in adapter, token
     # 空库也打开选图弹窗（空状态可批量上传），不再提前 return
     assert "素材库里还没有图片，先生成或上传素材" not in adapter
+    # 素材库只显示图片：上传 accept 只图片、无视频/音频类型筛选
+    assert "MAT_UPLOAD_ACCEPT = '.png,.jpg,.jpeg,.webp'" in adapter
+    assert "pdMatFilter" not in adapter
+    assert "kindLabel = { image: '图片' }" in adapter
+    assert adapter.count("m.kind === 'image' && m.path") >= 3
