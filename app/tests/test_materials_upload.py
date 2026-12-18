@@ -1,4 +1,4 @@
-"""素材库批量上传回归：不自动对应、保留原名、重名改名、逐个失败、
+"""素材库批量上传回归：同名/词干自动关联④、保留原名、重名改名、逐个失败、
 聚合可见（④素材库弹窗/节点素材库同源）、账号隔离。tmp，不计费。"""
 import json, sys
 from pathlib import Path
@@ -101,7 +101,7 @@ def test_frontend_upload_wiring():
                   "matUploadBtnHtml('pdLibUpload')",
                   "matUploadBtnHtml('nodeMatUpload')",
                   "/materials/upload", "批量上传中", "批量上传完成",
-                  "素材库上传", "不自动对应"):
+                  "素材库上传", "自动关联④"):
         assert token in adapter, token
     # 空库也打开选图弹窗（空状态可批量上传），不再提前 return
     assert "素材库里还没有图片，先生成或上传素材" not in adapter

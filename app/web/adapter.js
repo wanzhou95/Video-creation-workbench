@@ -204,13 +204,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     next.onclick = () => go(cur + 1);
   };
   /* 素材库批量上传（④素材库弹窗/每卡选图弹窗/节点素材库共用）：
-     多选图片直传本项目素材库（只收图片，视频/音频不支持），不自动对应
+     多选图片直传本项目素材库（只收图片，视频/音频不支持），③清单同名/词干自动关联④
      映射（保留原文件名，重名后端自动加后缀）；XHR 显示上传进度，
      成功/失败逐个明示，完成后回调刷新列表。 */
   const MAT_UPLOAD_ACCEPT = '.png,.jpg,.jpeg,.webp';
   const matUploadBtnHtml = id =>
     '<button class="btn btn-primary btn-sm" id="' + id + '" ' +
-    'title="批量上传到本项目素材库：不自动对应设定图，保留原文件名（重名自动改名不覆盖）；' +
+    'title="批量上传到本项目素材库：保留原文件名（重名自动改名不覆盖），③资产清单出来后按同名/词干自动关联④设定图，匹配不上待选；' +
     '只收图片 png/jpg/jpeg/webp，单文件≤30MB，一次≤100个；视频/音频不支持会被跳过并明示">⬆ 批量上传</button>';
   const uploadMaterialsBatch = (setStatus, onDone) => {
     pickFiles(MAT_UPLOAD_ACCEPT, true, files => {
@@ -220,7 +220,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       const say = t => { if (setStatus) setStatus(t); };
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/projects/' + encodeURIComponent(PID) + '/materials/upload');
-      say('批量上传中 0%（' + files.length + ' 个文件，不自动对应）…');
+      say('批量上传中 0%（' + files.length + ' 个文件）…');
       xhr.upload.onprogress = e => {
         if (e.lengthComputable)
           say('批量上传中 ' + Math.round(e.loaded * 100 / e.total) +
@@ -310,7 +310,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             esc(m.path) + '</div></div>').join('')
             : '<p style="color:var(--txt2,#9aa)">' + (mats.length
                 ? '没有符合的图片，换个关键词或筛选。'
-                : '素材库暂无图片，点上方「批量上传」添加（不自动对应），上传后在这里选择。') + '</p>';
+                : '素材库暂无图片，点上方「批量上传」添加，上传后在这里选择；③清单同名/词干会自动关联④。') + '</p>';
           grid.querySelectorAll('[data-lib-path]').forEach(card => {
             card.onclick = () => {
               selected = card.dataset.libPath;
@@ -454,7 +454,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           matUploadBtnHtml('pdMatUpload') +
           '<button class="btn btn-ghost btn-sm" id="pdMatClose">关闭</button></div>' +
           '<div id="pdMatUpStatus" style="font-size:12px;color:var(--txt2,#9aa);margin-top:6px"></div>' +
-          '<div style="font-size:12px;color:var(--txt2,#9aa);margin-top:8px">只显示图片：浏览/下载/引用登记本项目图片；批量上传只收图片、不自动对应设定图，上传后展示在这里；要把某张图用作设定图，关掉这里用对应卡片上的「素材库」按钮选图替换。</div>' +
+          '<div style="font-size:12px;color:var(--txt2,#9aa);margin-top:8px">只显示图片：浏览/下载/引用登记本项目图片；批量上传只收图片，上传后展示在这里；③资产清单出来后同名/词干自动关联④，匹配不上再关掉这里用对应卡片上的「素材库」按钮选图替换。</div>' +
           '<div id="pdMatGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));grid-auto-rows:max-content;align-content:start;gap:10px;overflow:auto;flex:1;min-height:0;margin:14px 0;padding-right:2px"></div>' +
           matPagerHtml('pdMatPage') + '</div>';
         document.body.appendChild(overlay);
@@ -1035,6 +1035,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         ? '来源：③段' + a.segments.join('、') + '引用' +
           (a.source ? '（' + a.source + '）' : '') : '',
       a.consistency_note || '',
+      a.library_auto_linked
+        ? '来源：素材库自动关联（' + (a.library_matched_by || '') + '）' +
+          (a.library_source ? '\n素材库原图：' + a.library_source : '')
+        : '',
+      (!a.exists && a.library_match === 'ambiguous')
+        ? '素材库多张同名/同词干待选：\n' +
+          (a.library_candidates || []).join('\n') : '',
+      (!a.exists && a.library_match === 'none')
+        ? '素材库未匹配到同名/同词干图片，待选图或生成' : '',
       '上传任意图片，自动按此名对应：' + a.file].filter(Boolean).join('\n');
     const warns = [
       a.style_stale ? ['⚠旧画风', '⚠ 旧画风·已过期，重新生成走当前画风'] : null,
@@ -1042,11 +1051,22 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         ? ['⚠人物表过期', '⚠ 人物表已更新·人物图过期，重新生成走新表'] : null,
       a.prompt_note ? [(a.prompt_incomplete ? '⛔' : '⚠') + '提示词',
         (a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note] : null,
+      (!a.exists && a.library_match === 'ambiguous')
+        ? ['⚠素材库待选', '⚠ 素材库多张同名/同词干图片待选：' +
+           (a.library_candidates || []).join('、')] : null,
+      (!a.exists && a.library_match === 'none')
+        ? ['素材库未匹配·待选', '素材库未匹配到同名/同词干图片，待选图或生成'] : null,
     ].filter(Boolean);
     return '<div title="' + esc(detail) + '" style="max-width:150px;overflow:hidden;' +
       'text-overflow:ellipsis;white-space:nowrap;user-select:text;font-weight:600;' +
       'color:var(--txt)">' + esc(a.file) + '</div>' +
       truncLine([kindText, segShort].filter(Boolean).join(' · ')) +
+      (a.library_auto_linked
+        ? '<div title="' + esc('来源：素材库自动关联' +
+            (a.library_source ? '（' + a.library_source + '）' : '')) +
+          '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
+          'white-space:nowrap;color:#7fd08c">🗂 素材库自动关联</div>'
+        : '') +
       (warns.length
         ? '<div title="' + esc(warns.map(w => w[1]).join('\n')) +
           '" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;' +
@@ -3830,7 +3850,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '<br>' + dl(m.path, PID + '_' + m.name) +
           '<button class="btn btn-ghost btn-sm" data-mat-ref="' + esc(m.path) + '">引用登记…</button>' +
           '</div></div>').join('') + '</div>' +
-        (mats.length ? '' : '<p style="color:var(--txt2)">暂无图片，点上方「批量上传」添加（只收图片、不自动对应），或在图片节点生成。</p>') +
+        (mats.length ? '' : '<p style="color:var(--txt2)">暂无图片，点上方「批量上传」添加（只收图片，③清单同名/词干自动关联④），或在图片节点生成。</p>') +
         '<span id="nodeMsg" style="color:var(--txt2);font-size:12px"></span>';
     }
     if (NODE.view === 'characters') {

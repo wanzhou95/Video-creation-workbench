@@ -28,10 +28,12 @@ def _proj(tmp_path):
 def test_assets_status_and_product_copy(tmp_path):
     p = _proj(tmp_path)
     st = pd.assets_status(p)
-    assert len(st["assets"]) == 3 and len(st["missing"]) == 3
+    # 商品原图已按素材库自动关联落盘就绪，缺图只剩人物/场景
+    assert len(st["assets"]) == 3 and len(st["missing"]) == 2
+    prod = next(a for a in st["assets"] if a["kind"] == "product")
+    assert prod["exists"] and prod["library_auto_linked"]
     out = pd.generate_assets(p, suite="muse")
     by_file = {r["file"]: r["status"] for r in out["results"]}
-    assert by_file["_ref_product.png"] == "copied_original"
     assert by_file["01_小林.jpg"] == "muse_task"
     home = pd.asset_home(p.root)
     assert (home / "_ref_product.png").read_bytes() == b"\x89PNGfake"
