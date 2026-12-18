@@ -2589,6 +2589,15 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
                     JOBS[cid].update(status="queued", phase="muse_task",
                                      task_id=res.get("task_id") or "",
                                      error="")
+                elif st == "download_failed":
+                    failed += 1
+                    err = res.get("error") or "已生成待下载"
+                    JOBS[cid].update(status="error", ok=False,
+                                     phase="download_failed", error=err,
+                                     finished=time.time())
+                    errs = list(JOBS[jid].get("errors") or [])
+                    errs.append({"file": a["file"], "error": err})
+                    JOBS[jid].update(errors=errs)
                 elif st in ("generated", "copied_original", "kept_existing"):
                     success += 1
                     JOBS[cid].update(status="done", ok=True, phase=st,
@@ -3630,6 +3639,11 @@ def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Re
             if out.get("status") == "muse_task":
                 JOBS[jid].update(status="queued", phase="muse_task",
                                  task_id=out.get("task_id") or "", error="")
+            elif out.get("status") == "download_failed":
+                JOBS[jid].update(status="error", ok=False,
+                                 phase="download_failed",
+                                 error=out.get("error") or "已生成待下载",
+                                 finished=time.time())
             else:
                 JOBS[jid].update(status="done", ok=True,
                                  phase=out.get("status") or "generated",
@@ -3644,6 +3658,26 @@ def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Re
     threading.Thread(target=_run, daemon=True).start()
     return {**_asset_job_view(JOBS[jid]), "suite": suite, "file": fname,
             "paid_allowed": _paid_allowed(_auth_user(request))}
+
+
+class ProductAssetRedownloadIn(BaseModel):
+    kind: str = "character"
+    name: str = ""
+    file_id: str = ""
+
+
+@app.post("/api/projects/{pid}/product-drama/assets/redownload")
+def product_drama_asset_redownload(pid: str,
+                                   body: ProductAssetRedownloadIn,
+                                   ep: str = "EP001"):
+    """重新下载已生成待下载的设定图：零生成调用、不重复扣费，
+    付费禁用账号也可用；无待下载记录 400 明示。"""
+    try:
+        return product_drama.redownload_asset(
+            _project(pid), ep, kind=body.kind, name=body.name,
+            file_id=body.file_id)
+    except Exception as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/projects/{pid}/product-drama/assets/upload", status_code=201)

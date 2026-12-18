@@ -3154,6 +3154,13 @@ def assets_status(p, ep: str = "EP001") -> dict:
     except Exception:  # noqa: BLE001 无指纹记录=旧图待核对
         prompt_state = {}
     home = asset_home(p.root, ep)
+    # 已生成待下载：最新生图记录 download_failed 的卡片明示可
+    # 重新下载（不重新生成不重复扣费），区别于生成失败
+    try:
+        from . import media as _media_dl
+        _dl_failed = _media_dl.latest_download_failed(p.root.name, ep)
+    except Exception:  # noqa: BLE001 账本读不出不阻断清单
+        _dl_failed = {}
     prompt_cache = character_prompt_cache(p, ep)
     cfg = p.product_drama() or {}
     from . import styles as _styles
@@ -3220,6 +3227,11 @@ def assets_status(p, ep: str = "EP001") -> dict:
                        "library_candidates": link.get("candidates") or [],
                        "reference": _looks.generation_reference(
                            a, home, p.root),
+                       "download_failed": (
+                           {"job_id": _dl_failed[Path(a["file"]).stem]["id"],
+                            "error": _dl_failed[Path(a["file"]).stem].get("error") or "",
+                            "created_at": _dl_failed[Path(a["file"]).stem].get("created_at")}
+                           if Path(a["file"]).stem in _dl_failed else None),
                         "has_character_table": bool(
                             a["kind"] == "character"
                             and char_base in characters),
@@ -4146,6 +4158,15 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                         "note": "余额不足已停止后续生成；已生成的保留，"
                                 "失败与未生成的未计费；充值后重试，或在确认框换 Muse ¥0 / 其他生图模型继续"}
                     break
+                if getattr(e, "download_failed", False):
+                    # 已生成已扣费只是下载失败：URL已保存，卡片点
+                    # 「重新下载」找回，绝不能重试生成重复扣费
+                    results.append({**a, "status": "download_failed",
+                                    "error": str(e),
+                                    "job_id": getattr(e, "job_id", ""),
+                                    "note": "已生成待下载：点重新下载"
+                                            "不重新生成不重复扣费"})
+                    continue
                 # 单张失败不中断整批：记失败原因继续下一张，失败卡可单独重试
                 results.append({**a, "status": "failed", "error": str(e)})
                 continue
@@ -4387,19 +4408,28 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     if not confirm:
         raise ValueError("A 套设定图生成需 confirm=true（计费闸门）；先 preview 看估价")
     from . import styles as _styles
-    res = media.run_image(_styles.apply_style_to_prompt(
+    try:
+        res = media.run_image(_styles.apply_style_to_prompt(
                               prompt, _styles.project_style(p, ep)),
                           pid=p.root.name, ep=ep,
-                          aspect_ratio=(aspect if aspect and aspect != "3:2"
-                                        else _character_aspect(
-                                            _styles.project_style(p, ep),
-                                            hit.get("asset_role") or "sheet")
-                                        if kind == "character"
-                                        else aspect or nodes.project_aspect(p)),
-                          image_model=model, provider=provider,
-                          anchor_label=Path(fname).stem, out_dir=home,
-                          node_type="asset",
-                          reference_image=refs[0]["path"] if refs else None)
+                              aspect_ratio=(aspect if aspect and aspect != "3:2"
+                                            else _character_aspect(
+                                                _styles.project_style(p, ep),
+                                                hit.get("asset_role") or "sheet")
+                                            if kind == "character"
+                                            else aspect or nodes.project_aspect(p)),
+                              image_model=model, provider=provider,
+                              anchor_label=Path(fname).stem, out_dir=home,
+                              node_type="asset",
+                              reference_image=refs[0]["path"] if refs else None)
+    except Exception as e:  # noqa: BLE001
+        if getattr(e, "download_failed", False):
+            return {"suite": "api", "status": "download_failed",
+                    "file": fname, "error": str(e),
+                    "job_id": getattr(e, "job_id", ""),
+                    "note": "已生成待下载：点「重新下载」找回，"
+                            "不重新生成不重复扣费"}
+        raise
     src = Path(res["output_path"])
     _backup_asset_file(home, fname)
     if src.resolve() != dst.resolve():
@@ -4413,6 +4443,46 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                          image_mtime=dst.stat().st_mtime)
     return {"suite": "api", "status": "generated", "file": fname,
             "path": dst.relative_to(p.root).as_posix(), "job": res, "asset": entry}
+
+
+def redownload_asset(p, ep: str = "EP001", *, kind: str, name: str,
+                     file_id: str = "") -> dict:
+    """重新下载已生成但下载失败的设定图：按 media_jobs 保存的
+    URL 下载落位登记，零生成调用、不重复扣费（URL 约24h有效）。"""
+    from . import media, nodes
+    if kind not in _ASSET_KINDS:
+        raise ValueError(f"未知设定图类别: {kind}")
+    fname = _safe_asset_file(file_id, name)
+    stem = Path(fname).stem
+    failed = media.latest_download_failed(p.root.name, ep)
+    job = failed.get(stem)
+    if not job:
+        raise ValueError(f"{fname} 没有已生成待下载的记录（可能已下载"
+                         "成功或URL已过期）；如需新图再重新生成")
+    res = media.redownload_image_job(job["id"])
+    home = asset_home(p.root, ep)
+    home.mkdir(parents=True, exist_ok=True)
+    dst = home / fname
+    src = Path(res["output_path"])
+    _backup_asset_file(home, fname)
+    if src.resolve() != dst.resolve():
+        shutil.copyfile(src, dst)
+    entry = nodes.register_asset(
+        p, category=_KIND_CATEGORY[kind], name=name, file_path=dst,
+        version=_next_asset_version(p, _KIND_CATEGORY[kind], name),
+        source="api")
+    try:
+        cur = next((x for x in assets_status(p, ep)["assets"]
+                    if x["file"] == fname), None)
+        if cur:
+            _record_asset_prompt(p, ep, fname, cur.get("prompt_raw") or "",
+                                 image_mtime=dst.stat().st_mtime)
+    except Exception:  # noqa: BLE001 指纹失败不阻断落位
+        pass
+    return {"status": "redownloaded", "file": fname,
+            "path": dst.relative_to(p.root).as_posix(),
+            "job": res, "asset": entry,
+            "note": "已重新下载落位，未重新生成、未重复扣费"}
 
 
 def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,

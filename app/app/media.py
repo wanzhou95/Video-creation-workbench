@@ -257,10 +257,15 @@ class MediaError(RuntimeError):
     balance 标记余额/欠费错误（充值前重试无效，批量生成应立即停批）。"""
 
     def __init__(self, message: str, *, submitted: bool = False,
-                 balance: bool = False):
+                 balance: bool = False, download_failed: bool = False,
+                 job_id: str = ""):
         super().__init__(message)
         self.submitted = submitted
         self.balance = balance
+        # download_failed：图片已生成（已扣费）只是下载落盘失败，
+        # result_url 已落库，可重新下载，绝不能当生成失败重生重复扣费
+        self.download_failed = download_failed
+        self.job_id = job_id
 
 
 def _balance_media_error(provider: str, raw: object,
@@ -445,6 +450,7 @@ _NEW_COLS = {
     "node_id": "TEXT",
     "task_file": "TEXT",
     "params_json": "TEXT",
+    "result_url": "TEXT",  # 生图成功返回的图片URL（下载失败时靠它重新下载）
 }
 
 
@@ -490,6 +496,7 @@ def _update_job(jid: str, **kw) -> None:
     kw["updated_at"] = time.time()
     sets = ", ".join(f"{k}=?" for k in kw)
     with _DB_LOCK, _db() as conn:
+        _ensure_schema(conn)
         conn.execute(f"UPDATE media_jobs SET {sets} WHERE id=?", (*kw.values(), jid))
 
 
@@ -504,8 +511,98 @@ def list_jobs(pid: str | None = None) -> list[dict]:
 
 def get_job(jid: str) -> dict | None:
     with _DB_LOCK, _db() as conn:
+        _ensure_schema(conn)
         row = conn.execute("SELECT * FROM media_jobs WHERE id=?", (jid,)).fetchone()
     return dict(row) if row else None
+
+
+# ---- 生图结果下载：URL 先落库 + 退避重试 + 失败保留可重新下载 ----
+# 根因（2026-12-18 实测）：Seedream 已生成并扣费、返回签名URL后，
+# 单次下载遇 SSL EOF 直接标 failed，URL 没保存，用户点重试生成
+# 会再调一次生图重复扣费。下载与生成必须分开记状态。
+_DOWNLOAD_ATTEMPTS = 4
+_DOWNLOAD_BACKOFF = (1, 2, 4)  # 秒；测试可 monkeypatch 为 (0,0,0)
+
+
+def _sanitize_download_error(e: object) -> str:
+    """错误信息去掉签名URL（凭证类参数不进日志/页面/账本）。"""
+    return re.sub(r"https?://\S+", "<图片URL已保存>", str(e))[:300]
+
+
+def _download_image_bytes(url: str, *, timeout: int = 60) -> bytes:
+    import requests
+    last = None
+    for i in range(_DOWNLOAD_ATTEMPTS):
+        try:
+            rd = requests.get(url, timeout=timeout)
+            rd.raise_for_status()
+            if not rd.content:
+                raise MediaError("下载到的图片为空")
+            return rd.content
+        except Exception as e:  # noqa: BLE001 网络抖动退避重试
+            last = e
+            if i < len(_DOWNLOAD_BACKOFF):
+                time.sleep(_DOWNLOAD_BACKOFF[i])
+    raise last
+
+
+def _finish_image_download(run_id: str, url: str, out_path: Path,
+                           label: str, *, timeout: int = 60,
+                           provider_job_id: str = "") -> dict:
+    """生成成功后收尾：先持久化URL再下载；下载失败标
+    download_failed（区别于生成失败）并保留URL供重新下载。"""
+    _update_job(run_id, status="pending", result_url=url,
+                provider_job_id=provider_job_id or None, error=None)
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(_download_image_bytes(url, timeout=timeout))
+    except Exception as e:  # noqa: BLE001
+        err = _sanitize_download_error(e)
+        _update_job(run_id, status="download_failed",
+                    error=f"已生成待下载，下载失败: {err}")
+        raise MediaError(
+            f"{label}已生成但下载失败（已扣费，图片URL已保存，"
+            f"24小时内点「重新下载」即可，不重新生成不重复扣费）: {err}",
+            submitted=True, download_failed=True, job_id=run_id)
+    _update_job(run_id, status="succeeded", output_path=str(out_path),
+                error=None)
+    return get_job(run_id)
+
+
+def redownload_image_job(job_id: str) -> dict:
+    """按已保存URL重新下载已生成的图片：零生成调用、不重复扣费。"""
+    job = get_job(job_id)
+    if not job:
+        raise MediaError(f"生图任务不存在: {job_id}")
+    url = (job.get("result_url") or "").strip()
+    if not url:
+        # 旧版本下载失败只把签名URL写进了 error 文本，尝试回收
+        m = re.search(r"https?://\S+", job.get("error") or "")
+        url = m.group(0).rstrip(chr(39)+chr(34)+')') if m else ''
+    if not url:
+        raise MediaError("该任务没有保存图片URL（可能已过期或旧记录），"
+                         "无法重新下载；确认后再重新生成")
+    out_path = Path(job["output_path"])
+    return _finish_image_download(job_id, url, out_path, "图片",
+                                  timeout=60,
+                                  provider_job_id=job.get("provider_job_id") or "")
+
+
+def latest_download_failed(pid: str, ep: str = "EP001") -> dict:
+    """每 node_id 最新一条生图记录若为 download_failed 则返回
+    {node_id: job}，供④卡片显示「已生成待下载/重新下载」。"""
+    out: dict[str, dict] = {}
+    seen: set[str] = set()
+    for j in list_jobs(pid):  # 新→旧
+        if j.get("ep") != ep or not str(j.get("provider") or "").endswith("-image"):
+            continue
+        node = j.get("node_id") or j.get("shot") or ""
+        if not node or node in seen:
+            continue
+        seen.add(node)
+        if j.get("status") == "download_failed":
+            out[node] = j
+    return out
 
 
 # ---- job 组装与运行 ----
@@ -1251,19 +1348,9 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
         _update_job(run_id, status="failed", error=f"响应里没找到图片 url: {json.dumps(data, ensure_ascii=False)[:200]}")
         raise MediaError("Image 响应里没找到图片 url")
 
-    # 下载
-    try:
-        rd = requests.get(img_url, timeout=60, stream=True)
-        rd.raise_for_status()
-        out_path.write_bytes(rd.content)
-    except Exception as e:  # noqa: BLE001
-        _update_job(run_id, status="failed", error=f"下载失败: {e}")
-        raise MediaError(f"Image 下载失败: {e}")
-
-    _update_job(run_id, status="succeeded",
-                provider_job_id=str(data.get("id", ""))[:64],
-                output_path=str(out_path))
-    return get_job(run_id)
+    return _finish_image_download(
+        run_id, img_url, out_path, "MiniMax Image", timeout=60,
+        provider_job_id=str(data.get("id", ""))[:64])
 
 
 # ================================================================
@@ -1326,15 +1413,8 @@ def _run_image_siliconflow(prompt, *, pid, ep, aspect_ratio, image_model, shot,
         if bal:
             raise bal
         raise MediaError("硅基流动图片响应里没找到 url")
-    try:
-        rd = requests.get(url, timeout=60)
-        rd.raise_for_status()
-        out_path.write_bytes(rd.content)
-    except Exception as e:  # noqa: BLE001
-        _update_job(run_id, status="failed", error=str(e)[:300])
-        raise MediaError(f"硅基流动图片下载失败: {e}")
-    _update_job(run_id, status="succeeded", output_path=str(out_path))
-    return get_job(run_id)
+    return _finish_image_download(run_id, url, out_path, "硅基流动图片",
+                                  timeout=60)
 
 
 # Seedream-5.0-flash 显式像素尺寸（官方 2K 档映射表；总像素须在 [921600, 4624220]）
@@ -1405,15 +1485,8 @@ def _run_image_volcengine(prompt, *, pid, ep, aspect_ratio, image_model, shot,
     if not url:
         _update_job(run_id, status="failed", error=json.dumps(data, ensure_ascii=False)[:300])
         raise MediaError("火山 Seedream 响应里没找到图片 url")
-    try:
-        rd = requests.get(url, timeout=120)
-        rd.raise_for_status()
-        out_path.write_bytes(rd.content)
-    except Exception as e:  # noqa: BLE001
-        _update_job(run_id, status="failed", error=f"下载失败: {e}")
-        raise MediaError(f"火山 Seedream 图片下载失败: {e}")
-    _update_job(run_id, status="succeeded", output_path=str(out_path))
-    return get_job(run_id)
+    return _finish_image_download(run_id, url, out_path,
+                                  "火山 Seedream 图片", timeout=120)
 
 
 def _run_voice_siliconflow(text, *, pid, ep, voice_id, shot, model) -> dict:
