@@ -17,7 +17,8 @@ ROLE_LABEL = {"sheet": "三视图+人脸"}
 # 参考图超限取舍优先级：人物图（锁脸+服装）> 场景 > 产品 > 道具
 _REF_PRIORITY = {"sheet": 0, "character": 0, "scene": 1, "product": 2,
                  "product_use": 3, "prop": 4}
-_LOOK_TAG = r"(?:童年|少年|青年|中年|老年|伪装|前期|后期|初期|中期|末期|造型[一二三四五六七八九十\d]+)"
+_LOOK_TAG = (r"(?:换装前|换装后|变装前|变装后|童年|少年|青年|中年|老年|"
+             r"伪装|前期|后期|初期|中期|末期|造型[一二三四五六七八九十\d]+)")
 # 清单括号名常带描述后缀（张佳琳前期人物图，三视图+人脸同图 /
 # 万鑫人物图）：不剥掉就匹配不到人物表人名，造型一个没用上、
 # 提示词只剩通用三视图句，模型默认生成黑色西装套装（2026-12-16
@@ -26,7 +27,7 @@ _NAME_DESCRIPTORS = (
     "三视图+人脸同图", "三视图＋人脸同图", "三视图+人脸",
     "三视图＋人脸", "人脸近景特写", "人物三视图", "人物设定图",
     "角色设定图", "人脸近景", "人物图", "角色图", "定妆照",
-    "设定图", "三视图", "人脸图", "人物", "角色")
+    "设定图", "三视图", "人脸图", "造型图", "人物", "角色", "造型")
 
 
 def _strip_name_descriptors(text: str) -> str:
@@ -75,7 +76,7 @@ def normalize_character_name(name: str = "",
 
 def look_tag(label: str) -> str:
     """造型标签 → 文件名段：前期（路口/医院）→ 前期；造型二 → 造型二。"""
-    m = re.match(r"\s*(童年|少年|青年|中年|老年|伪装|前期|后期|初期|中期|末期|造型\s*[一二三四五六七八九十\d]+)",
+    m = re.match(r"\s*(换装前|换装后|变装前|变装后|童年|少年|青年|中年|老年|伪装|前期|后期|初期|中期|末期|造型\s*[一二三四五六七八九十\d]+)",
                  label or "")
     return re.sub(r"\s+", "", m.group(1)) if m else ""
 
@@ -92,6 +93,22 @@ def look_asset_file(base_file: str, tag: str, role: str = "sheet") -> str:
     return f"{p.stem}_{tag}{p.suffix or '.jpg'}" if tag else p.name
 
 
+def character_info(characters: dict | None, base: str) -> dict | None:
+    """人物表查找：直查不到时按括号别名匹配（苏总（苏父）↔苏总/苏父）。"""
+    chars = characters or {}
+    if base in chars:
+        return chars[base]
+    for key, info in chars.items():
+        names = {key, (info or {}).get("name") or ""}
+        for nm in list(names):
+            m = re.match(r"^(.+?)[（(]([^）)]+)[）)]$", nm or "")
+            if m:
+                names |= {m.group(1).strip(), m.group(2).strip()}
+        if base in names:
+            return info
+    return None
+
+
 def expand_character_asset(a: dict, characters: dict | None) -> list[dict]:
     """一张人物清单资产 → 每套造型一张人物图（三视图+人脸同图）。
 
@@ -104,7 +121,7 @@ def expand_character_asset(a: dict, characters: dict | None) -> list[dict]:
     base, file_tag = normalize_character_name(
         a.get("character") or a.get("name") or "", a.get("file") or "")
     tag = a.get("look_tag") or file_tag
-    info = (characters or {}).get(base)
+    info = character_info(characters, base)
     looks = character_looks(info)
     common = {
         "character": base,
@@ -193,6 +210,7 @@ def generation_reference(a: dict, home: Path, project_root: Path) -> dict | None
             a.get("character") or a.get("name") or "", a.get("file") or "")
         if char and home.is_dir():
             for pat in (f"*_{char}_前期.*", f"{char}_前期.*",
+                        f"*_{char}_换装前.*", f"{char}_换装前.*",
                         f"*_{char}_造型1.*", f"{char}_造型1.*"):
                 hit = next((f for f in sorted(home.glob(pat))
                             if f.is_file() and f.name != a.get("file")
