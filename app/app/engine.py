@@ -222,19 +222,24 @@ class StageResult:
     usage: dict = field(default_factory=dict)
     final_text: str = ""
     cancelled: bool = False   # 用户取消：结果不回写（调用方恢复运行前快照）
+    incomplete_reason: str = ""  # 未完成原因（轮次上限/续写轮次用尽等），页面明示
 
 
 class _Toolkit:
     """把工具调用落到文件系统 / 校验脚本上，并强制白名单（读：输入类文档；写：仅本阶段目标文档）。"""
 
     def __init__(self, project: Project, ep: str, stage: Stage, duration_range: tuple[int, int] | None = None,
-                 cancel_event=None, require_overwrite_first: bool = False):
+                 cancel_event=None, require_overwrite_first: bool = False,
+                 continue_mode: bool = False):
         self.project, self.ep, self.stage = project, ep, stage
         self.duration_range = duration_range
         # 重新生成①②③：第一批必须 overwrite，禁止 append 到旧文档
         # （2026-12-16 实测：模型 append 旧③续写，完整性打回又反复
         # append 段36–41，条数涨到 81）。续写补齐模式才允许直接 append。
         self.require_overwrite_first = require_overwrite_first
+        # 续写补齐：后端强制只 append 缺失段号，禁止 overwrite 整篇
+        # （2026-12-18 羊年垃圾袋③：续写三轮整篇重写，42段一度写小到12段）
+        self.continue_mode = continue_mode
         self.wrote_overwrite = False
         self.cancel_event = cancel_event   # threading.Event：置位后 write_file 一律拒绝
         self.ep_dir = project.ep_dir(ep)
@@ -308,6 +313,14 @@ class _Toolkit:
             return ("[拒绝] 本次是重新生成，第一批必须用 mode=overwrite "
                     "覆盖旧文档，禁止 append 到旧文档后面（旧版有运行前快照/"
                     "历史备份）。请用 overwrite 写第一批，再 append 后续批次")
+        if self.continue_mode and self.stage.id == "segment-prompts" \
+                and mode != "append":
+            return ("[拒绝] 续写补齐模式禁止 overwrite 整篇，只能用 "
+                    "mode=append 只补文档里缺失的段号（每批最多 6 段）；"
+                    "已有段原样保留，不要重写")
+        shrink_err = self._overwrite_shrink_error(content or "", mode)
+        if shrink_err:
+            return shrink_err
         dup_err = self._duplicate_append_error(content or "", mode)
         if dup_err:
             return dup_err
@@ -322,6 +335,29 @@ class _Toolkit:
             self.wrote_overwrite = True
         note = f"，已自动剔除占位行 {_stripped} 行" if _stripped else ""
         return f"[已写入 {mode}] {self.target.name}，当前 {self.target.stat().st_size} 字节，{len(self.target.read_text(encoding='utf-8').splitlines())} 行{note}"
+
+    def _overwrite_shrink_error(self, content: str, mode: str) -> str:
+        """overwrite 后段数比现有文档少 → 拦截不落盘（旧版原样保留，
+        等同恢复旧版）。首次重新生成的第一批 overwrite 不拦（旧版有
+        运行前历史备份）；续写模式或本轮已 overwrite 过再覆盖才拦。"""
+        if mode == "append" or self.stage.id != "segment-prompts" \
+                or not self.target.is_file():
+            return ""
+        if not (self.continue_mode or self.wrote_overwrite):
+            return ""
+        from . import product_drama as _pd
+        def _count(text):
+            return len({(x.get("declared_index") or x["index"],
+                         x.get("part") or "")
+                        for x in _pd.parse_segment_prompts(text)["segments"]})
+        old_n = _count(self.target.read_text(encoding="utf-8",
+                                             errors="replace"))
+        new_n = _count(content)
+        if old_n and new_n < old_n:
+            return (f"[拒绝] 本次 overwrite 只有 {new_n} 段，少于现有 "
+                    f"{old_n} 段，已拦截不落盘、旧版原样保留。"
+                    "续写只 append 缺失段号，不要整篇重写")
+        return ""
 
     def _duplicate_append_error(self, content: str, mode: str) -> str:
         """append/overwrite 批次段号（或场号）与已有文档/本批内重复时拒绝，
@@ -549,7 +585,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                    require_overwrite_first=(
                        stage_id in ("script-source", "product-implant",
                                     "segment-prompts")
-                       and not _continue_mode))
+                       and not _continue_mode),
+                   continue_mode=_continue_mode)
     # 分镜阶段：按实景目录当前照片选参考图语法分支；其余阶段 photos 不参与
     messages = build_messages(
         stage, brief, kit.input_listing(), marketing,
@@ -601,6 +638,15 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     except Exception:  # noqa: BLE001 mock client 无此属性也不阻塞
         pass
     turns = max_turns or settings.max_turns_per_stage
+    if max_turns is None and stage_id == "segment-prompts":
+        # ③轮次按目标段数放大：600s≈50段、每批≤6段，光写入就约9批，
+        # 加读剧本/完整性打回，写死30轮必然到顶断掉（2026-12-18实测）
+        _cfg = project.product_drama() or {}
+        _target_s = float(_cfg.get("target_seconds") or 0)
+        if _target_s > 0:
+            import math as _math
+            _est_segs = _math.ceil(_target_s / 12)
+            turns = max(turns, min(120, _math.ceil(_est_segs / 6) * 6 + 12))
     budget = float(max_seconds or settings.max_stage_seconds)
     deadline = time.monotonic() + budget
     fix_rounds = 0
@@ -613,7 +659,10 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     def _cancelled() -> bool:
         return cancel_event is not None and cancel_event.is_set()
 
-    for turn in range(1, turns + 1):
+    turn = 0
+    _malformed_extensions = 0
+    while turn < turns:
+        turn += 1
         if _cancelled():
             res.cancelled = True
             res.log.append("用户取消：停止后续模型调用，结果不回写")
@@ -626,6 +675,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             except Exception:  # noqa: BLE001 —— emit 失败不阻塞引擎
                 pass
         if time.monotonic() > deadline:
+            res.incomplete_reason = f"未完成：超过单阶段时限 {int(budget)}s 已早停，已落盘内容保留，可续写补齐"
             res.log.append(f"超过单阶段时限 {int(budget)}s，早停转「待人工」（已产生费用不再继续）")
             return res
         _pruned = prune_history(messages)
@@ -665,9 +715,26 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         for tc in reply.tool_calls:
             try:
                 if tc.name == "read_file":
-                    out = kit.read_file(tc.arguments["path"])
+                    if not tc.arguments.get("path"):
+                        out = ("[参数错误] read_file 缺 path 参数，本次未执行、"
+                               "不计轮次。请带 path 重新调用")
+                        if _malformed_extensions < 10:
+                            _malformed_extensions += 1
+                            turns += 1
+                    else:
+                        out = kit.read_file(tc.arguments["path"])
                 elif tc.name == "write_file":
-                    out = kit.write_file(tc.arguments["path"], tc.arguments["content"], tc.arguments.get("mode", "overwrite"))
+                    if not tc.arguments.get("path") or not isinstance(
+                            tc.arguments.get("content"), str) \
+                            or not tc.arguments.get("content", "").strip():
+                        out = ("[参数错误] write_file 缺 content（或 path）参数，"
+                               "本次未写入、不计轮次。请带完整 content 正文"
+                               "重新调用（每批最多6段/1场），不要只发空调用")
+                        if _malformed_extensions < 10:
+                            _malformed_extensions += 1
+                            turns += 1
+                    else:
+                        out = kit.write_file(tc.arguments["path"], tc.arguments["content"], tc.arguments.get("mode", "overwrite"))
                 elif tc.name == "run_check":
                     c = kit.check()
                     out = (f"exit={'0' if c.ok else '1'}\n" + (c.output or "(无输出)"))
@@ -723,6 +790,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                     last_error_sig, same_error_hits = sig, 1
                 if same_error_hits >= 2:
                     res.final_text = reply.text
+                    res.incomplete_reason = "未完成：完整性缺口连续两轮无进展已早停，已落盘内容保留，可续写补齐或手动处理"
                     res.log.append("完整性缺口连续两轮无进展，早停转「待人工」，"
                                    "不再重复 append 烧 token")
                     return res
@@ -732,7 +800,12 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                                   or "超上限" in res.check_output
                                   or "③可识别格式" in res.check_output)
                     messages.append({"role": "user", "content":
-                                     ("校验未通过：按下面错误修正"
+                                     ("校验未通过：已有段的问题不要 overwrite "
+                                      "整篇（续写模式系统会拒绝），本轮只 append "
+                                      "缺失段号；漏挂可用页面一键补挂、超限段"
+                                      "回③手动拆段。错误如下：\n"
+                                      if _mount_fix and _continue_mode else
+                                      "校验未通过：按下面错误修正"
                                       "（漏挂/超限改上传素材清单与引用；"
                                       "③可识别格式补场标题/场景人物行/人物表/时间码），"
                                       "整份文档分批 overwrite 重写、"
@@ -743,6 +816,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                                      + res.check_output})
                     continue
                 res.final_text = reply.text
+                res.incomplete_reason = "未完成：完整性不足且续写轮次用尽，已落盘内容保留，请点续写补齐继续"
                 res.log.append("完整性不足且续写轮次用尽，转「待人工」，不标完成")
                 return res
             res.ok = True
@@ -779,6 +853,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             res.ok = True
         elif comp_errs:
             res.check_output = "\n".join(comp_errs)
+            res.incomplete_reason = (f"未完成：已达轮次上限 {turns} 轮且完整性不足，"
+                                     "已落盘内容保留，请点续写补齐继续（只补缺失段）")
             res.log.append("达到最大轮数且完整性不足，不标完成")
         return res
     c = kit.check()
@@ -787,5 +863,6 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         res.ok = True
         return res
 
+    res.incomplete_reason = f"未完成：已达轮次上限 {turns} 轮，已落盘内容保留，可续写补齐"
     res.log.append("达到最大轮数，转「待人工」")
     return res
