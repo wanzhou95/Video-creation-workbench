@@ -483,3 +483,154 @@ def test_generate_character_table_coverage_warning(tmp_path, monkeypatch):
     assert out["missing_characters"] == []
     assert out["missing_looks"] == ["苏总换装后"]
     assert "覆盖不全" in out["warning"] and "苏总换装后" in out["warning"]
+
+
+# 人物表在但年龄/造型列全空时补生成按钮不出现回归
+# （2026-12-18 丝瓜抹布：12 人五列齐全、年龄造型全空，④资产
+# 9 人都在表内，旧条件只看 missing_characters，横幅/弹窗均无
+# 补生成入口，只有黄字警告）。缺口口径扩到缺年龄/造型/分时期
+# 条目；补生成落盘后④优先读补充文件、弹窗显示补齐、已有图
+# 标过期不自动重生。
+EMPTY_LOOK_TABLE = (
+    "# 《测试剧》\n\n## 人物表\n\n"
+    "| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+    "|---|---|---|---|---|\n"
+    "| 张佳琳 |  | 董事长继承人 |  | 委屈痛苦、话少刀快 |\n"
+    "| 万鑫 |  | 张佳琳丈夫 |  | 爱赌博 |\n"
+    "| 路人甲 |  | 未出场配角 |  | 被提到 |\n\n"
+    "## 正文\n\n张佳琳走进工厂。\n")
+
+
+def test_empty_age_look_columns_need_supplement(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch, script=EMPTY_LOOK_TABLE)
+    d = product_drama.assets_status(p, "EP001")
+    ct = d["character_table"]
+    assert ct["found"] and ct["missing_characters"] == []
+    assert set(ct["missing_age_characters"]) == {"张佳琳", "万鑫"}
+    assert set(ct["missing_look_characters"]) == {"张佳琳", "万鑫"}
+    assert set(ct["incomplete_characters"]) == {"张佳琳", "万鑫"}
+    assert ct["needs_supplement"] is True
+    v = product_drama.character_table_view(p, "EP001")
+    assert set(v["incomplete_characters"]) == {"张佳琳", "万鑫", "路人甲"}
+    assert any("张佳琳 缺年龄/造型列" in w for w in v["warnings"])
+    pv = product_drama.generate_character_table(p, "EP001", preview=True)
+    assert set(pv["incomplete_characters"]) == {"张佳琳", "万鑫", "路人甲"}
+    assert "路人甲" in pv["characters"]  # 非资产人物一并覆盖不丢行
+    assert pv["needs_supplement"] is True and "标过期" in pv["stale_note"]
+
+
+def test_complete_table_no_supplement_prompt(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch, script=TABLE)
+    ct = product_drama.assets_status(p, "EP001")["character_table"]
+    assert ct["needs_supplement"] is False
+    assert ct["incomplete_characters"] == []
+    assert ct["missing_look_entries"] == []
+    v = product_drama.character_table_view(p, "EP001")
+    assert v["needs_supplement"] is False and v["warnings"] == []
+
+
+def test_missing_look_entry_needs_supplement(tmp_path, monkeypatch):
+    # 旧情形不回归：资产已拆换装后、表里只有前期造型条目
+    prompts = (
+        "## 段 1｜场 1｜雪街\n\n"
+        "**上传素材**：图 1 = `01_张佳琳_换装后.jpg`（张佳琳换装后造型）\n\n"
+        "```text\n张佳琳进店。\n```\n")
+    p = _proj(tmp_path, monkeypatch, script=TABLE)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        prompts, encoding="utf-8")
+    ct = product_drama.assets_status(p, "EP001")["character_table"]
+    assert ct["missing_characters"] == []
+    assert ct["missing_look_entries"] == ["张佳琳换装后"]
+    assert ct["needs_supplement"] is True
+
+
+def test_supplement_lands_and_assets_read_it(tmp_path, monkeypatch):
+    # 补生成落盘链路：独立人物表.md 最高优先级，④提示词读到新
+    # 造型、缺口清零、弹窗显示补齐、已有图过期、②正文不动
+    p = _proj(tmp_path, monkeypatch, script=EMPTY_LOOK_TABLE)
+    home = product_drama.asset_home(p.root, "EP001")
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "01_张佳琳.jpg").write_bytes(b"x")
+    filled = (
+        "## 人物表\n\n"
+        "| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+        "|---|---|---|---|---|\n"
+        "| 张佳琳 | 30 | 董事长继承人 | 素色针织衫+深色工装外套，"
+        "低马尾、几乎素颜 | 委屈痛苦、话少刀快 |\n"
+        "| 万鑫 | 33 | 张佳琳丈夫 | 起球深色卫衣，胡子拉碴 | 爱赌博 |\n"
+        "| 路人甲 | 45 | 未出场配角 | 灰色夹克，短发 | 被提到 |\n")
+
+    class _Reply:
+        text = filled
+        usage = {}
+
+    class _Client:
+        used_label = "mock"
+        def chat(self, messages, tools=None):
+            body = messages[1]["content"]
+            assert "重点补齐" in body and "张佳琳" in body
+            assert "只补缺失的年龄与造型" in body
+            return _Reply()
+
+    out = product_drama.generate_character_table(
+        p, "EP001", confirm=True, client=_Client())
+    assert out["status"] == "generated" and out["warning"] == ""
+    assert out["missing_fields"] == []
+    assert (p.root / "剧集" / "EP001" / "人物表.md").is_file()
+    script = (p.root / "剧集" / "EP001" / "剧本.md").read_text(
+        encoding="utf-8")
+    assert "素色针织衫" not in script  # 不覆盖②
+    d = product_drama.assets_status(p, "EP001")
+    assert d["character_table"]["needs_supplement"] is False
+    assert d["character_table"]["source"] == "人物表.md"
+    a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
+    assert "素色针织衫" in a["prompt_raw"] and "30岁" in a["prompt_raw"]
+    assert a["character_table_stale"] is True  # 已有图标过期不自动重生
+    v = product_drama.character_table_view(p, "EP001")
+    assert v["source"] == "人物表.md" and v["warnings"] == []
+    assert {r["name"]: r["look"] for r in v["characters"]}["张佳琳"]
+
+
+def test_supplement_still_incomplete_warns_and_muse_dedupes(
+        tmp_path, monkeypatch):
+    # 模型仍漏造型：明示 missing_fields，不静默当补齐
+    p = _proj(tmp_path, monkeypatch, script=EMPTY_LOOK_TABLE)
+
+    class _Reply:
+        text = EMPTY_LOOK_TABLE.split("## 人物表", 1)[1].join(
+            ["## 人物表", ""])
+        usage = {}
+
+    class _Client:
+        used_label = "mock"
+        def chat(self, messages, tools=None):
+            return _Reply()
+
+    out = product_drama.generate_character_table(
+        p, "EP001", confirm=True, client=_Client())
+    assert "张佳琳缺年龄/造型" in out["missing_fields"]
+    assert "覆盖不全" in out["warning"]
+    # Muse 套连点不重复建任务（生成中状态可见）
+    p2 = _proj(tmp_path / "m", monkeypatch, script=EMPTY_LOOK_TABLE,
+               suite="muse")
+    first = product_drama.generate_character_table(p2, "EP001")
+    second = product_drama.generate_character_table(p2, "EP001")
+    assert first["status"] == second["status"] == "muse_task"
+    assert second["task_id"] == first["task_id"]
+    assert second.get("deduped") is True
+    manifest = json.loads(
+        (p2.root / "剧集" / "EP001" / ".muse-tasks"
+         / f"{first['task_id']}.json").read_text(encoding="utf-8"))
+    assert "张佳琳" in manifest["params"]["incomplete_characters"]
+    assert "重点补齐" in manifest["prompt"]
+
+
+def test_frontend_supplement_button_wiring():
+    adapter = (Path(__file__).resolve().parent.parent / "web"
+               / "adapter.js").read_text(encoding="utf-8")
+    # ④横幅与人物表弹窗都按缺年龄/造型显示补生成按钮
+    assert "incomplete_characters" in adapter
+    assert "missing_look_entries" in adapter
+    assert "人物表缺年龄/造型" in adapter
+    assert adapter.count('data-char-table-gen="1"') >= 2
+    assert "重点补齐" in adapter and "标过期" in adapter

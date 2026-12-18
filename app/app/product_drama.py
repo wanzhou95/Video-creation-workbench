@@ -2088,6 +2088,42 @@ def load_character_table(project_root: Path, ep: str = "EP001") -> dict:
     return {"characters": merged, "sources": sources,
             "found": bool(merged)}
 
+
+def character_table_gaps(characters: dict, char_assets) -> dict:
+    """④人物资产 vs 人物表缺口：缺人 / 缺年龄 / 缺造型 / 缺分时期
+    造型条目。表里有人但年龄/造型列为空同样算缺（2026-12-18
+    丝瓜抹布：12 人五列齐全但年龄造型全空，旧条件只看缺人，
+    补生成按钮不出现）。char_assets=[(人名, 造型标签)]。"""
+    from . import pd_looks as _looks
+    missing, miss_age, miss_look, miss_entries = [], [], [], []
+    for base, tag in char_assets:
+        if not base:
+            continue
+        info = _looks.character_info(characters, base)
+        if not info:
+            if base not in missing:
+                missing.append(base)
+            continue
+        if not str(info.get("age") or "").strip() and base not in miss_age:
+            miss_age.append(base)
+        if not str(info.get("look") or "").strip():
+            if base not in miss_look:
+                miss_look.append(base)
+        elif tag and tag not in {
+                _looks.look_tag(x.get("label") or "")
+                for x in info.get("looks") or []}:
+            entry = f"{base}{tag}"
+            if entry not in miss_entries:
+                miss_entries.append(entry)
+    incomplete = list(dict.fromkeys(miss_age + miss_look))
+    return {"missing_characters": missing,
+            "missing_age_characters": miss_age,
+            "missing_look_characters": miss_look,
+            "missing_look_entries": miss_entries,
+            "incomplete_characters": incomplete,
+            "needs_supplement": bool(missing or incomplete
+                                     or miss_entries)}
+
 # 人物表查看/编辑：来源优先级与④读取一致（人物表.md 最高）。
 # 内嵌在①②剧本的只替换人物表区块，不动正文；写前备份历史，
 # expected_mtime 防冲突。编辑免费，不走付费拦截。
@@ -2184,19 +2220,32 @@ def character_table_view(p, ep: str = "EP001") -> dict:
         rows = [{k: info.get(k, "") for k in
                  ("name", "age", "identity", "look", "personality")}
                 for info in {id(v): v for v in table.values()}.values()]
+        miss_age = [r["name"] for r in rows if not r["age"]]
+        miss_look = [r["name"] for r in rows if not r["look"]]
+        warnings = []
+        for r in rows:
+            lack = [x for x, empty in (("年龄", not r["age"]),
+                                       ("造型", not r["look"])) if empty]
+            if lack:
+                warnings.append(f"{r['name']} 缺{'/'.join(lack)}列")
         return {"found": True, "parse_ok": bool(rows),
                 "source": fname,
                 "source_label": _CHARACTER_SOURCE_LABEL[fname],
                 "sources": merged["sources"],
                 "mtime": int(f.stat().st_mtime),
                 "characters": rows, "count": len(rows),
-                "raw": raw,
-                "warnings": [f"{r['name']} 缺造型列" for r in rows
-                             if not r["look"]]}
+                "raw": raw, "warnings": warnings,
+                "missing_age_characters": miss_age,
+                "missing_look_characters": miss_look,
+                "incomplete_characters": list(
+                    dict.fromkeys(miss_age + miss_look)),
+                "needs_supplement": bool(miss_age or miss_look)}
     return {"found": False, "parse_ok": False, "source": "",
             "source_label": "", "sources": merged["sources"],
             "mtime": 0, "characters": [], "count": 0, "raw": "",
-            "warnings": []}
+            "warnings": [], "missing_age_characters": [],
+            "missing_look_characters": [], "incomplete_characters": [],
+            "needs_supplement": True}
 
 
 def _character_stale_state_path(project_root: Path, ep: str) -> Path:
@@ -3361,10 +3410,14 @@ def assets_status(p, ep: str = "EP001") -> dict:
              else _settings.siliconflow_image_model if prov == "siliconflow"
              else _settings.minimax_image_model)
     from . import pd_looks as _looks2
-    char_names = [_looks2.normalize_character_name(
-        a.get("character") or a["name"], a["file"])[0]
-        for a in assets if a["kind"] == "character"
-        and not a.get("unreferenced")]
+    char_assets = []
+    for a in assets:
+        if a["kind"] != "character" or a.get("unreferenced"):
+            continue
+        _base, _tag = _looks2.normalize_character_name(
+            a.get("character") or a["name"], a["file"])
+        char_assets.append((_base, a.get("look_tag") or _tag))
+    gaps = character_table_gaps(characters, char_assets)
     return {"assets": assets, "missing": missing,
             "unreferenced": unreferenced,
             "unreferenced_count": len(unreferenced),
@@ -3379,8 +3432,7 @@ def assets_status(p, ep: str = "EP001") -> dict:
                 "sources": char_table["sources"],
                 "names": sorted({(v.get("name") or k)
                                   for k, v in characters.items()}),
-                "missing_characters": [n for n in dict.fromkeys(char_names)
-                                       if n not in characters]},
+                **gaps},
             "character_prompts": prompt_cache,
             "ready": bool(assets) and not missing,
             "segment_count": len(parsed["segments"]),
@@ -3824,6 +3876,23 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
     return body, note
 
 
+def _pending_character_table_task(p, ep: str):
+    """已有补生成人物表 Muse 任务排队/生成中则复用，不重复建
+    （生成中状态可见、防连点重复任务）。"""
+    task_dir = p.root / "剧集" / ep / ".muse-tasks"
+    if not task_dir.is_dir():
+        return None
+    for f in sorted(task_dir.glob("*.json"), reverse=True):
+        try:
+            t = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 坏任务文件跳过
+            continue
+        if t.get("mode") == "character_table" and \
+                t.get("status") in ("pending", "claimed", "generating"):
+            return t.get("task_id")
+    return None
+
+
 def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
                              confirm: bool = False, preview: bool = False,
                              client=None) -> dict:
@@ -3842,11 +3911,39 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
     if not docs:
         raise ValueError("还没有①原剧本/②剧本/③段提示词，"
                          "先生成或上传剧本，再补生成人物表")
+    # 已有补生成文件也作输入：再次补生成时保留其中已补内容，
+    # 不因只读剧本把上次补的造型丢掉（点了仍未补齐的防线）
+    supplement = ep_dir / "人物表.md"
+    if supplement.is_file() and supplement.stat().st_size > 0:
+        docs.append(("人物表.md", supplement))
     parsed = load_segments(p.root, ep)
-    names = [((a.get("character") or "") + (a.get("look_tag") or ""))
-             or a["name"]
-             for a in extract_assets(parsed) if a["kind"] == "character"]
+    from . import pd_looks as _looks_g
+    asset_names = [((a.get("character") or "") + (a.get("look_tag") or ""))
+                   or a["name"]
+                   for a in extract_assets(parsed)
+                   if a["kind"] == "character"]
     existing = load_character_table(p.root, ep)
+    # 覆盖范围 = ④资产人物 + 现有表全部人物（非资产人物如未出场
+    # 配角也一并补齐，补生成文件成为主来源后不丢行）
+    names = list(dict.fromkeys(asset_names))
+    _covered = {_looks_g.normalize_character_name(n)[0] for n in names}
+    for info in {id(v): v for v in existing["characters"].values()}.values():
+        nm = info.get("name") or ""
+        if nm and nm not in _covered:
+            names.append(nm)
+            _covered.add(nm)
+    gaps = character_table_gaps(
+        existing["characters"],
+        [_looks_g.normalize_character_name(n) for n in asset_names])
+    _table_rows = {id(v): v
+                   for v in existing["characters"].values()}.values()
+    incomplete = list(dict.fromkeys(
+        gaps["incomplete_characters"]
+        + [r["name"] for r in _table_rows
+           if not str(r.get("age") or "").strip()
+           or not str(r.get("look") or "").strip()]))
+    stale_note = ("补齐后④人物图提示词带新年龄/造型，已生成的人物图"
+                  "可能标过期、需重新生成（生图费用另计，不自动重生）")
     instruction = (
         "根据现有剧本文档补生成人物表，只输出 Markdown 人物表，"
         "不要解释、不要代码围栏。\n"
@@ -3855,6 +3952,9 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
            "不要只写括号别名；每套造型在造型列用标签分开写，如"
            "前期（场景）：…；换装后（场景）：…）："
            + "、".join(dict.fromkeys(names)) + "\n" if names else "")
+        + ("重点补齐缺年龄/造型的人物：" + "、".join(incomplete)
+           + "（已有表格的身份/性格/功能逐字保留、已写明的年龄/"
+             "造型不改写，只补缺失的年龄与造型）\n" if incomplete else "")
         + "已有文档写明的年龄/身份/隐藏信息/外貌逐字保留；文档没写明"
           "的造型按人物身份、年龄与剧情合理推断（服装状态/发型/妆容/"
           "配饰标志物齐全，禁止「普通服装」等空话），不编造与剧本矛盾"
@@ -3878,10 +3978,23 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
                              "输出约¥4/百万，闲时），一份人物表预计"
                              "几分钱；确认后才调用",
                 "characters": list(dict.fromkeys(names)),
+                "incomplete_characters": incomplete,
+                "missing_characters": gaps["missing_characters"],
+                "missing_look_entries": gaps["missing_look_entries"],
+                "needs_supplement": bool(gaps["needs_supplement"]
+                                         or incomplete),
+                "stale_note": stale_note,
                 "existing_sources": existing["sources"],
                 "target": f"剧集/{ep}/人物表.md"}
     target = ep_dir / "人物表.md"
     if suite == "muse":
+        pending = _pending_character_table_task(p, ep)
+        if pending:
+            return {"suite": "muse", "status": "muse_task",
+                    "task_id": pending, "deduped": True,
+                    "target": f"剧集/{ep}/人物表.md",
+                    "note": "已有补生成人物表 Muse 任务在排队/生成中，"
+                            "不重复建；巡检回写后刷新④查看"}
         task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
         manifest = {
             "task_id": task_id, "suite": "muse", "kind": "text",
@@ -3890,7 +4003,10 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
             "node": {"type": "character_table", "id": "人物表",
                      "label": "补生成人物表"},
             "asset": None, "prompt": instruction, "negative_prompt": "",
-            "params": {"character_table": True},
+            "params": {"character_table": True,
+                       "incomplete_characters": incomplete,
+                       "missing_look_entries":
+                           gaps["missing_look_entries"]},
             "inputs": [{"path": f"剧集/{ep}/{f}", "role": "script",
                         "label": f} for f, _ in docs],
             "references": [],
@@ -3942,24 +4058,33 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
     target.write_text(text + "\n", encoding="utf-8")
     parsed_table = parse_character_table(text)
     from . import pd_looks as _looks4
-    missing_chars, missing_looks = [], []
+    missing_chars, missing_looks, missing_fields = [], [], []
     for raw_name in dict.fromkeys(names):
         base, tag = _looks4.normalize_character_name(raw_name)
         info = _looks4.character_info(parsed_table, base)
         if not info:
             if base and base not in missing_chars:
                 missing_chars.append(base)
-        elif tag and tag not in {
+            continue
+        lack = [x for x, empty in
+                (("年龄", not str(info.get("age") or "").strip()),
+                 ("造型", not str(info.get("look") or "").strip()))
+                if empty]
+        if lack and f"{base}缺{'/'.join(lack)}" not in missing_fields:
+            missing_fields.append(f"{base}缺{'/'.join(lack)}")
+        if tag and str(info.get("look") or "").strip() and tag not in {
                 _looks4.look_tag(x.get("label") or "")
                 for x in info.get("looks") or []}:
             missing_looks.append(f"{base}{tag}")
     warning = ""
-    if missing_chars or missing_looks:
+    if missing_chars or missing_looks or missing_fields:
         warning = ("补生成人物表覆盖不全："
                    + ("缺人物 " + "、".join(missing_chars) + "；"
                       if missing_chars else "")
                    + ("缺造型条目 " + "、".join(missing_looks) + "；"
                       if missing_looks else "")
+                   + ("、".join(missing_fields) + "；"
+                      if missing_fields else "")
                    + "④仍会报缺，请再点补生成或手动编辑人物表补齐")
     return {"suite": "api", "status": "generated",
             "model": getattr(client, "used_label", ""),
@@ -3969,6 +4094,8 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
                                    for k, v in parsed_table.items()}),
             "missing_characters": missing_chars,
             "missing_looks": missing_looks,
+            "missing_fields": missing_fields,
+            "stale_note": stale_note,
             "warning": warning}
 
 

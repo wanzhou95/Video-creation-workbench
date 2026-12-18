@@ -971,6 +971,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   const charTableBanner = d => {
     const ct = (d && d.character_table) || {};
     const miss = ct.missing_characters || [];
+    const incomplete = ct.incomplete_characters || [];
+    const missEntries = ct.missing_look_entries || [];
+    const needGen = miss.length || incomplete.length ||
+      missEntries.length || !ct.found;
     const head = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0">' +
       '<b>👥 人物表</b>' +
       (ct.found
@@ -980,15 +984,22 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         : '<span class="hint" style="margin:0;color:#e8c476">还没有人物表，人物图年龄/发型/服装可能随机</span>') +
       '<button class="btn btn-ghost btn-sm" data-char-table-open="1">' +
       (ct.found ? '查看 / 编辑人物表' : '新建人物表') + '</button>' +
-      (miss.length || !ct.found
+      (needGen
         ? '<button class="btn btn-primary btn-sm" data-char-table-gen="1">补生成人物表</button>' : '') +
       '</div>';
-    const warn = miss.length
-      ? '<div class="hint" style="color:#e8c476;margin:8px 0;line-height:1.6">' +
-        '⚠ 缺人物表：' + esc(miss.join('、')) +
-        ' 不在人物表里，人物图提示词仅来自段提示词线索。' +
-        '点上方「查看 / 编辑人物表」补行，或补生成人物表' +
-        '（读现有剧本生成独立人物表.md，不覆盖剧本）</div>'
+    const warnParts = [];
+    if (miss.length) warnParts.push('缺人物表：' + miss.join('、') +
+      ' 不在人物表里，人物图提示词仅来自段提示词线索');
+    if (incomplete.length) warnParts.push('人物表缺年龄/造型：' +
+      incomplete.join('、') + '（年龄/造型列为空，人物图长相服装可能随机）');
+    if (missEntries.length) warnParts.push('缺分时期造型条目：' +
+      missEntries.join('、'));
+    const warn = warnParts.length
+      ? '<div class="hint" style="color:#e8c476;margin:8px 0;line-height:1.6">⚠ ' +
+        esc(warnParts.join('；')) +
+        '。点上方「补生成人物表」只补年龄+造型（保留已有身份/性格，' +
+        '生成独立人物表.md 不覆盖剧本），或「查看 / 编辑人物表」手动补；' +
+        '补齐后已生成的人物图可能标过期需重新生成（费用另计，不自动重生）</div>'
       : '';
     const cp = (d && d.character_prompts) || {};
     const cpRow = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0">' +
@@ -1078,6 +1089,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         (mode !== 'edit' && mode !== 'rawedit'
           ? '<button class="btn btn-ghost" data-ct="rawedit">原文编辑</button>' : '') +
         '<button class="btn btn-ghost" data-ct="close">关闭</button>' +
+        (((view.incomplete_characters || []).length || !view.found)
+          ? '<button class="btn btn-primary" data-char-table-gen="1">补生成人物表</button>' : '') +
         (mode === 'view'
           ? '<button class="btn btn-primary" data-ct="edit">✏️ 编辑人物表</button>'
           : '<button class="btn btn-primary" data-ct="save">保存人物表</button>') +
@@ -1134,6 +1147,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           }
         }
       });
+      bindCharTableGen(el, ep, async () => {
+        close(); if (onDone) await onDone();
+      });
     };
     paint();
   };
@@ -1163,14 +1179,23 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             rows: [{ label: '模型', value: pv.model || '' },
               { label: '费用', value: pv.cost_note || '', tone: 'cost' },
               { label: '覆盖人物', value: (pv.characters || []).join('、') || '剧本全部人物' },
-              { label: '写回', value: (pv.target || '人物表.md') + '（不覆盖剧本）' }] });
+              ((pv.incomplete_characters || []).length
+                ? { label: '重点补齐', value: '缺年龄/造型：' + pv.incomplete_characters.join('、') +
+                    '（只补年龄+造型，保留已有身份/性格）' } : null),
+              ((pv.missing_look_entries || []).length
+                ? { label: '缺造型条目', value: pv.missing_look_entries.join('、') } : null),
+              { label: '写回', value: (pv.target || '人物表.md') + '（独立补充文件，④优先读，不覆盖剧本）' },
+              (pv.stale_note ? { label: '影响', value: pv.stale_note } : null)
+            ].filter(Boolean) });
           if (!ok) { btn.disabled = false; btn.textContent = label0; return; }
           btn.textContent = pv.suite === 'muse' ? '建任务中…' : '生成中…';
           const r = await api(base, { method: 'POST',
             body: JSON.stringify({ confirm: pv.suite !== 'muse' }) });
           notify(r.status === 'muse_task'
-            ? '已建 Muse 人物表任务 ' + r.task_id + '，巡检回写后刷新④，人物图提示词自动带人物表'
+            ? (r.deduped ? '已有补生成人物表任务在排队/生成中（' + r.task_id + '），不重复建；巡检回写后刷新④'
+                          : '已建 Muse 人物表任务 ' + r.task_id + '，巡检回写后刷新④，人物图提示词自动带人物表')
             : '人物表已生成：' + r.target + '，刷新④后人物图提示词带年龄/造型'
+              + (r.stale_note ? '；' + r.stale_note : '')
               + (r.warning ? '。⚠️ ' + r.warning : ''));
           if (onDone) await onDone();
         } catch (e) {
@@ -7277,7 +7302,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           .then(v => {
             const hint = bar.querySelector('.hint');
             if (hint) hint.textContent = v.found
-              ? '共 ' + v.count + ' 人 · 来源：' + v.source_label + '（④人物图按此表生成）'
+              ? '共 ' + v.count + ' 人 · 来源：' + v.source_label + '（④人物图按此表生成）' +
+                ((v.incomplete_characters || []).length
+                  ? '；⚠ 缺年龄/造型：' + v.incomplete_characters.join('、') +
+                    '，点「查看 / 编辑人物表」里补生成' : '')
               : '还没有人物表，点右侧新建或到④补生成';
           })
           .catch(e => {
