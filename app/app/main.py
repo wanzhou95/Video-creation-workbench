@@ -3323,13 +3323,22 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
     todo = [x for x in status["segments"] if not x["missing"]
             and not x.get("ref_over_limit")
             and not x.get("duplicate_body")
+            and not x.get("duplicate_dialogue")
             and (not body.only_missing or not x["versions"])]
     skipped = [{"index": x["index"], "missing": x["missing"]}
                for x in status["segments"] if x["missing"]]
     skipped += [{"index": x["index"], "missing": [],
                  "reason": "正文与其它段完全重复（疑似复制凑时长），"
-                           "已拦截不提交不扣费，回③重写指定段"}
-                for x in status["segments"] if x.get("duplicate_body")]
+                           "已拦截不提交不扣费，回③删段或重写指定段"}
+                for x in status["segments"] if x.get("duplicate_body")
+                and not x.get("duplicate_dialogue")]
+    skipped += [{"index": x["index"], "missing": [],
+                 "reason": "台词与其它段完全重复（"
+                           + "=".join(x.get("duplicate_dialogue_with")
+                                      or [])
+                           + "），已拦截不提交不扣费，回③删段或重写指定段"}
+                for x in status["segments"]
+                if x.get("duplicate_dialogue")]
     skipped += [{"index": x["index"], "missing": [],
                  "ref_over_limit": x.get("ref_over_limit"),
                  "ref_counts": x.get("ref_counts"),
@@ -3340,6 +3349,14 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
     if not status["segments"]:
         raise HTTPException(400, "还缺③段提示词：先去③生成段提示词，再生成段视频")
     if not todo and skipped:
+        dup = [x["index"] for x in skipped
+               if "完全重复" in (x.get("reason") or "")]
+        miss0 = sorted({m for x in skipped for m in x["missing"]})
+        if dup and not miss0:
+            raise HTTPException(
+                400, f"段{'、'.join(map(str, dup))} 正文/台词与其它段"
+                     "完全重复，提交已拦截不扣费：回③删段或重写指定段"
+                     "后再一键生成")
         over = [x["index"] for x in skipped if x.get("ref_over_limit")]
         miss = sorted({m for x in skipped for m in x["missing"]})
         if over and not miss:
@@ -3859,6 +3876,42 @@ def product_drama_rewrite_apply(pid: str, body: RewriteSegmentsIn,
     try:
         return product_drama.apply_rewrite_segments(
             _project(pid), ep, body.spec, body.candidate_text,
+            expected_mtime=body.expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class DeleteSegmentsIn(BaseModel):
+    spec: str = ""
+    expected_mtime: int | None = None
+
+
+@app.post("/api/projects/{pid}/product-drama/segment-prompts/delete-preview")
+def product_drama_delete_segments_preview(pid: str,
+                                          body: DeleteSegmentsIn,
+                                          ep: str = "EP001"):
+    """安全删段·预览（不写盘不计费）：删后段数/总时长/台词覆盖
+    变化/受影响选定版/段号映射/拦截项，确认框明示后才执行。"""
+    try:
+        return product_drama.delete_segments_preview(
+            _project(pid), ep, body.spec)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/segment-prompts/delete")
+def product_drama_delete_segments(pid: str, body: DeleteSegmentsIn,
+                                  ep: str = "EP001"):
+    """安全删段·确认执行：备份旧③+旧段版本.json、删段+段号重排+
+    版本登记映射迁移；不删视频文件、不触发生成、不计费。生成中
+    （阶段引擎/段批次）拒绝，避免与在途任务按旧段号回写冲突。"""
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再删段")
+    if _active_segment_job(pid, ep):
+        raise HTTPException(409, "有段视频正在生成中，先等生成结束或取消批次后再删段")
+    try:
+        return product_drama.delete_segments(
+            _project(pid), ep, body.spec,
             expected_mtime=body.expected_mtime)
     except ValueError as e:
         raise HTTPException(400, str(e))
