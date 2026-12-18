@@ -81,3 +81,45 @@ def test_old_full_width_tall_card_gone():
     # 旧写法：工作室每段一个 panel-box 整行、节点每段整行大卡 + 常开大 textarea
     assert '<div class="panel-box" style="margin-top:10px"><h3>段${s.index}' not in ADAPTER
     assert "border-radius:12px;padding:12px;margin-bottom:10px" not in ADAPTER.split("sd.segments.map(sg => {")[1].split("}).join('')")[0]
+
+
+def test_seg_actions_two_rows_compact():
+    # 四按钮压两行：主行生成+下载，次行版本 chip+恢复/解除
+    assert ".seg-card .seg-actions{display:flex;flex-direction:column" in ADAPTER
+    assert "seg-act-row seg-act-main" in ADAPTER
+    assert "seg-act-row seg-act-sub" in ADAPTER
+    assert ADAPTER.count("seg-act-main") >= 3  # CSS + 工作室 + 节点
+    # 已选定是状态 chip 不是大号可点按钮；其他版本小 chip 点选
+    assert "✓ 已选定 v" in ADAPTER
+    assert "seg-ver-chip is-selected" in ADAPTER
+    assert "'选 v' + v.version" in ADAPTER
+    assert "v${v.version}${v.version === s.selected ? ' ✓选定' : ''}" not in ADAPTER
+
+
+def test_recover_button_only_when_needed():
+    # 与后端 recover-provider 对齐：成功下载选定后不显示恢复按钮
+    assert "['error', 'cancelled'].includes(s.job.status) || segJobUnknown(s)" in ADAPTER
+    assert "s.job.recoverable_task_id" in ADAPTER
+    # 无选定版/状态不明醒目，已有选定版弱化小按钮，文案缩短
+    assert "const segRecoverUrgent" in ADAPTER
+    assert "↩ 恢复下载（不扣费）" in ADAPTER
+    assert "seg-recover-btn is-urgent" in ADAPTER
+    assert '">按平台任务号恢复下载</button>' not in ADAPTER
+
+
+def test_select_version_incremental_no_reload():
+    # 点选定只更新本卡+计数，不整页 reload/openNodeWorkbench
+    assert "const segSelectVersion = async (scope, s, version)" in ADAPTER
+    assert "const segSyncCard = (scope, s)" in ADAPTER
+    assert "const segRefreshCounts = scope" in ADAPTER
+    assert "已是选定版 v" in ADAPTER
+    # 旧整页刷新绑定已删除（工作室 reload / 节点 openNodeWorkbench）
+    assert "box.querySelectorAll('.pdSelVer')" not in ADAPTER
+    assert "body.querySelectorAll('[data-node-seg-sel]')" not in ADAPTER
+    assert "box.querySelectorAll('.pdRecoverSeg')" not in ADAPTER
+    assert "body.querySelectorAll('[data-node-seg-recover]')" not in ADAPTER
+    # 委托接管选版/恢复/解除，生成提交后增量轮询
+    assert "scope.dataset.segActBound" in ADAPTER
+    assert "segMarkRunning(box, seg)" in ADAPTER
+    assert "segMarkRunning(segBox, seg)" in ADAPTER
+    assert "选版失败：" in ADAPTER
