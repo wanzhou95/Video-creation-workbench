@@ -2254,13 +2254,14 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
         errs = instruction_errors(stage, p.ep_dir(ep), instr)
         if stage == "segment-prompts":
             from . import product_drama as _pd
-            _model = str((p.product_drama() or {}).get("target_model") or "wan3")
+            _model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
             _parsed = _pd.parse_segment_prompts(f.read_text(encoding="utf-8", errors="replace"))
             _chars = _pd.load_character_table(p.root, ep)["characters"]
             _strict = not (instr or "").lstrip().startswith("续写补齐")
             errs = errs + _pd.validate_segments(
                 _parsed, _model, require_mounts=_strict,
-                require_segment_negative=_strict, characters=_chars)
+                require_segment_negative=_strict, characters=_chars,
+                script_text=_pd.load_script_text(p.root, ep))
         if errs:
             raise NodeError("checker 软门禁未通过，修正回写后再确认：" + "；".join(errs))
         return

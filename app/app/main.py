@@ -2236,7 +2236,9 @@ def product_drama_settings(pid: str):
         cfg = {**cfg, "text_provider": "ark"}
         _sf_notice = "原选硅基流动已下线，已回落火山方舟 DeepSeek"
     cfg = {**cfg, "target_model": PD_MODEL, "resolution": PD_RESOLUTION}
-    target = float(cfg.get("target_seconds") or product_drama.DEFAULT_TARGET_SECONDS)
+    _script = product_drama.load_script_text(p.root, "EP001")
+    _dur = product_drama.effective_target_seconds(cfg, _script)
+    target = _dur["seconds"]
     full = json.loads(p.config_path.read_text(encoding="utf-8"))
     try:
         resolution = _pd_resolution(model, cfg=cfg)
@@ -2247,11 +2249,13 @@ def product_drama_settings(pid: str):
             "models": {PD_MODEL: product_drama.VIDEO_MODELS[PD_MODEL]},
             "running_stage": (_holder or {}).get("stage") or "",
             "resolution": resolution,
+            "duration_source": _dur,
             "plan": product_drama.plan_segments(target, model),
             "completeness": product_drama.segment_completeness(
                 product_drama.load_segments(p.root, "EP001"), target, model,
                 characters=product_drama.load_character_table(
-                    p.root, "EP001")["characters"]),
+                    p.root, "EP001")["characters"],
+                script_text=_script),
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
             "text_models": settings.text_channel_options(),
@@ -3283,9 +3287,14 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
         raise HTTPException(400, str(e))
     todo = [x for x in status["segments"] if not x["missing"]
             and not x.get("ref_over_limit")
+            and not x.get("duplicate_body")
             and (not body.only_missing or not x["versions"])]
     skipped = [{"index": x["index"], "missing": x["missing"]}
                for x in status["segments"] if x["missing"]]
+    skipped += [{"index": x["index"], "missing": [],
+                 "reason": "正文与其它段完全重复（疑似复制凑时长），"
+                           "已拦截不提交不扣费，回③重写指定段"}
+                for x in status["segments"] if x.get("duplicate_body")]
     skipped += [{"index": x["index"], "missing": [],
                  "ref_over_limit": x.get("ref_over_limit"),
                  "ref_counts": x.get("ref_counts"),
@@ -3755,6 +3764,59 @@ def product_drama_segment_prompts_fix_mounts(pid: str, ep: str = "EP001"):
         raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再补挂")
     try:
         return product_drama.fix_segment_mounts(_project(pid), ep)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class RewriteSegmentsIn(BaseModel):
+    spec: str = ""
+    suite: str | None = None
+    confirm: bool = False
+    instruction: str = ""
+    candidate_text: str = ""
+    expected_mtime: int | None = None
+
+
+@app.post("/api/projects/{pid}/product-drama/segment-prompts/rewrite")
+def product_drama_rewrite_segments(pid: str, body: RewriteSegmentsIn,
+                                   request: Request, ep: str = "EP001"):
+    """重写指定段·生成候选：Muse ¥0 建队列任务；付费文本 confirm
+    后调用返回候选+台词覆盖/语速校验报告，不直接写回③。"""
+    p = _project(pid)
+    suite = node_layer.effective_suite(p, ep, body.suite)
+    if suite != "muse":
+        _require_paid(request)
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再重写")
+    try:
+        return product_drama.rewrite_segments_preview(
+            p, ep, body.spec, suite=suite, confirm=body.confirm,
+            instruction=body.instruction)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/projects/{pid}/product-drama/segment-prompts/rewrite-candidate")
+def product_drama_rewrite_candidate(pid: str, spec: str,
+                                    ep: str = "EP001"):
+    """查看重写候选（Muse 回写后）：只预览校验，不写回。"""
+    try:
+        return product_drama.rewrite_segments_candidate(
+            _project(pid), ep, spec)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/segment-prompts/rewrite-apply")
+def product_drama_rewrite_apply(pid: str, body: RewriteSegmentsIn,
+                                ep: str = "EP001"):
+    """确认写回重写候选：只替换指定段，旧版备份历史/，不计费。"""
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再写回")
+    try:
+        return product_drama.apply_rewrite_segments(
+            _project(pid), ep, body.spec, body.candidate_text,
+            expected_mtime=body.expected_mtime)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

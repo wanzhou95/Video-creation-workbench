@@ -12,7 +12,7 @@ SEG = """## 段 {n}｜场 1｜街道 · 段{n}
 **上传素材**：图 1 = `s1_街道.jpg`（场景首帧）、图 2 = `01_小林.jpg`（小林）
 
 ```
-写实短剧，街道。11.8 秒，六个分镜。人物参考图2，场景参考图1。
+写实短剧，街道第{n}处。11.8 秒，六个分镜。人物参考图2，场景参考图1。
 分镜1（0-2s）：全景。
 分镜2（2-3.9s）：中景。
 分镜3（3.9-5.9s）：近景。
@@ -33,14 +33,16 @@ def _doc(n, placeholder=False):
 
 
 def test_completeness_gap_23_of_54():
-    # 新口径按总时长对齐：23×11.8=271.4s，还差 358.6s，
-    # 按平均约 12s/段规划续写 30 段（段24–53），不再固定 54 段
+    # 2026-12-18 新口径：完成=台词全覆盖+无重复+段号完整，
+    # 总时长偏差只警告不续写凑数；无②时段号无缺口即不续写，
+    # 占位行仍判未完成。remaining 仅作偏差参考保留。
     parsed = pd.parse_segment_prompts(_doc(23, placeholder=True))
     comp = pd.segment_completeness(parsed, 630, "seedance-2.5")
-    assert comp["target_count"] == 53 and comp["actual_count"] == 23
-    assert comp["missing_count"] == 30 and comp["complete"] is False
+    assert comp["actual_count"] == 23
+    assert comp["missing_count"] == 0 and comp["complete"] is False
     assert comp["remaining_seconds"] == 358.6
-    assert comp["missing_segments"] == list(range(24, 54))
+    assert comp["missing_segments"] == []
+    assert "偏差" in comp["duration_warning"]
     assert comp["placeholder_count"] == 1
     assert any("占位符" in e for e in pd.validate_segments(parsed, "seedance-2.5"))
 
@@ -66,8 +68,9 @@ def test_stage_completeness_segment_and_script(tmp_path):
                          "target_model": "seedance-2.5"})
     ep = p.ep_dir("EP001")
     (ep / "视频提示词.md").write_text(_doc(23, placeholder=True), encoding="utf-8")
+    # 无②剧本且段号无缺口：不因总时长不足打回续写凑数
     errs = _stage_completeness(p, "EP001", "segment-prompts")
-    assert any("总时长不足" in e and "358.6" in e for e in errs)
+    assert not any("总时长不足" in e for e in errs)
     (ep / "原剧本.md").write_text(
         "### 场 1｜街道｜0:00–0:48\n正文\n### 场 2｜店｜0:48–2:15\n正文\n",
         encoding="utf-8")
@@ -85,7 +88,7 @@ def test_frontend_completeness_wiring():
     js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
         encoding="utf-8")
     assert "pdCompletenessHtml" in js and "pdContinueSegs" in js
-    assert "续写补齐" in js and "总时长不足" in js
+    assert "续写补齐台词" in js and "台词覆盖" in js
 
 
 def test_completeness_counts_unique_not_entries():
@@ -96,8 +99,9 @@ def test_completeness_counts_unique_not_entries():
                                    "seedance-2.5")
     assert comp["entry_count"] == 53 and comp["actual_count"] == 41
     assert comp["duplicate_segments"] == [f"段{i}" for i in range(36, 42)]
-    assert comp["missing_segments"] == list(range(42, 55))
-    assert comp["missing_count"] == 13 and comp["complete"] is False
+    # 新口径：重复条目判未完成，但不按总时长规划续写段号
+    assert comp["missing_segments"] == []
+    assert comp["missing_count"] == 0 and comp["complete"] is False
     assert comp["total_seconds"] == round(41 * 11.8, 1)
 
 
@@ -115,7 +119,7 @@ def test_cleanup_duplicate_segments_keeps_latest_and_backup(tmp_path):
     comp = pd.segment_completeness(pd.load_segments(p.root, "EP001"), 630,
                                    "seedance-2.5")
     assert comp["duplicate_count"] == 0 and comp["placeholder_count"] == 0
-    assert comp["missing_segments"] == list(range(42, 55))
+    assert comp["missing_segments"] == [] and comp["complete"] is True
 
 
 def test_regenerate_first_write_must_overwrite_and_no_dup_append(tmp_path):
@@ -156,7 +160,7 @@ def test_continue_append_only_missing_segments(tmp_path):
 def test_frontend_banner_states_wiring():
     js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
         encoding="utf-8")
-    for s in ("唯一段号已有", "段数超额", "清理重复并续写补齐",
+    for s in ("唯一段号已有", "段数超额", "清理重复并续写补齐台词",
               "pdCleanupSegs", "cleanup-duplicates", "running_stage",
               "段提示词生成中"):
         assert s in js, s
@@ -173,7 +177,7 @@ def test_strip_placeholder_both_wordings_keeps_body():
     assert parsed["placeholder_count"] == 4
     comp = pd.segment_completeness(parsed, 630, "seedance-2.5")
     assert comp["actual_count"] == 51
-    assert comp["missing_segments"] == [52, 53, 54]
+    assert comp["missing_segments"] == [] and comp["complete"] is False
 
 
 def test_write_tool_strips_placeholder_and_rejects_pure(tmp_path):

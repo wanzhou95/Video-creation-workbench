@@ -97,10 +97,11 @@ UNIVERSAL_NEGATIVE = (
     "no modern objects in period scenes, no wrong-era props"
 )
 
-# ③段时长口径（2026-12-16 用户定）：默认约 12 秒、按剧情变，
-# 单段严格 5–28 秒（API 上限 4–30 秒，留余量）；模型上限更低时
-# 取交集（如 Seedance 2.0/H3 上限 15 秒）。总时长对齐项目目标，
-# 段数只是按平均段长推导的估算，不再固定 11.8 秒/固定段数。
+# ③段时长口径（2026-12-18 用户定版）：段时长由台词量+情绪语速+
+# 动作反应决定，单段严格 5–28 秒内自由拉长/缩短，禁止默认12s锚定
+# （API 上限 4–30 秒，留余量；模型上限更低时取交集）。
+# SEGMENT_DEFAULT_SECONDS 仅作无逐镜时长旧文档的解析兜底与规划
+# 估算中位值，不是生成指标；段数/总时长是台词的自然结果。
 SEGMENT_DEFAULT_SECONDS = 12.0
 SEGMENT_DURATION_MIN = 5.0
 SEGMENT_DURATION_MAX = 28.0
@@ -116,7 +117,8 @@ REF_IMAGE_HARD_MAX = 10
 REF_VIDEO_HARD_MAX = 5
 REF_AUDIO_HARD_MAX = 5
 LOOK_TAGS = ("童年", "少年", "青年", "中年", "老年", "伪装",
-             "前期", "后期", "初期", "中期", "末期")
+             "前期", "后期", "初期", "中期", "末期",
+             "十年前", "多年后", "长大后", "现在", "过去", "当年")
 
 
 def ref_limits(model: str) -> dict:
@@ -163,11 +165,11 @@ def default_resolution(model: str) -> str:
 
 def plan_segments(target_seconds: float, model: str = "wan3",
                   segment_seconds: float | None = None) -> dict:
-    """目标时长 → 段数估算：默认平均约 12s/段、单段 5–28s 按剧情变。
+    """目标时长 → 段数估算区间（仅规划参考，不是生成硬指标）。
 
-    count 只是规划估算（总时长/平均段长），最终完整性按总时长对齐
-    判定，不要求恰好写满 count 段；durations 是等分参考，实际每段
-    按剧情在 duration_min–duration_max 内浮动。
+    段时长由台词量+情绪语速决定（5–28s 自由拉长/缩短，禁止
+    默认12s锚定）；count 用中位段长估算并给出 count_range，
+    完整性按台词全覆盖+无重复+段号完整判定，不按段数/总时长。
     """
     lo, hi = segment_duration_range(model)
     avg = float(segment_seconds or SEGMENT_DEFAULT_SECONDS)
@@ -184,6 +186,10 @@ def plan_segments(target_seconds: float, model: str = "wan3",
     ad_start = math.floor(count * AD_WINDOW[0]) + 1
     ad_end = max(ad_start, math.ceil(count * AD_WINDOW[1]))
     return {"model": model, "target_seconds": target, "segment_seconds": avg,
+            "count_range": [max(1, math.ceil(target / hi)),
+                            max(1, math.ceil(target / lo))],
+            "plan_note": "段数仅估算区间：段时长由台词量+情绪语速决定"
+                         "（5–28s），不锚定12s，段数是结果不是指标",
             "average_seconds": round(target / count, 1),
             "duration_min": lo, "duration_max": hi,
             "count": count, "durations": durations,
@@ -978,17 +984,355 @@ def cleanup_placeholder_doc(p, ep: str, filename: str) -> dict:
     return {"placeholder_removed": removed, "backup": backup}
 
 
+# ------------------------------------------------------------ 台词完整/语速/重复校验
+# 2026-12-18 用户定版：③台词必须逐句完整、时长由台词量+情绪语速决定，
+# 禁止为凑总时长拖慢/压缩语速、禁止复制已有段凑数、禁止默认12s锚定。
+# 语速分档（字/秒，含句内自然换气；句末停顿另加）：
+SPEECH_RATES = {
+    "平静叙事": 5.6, "喜悦轻快": 6.2, "急促怒斥": 6.0,
+    "悲伤哽咽": 4.6, "迟疑沉思": 4.8, "口播带货": 6.0,
+}
+_EMOTION_KEYWORDS = [
+    ("悲伤哽咽", ("悲伤", "哽咽", "哭", "含泪", "眼眶红", "声音发抖",
+                  "发颤", "低语", "轻声", "压低声音", "声音放轻", "哽")),
+    ("急促怒斥", ("怒", "喊", "吼", "急促", "催促", "厉声", "呵斥",
+                  "质问", "激动地喊")),
+    ("喜悦轻快", ("喜悦", "笑着", "笑", "高兴", "轻快", "兴奋", "开心")),
+    ("迟疑沉思", ("迟疑", "沉思", "犹豫", "停顿", "沉默", "想了想",
+                  "缓缓", "慢慢说")),
+    ("口播带货", ("口播", "对镜头", "家人们", "朋友们", "赶紧拍",
+                  "左下角")),
+]
+_DIALOGUE_SKIP_SPEAKERS = {
+    "场景", "人物", "画面", "台词", "音效", "风格", "负向", "时间",
+    "地点", "镜头", "分镜", "旁白说明", "备注", "说明", "目标",
+    "产品", "卖点", "价格", "人物表", "场景表", "梗概", "植入说明",
+}
+
+
+def dialogue_emotion(text: str) -> str:
+    """情绪标注/语气词 → 语速档；无标注按平静叙事（校验时明示）。"""
+    t = str(text or "")
+    m = re.search(r"情绪\s*[:：]\s*([^\s，。；;）)]+)", t)
+    if m:
+        for name in SPEECH_RATES:
+            if name[:2] in m.group(1) or m.group(1)[:2] in name:
+                return name
+    for name, kws in _EMOTION_KEYWORDS:
+        if any(k in t for k in kws):
+            return name
+    return "平静叙事"
+
+
+def normalize_dialogue(text: str) -> str:
+    """台词归一化：只留文字/字母/数字，去标点空白引号，供逐字覆盖匹配。"""
+    return re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]+", "", str(text or ""))
+
+
+def _clean_dialogue_line(text: str) -> str:
+    t = str(text or "").strip().strip("*_`> ")
+    t = re.sub(r"^【(?:广告植入|铺垫)】\s*", "", t)
+    t = re.sub(r"^[“「『\"']|[”」』\"']$", "", t.strip())
+    return t.strip()
+
+
+def extract_script_dialogues(script_text: str) -> list[dict]:
+    """从②剧本提取对白行（宁可少报，不把舞台指示当台词）。
+
+    认：- **人物**（动作/语气）：台词 / **人物**：台词 /
+    人物：（语气）台词 / 旁白：… / 口播：…（旁白口播计入覆盖）。
+    不认：表格行、场标题、**场景**/**人物**/**画面**/**台词** 行、
+    【…】舞台指示行、无说话人的散文段落。
+    """
+    out: list[dict] = []
+    scene_no = None
+    in_table = False
+    for raw in (script_text or "").splitlines():
+        line = raw.strip()
+        sm = re.match(r"^#{1,4}\s*(?:第\s*(\d+)\s*场|场\s*(\d+))\b", line)
+        if sm:
+            scene_no = int(sm.group(1) or sm.group(2))
+            continue
+        if line.startswith("|"):
+            continue
+        if not line or line.startswith("#") or line.startswith(">"):
+            continue
+        if re.match(r"^\*\*(场景|人物|画面|台词|音效|风格)\*\*", line):
+            continue
+        if re.match(r"^【[^】]+】\s*$", line):
+            continue
+        body = re.sub(r"^[-*+]\s+", "", line)
+        body = re.sub(r"^【(?:广告植入|铺垫)】\s*", "", body)
+        m = re.match(
+            r"^\*\*([^*：:（）()]{1,12})\*\*\s*"
+            r"(?:[（(]([^）)]*)[）)])?\s*[:：]\s*(.+)$", body)
+        if not m:
+            m = re.match(
+                r"^([\u4e00-\u9fffA-Za-z]{2,8})\s*"
+                r"(?:[（(]([^）)]*)[）)])?\s*[:：]\s*(.+)$", body)
+            # 无星号写法只认已知说话人形态：旁白/口播/画外音或
+            # 括号语气存在，避免把「时间：夜」等字段当台词
+            if m and not (m.group(2) or m.group(1) in
+                          ("旁白", "口播", "画外音", "内心独白")):
+                m = None
+        if not m:
+            continue
+        speaker = m.group(1).strip()
+        if speaker in _DIALOGUE_SKIP_SPEAKERS:
+            continue
+        text = _clean_dialogue_line(m.group(3))
+        # 纯省略号/舞台指示不是台词（如「周永福：……」）
+        if len(normalize_dialogue(text)) < 2:
+            continue
+        if re.match(r"^\[[^\]]+\]$", text):
+            continue
+        out.append({"scene": scene_no, "speaker": speaker,
+                    "text": text, "normalized": normalize_dialogue(text),
+                    "emotion": dialogue_emotion(
+                        f"{m.group(2) or ''} {speaker}"),
+                    "tone": (m.group(2) or "").strip()})
+    return out
+
+
+def extract_segment_dialogues(seg: dict) -> list[dict]:
+    """③单段台词：分镜引文（人物说："…"）优先，无引文认台词行。"""
+    out = []
+    shots = seg.get("shots") or []
+    texts = [(s.get("n"), s.get("text") or "") for s in shots]
+    if not texts:
+        texts = [(None, ln) for ln in (seg.get("prompt") or "").splitlines()]
+    for shot_no, text in texts:
+        for q in re.findall(r"[“「『\"]([^”」』\"]{2,})[”」』\"]", text):
+            q = q.strip()
+            if len(normalize_dialogue(q)) < 2:
+                continue
+            out.append({"shot": shot_no, "text": q,
+                        "normalized": normalize_dialogue(q),
+                        "emotion": dialogue_emotion(text),
+                        "emotion_labeled": bool(re.search(
+                            r"情绪\s*[:：]|悲伤|哽咽|怒|喊|笑着|迟疑|"
+                            r"轻声|低语|口播|对镜头", text))})
+    return out
+
+
+def dialogue_coverage(script_text: str, parsed: dict) -> dict:
+    """②台词 → ③逐句覆盖：按顺序在③台词拼接串里逐句匹配。
+
+    长句拆到相邻分镜时拼接后仍可匹配；重复台词按出现次数消费；
+    缺失清单定位到场/说话人/原句。无②或提取不到台词时
+    known=False，不误判缺失。
+    """
+    script_lines = extract_script_dialogues(script_text or "")
+    if not script_lines:
+        return {"known": False, "total_lines": 0, "covered_lines": 0,
+                "coverage": None, "missing": [], "missing_count": 0,
+                "script_chars": 0, "covered_chars": 0,
+                "note": "②无可提取对白行（格式未认或无剧本），"
+                        "台词覆盖无法校验，不误判缺失"}
+    joined = "".join(d["normalized"]
+                     for s in parsed.get("segments") or []
+                     for d in extract_segment_dialogues(s))
+    pos = 0
+    missing, covered_chars = [], 0
+    for ln in script_lines:
+        idx = joined.find(ln["normalized"], pos)
+        if idx >= 0:
+            pos = idx + len(ln["normalized"])
+            covered_chars += len(ln["normalized"])
+        else:
+            missing.append({"scene": ln["scene"],
+                            "speaker": ln["speaker"],
+                            "text": ln["text"],
+                            "emotion": ln["emotion"]})
+    total_chars = sum(len(x["normalized"]) for x in script_lines)
+    return {"known": True, "total_lines": len(script_lines),
+            "covered_lines": len(script_lines) - len(missing),
+            "coverage": round((len(script_lines) - len(missing))
+                              / len(script_lines), 4),
+            "missing": missing, "missing_count": len(missing),
+            "script_chars": total_chars, "covered_chars": covered_chars,
+            "note": "旁白/口播计入覆盖；舞台指示/画面描写不计"}
+
+
+def speech_rate_report(parsed: dict) -> dict:
+    """逐镜语速校验：台词字数/情绪档估算应有时长 vs 标注镜时长。
+
+    应有时长 = 字数/档位语速 + 句末停顿0.3s（多句另加句间0.2s/句）。
+    容差取 ±25% 与绝对秒数更宽者：压缩判定容差 max(25%, 1.0s)，
+    拖延判定更宽（镜内常含动作/反应）max(60%, 2.5s)。
+    解析不到逐镜时长的段明示 unverifiable，不静默通过。
+    """
+    issues, per_seg, unverifiable = [], {}, []
+    for s in parsed.get("segments") or []:
+        label = s.get("label") or f"段{s['index']}"
+        shots = s.get("shots") or []
+        if not shots:
+            unverifiable.append(label)
+            per_seg[s["index"]] = {"label": label, "chars": 0,
+                                   "unverifiable": True}
+            continue
+        seg_chars = 0
+        speak_seconds = 0.0
+        expected_total = 0.0
+        for sh in shots:
+            dur = round(float(sh["end"]) - float(sh["start"]), 2)
+            ds = extract_segment_dialogues(
+                {"shots": [sh], "prompt": ""})
+            chars = sum(len(d["normalized"]) for d in ds)
+            if not chars:
+                expected_total += dur
+                continue
+            emotion = ds[0]["emotion"]
+            rate = SPEECH_RATES[emotion]
+            pauses = 0.3 + 0.2 * max(0, len(ds) - 1)
+            expected = chars / rate + pauses
+            expected_total += expected
+            seg_chars += chars
+            speak_seconds += dur
+            implied = round(chars / dur, 2) if dur > 0 else 0
+            kind = ""
+            if dur < expected - max(expected * 0.25, 1.0):
+                kind = "compressed"
+            elif dur > expected + max(expected * 0.6, 2.5):
+                kind = "dragged"
+            if kind:
+                issues.append({
+                    "segment": s["index"], "label": label,
+                    "shot": sh.get("n"), "kind": kind,
+                    "emotion": emotion,
+                    "emotion_labeled": ds[0]["emotion_labeled"],
+                    "chars": chars, "shot_seconds": dur,
+                    "expected_seconds": round(expected, 1),
+                    "implied_rate": implied, "rate": rate,
+                    "text": "；".join(d["text"] for d in ds)[:80],
+                    "message": (
+                        f"{label}分镜{sh.get('n')}：台词{chars}字"
+                        f"（{emotion}约{rate}字/秒）应约"
+                        f"{expected:.1f}s，标注{dur:g}s，"
+                        f"隐含语速{implied}字/秒，"
+                        + ("疑似压缩台词（讲太快），拉长本镜/段时长"
+                           if kind == "compressed" else
+                           "疑似拖延台词（讲太慢），缩短本镜或加动作反应"))})
+        suggested = round(min(SEGMENT_DURATION_MAX,
+                              max(SEGMENT_DURATION_MIN, expected_total)), 1)
+        per_seg[s["index"]] = {
+            "label": label, "chars": seg_chars,
+            "duration": s.get("duration"),
+            "speak_seconds": round(speak_seconds, 1),
+            "implied_rate": (round(seg_chars / speak_seconds, 2)
+                             if speak_seconds else None),
+            "expected_seconds": round(expected_total, 1),
+            "suggested_seconds": suggested,
+            "needs_split": expected_total > SEGMENT_DURATION_MAX,
+            "unverifiable": False}
+    # 12s 锚定分布异常：多数段卡 11–13s 但台词量差异大
+    segs = [s for s in parsed.get("segments") or []
+            if per_seg.get(s["index"], {}).get("chars")]
+    anchor = None
+    if len(segs) >= 10:
+        in_band = [s for s in segs
+                   if 11 <= float(s.get("duration") or 0) <= 13]
+        chars_list = [per_seg[s["index"]]["chars"] for s in in_band]
+        if len(in_band) / len(segs) >= 0.7 and chars_list and \
+                max(chars_list) >= max(30, min(chars_list) * 1.8):
+            anchor = {
+                "band_count": len(in_band), "total": len(segs),
+                "chars_min": min(chars_list), "chars_max": max(chars_list),
+                "message": (
+                    f"疑似12s锚定：{len(in_band)}/{len(segs)}段时长卡在"
+                    f"11–13s，但台词量{min(chars_list)}–{max(chars_list)}字"
+                    "差异大；段时长应由台词量+情绪语速决定，"
+                    "密集段拉长（≤28s）、稀疏段缩短（≥5s）")}
+    return {"issues": issues,
+            "compressed": [x for x in issues if x["kind"] == "compressed"],
+            "dragged": [x for x in issues if x["kind"] == "dragged"],
+            "per_segment": per_seg, "unverifiable_segments": unverifiable,
+            "anchor_warning": anchor, "rates": dict(SPEECH_RATES)}
+
+
+def _segment_body_normalized(seg: dict) -> str:
+    """段正文归一化（去图号引用/时间码/空白标点），供重复哈希。"""
+    t = seg.get("prompt") or ""
+    t = re.sub(r"分镜\s*\d+\s*[（(][^）)]*[）)]", "", t)
+    t = re.sub(r"(?:图片|图)\s*\d+", "", t)
+    return normalize_dialogue(t)
+
+
+def duplicate_body_report(parsed: dict) -> dict:
+    """③正文重复检测：归一化哈希完全相同=未完成；高相似=警告可放行。"""
+    segs = parsed.get("segments") or []
+    bodies = [(s, _segment_body_normalized(s)) for s in segs]
+    by_hash: dict[str, list[dict]] = {}
+    for s, body in bodies:
+        if len(body) >= 50:
+            by_hash.setdefault(
+                hashlib.sha256(body.encode()).hexdigest(), []).append(s)
+    exact = [{"segments": [x.get("label") or f"段{x['index']}"
+                           for x in group],
+              "indices": [x["index"] for x in group]}
+             for group in by_hash.values() if len(group) > 1]
+    exact_pairs = {(g["indices"][i], g["indices"][j])
+                   for g in exact for i in range(len(g["indices"]))
+                   for j in range(i + 1, len(g["indices"]))}
+    similar = []
+    shingles = []
+    for s, body in bodies:
+        grams = {body[i:i + 8] for i in range(max(0, len(body) - 7))}
+        shingles.append((s, grams))
+    for i in range(len(shingles)):
+        for j in range(i + 1, len(shingles)):
+            a, ga = shingles[i]
+            b, gb = shingles[j]
+            if (a["index"], b["index"]) in exact_pairs or not ga or not gb:
+                continue
+            sim = len(ga & gb) / max(1, len(ga | gb))
+            if sim > 0.90:
+                similar.append({
+                    "segments": [a.get("label") or f"段{a['index']}",
+                                 b.get("label") or f"段{b['index']}"],
+                    "indices": [a["index"], b["index"]],
+                    "similarity": round(sim, 3)})
+    return {"exact_groups": exact, "similar_pairs": similar,
+            "exact_count": sum(len(g["indices"]) for g in exact)}
+
+
+def load_script_text(project_root: Path, ep: str = "EP001") -> str:
+    f = Path(project_root) / "剧集" / ep / "剧本.md"
+    return f.read_text(encoding="utf-8", errors="replace") \
+        if f.is_file() else ""
+
+
+DIALOGUE_RULE_BLOCK = """【台词完整+语速·硬规则】
+1. 台词完整：逐句覆盖②剧本全部对白（含旁白/口播），原文不删字、
+   不改字、不合并改写、不新增；长句只能在自然停顿处拆到相邻分镜，
+   拼接后与原句逐字一致。写完逐场核对台词清单，缺一句即未完成。
+2. 语速分档（字/秒）：平静/叙事约5.6、喜悦轻快约6.2、急促/怒斥
+   约6.0、口播带货约6.0、悲伤/哽咽/低语约4.6、迟疑/沉思约4.8；
+   喜怒哀乐时长不一，禁止全剧统一语速。每镜标注情绪与台词，
+   分镜时长=台词字数/该情绪语速+句末停顿约0.3s+无台词动作/反应时间。
+3. 禁止默认12s锚定：段时长由台词量+情绪语速+动作反应决定，
+   在5–28s内自由拉长/缩短；台词密集段优先拉长到18–28s，
+   仍装不下才拆段；台词稀疏段可短至5–8s，不拉长空镜凑12s。
+   段数与总时长是台词和剧情的自然结果，不是生成指标。
+4. 禁止为达到目标总时长拖慢语速、为塞进段长压缩语速、把无台词
+   空镜时间算进台词时长、复制已有段正文/台词凑时长。
+   与目标时长偏差时如实呈现实际总时长；调整只能拆分/合并分镜、
+   增删无台词动作镜或回②改剧本。"""
+
+
 def segment_completeness(parsed: dict, target_seconds: float,
                          model: str = "wan3",
-                         characters: dict | None = None) -> dict:
-    """③完整性对照：按总时长对齐判定，不再按固定段数×11.8 误判。
+                         characters: dict | None = None,
+                         script_text: str | None = None) -> dict:
+    """③完整性对照（2026-12-18 新口径）。
 
-    唯一段号计数（重复不充数）；段号有缺口按缺口续写；无缺口但
-    总时长不足时，按剩余时长规划续写段数（平均约 12s/段、单段
-    5–28s 与模型范围取交集）；总时长达到目标（容差内）即完整，
-    段数多于估算不算超额。每段负向缺失只标记（⑤提交自动补齐），
-    不阻断完整性。出镜漏挂/参考超限同样进报告：漏挂旧文档只提示
-    不阻断（横幅明示清单+一键补挂），超限⑤提交拦截。
+    完成条件 = 台词全覆盖（有②可提取对白时）+ 无正文完全重复 +
+    段号无缺口/无重复条目 + 无占位行。总时长与目标偏差只警告
+    （超目标同样报警），不再以「总时长≥目标」判完成、不自动续写
+    凑时长；续写只补缺失台词/缺失场次/段号缺口。语速异常、
+    高相似段、12s锚定分布只警告可人工放行。
+    script_text=None 时不查台词覆盖（旧调用兼容），页面/引擎/
+    上传预览都应传入②剧本。
     """
     plan = plan_segments(target_seconds, model)
     lo, hi = plan["duration_min"], plan["duration_max"]
@@ -1002,25 +1346,45 @@ def segment_completeness(parsed: dict, target_seconds: float,
     actual = len(latest)
     dup_keys = sorted(k for k, v in counts.items() if v > 1)
     duplicate_segments = [f"段{n}{part}" for n, part in dup_keys]
+    uniq = {"segments": list(latest.values())}
     total = round(sum(float(s.get("duration") or 0)
                       for s in latest.values()), 1)
     placeholders = int(parsed.get("placeholder_count") or 0)
     target = plan["total_seconds"]
     tolerance = min(SEGMENT_DURATION_MIN, max(1.0, target * 0.01))
     remaining = round(max(0.0, target - total), 1)
+    deviation = round(total - target, 1)
     declared = sorted({n for n, _ in latest})
     gaps: list[int] = []
     if declared:
         gaps = [n for n in range(declared[0], declared[-1] + 1)
                 if n not in declared]
+    coverage = dialogue_coverage(script_text or "", uniq) \
+        if script_text is not None else {
+            "known": False, "total_lines": 0, "covered_lines": 0,
+            "coverage": None, "missing": [], "missing_count": 0,
+            "script_chars": 0, "covered_chars": 0,
+            "note": "未传入②剧本，台词覆盖未校验"}
+    # 缺失场次：②场号 vs ③段场号（两边都有场号才判，防误报）
+    script_scenes = sorted({x["scene"] for x in
+                            extract_script_dialogues(script_text or "")
+                            if x["scene"]})
+    seg_scenes = sorted({s["scene_no"] for s in latest.values()
+                         if s.get("scene_no")})
+    missing_scenes = [n for n in script_scenes if n not in seg_scenes] \
+        if script_scenes and seg_scenes else []
+    dup_body = duplicate_body_report(uniq)
+    speech = speech_rate_report(uniq)
+    # 续写段号：段号缺口优先；无缺口但缺台词/缺场时按缺失台词
+    # 自然时长估算续写段数（每段承载约20s台词+动作，不锚定12s）
     if gaps:
         missing_segments = gaps
-    elif remaining > tolerance:
-        # 按剩余时长规划：平均约 12s 一段，且每段落在 lo–hi 内
-        n = max(math.ceil(remaining / hi),
-                math.ceil(remaining / SEGMENT_DEFAULT_SECONDS))
-        while n > 1 and remaining / n < lo:
-            n -= 1
+    elif coverage["missing_count"] or missing_scenes:
+        miss_chars = sum(len(normalize_dialogue(x["text"]))
+                         for x in coverage["missing"])
+        miss_seconds = miss_chars / SPEECH_RATES["平静叙事"] + \
+            5 * len(missing_scenes)
+        n = max(1, math.ceil(miss_seconds / 20))
         start = (declared[-1] + 1) if declared else 1
         missing_segments = list(range(start, start + n))
     else:
@@ -1032,23 +1396,44 @@ def segment_completeness(parsed: dict, target_seconds: float,
                     for s in latest.values()
                     if not (lo <= float(s.get("duration") or 0) <= hi)]
     complete = (actual > 0 and not dup_keys and not gaps
-                and total >= target - tolerance and placeholders == 0)
-    mount = segment_mount_report(
-        {"segments": list(latest.values())}, characters, model)
+                and placeholders == 0
+                and not dup_body["exact_groups"]
+                and not coverage["missing_count"]
+                and not missing_scenes)
+    mount = segment_mount_report(uniq, characters, model)
     target_count = actual + len(missing_segments) if actual else plan["count"]
+    duration_warning = ""
+    if actual and abs(deviation) > tolerance:
+        duration_warning = (
+            f"实际总时长{total:g}s，目标{target:g}s，偏差{deviation:+g}s"
+            f"（{'台词量超出/段时长偏长' if deviation > 0 else '台词量不足/段时长偏短'}）；"
+            "总时长是台词自然结果，不靠改语速/复制段/拉长空镜凑数，"
+            "调整只能拆合分镜、增删无台词动作镜或回②改剧本")
     return {"target_count": target_count, "actual_count": actual,
             "entry_count": len(segs),
             "duplicate_segments": duplicate_segments,
             "duplicate_count": len(segs) - actual,
             "missing_segments": missing_segments,
             "missing_count": len(missing_segments),
+            "missing_scenes": missing_scenes,
             "over_count": 0,
             "target_seconds": target, "total_seconds": total,
             "remaining_seconds": remaining,
+            "duration_deviation": deviation,
+            "duration_warning": duration_warning,
             "duration_min": lo, "duration_max": hi,
             "negative_missing_segments": negative_missing,
             "negative_missing_count": len(negative_missing),
             "duration_out_of_range": out_of_range,
+            "dialogue_coverage": coverage,
+            "duplicate_bodies": dup_body,
+            "speech_issues": speech["issues"],
+            "speech_compressed_count": len(speech["compressed"]),
+            "speech_dragged_count": len(speech["dragged"]),
+            "speech_unverifiable_segments":
+                speech["unverifiable_segments"],
+            "anchor_warning": speech["anchor_warning"],
+            "speech_rates": speech["rates"],
             "mount_missing_count": mount["missing_count"],
             "mount_missing_item_count": mount["missing_item_count"],
             "mount_missing_items": mount["missing_items"],
@@ -1056,7 +1441,6 @@ def segment_completeness(parsed: dict, target_seconds: float,
             "ref_over_limit_segments": mount["over_limit_segments"],
             "ref_limits": mount["ref_limits"],
             "placeholder_count": placeholders, "complete": complete}
-
 
 def dedupe_segment_text(text: str) -> tuple[str, dict]:
     """清理③重复段与占位行：每段号保留最新一版（位置不动），占位行删除。
@@ -1111,7 +1495,8 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
                       require_segment_negative: bool = False,
                       strict_duration_range: bool = False,
                       require_mounts: bool = False,
-                      characters: dict | None = None) -> list[str]:
+                      characters: dict | None = None,
+                      script_text: str | None = None) -> list[str]:
     """段提示词硬校验：编号连续、上传素材编号连续且不超模型参考图上限、
     分镜时间戳首尾相接、段时长在模型范围内、引用词与模型一致。
 
@@ -1199,6 +1584,21 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
             if not re.search(r"(?:@\s*)?(?:图片|图)\s*" + str(u["n"])
                              + r"(?!\d)", s["prompt"]):
                 errors.append(f"{tag}: 提示词未引用{word}{u['n']}（{u['name']}）")
+    for group in duplicate_body_report(parsed)["exact_groups"]:
+        errors.append(
+            "段正文完全重复：" + "、".join(group["segments"])
+            + " 正文相同（疑似复制凑时长），判未完成；"
+            "请重写指定段覆盖缺失台词/场次，禁止复制已有段")
+    if script_text:
+        cov = dialogue_coverage(script_text, parsed)
+        for x in cov["missing"][:20]:
+            errors.append(
+                f"台词缺失：场{x['scene'] or '?'} {x['speaker']}："
+                f"「{x['text'][:60]}」未在③逐字出现，"
+                "续写只补缺失台词对应段落")
+        if cov["missing_count"] > 20:
+            errors.append(f"台词缺失共{cov['missing_count']}句"
+                          f"（覆盖率{cov['coverage']:.0%}），逐句补齐")
     if require_mounts:
         mount = segment_mount_report(parsed, characters, model)
         for x in mount["missing_items"]:
@@ -1296,10 +1696,13 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
         f"**上传素材**：{word} 1 = `s1_<场景名>.jpg`（场景首帧）、"
         f"{word} 2 = `01_<人物名>_前期.jpg`（<人物名>前期人物图，三视图+人脸同图）")
     return f"""# 【硬格式·段提示词】目标模型 {spec['label']}，逐段套用以下结构，写完自检
-全片目标总时长约 {plan['total_seconds']} 秒，段数约 {plan['count']} 段（按平均约 12 秒估算，
-最终以总时长对齐为准，不固定段数）；单段时长按剧情变，严格 {plan['duration_min']:g}–{plan['duration_max']:g} 秒
-（默认约 12 秒，情绪/信息重段可拉长到 18–28 秒，收口/转场段可缩短到 5–8 秒；
-API 上限 4–30 秒，留余量不贴边）。段头必须标本段秒数与全片起止时间码。
+全片目标总时长约 {plan['total_seconds']} 秒仅作参考，段数是台词量的
+自然结果（规划估算区间 {plan['count_range'][0]}–{plan['count_range'][1]} 段，不是生成指标）；
+单段时长由台词量+情绪语速+动作反应决定，严格 {plan['duration_min']:g}–{plan['duration_max']:g} 秒内
+自由拉长/缩短（台词密集段拉长到 18–28 秒，稀疏段缩短到 5–8 秒，
+禁止默认12s锚定；API 上限 4–30 秒，留余量不贴边）。
+段头必须标本段秒数与全片起止时间码。
+{DIALOGUE_RULE_BLOCK}
 广告/产品段落在全片 60%–70% 时长处（约第 {plan['ad_segment_range'][0]}–{plan['ad_segment_range'][1]} 段），
 前面至少 2 处铺垫（人物职业/困境/道具伏笔与产品相关），广告段是剧情解法，之后剧情收尾。
 
@@ -1310,34 +1713,34 @@ API 上限 4–30 秒，留余量不贴边）。段头必须标本段秒数与�
 ```
 
 每段格式（段号从 1 连续；段头秒数=本段生成时长，起止时间码按各段时长累加）：
-## 段 1｜场 1｜<场景名> · <本段标题>｜0:00–0:12｜12s｜6分镜
+## 段 1｜场 1｜<场景名> · <本段标题>｜0:00–0:18｜18s｜6分镜（秒数按本段台词量定，示例非固定12s）
 {upload_example}
 （参考素材每段硬上限：图片最多 {limits['image']} 张、视频 {limits['video']} 条、音频 {limits['audio']} 条，生成时就数清、绝不写需要超限的段；{word}1 固定场景首帧，其后按出场顺序排人物/道具/产品；
 产品段把产品图排入清单，文件名 `_ref_product.png`（<产品名>包装），包装以用户上传原图为准不重画）
 
 ```
-<整体描述：写实电影感短剧，场景，时间光线，色调。本段 12 秒，六个分镜，节奏…>
+<整体描述：写实电影感短剧，场景，时间光线，色调。本段秒数按台词量定，六个分镜，节奏…>
 {"人物形象靠文字描述锁定（外貌/服装/发型逐段一致），场景参考" + word + "1。" if model == "h3" else f"人物形象参考{word}2（<人物名>三视图+人脸锁脸锁服装），场景参考{word}1。<人物名>造型：前期（本段当前造型，与人物图文件名造型段一致）。"}
-分镜1（0-2s）：<景别，机位，画面动作，人物说："台词">
-分镜2（2-4s）：…
-分镜3（4-6s）：…
-分镜4（6-8s）：…
-分镜5（8-10s）：…
-分镜6（10-12s）：…
+分镜1（0-3s）：<景别，机位，画面动作，情绪：平静叙事，人物说："台词原文">
+分镜2（3-6s）：<情绪标注+台词原文，镜时长=字数/情绪语速+停顿+动作>
+分镜3（6-9s）：…
+分镜4（9-12s）：…
+分镜5（12-15s）：…
+分镜6（15-18s）：…（以上仅示例排版，每镜时长逐镜按台词算，不均分、不套12s）
 音效：<环境声/音效；BGM 说明>
 风格：<胶片/色调/景深/情绪>
 负向：{SEGMENT_NEGATIVE_CN}；再按本段时代/画风补充（如二十年前场景加「不要现代物件、不要错误年代道具」，
 古装加「不要现代服饰」）
 ```
-（分镜时间预算随本段时长等比缩放：6 个分镜均分本段秒数，如 18 秒段每镜 3 秒、
-6 秒段每镜 1 秒；长段多承载台词/动作，短段只承载一个节拍，不硬塞台词。
+（分镜时长逐镜按台词字数/情绪语速+停顿+动作反应算，禁止均分段时长；
+段时长=各镜之和。长段多承载台词/动作，短段只承载一个节拍，不硬塞台词。
 每段代码块末尾必须带上面这行中文「负向：」，复制单段生成也自带约束。）
 
 硬规则：
-1. 单段时长严格 {plan['duration_min']:g}–{plan['duration_max']:g} 秒按剧情定（默认约 12 秒），段头标秒数+起止时间码；
-   分镜时间戳首尾相接不重叠、覆盖整段，6 个分镜时间预算随段时长等比缩放；
-   每镜只承载一个动作或一句台词，台词写法 人物说："…"，单句尽量 ≤20 字，
-   说话人必须与画面人物一致；长段台词量随之增加，短段不硬塞。
+1. 单段时长严格 {plan['duration_min']:g}–{plan['duration_max']:g} 秒，由台词量+情绪语速决定，
+   禁止默认12s锚定，段头标秒数+起止时间码；分镜时间戳首尾相接不重叠、
+   覆盖整段，每镜时长逐镜计算不均分；每镜标注情绪，台词写法
+   人物说："台词原文"，说话人必须与画面人物一致；长句拆相邻分镜不改字。
 2. 出镜必挂：每段分镜里每个出镜具名人物（含反应镜头、背景、段尾新入场）
    必须挂对应造型阶段的人物设定图（童年/前期/后期/伪装等按剧情阶段选，
    错阶段算漏挂）；台词里仅提及不出镜的人不挂，无名群演不挂。场景首帧
@@ -1360,12 +1763,64 @@ API 上限 4–30 秒，留余量不贴边）。段头必须标本段秒数与�
    （视频≤{limits['video']} 条/音频≤{limits['audio']} 条）、逐段出镜名单与挂载清单
    一一对应无漏挂无错造型、
    分镜时间戳相接、每段时长在 {plan['duration_min']:g}–{plan['duration_max']:g} 秒内、每段代码块末尾有「负向：」行、
-   各段时长累加≈目标总时长；不合格逐段修正后再回写。
+   ②台词逐句全覆盖无缺句、无段正文重复、逐镜语速与情绪档匹配；
+   总时长与目标偏差如实呈现不凑数；不合格逐段修正后再回写。
 6. 长文档分批写：每次 write_file 最多写 6 段，第一批 overwrite、后续 append，
-   直到各段总时长对齐目标时长才结束（段数约 {plan['count']} 段供参考，不必恰好）；
-   禁止把历史里的省略/占位说明当正文写入，总时长不足时系统会按剩余时长打回续写，
-   不会标完成。
+   直到②台词逐句全覆盖、全部场次覆盖才结束（段数/总时长是自然结果）；
+   禁止把历史里的省略/占位说明当正文写入，禁止复制已有段凑时长；
+   台词缺失/正文重复时系统会打回续写补缺失台词，不会标完成。
 """
+
+
+def effective_target_seconds(cfg: dict, script_text: str | None = None) -> dict:
+    """时长口径：参考视频实际时长 > 上传剧本标注/台词估算 > 页面设定。
+
+    只有灵感原创（无参考视频/无剧本）才用页面目标时长。旧项目不自动
+    改写配置，只在读取规划/校验时按来源明示；不一致给警告。
+    """
+    cfg = cfg or {}
+    configured = float(cfg.get("target_seconds") or DEFAULT_TARGET_SECONDS)
+    ref = cfg.get("reference") if isinstance(cfg.get("reference"), dict) else {}
+    if ref.get("duration"):
+        actual = float(ref["duration"])
+        warn = ""
+        if configured and abs(configured - actual) / actual > 0.1:
+            warn = (f"页面设定{configured:.0f}s与参考视频实际{actual:.0f}s"
+                    "不一致，按参考视频实际时长为准；显式改目标即压缩/扩写指令")
+        return {"seconds": actual, "source": "reference",
+                "label": f"按参考视频实际时长 {actual:.0f}s",
+                "configured": configured, "warning": warn}
+    if script_text:
+        m = re.search(r"(?:总时长|全剧时长|目标时长)[^0-9]{0,6}"
+                      r"(\d{1,2}):(\d{2})(?::(\d{2}))?", script_text)
+        if m:
+            actual = int(m.group(1)) * 60 + int(m.group(2)) + \
+                (int(m.group(3)) if m.group(3) else 0)
+            if m.group(3):
+                actual = int(m.group(1)) * 3600 + int(m.group(2)) * 60 \
+                    + int(m.group(3))
+            src, label = "script_annotated", f"按剧本标注时长 {actual:.0f}s"
+        else:
+            lines = extract_script_dialogues(script_text)
+            chars = sum(len(x["normalized"]) for x in lines)
+            if chars >= 200:
+                # 台词自然时长 + 动作/反应约35%：估算口径明示
+                actual = round(chars / SPEECH_RATES["平静叙事"] * 1.35)
+                src = "script_estimated"
+                label = (f"按剧本台词量估算约{actual:.0f}s"
+                         f"（{chars}字÷5.6字/秒×1.35动作反应，估算）")
+            else:
+                actual = 0
+        if actual:
+            warn = ""
+            if configured and abs(configured - actual) / actual > 0.1:
+                warn = (f"页面设定{configured:.0f}s与剧本实际约{actual:.0f}s"
+                        "不一致，按剧本实际为准；显式改目标即压缩/扩写指令")
+            return {"seconds": float(actual), "source": src, "label": label,
+                    "configured": configured, "warning": warn}
+    return {"seconds": configured, "source": "configured",
+            "label": f"按页面目标时长设定 {configured:.0f}s（灵感原创）",
+            "configured": configured, "warning": ""}
 
 
 def product_brief(cfg: dict, stage: str) -> str:
@@ -1380,8 +1835,14 @@ def product_brief(cfg: dict, stage: str) -> str:
     model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
 
     prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
+    _dur = effective_target_seconds(cfg)
+    target = _dur["seconds"]
     lines = ["# 商品短剧设置（项目配置，硬约束）",
-             f"- 目标时长：{target:.0f} 秒（约 {target / 60:.1f} 分钟）",
+             f"- 目标时长：{target:.0f} 秒（约 {target / 60:.1f} 分钟；"
+             f"{_dur['label']}）"
+             + (f"；⚠{_dur['warning']}" if _dur["warning"] else ""),
+             "- 图片只列文件名引用，禁止 read_file 读图片/视频/音频等"
+             "二进制文件（会爆上下文烧费用）",
              f"- 目标视频模型：{VIDEO_MODELS[model]['label']}（{model}）"]
     ref = cfg.get("reference") if isinstance(cfg.get("reference"), dict) else {}
     if stage == "script-source":
@@ -4821,6 +5282,282 @@ def _apply_segment_prompt_override(p, ep: str, index: int,
     return bool(out.get("changed"))
 
 
+# ------------------------------------------------------------ 重写指定段
+# 2026-12-18：尾部段复制凑时长事故后补最小能力——选段范围→按②
+# 对应场次+新规则生成候选（付费确认框/Muse¥0队列）→预览台词
+# 覆盖/逐段时长/语速/新资产→确认后只替换指定段写回并备份旧版，
+# 其余段逐字不动；失败/取消不破坏原文档。
+REWRITE_CANDIDATE_FILE = "重写指定段候选.md"
+
+
+def parse_segment_spec(spec) -> list[int]:
+    """段范围解析：「37,41-54」/「37、41–54」/列表 → 去重排序段号。"""
+    if isinstance(spec, (list, tuple)):
+        vals = [int(x) for x in spec]
+    else:
+        vals = []
+        for part in re.split(r"[,，、\s]+", str(spec or "").strip()):
+            if not part:
+                continue
+            m = re.fullmatch(r"(\d+)\s*[-–~]\s*(\d+)", part)
+            if m:
+                a, b = int(m.group(1)), int(m.group(2))
+                if b < a:
+                    a, b = b, a
+                vals += list(range(a, b + 1))
+            elif part.isdigit():
+                vals.append(int(part))
+            else:
+                raise ValueError(f"段范围无法解析：{part}（示例 37,41-54）")
+    vals = sorted(set(vals))
+    if not vals or vals[0] < 1 or len(vals) > 60:
+        raise ValueError("请填写要重写的段范围（示例 37,41-54，"
+                         "单次最多60段）")
+    return vals
+
+
+def _segment_block_bounds(text: str) -> list[dict]:
+    """段块边界：段标题到下一段/场标题（场标题不吞进上一段）。"""
+    events = [(h.start(), "scene", h)
+              for h in _PD_SCENE_HEAD.finditer(text)]
+    events += [(h.start(), "seg", h) for h in _SEG_HEAD.finditer(text)]
+    events += [(h.start(), "seg", h)
+               for h in _SEG_HEAD_BARE.finditer(text)]
+    events += [(h.start(), "seg", h)
+               for h in _SEG_HEAD_XIAOJIE.finditer(text)]
+    events.sort(key=lambda x: x[0])
+    bounds = [pos for pos, _, _ in events]
+    out = []
+    for pos, kind, h in events:
+        if kind != "seg":
+            continue
+        end = next((b for b in bounds if b > pos), len(text))
+        out.append({"index": int(h.group(1)), "part": h.group(2) or "",
+                    "start": pos, "end": end,
+                    "block": text[pos:end]})
+    return out
+
+
+def replace_segment_blocks(text: str, candidate_text: str,
+                           indices: list[int]) -> str:
+    """只替换指定段块，其余段逐字不动。候选段号必须与指定一致。"""
+    cand = {b["index"]: b["block"].rstrip() + "\n\n"
+            for b in _segment_block_bounds(candidate_text)}
+    if sorted(cand) != sorted(indices):
+        raise ValueError(
+            f"候选段号{sorted(cand)}与指定重写段{sorted(indices)}不一致，"
+            "未写回；请重新生成候选（只写指定段、段号不变）")
+    blocks = _segment_block_bounds(text)
+    have = {b["index"] for b in blocks}
+    missing = [i for i in indices if i not in have]
+    if missing:
+        raise ValueError(f"③里没有段{missing}，无法重写；先核对段范围")
+    out = text
+    for b in sorted(blocks, key=lambda x: x["start"], reverse=True):
+        if b["index"] in cand:
+            out = out[:b["start"]] + cand[b["index"]] + out[b["end"]:]
+    return out
+
+
+def _rewrite_report(p, ep: str, indices: list[int],
+                    candidate_text: str) -> dict:
+    """候选合并后报告：覆盖率/逐段时长语速/重复/新资产（不写盘）。"""
+    f = _prompts_path(p.root, ep)
+    text = f.read_text(encoding="utf-8", errors="replace") \
+        if f.is_file() else ""
+    merged = replace_segment_blocks(text, candidate_text, indices)
+    parsed = parse_segment_prompts(merged)
+    cfg = p.product_drama() or {}
+    script = load_script_text(p.root, ep)
+    comp = segment_completeness(
+        parsed, float(cfg.get("target_seconds")
+                      or DEFAULT_TARGET_SECONDS), "seedance-2.5",
+        characters=load_character_table(p.root, ep)["characters"],
+        script_text=script)
+    old_assets = {a["file"] for a in
+                  extract_assets(parse_segment_prompts(text))}
+    new_assets = [a for a in extract_assets(parsed)
+                  if a["file"] not in old_assets]
+    speech = speech_rate_report(parsed)
+    rows = []
+    for s in parsed["segments"]:
+        if s["index"] in indices:
+            sp = speech["per_segment"].get(s["index"]) or {}
+            rows.append({"index": s["index"], "label": s["label"],
+                         "duration": s["duration"],
+                         "dialogue_chars": sp.get("chars", 0),
+                         "implied_rate": sp.get("implied_rate"),
+                         "suggested_seconds":
+                             sp.get("suggested_seconds")})
+    return {"indices": indices, "merged_text": merged,
+            "completeness": comp, "segments": rows,
+            "total_seconds": parsed["total_seconds"],
+            "new_assets": new_assets,
+            "new_asset_cost_note": (
+                f"新增{len(new_assets)}个资产需④生图，Seedream约"
+                f"¥{len(new_assets) * 0.12:.2f}（估算）/Muse ¥0"
+                if new_assets else "复用现有资产，不新增生图费用"),
+            "existing_mtime": int(f.stat().st_mtime) if f.is_file() else 0}
+
+
+def _rewrite_instruction(p, ep: str, indices: list[int],
+                         instruction: str = "") -> str:
+    f = _prompts_path(p.root, ep)
+    text = f.read_text(encoding="utf-8", errors="replace") \
+        if f.is_file() else ""
+    parsed = parse_segment_prompts(text)
+    assets = extract_assets(parsed)
+    script = load_script_text(p.root, ep)
+    comp = segment_completeness(
+        parsed, float((p.product_drama() or {}).get("target_seconds")
+                      or DEFAULT_TARGET_SECONDS), "seedance-2.5",
+        script_text=script)
+    missing = comp["dialogue_coverage"]["missing"]
+    return (
+        f"重写指定段：只重写段{indices}，段号不变，只输出这些段的"
+        "完整段块（段标题+上传素材清单+代码块），不要输出其它段、"
+        "不要文件头。依据②《剧本.md》对应场次（缺失台词/场次优先"
+        "覆盖），与保留段资产引用口径一致：复用现有资产 "
+        + "、".join(a["file"] for a in assets)
+        + "；不新增无图资产，如确需新资产在段块后单独明示。\n"
+        + segment_format_block(
+            "seedance-2.5",
+            float((p.product_drama() or {}).get("target_seconds")
+                  or DEFAULT_TARGET_SECONDS))
+        + "\n当前缺失台词（必须逐句覆盖）：\n"
+        + ("\n".join(f"- 场{x['scene'] or '?'} {x['speaker']}：{x['text']}"
+                     for x in missing) or "（无缺失，按指定段对应场次重写）")
+        + (f"\n修改意见（最高优先级）：{instruction.strip()}"
+           if instruction.strip() else "")
+        + "\n\n# ②剧本.md\n" + script[:60000]
+        + "\n\n# 现有③（保留段口径参考，只输出指定段）\n"
+        + text[:60000])
+
+
+def rewrite_segments_preview(p, ep: str, spec, *, suite: str | None = None,
+                             confirm: bool = False,
+                             instruction: str = "",
+                             client=None) -> dict:
+    """重写指定段·生成候选：Muse建¥0任务写候选文件；付费文本
+    confirm 后调用并返回候选+校验报告（不写回③）。"""
+    indices = parse_segment_spec(spec)
+    f = _prompts_path(p.root, ep)
+    if not f.is_file():
+        raise ValueError("还没有③段提示词，先生成段提示词再重写指定段")
+    blocks = {b["index"] for b in _segment_block_bounds(
+        f.read_text(encoding="utf-8", errors="replace"))}
+    if [i for i in indices if i not in blocks]:
+        raise ValueError(f"③里没有段{[i for i in indices if i not in blocks]}，"
+                         "先核对段范围")
+    prompt = _rewrite_instruction(p, ep, indices, instruction)
+    if suite == "muse":
+        task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
+        manifest = {
+            "task_id": task_id, "suite": "muse", "kind": "text",
+            "mode": "rewrite_segments", "project": p.root.name,
+            "episode": ep,
+            "node": {"type": "rewrite_segments",
+                     "id": "重写指定段", "label": "重写指定段"},
+            "asset": None, "prompt": prompt
+            + f"\n\n把候选段块写到 剧集/{ep}/{REWRITE_CANDIDATE_FILE}"
+              "（只写指定段），不要改视频提示词.md，"
+              "不要自行确认；用户在③预览校验后确认写回。",
+            "negative_prompt": "",
+            "params": {"rewrite_segments": True, "indices": indices},
+            "inputs": [{"path": f"剧集/{ep}/剧本.md", "role": "script",
+                        "label": "剧本.md"},
+                       {"path": f"剧集/{ep}/视频提示词.md",
+                        "role": "script", "label": "视频提示词.md"}],
+            "references": [], "dialogue_voice": True, "chain_prev": "",
+            "blocked_by": "", "stale": False, "history": [],
+            "target": {"path": f"剧集/{ep}/{REWRITE_CANDIDATE_FILE}",
+                       "version": 1},
+            "status": "pending",
+            "created_at": datetime.now(timezone.utc).astimezone()
+            .isoformat(timespec="seconds"),
+            "result": None}
+        task_dir = p.ep_dir(ep) / ".muse-tasks"
+        task_dir.mkdir(parents=True, exist_ok=True)
+        (task_dir / f"{task_id}.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        return {"suite": "muse", "status": "muse_task",
+                "task_id": task_id, "indices": indices,
+                "target": f"剧集/{ep}/{REWRITE_CANDIDATE_FILE}",
+                "note": "Muse ¥0 队列生成候选，巡检回写后回③点"
+                        "「查看重写候选」预览校验再确认写回"}
+    if not confirm:
+        raise ValueError("付费文本重写指定段需 confirm=true（计费闸门）；"
+                         "确认框显示模型与费用口径后才调用")
+    if client is None:
+        from .config import settings
+        from .llm import LLMClient
+        prefer = (p.product_drama() or {}).get("text_provider") or None
+        client = LLMClient.from_settings(settings, prefer=prefer)
+    try:
+        client.cost_context = (p.root.name, ep, "rewrite-segments")
+    except Exception:  # noqa: BLE001
+        pass
+    reply = client.chat(
+        [{"role": "system",
+          "content": "你是短剧段提示词编剧，只输出指定段的完整段块。"},
+         {"role": "user", "content": prompt}], tools=[])
+    candidate = (reply.text or "").strip()
+    candidate = re.sub(r"^```(?:markdown|md)?\s*|\s*```$", "",
+                       candidate).strip()
+    if not candidate:
+        raise ValueError("文本模型未返回候选段，未写回③，可重试")
+    report = _rewrite_report(p, ep, indices, candidate)
+    cand_path = p.ep_dir(ep) / REWRITE_CANDIDATE_FILE
+    cand_path.write_text(candidate + "\n", encoding="utf-8")
+    return {"suite": "api", "status": "candidate", "indices": indices,
+            "candidate_text": candidate,
+            "model": getattr(client, "used_label", "") or "api_text",
+            "usage": getattr(reply, "usage", {}),
+            "report": {k: v for k, v in report.items()
+                       if k != "merged_text"},
+            "existing_mtime": report["existing_mtime"]}
+
+
+def rewrite_segments_candidate(p, ep: str, spec) -> dict:
+    """查看已回写候选（Muse/付费共用）：只预览校验，不写回。"""
+    indices = parse_segment_spec(spec)
+    cand_path = p.ep_dir(ep) / REWRITE_CANDIDATE_FILE
+    if not cand_path.is_file():
+        raise ValueError("还没有重写候选：先点「重写指定段」生成候选"
+                         "（Muse 巡检回写后刷新）")
+    candidate = cand_path.read_text(encoding="utf-8", errors="replace")
+    report = _rewrite_report(p, ep, indices, candidate)
+    return {"status": "candidate", "indices": indices,
+            "candidate_text": candidate,
+            "report": {k: v for k, v in report.items()
+                       if k != "merged_text"},
+            "existing_mtime": report["existing_mtime"]}
+
+
+def apply_rewrite_segments(p, ep: str, spec, candidate_text: str,
+                           expected_mtime: int | None = None) -> dict:
+    """确认写回：只替换指定段、备份旧版、逐段记提示词历史。"""
+    indices = parse_segment_spec(spec)
+    f = _prompts_path(p.root, ep)
+    if not f.is_file():
+        raise ValueError("还没有③段提示词，无法写回")
+    _check_doc_mtime(f, expected_mtime, "视频提示词.md")
+    report = _rewrite_report(p, ep, indices, candidate_text)
+    backup = _backup_doc_version(p, f)
+    f.write_text(report["merged_text"], encoding="utf-8")
+    parsed = parse_segment_prompts(report["merged_text"])
+    for s in parsed["segments"]:
+        if s["index"] in indices:
+            _record_segment_prompt_history(
+                p, ep, s["index"], s["prompt"],
+                f"重写指定段{indices}", "rewrite_segments")
+    return {"ok": True, "indices": indices, "backup": backup,
+            "completeness": report["completeness"],
+            "total_seconds": report["total_seconds"],
+            "new_assets": report["new_assets"]}
+
+
 # ------------------------------------------------------------ ③ 上传视频提示词
 SEGMENT_PROMPT_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
 SEGMENT_PROMPT_UPLOAD_EXTS = (".md", ".txt")
@@ -4886,8 +5623,14 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
     assets = extract_assets(parsed)
     f = _prompts_path(p.root, ep)
     _chars0 = load_character_table(p.root, ep)["characters"]
+    _script = load_script_text(p.root, ep)
     errors = validate_segments(parsed, model, characters=_chars0)
     _mount = segment_mount_report(parsed, _chars0, model)
+    _cfg = p.product_drama() or {}
+    _comp = segment_completeness(
+        parsed, float(_cfg.get("target_seconds")
+                      or DEFAULT_TARGET_SECONDS), model,
+        characters=_chars0, script_text=_script)
     # 导入后旧图去向预览：未被新③引用的设定图转入④未引用折叠区
     from . import pd_looks as _looks2
     _chars = load_character_table(p.root, ep)["characters"]
@@ -4907,6 +5650,29 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
     # ⑤挂载为空（2026-12-18 丝瓜抹布：预览只看段数，用户导入后
     # 才发现④没有清单）。仍可由用户确认导入，但后果必须明示。
     warnings = []
+    _cov = _comp["dialogue_coverage"]
+    if _cov["missing_count"]:
+        warnings.append(
+            f"台词未全覆盖：②共{_cov['total_lines']}句，缺"
+            f"{_cov['missing_count']}句（覆盖率{_cov['coverage']:.0%}），"
+            "缺失：" + "；".join(
+                f"场{x['scene'] or '?'} {x['speaker']}「{x['text'][:30]}」"
+                for x in _cov["missing"][:5])
+            + "；导入后③横幅会明示，可续写补台词或重写指定段")
+    for _g in _comp["duplicate_bodies"]["exact_groups"]:
+        warnings.append("段正文完全重复：" + "、".join(_g["segments"])
+                        + "（疑似复制凑时长），⑤生成这些段会被拦截，"
+                        "导入后请重写指定段")
+    if _comp["speech_compressed_count"]:
+        warnings.append(
+            f"语速异常：{_comp['speech_compressed_count']}镜疑似压缩台词"
+            "（讲太快），" + "；".join(
+                x["message"] for x in _comp["speech_issues"]
+                if x["kind"] == "compressed")[:300])
+    if _comp["anchor_warning"]:
+        warnings.append(_comp["anchor_warning"]["message"])
+    if _comp["duration_warning"]:
+        warnings.append(_comp["duration_warning"])
     if parsed["segments"] and not assets:
         warnings.append(
             "素材清单未识别，④将为空：共 %d 段但引用素材 0 张，"
@@ -4933,6 +5699,8 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
         "mount_missing_count": _mount["missing_count"],
         "mount_missing_items": _mount["missing_items"],
         "ref_over_limit_segments": _mount["over_limit_segments"],
+        "completeness": _comp,
+        "dialogue_coverage": _cov,
         "diagnosis": parsed.get("diagnosis") or "",
         "can_import": bool(parsed["segments"]),
         "existing": f.is_file(),
@@ -5191,6 +5959,14 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
     characters = load_character_table(p.root, ep)["characters"]
     mount = segment_mount_report(parsed, characters, model)
     limits = mount["ref_limits"]
+    _script = load_script_text(p.root, ep)
+    _comp = segment_completeness(
+        parsed, float(cfg.get("target_seconds")
+                      or DEFAULT_TARGET_SECONDS), model,
+        characters=characters, script_text=_script)
+    _speech = speech_rate_report(parsed)
+    _dup_indices = {i for g in _comp["duplicate_bodies"]["exact_groups"]
+                    for i in g["indices"]}
     for s in parsed["segments"]:
         uploads = []
         for u in s["uploads"]:
@@ -5213,7 +5989,9 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                 resolved["warnings"].append(
                     "H3 只支持首帧驱动：人物图不传入，"
                     "一致性靠提示词文字，换 Wan3/Seedance/Muse 可挂参考图锁脸")
-        price = segment_price(model, s["duration"] or spec["segment_seconds"], resolution)
+        # 提交时长=③标注时长（小数向上取整，见 platform_seconds），
+        # 无标注时长不回落12s：价格按0并在 errors 明示无法生成
+        price = segment_price(model, s["duration"] or 0, resolution)
         if not missing:
             total += price["cost"]
         entry = reg.get(str(s["index"]), {"versions": [], "selected": 0})
@@ -5235,6 +6013,15 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
         _m = mount["segments"].get(s["index"], {})
         segments.append({**s, "uploads": uploads, "missing": missing,
                          "mount_missing": _m.get("missing") or [],
+                         "speech": _speech["per_segment"].get(s["index"]),
+                         "speech_issues": [x for x in _speech["issues"]
+                                           if x["segment"] == s["index"]],
+                         "dialogue_chars":
+                             (_speech["per_segment"].get(s["index"]) or {})
+                             .get("chars", 0),
+                         "duplicate_body": s["index"] in _dup_indices,
+                         "submit_seconds": platform_seconds(
+                             model, s["duration"] or 0),
                          "ref_over_limit": _m.get("over_limit"),
                          "ref_counts": _m.get("ref_counts") or {},
                          "ref_limits": limits,
@@ -5251,16 +6038,14 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
     return {"model": model, "model_label": spec["label"], "resolution": resolution,
             "negative": parsed["negative"], "segments": segments,
             "total_seconds": parsed["total_seconds"],
-            "completeness": segment_completeness(
-                parsed, float(cfg.get("target_seconds")
-                              or DEFAULT_TARGET_SECONDS), model,
-                characters=characters),
+            "completeness": _comp,
             "mount_missing_count": mount["missing_count"],
             "mount_missing_items": mount["missing_items"],
             "ref_over_limit_segments": mount["over_limit_segments"],
             "ref_limits": limits,
             "errors": validate_segments(parsed, model,
-                                        characters=characters)
+                                        characters=characters,
+                                        script_text=_script)
                       if segments else [],
             "preview_total_cost": round(total, 2),
             "price_estimated": spec["price_estimated"],
@@ -5607,6 +6392,11 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     resolution = "480P"
     status = segments_status(p, ep, model=model, resolution=resolution)
     seg = next((s for s in status["segments"] if s["index"] == index), None)
+    if seg and seg.get("duplicate_body") and prompt_override is None:
+        raise ValueError(
+            f"段{index} 正文与其它段完全重复（疑似复制凑时长），"
+            "已拦截不扣费：回③用「重写指定段」重写本段覆盖"
+            "缺失台词/场次后再生成")
     if not seg:
         raise ValueError(f"段{index} 不存在：还缺③段提示词，先去③生成段提示词")
     if seg.get("ref_over_limit"):
@@ -5904,6 +6694,10 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
     seg = next((s for s in status["segments"] if s["index"] == index), None)
     if not seg:
         raise ValueError(f"段{index} 不存在：还缺③段提示词，先去③生成段提示词")
+    if seg.get("duplicate_body") and prompt_override is None:
+        raise ValueError(
+            f"段{index} 正文与其它段完全重复（疑似复制凑时长），"
+            "建任务已拦截：回③用「重写指定段」重写本段后再生成")
     if seg.get("ref_over_limit"):
         raise ValueError(
             f"段{index} 参考素材超限 {seg.get('ref_counts')}，上限 "
@@ -5928,7 +6722,7 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
                           mode="reference_to_video", prompt=prompt,
                           node_type="segment", node_id=f"SEG-{index:02d}",
                           label=f"段{index} {seg['title']}",
-                          params={"duration": int(round(seg["duration"])),
+                          params={"duration": int(platform_seconds("seedance-2.5", seg["duration"])),
                                   "user_instruction": instruction,
                                   "prompt_edited": prompt_override is not None,
                                   "segment_prompt": seg["prompt"]},

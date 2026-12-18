@@ -13,7 +13,7 @@ def _seg(n, dur=12, negative=True, start=0):
 **上传素材**：图片 1 = `s1_街道.jpg`（场景首帧）、图片 2 = `01_小林.jpg`（小林）
 
 ```
-写实短剧，街道。本段 {dur:g} 秒，六个分镜。人物参考图片2，场景参考图片1。
+写实短剧，街道第{n}处。本段 {dur:g} 秒，六个分镜。人物参考图片2，场景参考图片1。
 分镜1（0-{dur/6:g}s）：全景。
 分镜6（{dur*5/6:g}-{dur:g}s）：全景。
 音效：环境声。
@@ -43,9 +43,10 @@ def test_plan_variable_duration_range():
 
 def test_format_block_negative_and_variable_duration():
     block = pd.segment_format_block("seedance-2.5", 630)
-    assert "5–28 秒" in block and "默认约 12 秒" in block
+    assert "5–28 秒" in block and "禁止默认12s锚定" in block
+    assert "默认约 12" not in block
     assert "负向：" in block and "不要字幕" in block
-    assert "等比缩放" in block and "起止时间码" in block
+    assert "禁止均分" in block and "起止时间码" in block
     assert "11.8" not in block
     assert "5–15 秒" in pd.segment_format_block("seedance", 600)
 
@@ -68,19 +69,19 @@ def test_completeness_by_total_not_fixed_count():
     comp = pd.segment_completeness(parsed, 630, "seedance-2.5")
     assert comp["actual_count"] == 30 and comp["complete"] is True
     assert comp["missing_count"] == 0
-    # 旧固定 11.8s 文档兼容：54 段总时长够即完整
+    # 旧固定 11.8s 文档兼容：段号完整无重复即完整（时长只警告）
     old = pd.parse_segment_prompts(_doc([(11.8, False)] * 54))
     comp = pd.segment_completeness(old, 630, "seedance-2.5")
     assert comp["complete"] is True and comp["negative_missing_count"] == 54
 
 
 def test_completeness_remaining_plans_segments():
+    # 新口径：总时长不足只警告偏差，不按剩余时长规划续写凑数
     parsed = pd.parse_segment_prompts(_doc([(12, True)] * 10))
     comp = pd.segment_completeness(parsed, 630, "seedance-2.5")
     assert comp["remaining_seconds"] == 510
-    assert comp["missing_count"] == 43  # ceil(510/12)
-    assert comp["missing_segments"][0] == 11
-    assert comp["complete"] is False
+    assert comp["missing_count"] == 0 and comp["missing_segments"] == []
+    assert comp["complete"] is True and "偏差" in comp["duration_warning"]
 
 
 def test_validate_strict_duration_and_negative():
