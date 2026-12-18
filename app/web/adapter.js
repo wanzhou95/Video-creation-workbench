@@ -846,7 +846,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       (cp.status === 'fresh' ? '' : ';color:#e8c476') + '">' +
       esc(cp.note || '按全剧风格+人物差异+剧情状态组装人物图提示词') + '</span>' +
       '<button class="btn btn-primary btn-sm" data-char-prompts-gen="1">' +
-      (cp.status === 'fresh' ? '重新生成差异化提示词' : '生成差异化提示词') + '</button>' +
+      (cp.status === 'fresh' ? '刷新差异化' : '重试生成') + '</button>' +
       (cp.status === 'fresh'
         ? '<button class="btn btn-ghost btn-sm" data-char-prompts-edit="1">查看 / 编辑</button>' : '') +
       '</div>';
@@ -1030,7 +1030,48 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       };
     });
   };
-  const bindCharPrompts = (root, ep, onDone) => {
+  const bindCharPrompts = (root, ep, onDone, d) => {
+    /* 默认自动差异化：进④缓存缺失/过期自动触发，无需点按钮。
+       Muse 直接建 ¥0 任务；付费弹一次确认（含文本费），取消后
+       本会话不再弹（回落固定模板已标注，可点重试生成）。
+       同项目+集+源哈希只自动尝试一次，防渲染循环重复调用。 */
+    const cpAuto = (d && d.character_prompts) || {};
+    const hasChar = ((d && d.assets) || []).some(a => a.kind === 'character');
+    if (d && hasChar && cpAuto.status && cpAuto.status !== 'fresh') {
+      window.__cpAutoTried = window.__cpAutoTried || {};
+      const key = PID + '|' + ep + '|' + (cpAuto.source_hash || cpAuto.status);
+      if (!window.__cpAutoTried[key]) {
+        window.__cpAutoTried[key] = 1;
+        setTimeout(async () => {
+          try {
+            const base = '/api/projects/' + encodeURIComponent(PID) +
+              '/product-drama/character-prompts/generate?ep=' + encodeURIComponent(ep);
+            const pv = await api(base, { method: 'POST',
+              body: JSON.stringify({ preview: true }) });
+            if (pv.suite !== 'muse') {
+              if (pv.paid_allowed === false) {
+                return notify('差异化提示词自动生成：该账号未开通付费功能，人物图暂回落固定模板；切 Muse 套可 ¥0 自动生成');
+              }
+              const ok = await appConfirm({ icon: '🎭', title: '自动生成人物差异化提示词',
+                okText: '确认生成', cancelText: '先不用',
+                rows: [{ label: '模型', value: pv.model || '' },
+                  { label: '费用', value: (pv.cost_note || '') + '；缓存后不再收', tone: 'cost' },
+                  { label: '覆盖人物图', value: (pv.characters || []).join('、') },
+                  { label: '说明', value: '默认自动：全剧风格+人物差异+剧情状态，避免同风格同脸；已有图不自动重生。取消则回落固定模板，可点「重试生成」' }] });
+              if (!ok) return notify('已取消自动生成差异化提示词，人物图回落固定模板（已标注），可点「重试生成」');
+            }
+            const r = await api(base, { method: 'POST',
+              body: JSON.stringify({ confirm: pv.suite !== 'muse' }) });
+            notify(r.status === 'muse_task'
+              ? '差异化提示词已自动建 Muse 任务 ' + r.task_id + ' ¥0，巡检回写后自动生效'
+              : '差异化提示词已自动生成，人物图提示词按三层组装，可小批重生验证');
+            if (onDone) await onDone();
+          } catch (e) {
+            notify('差异化提示词自动生成失败：' + e.message + '；人物图回落固定模板（已标注），可点「重试生成」');
+          }
+        }, 300);
+      }
+    }
     root.querySelectorAll('[data-char-prompts-gen]').forEach(btn => {
       if (btn.dataset.cpBound) return;
       btn.dataset.cpBound = '1';
@@ -4385,7 +4426,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             pdUnreferencedHtml(d);
           bindPdLibraryPick(pdBox, ep, async () => openNodeWorkbench());
           bindPdMaterialsBrowser(pdBox, async () => openNodeWorkbench());
-          bindCharTableGen(pdBox, ep, async () => openNodeWorkbench()); bindCharPrompts(pdBox, ep, async () => openNodeWorkbench());
+          bindCharTableGen(pdBox, ep, async () => openNodeWorkbench()); bindCharPrompts(pdBox, ep, async () => openNodeWorkbench(), d);
           bindPdUnreferenced(pdBox, d, ep, async () => openNodeWorkbench());
           bindAssetCancel(pdBox, ep, async () => openNodeWorkbench());
           assetPollIfRunning(d, async () => openNodeWorkbench(), () =>
@@ -7065,7 +7106,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '<b>👥 人物表</b><span class="hint" style="margin:0">加载中…</span>' +
           '<button class="btn btn-ghost btn-sm" data-char-table-open="1">查看 / 编辑人物表</button></div>';
         main.prepend(bar);
-        bindCharTableGen(bar, ep, reload); bindCharPrompts(bar, ep, reload);
+        bindCharTableGen(bar, ep, reload); bindCharPrompts(bar, ep, reload, null);
         api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/character-table?ep=' + encodeURIComponent(ep))
           .then(v => {
@@ -7457,7 +7498,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           pdUnreferencedHtml(d);
         bindPdLibraryPick(box, ep, reload);
         bindPdMaterialsBrowser(box, reload);
-        bindCharTableGen(box, ep, reload); bindCharPrompts(box, ep, reload);
+        bindCharTableGen(box, ep, reload); bindCharPrompts(box, ep, reload, d);
         bindPdUnreferenced(box, d, ep, reload);
         box.querySelectorAll('[data-pd-studio-gen]').forEach(btn => btn.onclick = async () => {
           const [file, kind, name] = btn.dataset.pdStudioGen.split('|');
@@ -7558,6 +7599,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             pdChannelCostText(c, billable.length) + (c.note ? ' · ' + c.note : '') +
             (incomplete.length ? ` · ⛔ 提示词不完整 ${incomplete.length} 张将跳过不计费（${incomplete.map(a => a.file).join('、')}），补充描述后单张生成` : '') +
             pdStudioSavedNote(channels) +
+            ((d.character_prompts || {}).status !== 'fresh' && billable.some(a => a.kind === 'character')
+              ? ' · 含自动生成差异化提示词' + (c.provider === 'muse' ? '（Muse ¥0）' : '文本费约几分钱，缓存后不再收') : '') +
             (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '');
           const v = await appForm({
             title: '生成全部缺图', icon: '🖼', sub: subOf(def),

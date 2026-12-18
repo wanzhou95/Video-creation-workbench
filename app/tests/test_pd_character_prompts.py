@@ -70,7 +70,7 @@ def test_missing_cache_fallback_marked(tmp_path, monkeypatch):
     a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
     assert a["prompt_source"] == "template_fallback"
     assert "回落固定模板" in a["prompt_note"]
-    assert "生成差异化提示词" in a["prompt_note"]
+    assert "自动生成" in a["prompt_note"]
 
 
 def test_generate_and_compose_three_layers(tmp_path, monkeypatch):
@@ -134,3 +134,70 @@ def test_batch_prompt_override_submitted(tmp_path, monkeypatch):
     assert out["results"][0]["status"] == "muse_task"
     tasks = [json.loads(f.read_text(encoding="utf-8")) for f in (p.root / "剧集" / "EP001" / ".muse-tasks").glob("*.json")]
     assert any("用户改过的差异化提示词 XYZ" in json.dumps(t, ensure_ascii=False) for t in tasks)
+
+
+class _CountingClient(_Client):
+    def __init__(self, text):
+        super().__init__(text)
+        self.calls = 0
+
+    def chat(self, messages, tools=None):
+        self.calls += 1
+        return super().chat(messages, tools)
+
+
+def test_ensure_auto_paid_confirm_and_cache_hit(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch)
+    client = _CountingClient(_payload(p))
+    # 未 confirm 不调用不扣费
+    out = product_drama.ensure_character_prompts(p, "EP001", client=client)
+    assert out["status"] == "needs_confirm" and client.calls == 0
+    # confirm 自动生成
+    out = product_drama.ensure_character_prompts(
+        p, "EP001", confirm=True, client=client)
+    assert out["status"] == "generated" and client.calls == 1
+    # 缓存命中零调用
+    out = product_drama.ensure_character_prompts(
+        p, "EP001", confirm=True, client=client)
+    assert out["status"] == "fresh" and client.calls == 1
+
+
+def test_ensure_auto_failure_fallback(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch)
+    out = product_drama.ensure_character_prompts(
+        p, "EP001", confirm=True, client=_Client("不是JSON"))
+    assert out["status"] == "fallback"
+    assert "回落固定模板" in out["note"] and "可点刷新重试" in out["note"]
+    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "missing"
+
+
+def test_generate_assets_auto_ensure_muse_dedup(tmp_path, monkeypatch):
+    """一键自动化/批量同路径：Muse 套自动建差异化任务且同源去重。"""
+    p = _proj(tmp_path, monkeypatch, suite="muse")
+    out = product_drama.generate_assets(
+        p, "EP001", suite="muse", files=["01_张佳琳.jpg"])
+    assert out["character_prompts_auto"]["status"] == "muse_task"
+    tasks = [json.loads(f.read_text(encoding="utf-8")) for f in
+             (p.root / "剧集" / "EP001" / ".muse-tasks").glob("*.json")]
+    cp = [t for t in tasks if t.get("mode") == "character_prompts"]
+    assert len(cp) == 1
+    out2 = product_drama.generate_assets(
+        p, "EP001", suite="muse", files=["02_万鑫.jpg"])
+    assert out2["character_prompts_auto"]["task_id"] == cp[0]["task_id"]
+    tasks = [json.loads(f.read_text(encoding="utf-8")) for f in
+             (p.root / "剧集" / "EP001" / ".muse-tasks").glob("*.json")]
+    assert len([t for t in tasks if t.get("mode") == "character_prompts"]) == 1
+
+
+def test_generate_assets_auto_paid_uses_differentiated(tmp_path, monkeypatch):
+    """付费批量 confirm 含文本费：自动生成后人物图任务提示词三层。"""
+    p = _proj(tmp_path, monkeypatch, suite="muse")
+    # 用 muse 套验证组装刷新路径的等价逻辑：先付费 ensure 落缓存
+    product_drama.ensure_character_prompts(
+        p, "EP001", suite="api", confirm=True, client=_Client(_payload(p)))
+    out = product_drama.generate_assets(
+        p, "EP001", suite="muse", files=["01_张佳琳.jpg"])
+    assert out["character_prompts_auto"] is None  # 缓存 fresh 不重复生成
+    tasks = [json.loads(f.read_text(encoding="utf-8")) for f in
+             (p.root / "剧集" / "EP001" / ".muse-tasks").glob("*.json")]
+    assert any("【人物差异】" in json.dumps(t, ensure_ascii=False) for t in tasks)
