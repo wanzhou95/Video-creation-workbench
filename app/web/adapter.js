@@ -624,7 +624,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   const assetStateSig = d => (d.assets || []).map(a => {
     const j = a.job || {};
     return [a.file, a.exists ? 1 : 0, a.mtime || 0, a.size || 0,
-      a.character_table_stale ? 1 : 0, a.style_stale ? 1 : 0,
+      a.character_table_stale ? 1 : 0, a.reference_stale ? 1 : 0,
+      a.style_stale ? 1 : 0,
       j.id || '', j.status || '', j.phase || '', j.error || ''].join(':');
   }).join('|') + '#' + ((d.batch_job || {}).status || '') + ':' +
     ((d.batch_job || {}).done || 0) + ':' +
@@ -1266,8 +1267,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '上传任意图片，自动按此名对应：' + a.file].filter(Boolean).join('\n');
     const warns = [
       a.style_stale ? ['⚠旧画风', '⚠ 旧画风·已过期，重新生成走当前画风'] : null,
-      a.character_table_stale
-        ? ['⚠人物表过期', '⚠ 人物表已更新·人物图过期，重新生成走新表'] : null,
+      a.reference_stale
+        ? ['⚠首套已更新', '⚠ 首套造型图已更新，本套需按新首套重新生成保同一张脸']
+        : a.character_table_stale
+          ? ['⚠人物表过期', '⚠ 人物表已更新·人物图过期，重新生成走新表'] : null,
       a.prompt_note ? [(a.prompt_incomplete ? '⛔' : '⚠') + '提示词',
         (a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note] : null,
       (!a.exists && a.library_match === 'ambiguous')

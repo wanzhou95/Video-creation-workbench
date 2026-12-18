@@ -29,7 +29,7 @@ def test_missing_asset_box_contained():
     assert ">缺图</div>" in ADAPTER
     assert "esc(segRefText(a.segments))" in ADAPTER
     # 节点④ + 工作室④ 两处都走同一占位（定义 1 + 调用 2）
-    assert ADAPTER.count("missingAssetBox(a)") == 2
+    assert ADAPTER.count("missingAssetBox(a)") == 3  # +增量更新器
 
 
 def test_no_raw_segment_string_on_cards():
@@ -44,7 +44,7 @@ def test_card_filename_and_kind_truncated():
     assert "const truncLine = (text, extra) =>" in ADAPTER
     # 紧凑卡：文件名单行省略号+title全名（assetCardMeta，工作室/节点共用）
     assert "const assetCardMeta = (a, kindText) => {" in ADAPTER
-    assert ADAPTER.count("assetCardMeta(a,") == 2
+    assert ADAPTER.count("assetCardMeta(a,") == 3  # +增量更新器
     assert "a.group || a.name" in ADAPTER  # 人物按造型分组展示
     # 生成/上传按钮接线不变
     assert 'data-pd-asset-gen="' in ADAPTER
