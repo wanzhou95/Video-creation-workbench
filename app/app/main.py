@@ -2535,6 +2535,16 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
                        prompt_variable_overrides: dict | None = None) -> dict:
     """批量缺图后台逐张生成：子 job 先排队落库，进度/取消/失败继续，
     余额不足停批；Muse 逐张建队列任务（巡检回写）。"""
+    # 同一文件只排一张：todo 重复条目会覆盖 child_ids 并把同一
+    # 张图生成两次重复扣费；保留首现、顺序不变。
+    _seen_files: set[str] = set()
+    _unique_todo: list = []
+    for a in todo:
+        if a["file"] in _seen_files:
+            continue
+        _seen_files.add(a["file"])
+        _unique_todo.append(a)
+    todo = _unique_todo
     provider, model, label, price = _asset_channel_meta(
         status, suite, provider, model)
     jid = "ASTB-" + uuid.uuid4().hex[:10]
@@ -2566,7 +2576,8 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
         proj = Project(settings.projects_root / pid)
         success = failed = muse_created = processed = 0
         stopped = ""
-        for a in todo:
+        cp_auto_attempted = False
+        for idx, a in enumerate(todo):
             cid = child_ids[a["file"]]
             if (JOBS[jid].get("cancel_requested")
                     or (JOBS.get(cid) or {}).get("status") == "cancelled"):
@@ -2585,11 +2596,25 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
             JOBS[cid].update(status="running", started=time.time(),
                              phase="generating")
             try:
+                # 差异化提示词整批只自动生成一次：逐张调用
+                # generate_assets 时若每张都 ensure，失败回落
+                # （缓存仍非 fresh）会让每张人物图重复付费文本
+                # 调用且拖慢整批（取消/等待超时后线程串批）；
+                # 首张尝试后后续张不再重试。
+                _cp_eligible = (
+                    a.get("kind") == "character"
+                    and not (prompt_overrides or {}).get(a["file"])
+                    and a["file"] not in (prompt_variable_overrides or {})
+                    and not a.get("prompt_manual_locked"))
+                _cp_auto = _cp_eligible and not cp_auto_attempted
+                if _cp_eligible:
+                    cp_auto_attempted = True
                 out = product_drama.generate_assets(
                     proj, ep, suite=suite, confirm=confirm,
                     files=[a["file"]], provider=provider, model=model,
                     prompt_overrides=prompt_overrides,
-                    prompt_variable_overrides=prompt_variable_overrides)
+                    prompt_variable_overrides=prompt_variable_overrides,
+                    character_prompts_auto=_cp_auto)
                 res = (out.get("results") or [{}])[0]
                 st = res.get("status") or ""
                 if st == "muse_task":
@@ -2619,7 +2644,7 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
                     errs.append({"file": a["file"], "error": err})
                     stopped = "balance"
                     # 剩余排队子 job 标未提交未计费
-                    for b in todo[todo.index(a) + 1:]:
+                    for b in todo[idx + 1:]:
                         bid2 = child_ids[b["file"]]
                         if (JOBS.get(bid2) or {}).get("status") == "queued":
                             JOBS[bid2].update(
@@ -2653,7 +2678,7 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
                 if getattr(e, "balance", False) or \
                         provider_errors.is_balance_error(str(e)):
                     stopped = "balance"
-                    for b in todo[todo.index(a) + 1:]:
+                    for b in todo[idx + 1:]:
                         bid2 = child_ids[b["file"]]
                         if (JOBS.get(bid2) or {}).get("status") == "queued":
                             JOBS[bid2].update(

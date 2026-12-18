@@ -17,12 +17,13 @@ DOC = (
     "**上传素材**：图 1 = `01_苏晚.jpg`（苏晚）、图 2 = `s1_客厅.jpg`（客厅）、"
     "图 3 = `02_林城.jpg`（林城）\n\n"
     "```text\n分镜1（0-5s）：苏晚走进客厅 图1 图2 图3\n```\n")
+_ENSURE_CALLS = []
 
 
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import jobs, main, media, users
+    from app import jobs, main, media, product_drama, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
     monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
@@ -34,6 +35,19 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "_DB_PATH", tmp_path / "jobs.db")
     jobs.init_jobs_db()
     main.JOBS.clear()
+    # 差异化提示词自动生成是付费文本调用：本文件只测批量进度，
+    # 必须 mock 成即时回落（零费用、确定性）。否则每批真调文本
+    # 模型约 8s，_wait_batch 超时后后台线程串到下一用例，把
+    # 上一批第一张记进下一批 seen，假象为第一张生成两次。
+    _ENSURE_CALLS.clear()
+
+    def _fake_ensure(p, ep="EP001", **kw):
+        _ENSURE_CALLS.append(ep)
+        return {"status": "fallback", "auto": True,
+                "note": "测试 mock 回落固定模板"}
+
+    monkeypatch.setattr(product_drama, "ensure_character_prompts",
+                        _fake_ensure)
     c = TestClient(main.app)
     assert c.post("/api/login", json={"username": "boss",
                                       "password": "boss-pass-1"}).status_code == 200
@@ -225,6 +239,54 @@ def test_confirm_gate_not_bypassed(env, monkeypatch):
                      "provider": "volcengine",
                      "model": "doubao-seedream-5-0-flash-260915"})
     assert r.status_code == 400 and "confirm" in r.json()["detail"]
+
+
+def test_batch_ensure_once_and_each_asset_generated_once(env, monkeypatch):
+    """整批差异化只尝试一次：回落后不逐张重试付费文本调用，
+    每张设定图只生成一次（防重复扣费）。"""
+    c, tmp_path = env
+    from app import media
+    seen = []
+    monkeypatch.setattr(media, "run_image",
+                        _fake_image(tmp_path, seen=seen))
+    r = c.post(f"{BASE}/assets/generate",
+               json={"confirm": True, "suite": "api",
+                     "provider": "volcengine",
+                     "model": "doubao-seedream-5-0-flash-260915"})
+    assert r.status_code == 202, r.text
+    assert r.json()["total"] == 3
+    d = _wait_batch(c)
+    b = d["batch_job"]
+    assert b["status"] == "done" and b["success"] == 3
+    assert sorted(seen) == ["01_苏晚", "02_林城", "s1_客厅"]
+    assert len(seen) == len(set(seen))
+    assert len(_ENSURE_CALLS) == 1
+
+
+def test_batch_duplicate_todo_generated_once(env, monkeypatch):
+    """todo 重复条目只排一张：child job 不被覆盖、同一文件
+    不重复生成不重复扣费。"""
+    c, tmp_path = env
+    from app import main, media, product_drama
+    from app.config import settings
+    from app.project import Project
+    seen = []
+    monkeypatch.setattr(media, "run_image",
+                        _fake_image(tmp_path, seen=seen))
+    p = Project(settings.projects_root / "asset_prog")
+    status = product_drama.assets_status(p, "EP001")
+    todo = status["missing"] + [status["missing"][0]]
+    job = main._start_asset_batch(
+        "asset_prog", "EP001", todo, suite="api",
+        provider="volcengine",
+        model="doubao-seedream-5-0-flash-260915",
+        confirm=True, status=status)
+    assert job["total"] == 3
+    d = _wait_batch(c)
+    b = d["batch_job"]
+    assert b["status"] == "done" and b["success"] == 3
+    assert len(seen) == 3 and len(set(seen)) == 3
+    assert len(_ENSURE_CALLS) == 1
 
 
 def test_frontend_progress_wiring():

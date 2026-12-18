@@ -4104,6 +4104,22 @@ def assets_status(p, ep: str = "EP001") -> dict:
             expanded.extend(_looks.expand_character_asset(a, characters))
         else:
             expanded.append(a)
+    # 同一文件名只保留一张卡：清单基名按人物表展开与清单已拆
+    # 造型条目可能指向同一文件（如 01_苏晚 展开前期 + 清单
+    # 01_苏晚_前期），重复条目会让缺图统计/批量生成把同一张
+    # 图生成两次重复扣费；保留首现条目并合并引用段。
+    _deduped: list[dict] = []
+    _expanded_by_file: dict[str, dict] = {}
+    for a in expanded:
+        hit = _expanded_by_file.get(a["file"])
+        if hit is None:
+            _expanded_by_file[a["file"]] = a
+            _deduped.append(a)
+        else:
+            for seg_idx in a.get("segments") or []:
+                if seg_idx not in (hit.get("segments") or []):
+                    hit.setdefault("segments", []).append(seg_idx)
+    expanded = _deduped
     # 多造型引用段按造型拆分：后期卡不再重复标全部段引用
     _looks.assign_look_segments(expanded, parsed["segments"], characters)
     # 图片只进素材库：③清单缺图先按文件名/资产名/词干自动关联
@@ -4979,12 +4995,25 @@ def _image_channel_supports_reference(provider: str, model: str) -> bool:
     models = cap.get("reference_models")
     return not models or model in models
 
+def _dedupe_assets_by_file(assets: list[dict]) -> list[dict]:
+    """同一文件名只生成一次（防重复条目重复扣费），保留首现顺序。"""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for a in assets:
+        if a["file"] in seen:
+            continue
+        seen.add(a["file"])
+        out.append(a)
+    return out
+
+
 def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                     confirm: bool = False, files: list[str] | None = None,
                     force: bool = False, provider: str | None = None,
                     model: str | None = None,
                     prompt_overrides: dict | None = None,
-                    prompt_variable_overrides: dict | None = None) -> dict:
+                    prompt_variable_overrides: dict | None = None,
+                    character_prompts_auto: bool = True) -> dict:
     """缺图生成：产品图直接复制上传原图登记；其余 Muse 建任务 / API 生图（confirm 门禁）。
 
     API 生图产物复制归位到 设定图/<素材文件名> 并登记资产表；
@@ -4997,7 +5026,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     cfg = p.product_drama() or {}
     home = asset_home(p.root, ep)
     pool = status["assets"] if force else status["missing"]
-    todo = [a for a in pool if not files or a["file"] in files]
+    todo = _dedupe_assets_by_file(
+        [a for a in pool if not files or a["file"] in files])
     # 生成时校验前置（步骤可任意打开）：缺③段提示词/缺商品图整批先拦，
     # 不建孤儿任务、不计费；单张重生（files 指定）不受段提示词缺失影响。
     if not status["segment_count"] and not files:
@@ -5014,17 +5044,22 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     # 建任务；付费套 confirm 已含文本费口径，前端确认框明示）。
     # 用户已逐张改提示词（overrides 覆盖全部人物图）则不自动生成。
     # 失败明示回落不阻塞场景/道具；成功后刷新状态按三层提示词组装。
+    # character_prompts_auto=False（批量逐张调用的后续张）：整批
+    # 只尝试一次，失败回落（缓存仍非 fresh）不再逐张重复付费
+    # 文本调用，后续张直接用已生成缓存或固定模板。
     char_todo = [a for a in todo if a["kind"] == "character"
                  and not (prompt_overrides or {}).get(a["file"])
                  and a["file"] not in (prompt_variable_overrides or {})
                  and not a.get("prompt_manual_locked")]
     cp_auto = None
-    if char_todo and status.get("character_prompts", {}).get("status") != "fresh":
+    if character_prompts_auto and char_todo and \
+            status.get("character_prompts", {}).get("status") != "fresh":
         cp_auto = ensure_character_prompts(p, ep, suite=suite, confirm=confirm)
         if cp_auto.get("status") == "generated":
             status = assets_status(p, ep)
             pool = status["assets"] if force else status["missing"]
-            todo = [a for a in pool if not files or a["file"] in files]
+            todo = _dedupe_assets_by_file(
+                [a for a in pool if not files or a["file"] in files])
     # 批量整批统一通道：确认框选的 provider/model 在此校验后全批共用；
     # Muse 套不走付费通道，provider/model 忽略
     if suite != "muse":
@@ -5043,9 +5078,11 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                  if x["kind"] == "character"
                  and x.get("character") == a.get("character")
                  and not _looks_order.is_later_look(x)), None)
-            if _first_idx is not None and todo[_first_idx] not in _ordered:
+            if _first_idx is not None and all(
+                    x["file"] != todo[_first_idx]["file"]
+                    for x in _ordered):
                 _ordered.append(todo[_first_idx])
-        if a not in _ordered:
+        if all(x["file"] != a["file"] for x in _ordered):
             _ordered.append(a)
     todo = _ordered
     results = []
