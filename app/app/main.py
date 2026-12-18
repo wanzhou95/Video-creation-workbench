@@ -2524,7 +2524,8 @@ def _require_studio_image_channel(scene, suite, provider, model):
 
 
 def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
-                       provider, model, confirm: bool, status: dict) -> dict:
+                       provider, model, confirm: bool, status: dict,
+                       prompt_overrides: dict | None = None) -> dict:
     """批量缺图后台逐张生成：子 job 先排队落库，进度/取消/失败继续，
     余额不足停批；Muse 逐张建队列任务（巡检回写）。"""
     provider, model, label, price = _asset_channel_meta(
@@ -2579,7 +2580,8 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
             try:
                 out = product_drama.generate_assets(
                     proj, ep, suite=suite, confirm=confirm,
-                    files=[a["file"]], provider=provider, model=model)
+                    files=[a["file"]], provider=provider, model=model,
+                    prompt_overrides=prompt_overrides)
                 res = (out.get("results") or [{}])[0]
                 st = res.get("status") or ""
                 if st == "muse_task":
@@ -2679,6 +2681,7 @@ class ProductAssetsIn(BaseModel):
     provider: str | None = None
     model: str | None = None
     scene: str = ""  # studio=商品短剧工作室（生图只留 Seedream/Muse）
+    prompt_overrides: dict | None = None
 
 
 @app.get("/api/projects/{pid}/product-drama/assets")
@@ -2784,6 +2787,57 @@ def product_drama_character_table_generate(pid: str, body: CharacterTableIn,
         raise HTTPException(400, str(e))
 
 
+class CharacterPromptsIn(BaseModel):
+    suite: str | None = None
+    confirm: bool = False
+    preview: bool = False
+
+
+@app.get("/api/projects/{pid}/product-drama/character-prompts")
+def product_drama_character_prompts(pid: str, ep: str = "EP001"):
+    """差异化提示词缓存状态+内容（查看/编辑用）。免费。"""
+    return product_drama.character_prompt_cache(_project(pid), ep)
+
+
+class CharacterPromptsSaveIn(BaseModel):
+    style_dna: dict | str | None = None
+    prompts: dict | None = None
+
+
+@app.put("/api/projects/{pid}/product-drama/character-prompts")
+def product_drama_character_prompts_save(
+        pid: str, body: CharacterPromptsSaveIn, ep: str = "EP001"):
+    """编辑保存差异化提示词，保存即按当前剧本生效。免费。"""
+    try:
+        return product_drama.save_character_prompts(
+            _project(pid), ep, style_dna=body.style_dna,
+            prompts=body.prompts)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/character-prompts/generate")
+def product_drama_character_prompts_generate(
+        pid: str, body: CharacterPromptsIn, request: Request,
+        ep: str = "EP001"):
+    """生成差异化提示词：Muse¥0队列；付费文本 preview/confirm，付费禁用拦截。"""
+    p = _project(pid)
+    if not body.preview and \
+            node_layer.effective_suite(p, ep, body.suite) != "muse":
+        _require_paid(request)
+    try:
+        out = product_drama.generate_character_prompts(
+            p, ep, suite=body.suite, confirm=body.confirm,
+            preview=body.preview)
+        if isinstance(out, dict):
+            out.setdefault("paid_allowed", _paid_allowed(_auth_user(request)))
+        return out
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/projects/{pid}/product-drama/assets/generate", status_code=202)
 def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Request,
                                   ep: str = "EP001"):
@@ -2832,7 +2886,8 @@ def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Requ
                  f"{active.get('model_label') or ''}），不要重复提交以免重复扣费，"
                  "等④进度面板更新")
     job = _start_asset_batch(pid, ep, todo, suite=suite, provider=provider,
-                             model=model, confirm=body.confirm, status=status)
+                             model=model, confirm=body.confirm, status=status,
+                             prompt_overrides=body.prompt_overrides)
     return {**job, "suite": suite, "total": len(todo),
             "billable": len(billable),
             "skipped_incomplete": skipped}

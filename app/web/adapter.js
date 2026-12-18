@@ -840,7 +840,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         '点上方「查看 / 编辑人物表」补行，或补生成人物表' +
         '（读现有剧本生成独立人物表.md，不覆盖剧本）</div>'
       : '';
-    return head + warn;
+    const cp = (d && d.character_prompts) || {};
+    const cpRow = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0">' +
+      '<b>🎭 人物差异化提示词</b><span class="hint" style="margin:0' +
+      (cp.status === 'fresh' ? '' : ';color:#e8c476') + '">' +
+      esc(cp.note || '按全剧风格+人物差异+剧情状态组装人物图提示词') + '</span>' +
+      '<button class="btn btn-primary btn-sm" data-char-prompts-gen="1">' +
+      (cp.status === 'fresh' ? '重新生成差异化提示词' : '生成差异化提示词') + '</button>' +
+      (cp.status === 'fresh'
+        ? '<button class="btn btn-ghost btn-sm" data-char-prompts-edit="1">查看 / 编辑</button>' : '') +
+      '</div>';
+    return head + warn + cpRow;
   };
   const openCharacterTable = async (ep, onDone) => {
     let view;
@@ -1017,6 +1027,69 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           notify('补生成人物表失败：' + e.message + retrySuffix(e.message));
           btn.disabled = false; btn.textContent = label0;
         }
+      };
+    });
+  };
+  const bindCharPrompts = (root, ep, onDone) => {
+    root.querySelectorAll('[data-char-prompts-gen]').forEach(btn => {
+      if (btn.dataset.cpBound) return;
+      btn.dataset.cpBound = '1';
+      btn.onclick = async () => {
+        const label0 = btn.textContent;
+        btn.disabled = true; btn.textContent = '预览中…';
+        try {
+          const base = '/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/character-prompts/generate?ep=' + encodeURIComponent(ep);
+          const pv = await api(base, { method: 'POST',
+            body: JSON.stringify({ preview: true }) });
+          if (pv.suite !== 'muse' && pv.paid_allowed === false) {
+            btn.disabled = false; btn.textContent = label0;
+            return notify('该账号未开通付费功能，付费文本生成被拦截；切到 Muse 套可 ¥0 生成差异化提示词');
+          }
+          const ok = await appConfirm({ icon: '🎭', title: '生成差异化提示词',
+            okText: '确认生成', cancelText: '取消',
+            rows: [{ label: '模型', value: pv.model || '' },
+              { label: '费用', value: pv.cost_note || '', tone: 'cost' },
+              { label: '覆盖人物图', value: (pv.characters || []).join('、') },
+              { label: '说明', value: '全剧风格DNA+人物差异互斥+剧情状态；已有图不自动重生，生成后单张/小批重生验证' }] });
+          if (!ok) { btn.disabled = false; btn.textContent = label0; return; }
+          btn.textContent = pv.suite === 'muse' ? '建任务中…' : '生成中…';
+          const r = await api(base, { method: 'POST',
+            body: JSON.stringify({ confirm: pv.suite !== 'muse' }) });
+          notify(r.status === 'muse_task'
+            ? '已建 Muse 差异化提示词任务 ' + r.task_id + '，巡检回写后刷新④'
+            : '差异化提示词已生成，刷新④后人物图提示词按三层组装，可小批重生验证');
+          if (onDone) await onDone();
+        } catch (e) {
+          notify('生成差异化提示词失败：' + e.message + '；人物图继续回落固定模板（已标注），可重试');
+          btn.disabled = false; btn.textContent = label0;
+        }
+      };
+    });
+    root.querySelectorAll('[data-char-prompts-edit]').forEach(btn => {
+      if (btn.dataset.cpEditBound) return;
+      btn.dataset.cpEditBound = '1';
+      btn.onclick = async () => {
+        try {
+          const cur = await api('/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/character-prompts?ep=' + encodeURIComponent(ep));
+          const v = await appForm({ title: '查看 / 编辑差异化提示词', icon: '🎭',
+            sub: '保存即生效；style_dna 为全剧风格，prompts 每人 difference/state/negative',
+            okText: '保存',
+            fields: [
+              { key: 'style_dna', label: '全剧风格DNA（JSON）', type: 'textarea',
+                value: JSON.stringify(cur.style_dna || {}, null, 2) },
+              { key: 'prompts', label: '人物差异（JSON）', type: 'textarea',
+                value: JSON.stringify(cur.prompts || {}, null, 2) },
+            ] });
+          if (!v) return;
+          await api('/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/character-prompts?ep=' + encodeURIComponent(ep),
+            { method: 'PUT', body: JSON.stringify({
+              style_dna: JSON.parse(v.style_dna), prompts: JSON.parse(v.prompts) }) });
+          notify('差异化提示词已保存，④人物图提示词已按新版组装');
+          if (onDone) await onDone();
+        } catch (e) { notify('保存失败：' + e.message + '（JSON 格式请核对）'); }
       };
     });
   };
@@ -4312,7 +4385,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             pdUnreferencedHtml(d);
           bindPdLibraryPick(pdBox, ep, async () => openNodeWorkbench());
           bindPdMaterialsBrowser(pdBox, async () => openNodeWorkbench());
-          bindCharTableGen(pdBox, ep, async () => openNodeWorkbench());
+          bindCharTableGen(pdBox, ep, async () => openNodeWorkbench()); bindCharPrompts(pdBox, ep, async () => openNodeWorkbench());
           bindPdUnreferenced(pdBox, d, ep, async () => openNodeWorkbench());
           bindAssetCancel(pdBox, ep, async () => openNodeWorkbench());
           assetPollIfRunning(d, async () => openNodeWorkbench(), () =>
@@ -6992,7 +7065,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '<b>👥 人物表</b><span class="hint" style="margin:0">加载中…</span>' +
           '<button class="btn btn-ghost btn-sm" data-char-table-open="1">查看 / 编辑人物表</button></div>';
         main.prepend(bar);
-        bindCharTableGen(bar, ep, reload);
+        bindCharTableGen(bar, ep, reload); bindCharPrompts(bar, ep, reload);
         api('/api/projects/' + encodeURIComponent(PID) +
           '/product-drama/character-table?ep=' + encodeURIComponent(ep))
           .then(v => {
@@ -7384,7 +7457,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           pdUnreferencedHtml(d);
         bindPdLibraryPick(box, ep, reload);
         bindPdMaterialsBrowser(box, reload);
-        bindCharTableGen(box, ep, reload);
+        bindCharTableGen(box, ep, reload); bindCharPrompts(box, ep, reload);
         bindPdUnreferenced(box, d, ep, reload);
         box.querySelectorAll('[data-pd-studio-gen]').forEach(btn => btn.onclick = async () => {
           const [file, kind, name] = btn.dataset.pdStudioGen.split('|');
@@ -7492,7 +7565,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             fields: [{ key: 'channel', label: '生图模型（整批统一）', type: 'select',
               value: def.value,
               options: pdChannelOptions(channels, d.paid_allowed, needsRef),
-              hint: '工作室只保留 Seedream / Muse；火山欠费时可换 Muse ¥0，选择会记住' }],
+              hint: '工作室只保留 Seedream / Muse；火山欠费时可换 Muse ¥0，选择会记住' },
+              ...billable.map((a, i) => ({ key: 'prompt_' + i,
+                label: '提示词（可改，改后即提交）· ' + a.file, type: 'textarea',
+                value: a.prompt_raw || a.prompt || '' }))],
             onOpen: helpers => pdBindChannelForm(helpers, channels, billable.length, subOf),
           });
           if (!v) return;
@@ -7500,9 +7576,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           pdRememberChannel(chan.value);
           genBtn.disabled = true;
           try {
+            const promptOverrides = {};
+            billable.forEach((a, i) => {
+              const t = String(v['prompt_' + i] || '').trim();
+              if (t && t !== String(a.prompt_raw || '').trim()) promptOverrides[a.file] = t;
+            });
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets/generate?ep=${ep}`,
               { method: 'POST', body: JSON.stringify({ confirm: chan.provider !== 'muse',
-                  scene: 'studio', ...pdChannelBody(chan) }) });
+                  scene: 'studio', prompt_overrides: promptOverrides,
+                  ...pdChannelBody(chan) }) });
             notify('批量生成已提交（共 ' + r.total + ' 张 · ' +
               (r.model_label || '') + '），看④顶部进度面板 x/N 与当前张，可取消未开始的');
             await reload();
