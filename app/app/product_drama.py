@@ -2808,8 +2808,8 @@ def character_prompt_cache(p, ep: str = "EP001") -> dict:
     base = {"status": "missing", "style_dna": {}, "prompts": {},
             "source_hash": cur, "generated_by": "", "updated_at": "",
             "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}",
-            "note": "尚未生成差异化提示词，人物图当前回落固定模板，"
-                    "容易同风格同脸；点「生成差异化提示词」后按全剧"
+            "note": "差异化提示词将自动生成（默认开启，无需手动点）；"
+                    "生成完成前人物图暂回落固定模板，完成后按全剧"
                     "风格+人物差异+剧情状态组装"}
     if not path.is_file():
         return base
@@ -2820,8 +2820,8 @@ def character_prompt_cache(p, ep: str = "EP001") -> dict:
             raise ValueError("结构不合法")
     except Exception as e:  # noqa: BLE001
         return {**base, "status": "invalid",
-                "note": f"差异化提示词缓存无法解析（{e}），已回落固定"
-                        "模板；重新生成差异化提示词可修复"}
+                "note": f"差异化提示词缓存无法解析（{e}），将自动重新"
+                        "生成修复；完成前回落固定模板"}
     out = {**base, "style_dna": data.get("style_dna") or {},
            "prompts": data.get("prompts") or {},
            "generated_by": data.get("generated_by") or "",
@@ -2829,8 +2829,8 @@ def character_prompt_cache(p, ep: str = "EP001") -> dict:
     if data.get("source_hash") != cur:
         out["status"] = "stale"
         out["note"] = ("剧本/人物表/③已变更，差异化提示词已过期，"
-                       "人物图当前回落固定模板；重新生成差异化提示词"
-                       "后再小批重生人物图验证")
+                       "将自动刷新（无需手动点）；完成前人物图暂回落"
+                       "固定模板")
     else:
         out["status"] = "fresh"
         out["note"] = ("差异化提示词已就绪：人物图按全剧风格+人物"
@@ -3035,6 +3035,67 @@ def generate_character_prompts(p, ep: str = "EP001", *,
             "characters": files, "cache": character_prompt_cache(p, ep)}
 
 
+def _pending_character_prompt_task(p, ep: str, source_hash: str):
+    """已有同源 Muse 差异化任务在排队/生成中则复用，不重复建。"""
+    task_dir = p.root / "剧集" / ep / ".muse-tasks"
+    if not task_dir.is_dir():
+        return None
+    for f in sorted(task_dir.glob("*.json"), reverse=True):
+        try:
+            t = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 坏任务文件跳过
+            continue
+        if t.get("mode") == "character_prompts" and \
+                t.get("status") in ("pending", "claimed", "generating") and \
+                source_hash in (t.get("prompt") or ""):
+            return t.get("task_id")
+    return None
+
+
+def ensure_character_prompts(p, ep: str = "EP001", *, suite: str | None = None,
+                             confirm: bool = False, client=None) -> dict:
+    """默认自动差异化：缓存 fresh 零调用；缺失/过期自动生成。
+
+    Muse 套自动建 ¥0 队列任务（同源去重）；付费套必须 confirm
+    （前端进④弹一次确认或人物图生成确认框含文本费后传入），
+    未 confirm 只返回 needs_confirm 不调用不扣费。生成失败不抛，
+    返回 fallback 明示回落固定模板，不阻塞场景/道具/⑤。
+    """
+    from . import nodes
+    cache = character_prompt_cache(p, ep)
+    if cache["status"] == "fresh":
+        return {"status": "fresh", "cache": cache, "auto": True,
+                "note": "差异化提示词缓存有效，零调用"}
+    suite = nodes.effective_suite(p, ep, suite)
+    if suite == "muse":
+        pending = _pending_character_prompt_task(p, ep, cache["source_hash"])
+        if pending:
+            return {"status": "muse_task", "task_id": pending, "auto": True,
+                    "cache": cache,
+                    "note": "差异化提示词 Muse 任务已在排队，巡检回写后"
+                            "自动生效；完成前人物图暂回落固定模板"}
+    elif not confirm:
+        return {"status": "needs_confirm", "auto": True, "cache": cache,
+                "note": "付费文本自动生成差异化提示词需确认（含文本费"
+                        "约几分钱，缓存后不再收）；未确认前回落固定模板"}
+    try:
+        out = generate_character_prompts(
+            p, ep, suite=suite, confirm=confirm, client=client)
+    except Exception as e:  # noqa: BLE001 失败明示回落，不阻塞其他图
+        return {"status": "fallback", "auto": True,
+                "cache": character_prompt_cache(p, ep),
+                "error": str(e),
+                "note": f"差异化提示词自动生成失败（{e}），人物图回落"
+                        "固定模板（易同风格同脸），可点刷新重试；"
+                        "场景/道具图与⑤不受影响"}
+    out = {**out, "auto": True}
+    if out.get("status") == "muse_task":
+        out["note"] = ("已自动建 Muse 差异化提示词任务 ¥0，巡检回写后"
+                       "自动生效；完成前人物图暂回落固定模板")
+    else:
+        out["note"] = "差异化提示词已自动生成并缓存，后续零调用复用"
+    return out
+
 
 def assets_status(p, ep: str = "EP001") -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
@@ -3097,8 +3158,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
                 note = (note + "；" if note else "") + (
                     "差异化提示词" + ("已过期" if prompt_cache["status"] == "stale"
                                       else "未生成")
-                    + "，当前回落固定模板（易同风格同脸），"
-                      "点上方「生成差异化提示词」")
+                    + "，差异化提示词自动生成中/待确认，完成前暂回落"
+                      "固定模板（易同风格同脸）")
         elif a["kind"] in ("scene", "prop") and \
                 prompt_cache["status"] == "fresh":
             dna = _style_dna_text(prompt_cache.get("style_dna"))
@@ -3823,6 +3884,19 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 "（产品图用原图不 AI 重画），再生成设定图")
     home.mkdir(parents=True, exist_ok=True)
     suite = nodes.effective_suite(p, ep, suite)
+    # 默认自动差异化：含人物图且缓存缺失/过期时自动生成（Muse ¥0
+    # 建任务；付费套 confirm 已含文本费口径，前端确认框明示）。
+    # 用户已逐张改提示词（overrides 覆盖全部人物图）则不自动生成。
+    # 失败明示回落不阻塞场景/道具；成功后刷新状态按三层提示词组装。
+    char_todo = [a for a in todo if a["kind"] == "character"
+                 and not (prompt_overrides or {}).get(a["file"])]
+    cp_auto = None
+    if char_todo and status.get("character_prompts", {}).get("status") != "fresh":
+        cp_auto = ensure_character_prompts(p, ep, suite=suite, confirm=confirm)
+        if cp_auto.get("status") == "generated":
+            status = assets_status(p, ep)
+            pool = status["assets"] if force else status["missing"]
+            todo = [a for a in pool if not files or a["file"] in files]
     # 批量整批统一通道：确认框选的 provider/model 在此校验后全批共用；
     # Muse 套不走付费通道，provider/model 忽略
     if suite != "muse":
@@ -3960,7 +4034,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             _record_asset_prompt(p, ep, a["file"], prompt,
                                  image_mtime=dst.stat().st_mtime)
             results.append({**a, "status": "generated", "job": res, "asset": entry})
-    out = {"suite": suite, "provider": provider if suite != "muse" else "muse",
+    out = {"suite": suite, "character_prompts_auto": cp_auto,
+           "provider": provider if suite != "muse" else "muse",
            "model": model if suite != "muse" else "", "results": results,
            "remaining_missing": [a["file"] for a in assets_status(p, ep)["missing"]]}
     if stopped:
