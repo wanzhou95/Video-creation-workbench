@@ -1837,8 +1837,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           ((seg.speech_issues || []).length
             ? ' · ⚠ ' + seg.speech_issues.map(x => x.message).join('；')
             : '') }] : []),
-        ...(seg.duplicate_body ? [{ label: '提示', value:
-          '⛔ 本段正文与其它段完全重复（疑似复制凑时长），生成会被拦截；回③重写指定段' }] : []),
+        ...(seg.duplicate_dialogue ? [{ label: '提示', value:
+          '⛔ 本段台词与其它段完全重复（' +
+          (seg.duplicate_dialogue_with || []).join('=') +
+          '），生成会被拦截不扣费；回③删段或重写指定段' }]
+          : seg.duplicate_body ? [{ label: '提示', value:
+          '⛔ 本段正文与其它段完全重复（疑似复制凑时长），生成会被拦截；回③删段或重写指定段' }] : []),
         { label: '挂载素材', value: mounts ? mounts + '（不变）' : '无（不变）' },
         ...(o.extraWarn ? [{ label: '提示', value: String(o.extraWarn).replace(/^\s*[·⚠]\s*/, '') }] : []),
       ],
@@ -7290,7 +7294,19 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       : '';
     const dupBodyTxt = ((c.duplicate_bodies || {}).exact_groups || []).length
       ? '，⛔ 正文完全重复：' + c.duplicate_bodies.exact_groups.map(g =>
-          g.segments.join('=')).join('、') + '（疑似复制凑时长，⑤生成拦截，请重写指定段）'
+          g.segments.join('=')).join('、') + '（疑似复制凑时长，⑤生成拦截，请删段或重写指定段）'
+      : '';
+    const dupDlgTxt = ((c.duplicate_dialogues || {}).exact_groups || []).length
+      ? '，⛔ 台词完全重复：' + c.duplicate_dialogues.exact_groups.map(g =>
+          g.segments.join('=') + '（整段台词' + g.chars + '字逐字相同，②只出现' +
+          g.script_allowance + '次，台词「' + String(g.preview || '').slice(0, 30) +
+          '…」，⑤拦截超出段' + (g.excess_segments || []).join('、') +
+          '不扣费，请用下方「删除指定段」删超出段或重写指定段）').join('；')
+      : '';
+    const simDlgTxt = ((c.duplicate_dialogues || {}).similar_pairs || []).length
+      ? '，⚠ 台词高度相似：' + c.duplicate_dialogues.similar_pairs.map(g =>
+          g.segments.join('≈') + '（相似度' + g.similarity + '）').join('、') +
+        '（仅警告可人工放行，不判未完成、不拦生成）'
       : '';
     const speechTxt = (c.speech_compressed_count || c.speech_dragged_count)
       ? '，⚠ 语速异常：压缩' + (c.speech_compressed_count || 0) +
@@ -7303,7 +7319,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const durWarnTxt = c.duration_warning
       ? '<div style="font-weight:400;font-size:12px;margin-top:4px">⚠ ' +
         esc(c.duration_warning) + '</div>' : '';
-    const extraTxt = covTxt + dupBodyTxt + speechTxt + anchorTxt;
+    const extraTxt = covTxt + dupBodyTxt + dupDlgTxt + simDlgTxt + speechTxt + anchorTxt;
     const overTxt = (c.ref_over_limit_segments || []).length
       ? '，⛔ ' + c.ref_over_limit_segments.map(x => x.label).join('、') +
         ' 参考素材超限（图片≤10/视频≤5/音频≤5，⑤提交拦截，请拆段或减挂）'
@@ -7315,7 +7331,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
         '生成结束后按唯一段号重算；重复段会被系统自动清理，不用现在处理</div>');
     }
-    if (c.complete && !mountTxt && !overTxt && !speechTxt && !anchorTxt)
+    if (c.complete && !mountTxt && !overTxt && !speechTxt && !anchorTxt && !simDlgTxt)
       return '<div class="hint" style="margin-top:6px;color:#7ee2a0">✅ 台词全覆盖·无重复：' +
         c.actual_count + ' 段 · 实际' + c.total_seconds + 's（目标参考' + c.target_seconds + 's）' + covTxt + negTxt + '</div>' + durWarnTxt;
     if (c.complete) return box('✅ 台词全覆盖·无重复：' + c.actual_count + ' 段 · 实际' +
@@ -7351,7 +7367,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         ' 段 · 实际' + c.total_seconds + 's（目标参考' + c.target_seconds + 's）' +
         extraTxt + dupTxt + phTxt + negTxt + mountTxt + overTxt + cleanupBtn +
         '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
-        '正文重复/缺场请用下方「重写指定段」修复（预览校验后确认写回，其余段不动）；' +
+        '正文/台词重复请用下方「删除指定段」删超出段（预览后确认，段号重排+登记迁移）' +
+        '或「重写指定段」修复（预览校验后确认写回，其余段不动）；' +
         '语速异常可人工放行</div>' + durWarnTxt);
     }
     return box('⚠ 台词/场次未覆盖完整：唯一段号已有 ' + c.actual_count +
@@ -8041,7 +8058,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '<input class="input" id="pdRewriteSpec" placeholder="如 37,41-54" style="width:150px">' +
           '<button class="btn btn-ghost btn-sm" id="pdRewriteSegs">生成重写候选</button>' +
           '<button class="btn btn-ghost btn-sm" id="pdRewriteCandidate">查看重写候选</button>' +
-          '<span class="hint">只替换指定段、其余段不动；先预览台词覆盖/语速再确认写回</span></div>';
+          '<span class="hint">只替换指定段、其余段不动；先预览台词覆盖/语速再确认写回</span></div>' +
+          '<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+          '<span style="font-size:13px">删除指定段</span>' +
+          '<input class="input" id="pdDeleteSpec" placeholder="如 19,20" style="width:150px">' +
+          '<button class="btn btn-ghost btn-sm" id="pdDeleteSegs">预览并删除</button>' +
+          '<span class="hint">台词重复超出段删这里：先预览删后段数/时长/台词覆盖/选定版，确认后段号重排+版本登记迁移，旧版备份历史/，视频文件不删、不计费</span></div>';
         const doCleanupSegs = async () => {
           const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segment-prompts/cleanup-duplicates?ep=${encodeURIComponent(ep)}`,
             { method: 'POST' });
@@ -8186,6 +8208,55 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segment-prompts/rewrite-candidate?ep=${encodeURIComponent(ep)}&spec=${encodeURIComponent(spec)}`);
             await showRewriteCandidate(r);
           } catch (e) { notify('候选查看失败：' + e.message); candBtn.disabled = false; }
+        };
+        const deleteBtn = root.querySelector('#pdDeleteSegs');
+        if (deleteBtn) deleteBtn.onclick = async () => {
+          const spec = (root.querySelector('#pdDeleteSpec') || {}).value.trim();
+          if (!spec) return notify('先填要删除的段范围，如 19,20');
+          deleteBtn.disabled = true;
+          try {
+            const pv = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segment-prompts/delete-preview?ep=${encodeURIComponent(ep)}`,
+              { method: 'POST', body: JSON.stringify({ spec }) });
+            const covB = pv.coverage_before || {}, covA = pv.coverage_after || {};
+            const mapTxt = Object.entries(pv.declared_mapping || {})
+              .slice(0, 6).map(([a, b]) => '段' + a + '→段' + b).join('、');
+            const ok = await appConfirm({ icon: '🗑', title: '删除指定段',
+              okText: '确认删除并重排', cancelText: '取消',
+              message: '删除段：' + (pv.indices || []).join('、') +
+                '\n段数：' + pv.before_count + ' → ' + pv.after_count +
+                ' 段；总时长：' + pv.before_seconds + 's → ' + pv.after_seconds + 's' +
+                '\n台词覆盖：' + (covB.known
+                  ? covB.covered_lines + '/' + covB.total_lines + ' → ' +
+                    covA.covered_lines + '/' + covA.total_lines + ' 句' +
+                    (covA.missing_count > covB.missing_count
+                      ? '（⚠ 新缺' + (covA.missing_count - covB.missing_count) + '句）' : '（不新缺台词）')
+                  : '②无可提取对白，无法校验') +
+                '\n被删段：' + (pv.deleted || []).map(x =>
+                  x.label + ' ' + x.duration + 's·台词「' +
+                  String(x.dialogue_preview || '').slice(0, 24) + '…」·版本' +
+                  x.versions + '个' + (x.selected ? '·选定v' + x.selected : '')).join('；') +
+                '\n段号重排：' + (mapTxt || '无后续段移位') +
+                (Object.keys(pv.declared_mapping || {}).length > 6 ? ' 等' : '') +
+                '；受影响选定版登记随段迁移 ' + (pv.affected_selected || []).length + ' 段' +
+                ((pv.blockers || []).length
+                  ? '\n⛔ 拦截：' + pv.blockers.join('；') : '') +
+                '\n' + (pv.warnings || []).join('\n') +
+                '\n确认后备份旧③与旧段版本登记到历史/再执行，不触发任何生成、不计费。' });
+            if (!ok) { deleteBtn.disabled = false; return notify('已取消删段，③未改动'); }
+            if ((pv.blockers || []).length) {
+              deleteBtn.disabled = false;
+              return notify('删段被拦截：' + pv.blockers.join('；'));
+            }
+            const out = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segment-prompts/delete?ep=${encodeURIComponent(ep)}`,
+              { method: 'POST', body: JSON.stringify({ spec,
+                expected_mtime: pv.existing_mtime }) });
+            notify('已删除段 ' + (out.indices || []).join('、') + '：' +
+              out.before_count + '→' + out.after_count + ' 段，' +
+              out.before_seconds + 's→' + out.after_seconds + 's，段号已重排、版本登记已迁移' +
+              (out.backup ? '；旧版已备份 ' + out.backup : '') +
+              '。视频文件保留未删，旧成片需在⑤重新拼接');
+            await reload();
+          } catch (e) { notify('删段失败：' + e.message); deleteBtn.disabled = false; }
         };
         root.querySelector('#pdModel3').onchange = async (ev) => {
           try { await pdSaveSettings({ target_model: ev.target.value });
@@ -8551,7 +8622,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           } catch (e) { notify('取消失败：' + e.message); pdCancelBtn.disabled = false; }
         };
         box.querySelector('#pdGenAll').onclick = async (ev) => {
-          const runnable = d.segments.filter(s => !s.missing.length && !s.ref_over_limit && !s.duplicate_body);
+          const runnable = d.segments.filter(s => !s.missing.length && !s.ref_over_limit && !s.duplicate_body && !s.duplicate_dialogue);
           const overSegs = d.segments.filter(s => s.ref_over_limit);
           const mountSegs = d.segments.filter(s => (s.mount_missing || []).length);
           if (!runnable.length) {
@@ -8561,12 +8632,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           }
           const skippedN = d.segments.length - runnable.length;
           const comp5 = d.completeness || {};
-          const dupSegs = d.segments.filter(s => s.duplicate_body);
+          const dupSegs = d.segments.filter(s => s.duplicate_body || s.duplicate_dialogue);
           const speechSegs = d.segments.filter(s =>
             (s.speech_issues || []).some(x => x.kind === 'compressed'));
           const batchWarn = (dupSegs.length
-              ? '\n⛔ 正文完全重复段 ' + dupSegs.map(s => s.index).join('、') +
-                ' 将被拦截不扣费（疑似复制凑时长），回③重写指定段' : '') +
+              ? '\n⛔ 正文/台词完全重复段 ' + dupSegs.map(s => s.index).join('、') +
+                ' 将被拦截不扣费（疑似复制凑时长），回③删段或重写指定段' : '') +
             ((comp5.dialogue_coverage || {}).missing_count
               ? '\n⛔ 台词未全覆盖：缺' +
                 comp5.dialogue_coverage.missing_count +

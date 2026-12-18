@@ -1102,7 +1102,27 @@ def extract_segment_dialogues(seg: dict) -> list[dict]:
     if not texts:
         texts = [(None, ln) for ln in (seg.get("prompt") or "").splitlines()]
     for shot_no, text in texts:
-        for q in re.findall(r"[“「『\"]([^”」』\"]{2,})[”」』\"]", text):
+        quotes = re.findall(r"[“「『\"]([^”」』\"]{2,})[”」』\"]", text)
+        if not quotes:
+            # 无引文的明确台词行也认（旁白：…/口播：…/画外音：…/
+            # 台词：…/人物说：…），否则整段台词拼接会漏掉旁白口播；
+            # 只在该镜无引文时兜底，避免与引文重复计数。
+            m = re.search(
+                r"(?:旁白|口播|画外音|内心独白|台词|"
+                r"[\u4e00-\u9fffA-Za-z]{1,8}(?:说|喊|问|答|道))"
+                r"\s*[:：]\s*(.+)$", text)
+            if m:
+                q = re.split(r"[；;]\s*(?:音效|风格|负向)\s*[:：]",
+                             m.group(1).strip())[0].strip()
+                if len(normalize_dialogue(q)) >= 2:
+                    out.append({"shot": shot_no, "text": q,
+                                "normalized": normalize_dialogue(q),
+                                "emotion": dialogue_emotion(text),
+                                "emotion_labeled": bool(re.search(
+                                    r"情绪\s*[:：]|悲伤|哽咽|怒|喊|笑着|迟疑|"
+                                    r"轻声|低语|口播|对镜头", text))})
+            continue
+        for q in quotes:
             q = q.strip()
             if len(normalize_dialogue(q)) < 2:
                 continue
@@ -1296,6 +1316,95 @@ def duplicate_body_report(parsed: dict) -> dict:
             "exact_count": sum(len(g["indices"]) for g in exact)}
 
 
+DIALOGUE_DUP_MIN_CHARS = 20
+
+
+def _segment_dialogue_concat(seg: dict) -> tuple[str, str]:
+    """整段台词拼接（归一化口径与台词覆盖校验一致，含旁白/口播/
+    画外音）+ 原文摘要。画面描述被改写不影响台词哈希——2026-12-18
+    丝瓜抹布段17=19/18=20 台词逐字相同、正文相似度仅0.29/0.36，
+    只查正文漏报，故台词单独成检。"""
+    ds = extract_segment_dialogues(seg)
+    return ("".join(d["normalized"] for d in ds),
+            "；".join(d["text"] for d in ds))
+
+
+def duplicate_dialogue_report(parsed: dict,
+                              script_text: str | None = None) -> dict:
+    """③台词级重复检测：整段台词归一化后完全相同且总字数≥20
+    =重复判未完成（短句如「嗯」「推了」<20字不误报）；与②对照，
+    剧本本身有意重复的台词按②出现次数放行，超出次数的后出现段
+    才报（indices=超出段，⑤只拦超出段，首现段照常生成）；台词
+    高度相似（>0.90）不完全相同只警告可人工放行，不判未完成、
+    不拦生成（与既有正文高相似警告同口径）。无②时放行次数=1。"""
+    segs = parsed.get("segments") or []
+    items = []
+    for seg in segs:
+        norm, preview = _segment_dialogue_concat(seg)
+        items.append((seg, norm, preview))
+    script_joined = "".join(
+        d["normalized"] for d in extract_script_dialogues(script_text or ""))
+    by_hash: dict[str, list[tuple]] = {}
+    for seg, norm, preview in items:
+        if len(norm) >= DIALOGUE_DUP_MIN_CHARS:
+            by_hash.setdefault(
+                hashlib.sha256(norm.encode()).hexdigest(),
+                []).append((seg, norm, preview))
+    exact = []
+    for group in by_hash.values():
+        if len(group) < 2:
+            continue
+        norm = group[0][1]
+        allowance = 1
+        if script_joined:
+            # ②里整段台词序列出现几次就放行几段（有意重复如口播
+            # 复述/回声台词）；非连续拼接查不到时按1次，不误放行
+            allowance = max(1, script_joined.count(norm))
+        if len(group) <= allowance:
+            continue
+        excess = group[allowance:]
+        exact.append({
+            "segments": [x[0].get("label") or f"段{x[0]['index']}"
+                         for x in group],
+            "indices": [x[0]["index"] for x in excess],
+            "all_indices": [x[0]["index"] for x in group],
+            "excess_segments": [x[0].get("label") or f"段{x[0]['index']}"
+                                for x in excess],
+            "chars": len(norm), "script_allowance": allowance,
+            "preview": group[0][2][:60]})
+    exact.sort(key=lambda g: g["all_indices"][0])
+    exact_pairs = {(g["all_indices"][i], g["all_indices"][j])
+                   for g in exact
+                   for i in range(len(g["all_indices"]))
+                   for j in range(i + 1, len(g["all_indices"]))}
+    similar = []
+    shingles = []
+    for seg, norm, preview in items:
+        if len(norm) < DIALOGUE_DUP_MIN_CHARS:
+            continue
+        grams = {norm[i:i + 8] for i in range(max(0, len(norm) - 7))}
+        shingles.append((seg, norm, preview, grams))
+    for i in range(len(shingles)):
+        for j in range(i + 1, len(shingles)):
+            a, na, pa, ga = shingles[i]
+            b, nb, pb, gb = shingles[j]
+            if na == nb or not ga or not gb:
+                continue
+            if (a["index"], b["index"]) in exact_pairs:
+                continue
+            sim = len(ga & gb) / max(1, len(ga | gb))
+            if sim > 0.90:
+                similar.append({
+                    "segments": [a.get("label") or f"段{a['index']}",
+                                 b.get("label") or f"段{b['index']}"],
+                    "indices": [a["index"], b["index"]],
+                    "similarity": round(sim, 3),
+                    "preview": pa[:60]})
+    return {"exact_groups": exact, "similar_pairs": similar,
+            "exact_count": sum(len(g["indices"]) for g in exact),
+            "min_chars": DIALOGUE_DUP_MIN_CHARS}
+
+
 def load_script_text(project_root: Path, ep: str = "EP001") -> str:
     f = Path(project_root) / "剧集" / ep / "剧本.md"
     return f.read_text(encoding="utf-8", errors="replace") \
@@ -1327,6 +1436,7 @@ def segment_completeness(parsed: dict, target_seconds: float,
     """③完整性对照（2026-12-18 新口径）。
 
     完成条件 = 台词全覆盖（有②可提取对白时）+ 无正文完全重复 +
+    无台词完全重复（整段台词≥20字相同、超出②出现次数）+
     段号无缺口/无重复条目 + 无占位行。总时长与目标偏差只警告
     （超目标同样报警），不再以「总时长≥目标」判完成、不自动续写
     凑时长；续写只补缺失台词/缺失场次/段号缺口。语速异常、
@@ -1374,6 +1484,7 @@ def segment_completeness(parsed: dict, target_seconds: float,
     missing_scenes = [n for n in script_scenes if n not in seg_scenes] \
         if script_scenes and seg_scenes else []
     dup_body = duplicate_body_report(uniq)
+    dup_dialogue = duplicate_dialogue_report(uniq, script_text)
     speech = speech_rate_report(uniq)
     # 续写段号：段号缺口优先；无缺口但缺台词/缺场时按缺失台词
     # 自然时长估算续写段数（每段承载约20s台词+动作，不锚定12s）
@@ -1398,6 +1509,7 @@ def segment_completeness(parsed: dict, target_seconds: float,
     complete = (actual > 0 and not dup_keys and not gaps
                 and placeholders == 0
                 and not dup_body["exact_groups"]
+                and not dup_dialogue["exact_groups"]
                 and not coverage["missing_count"]
                 and not missing_scenes)
     mount = segment_mount_report(uniq, characters, model)
@@ -1427,6 +1539,7 @@ def segment_completeness(parsed: dict, target_seconds: float,
             "duration_out_of_range": out_of_range,
             "dialogue_coverage": coverage,
             "duplicate_bodies": dup_body,
+            "duplicate_dialogues": dup_dialogue,
             "speech_issues": speech["issues"],
             "speech_compressed_count": len(speech["compressed"]),
             "speech_dragged_count": len(speech["dragged"]),
@@ -1589,6 +1702,15 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
             "段正文完全重复：" + "、".join(group["segments"])
             + " 正文相同（疑似复制凑时长），判未完成；"
             "请重写指定段覆盖缺失台词/场次，禁止复制已有段")
+    for group in duplicate_dialogue_report(
+            parsed, script_text)["exact_groups"]:
+        errors.append(
+            "段台词完全重复：" + "=".join(group["segments"])
+            + f" 整段台词{group['chars']}字逐字相同"
+            f"（②只出现{group['script_allowance']}次，"
+            f"超出段{'、'.join(group['excess_segments'])}），"
+            f"台词「{group['preview']}…」，判未完成、⑤拦截超出段；"
+            "请删段或重写指定段，禁止复制已有段台词凑时长")
     if script_text:
         cov = dialogue_coverage(script_text, parsed)
         for x in cov["missing"][:20]:
@@ -5668,7 +5790,7 @@ def _apply_segment_prompt_override(p, ep: str, index: int,
 REWRITE_CANDIDATE_FILE = "重写指定段候选.md"
 
 
-def parse_segment_spec(spec) -> list[int]:
+def parse_segment_spec(spec, action: str = "重写") -> list[int]:
     """段范围解析：「37,41-54」/「37、41–54」/列表 → 去重排序段号。"""
     if isinstance(spec, (list, tuple)):
         vals = [int(x) for x in spec]
@@ -5689,7 +5811,7 @@ def parse_segment_spec(spec) -> list[int]:
                 raise ValueError(f"段范围无法解析：{part}（示例 37,41-54）")
     vals = sorted(set(vals))
     if not vals or vals[0] < 1 or len(vals) > 60:
-        raise ValueError("请填写要重写的段范围（示例 37,41-54，"
+        raise ValueError(f"请填写要{action}的段范围（示例 37,41-54，"
                          "单次最多60段）")
     return vals
 
@@ -5935,6 +6057,226 @@ def apply_rewrite_segments(p, ep: str, spec, candidate_text: str,
             "total_seconds": report["total_seconds"],
             "new_assets": report["new_assets"]}
 
+# ------------------------------------------------------------ 安全删段
+# 2026-12-18：原有能力只有「清理同段号重复条目」与整文档手动编辑，
+# 手动删段不同步段版本登记/选定版/段号（登记按内部段序键控，
+# 删中间段后后续段登记整体错位、拼接按错位选定版拼）。补最小
+# 安全删段：预览（段数/时长/台词覆盖/受影响选定版）→确认→备份
+# 旧③+旧段版本.json→删段块+段号重排+登记映射迁移。视频文件
+# 本身不删（保留可恢复），只解除被删段的登记/选定；拼接/下载
+# 清单都实时读③+登记，迁移后口径自动一致，旧成片不删需重拼。
+
+def _renumber_segment_block(block: str, old: int, new: int) -> str:
+    """只改段块标题行的段号（段N/小节N，含上/下），正文逐字不动。"""
+    if old == new:
+        return block
+    head, sep, rest = block.partition("\n")
+    head2 = re.sub(
+        r"(段|小节)(\s*)" + str(old) + r"(?=\s*(?:上|下)?\s*(?:[｜|:：]|$))",
+        lambda m: f"{m.group(1)}{m.group(2)}{new}", head, count=1)
+    return head2 + sep + rest
+
+
+def _delete_segments_plan(p, ep: str, spec) -> dict:
+    indices = parse_segment_spec(spec, "删除")
+    f = _prompts_path(p.root, ep)
+    if not f.is_file():
+        raise ValueError("还没有③段提示词，无段可删")
+    text = f.read_text(encoding="utf-8", errors="replace")
+    blocks = _segment_block_bounds(text)
+    if not blocks:
+        raise ValueError("③里未解析到任何段，无段可删")
+    declared = [b["index"] for b in blocks]
+    if len(set(declared)) != len(declared) and not all(
+            part for _n, part in
+            [(b["index"], b["part"]) for b in blocks
+             if declared.count(b["index"]) > 1]):
+        raise ValueError(
+            "③存在同段号重复条目（非上/下拆分），先点「清理重复段」"
+            "保留最新版，再删段，避免登记映射错位")
+    missing = [i for i in indices if i not in declared]
+    if missing:
+        raise ValueError(f"③里没有段{missing}，先核对段范围"
+                         f"（现有段{min(declared)}–{max(declared)}）")
+    if len(indices) >= len(set(declared)):
+        raise ValueError("不能删掉全部段：至少保留一段"
+                         "（整集重做请重新生成③）")
+    parsed = parse_segment_prompts(text)
+    segs = parsed["segments"]
+    if len(segs) != len(blocks):
+        raise ValueError("③段块与解析段数不一致，先清理重复段再删段")
+    # 内部段序（登记键）→ 声明段号；删后内部段序按保留顺序重排，
+    # 声明段号减去其前被删段数（保起始号与既有缺口，不凭空补号）
+    deleted_internal = [i + 1 for i, b in enumerate(blocks)
+                        if b["index"] in indices]
+    mapping: dict[int, int] = {}          # 旧内部段序 → 新内部段序
+    declared_mapping: dict[int, int] = {}  # 旧声明段号 → 新声明段号
+    new_internal = 0
+    for i, b in enumerate(blocks):
+        if b["index"] in indices:
+            continue
+        new_internal += 1
+        mapping[i + 1] = new_internal
+        declared_mapping[b["index"]] = b["index"] - sum(
+            1 for d in indices if d < b["index"])
+    # 新文本：删块 + 保留块标题重排，其余（场标题/文件头）逐字保留
+    out = text
+    for i, b in sorted(enumerate(blocks), key=lambda x: x[1]["start"],
+                       reverse=True):
+        if b["index"] in indices:
+            out = out[:b["start"]] + out[b["end"]:]
+        else:
+            out = (out[:b["start"]]
+                   + _renumber_segment_block(
+                       b["block"], b["index"],
+                       declared_mapping[b["index"]])
+                   + out[b["end"]:])
+    new_parsed = parse_segment_prompts(out)
+    script = load_script_text(p.root, ep)
+    cfg = p.product_drama() or {}
+    target = float(cfg.get("target_seconds") or DEFAULT_TARGET_SECONDS)
+    chars = load_character_table(p.root, ep)["characters"]
+    comp_before = segment_completeness(
+        parsed, target, "seedance-2.5", characters=chars,
+        script_text=script)
+    comp_after = segment_completeness(
+        new_parsed, target, "seedance-2.5", characters=chars,
+        script_text=script)
+    reg = _load_seg_registry(p.root, ep)
+    stale_keys = [k for k in reg if str(k).isdigit()
+                  and int(k) > len(segs)]
+    blockers = []
+    if stale_keys:
+        blockers.append(
+            f"段版本登记含③之外的段号{sorted(stale_keys, key=int)}，"
+            "登记与③不一致，先核对段版本.json 再删段，避免迁移错位")
+    # 在途 Muse 段视频任务按旧段号回写登记，删段移位后会落错段
+    try:
+        from . import nodes as _nodes
+        active = []
+        for t in _nodes.list_muse_tasks(p, ep):
+            nid = str((t.get("node") or {}).get("id") or "")
+            m = re.match(r"SEG-(\d+)$", nid)
+            if (m and t.get("kind") == "video"
+                    and t.get("status") in ("pending", "claimed",
+                                            "generating",
+                                            "written_back",
+                                            "awaiting_confirm")
+                    and int(m.group(1)) >= min(deleted_internal)):
+                active.append(f"段{int(m.group(1))}任务{t.get('task_id')}"
+                              f"（{t.get('status')}）")
+        if active:
+            blockers.append(
+                "有在途 Muse 段视频任务按旧段号回写：" + "、".join(active)
+                + "；等其回写确认/取消后再删段，避免版本落错段")
+    except Exception:  # noqa: BLE001 任务表读不到不阻断预览
+        pass
+    deleted_detail = []
+    for i in deleted_internal:
+        seg = segs[i - 1]
+        entry = reg.get(str(i)) or {}
+        sel = next((v for v in entry.get("versions") or []
+                    if v.get("version") == entry.get("selected")), None)
+        _norm, preview = _segment_dialogue_concat(seg)
+        deleted_detail.append({
+            "index": seg["index"], "label": seg.get("label"),
+            "duration": seg.get("duration"),
+            "dialogue_preview": preview[:60],
+            "versions": len(entry.get("versions") or []),
+            "selected": entry.get("selected") or 0,
+            "selected_path": (sel or {}).get("path") or ""})
+    affected_selected = []
+    for old_i, new_i in sorted(mapping.items()):
+        if old_i == new_i:
+            continue
+        entry = reg.get(str(old_i)) or {}
+        if entry.get("selected"):
+            affected_selected.append(
+                {"from": old_i, "to": new_i,
+                 "selected": entry["selected"],
+                 "versions": len(entry.get("versions") or [])})
+    cov_b = comp_before["dialogue_coverage"]
+    cov_a = comp_after["dialogue_coverage"]
+    warnings = [
+        "视频文件本身不删除：被删段已生成视频保留在制作成果/视频，"
+        "只解除其版本登记/选定（旧登记备份到历史/，可恢复）",
+        "旧成片不删除但已过期，删段后需在⑤重新拼接；"
+        "文档头若写了总段数/总时长请人工核对",
+    ]
+    if cov_a["missing_count"] > cov_b["missing_count"]:
+        warnings.append(
+            f"⚠ 删后新缺台词{cov_a['missing_count'] - cov_b['missing_count']}"
+            "句（被删段台词在保留段里没有副本），确认不是误删")
+    return {
+        "indices": indices,
+        "before_count": len(segs),
+        "after_count": len(new_parsed["segments"]),
+        "before_seconds": parsed["total_seconds"],
+        "after_seconds": new_parsed["total_seconds"],
+        "coverage_before": cov_b, "coverage_after": cov_a,
+        "duplicate_dialogues_before":
+            comp_before["duplicate_dialogues"],
+        "duplicate_dialogues_after": comp_after["duplicate_dialogues"],
+        "completeness_after": comp_after,
+        "deleted": deleted_detail,
+        "mapping": {str(k): v for k, v in mapping.items() if k != v},
+        "declared_mapping": {str(k): v for k, v in
+                             declared_mapping.items() if k != v},
+        "affected_selected": affected_selected,
+        "blockers": blockers, "warnings": warnings,
+        "existing_mtime": int(f.stat().st_mtime),
+        "_new_text": out, "_mapping": mapping,
+        "_deleted_internal": deleted_internal}
+
+
+def delete_segments_preview(p, ep: str, spec) -> dict:
+    """安全删段·预览（不写盘）：删后段数/总时长/台词覆盖变化/
+    受影响选定版/段号映射/拦截项。"""
+    plan = _delete_segments_plan(p, ep, spec)
+    return {k: v for k, v in plan.items() if not k.startswith("_")}
+
+
+def delete_segments(p, ep: str, spec,
+                    expected_mtime: int | None = None) -> dict:
+    """安全删段·确认执行：冲突拦截（预览后文档被改拒绝）→备份旧③
+    与旧段版本.json到历史/→删段+段号重排+版本登记映射迁移。
+    不删视频文件、不触发任何生成、不计费。"""
+    f = _prompts_path(p.root, ep)
+    if not f.is_file():
+        raise ValueError("还没有③段提示词，无段可删")
+    _check_doc_mtime(f, expected_mtime, "视频提示词.md")
+    plan = _delete_segments_plan(p, ep, spec)
+    if plan["blockers"]:
+        raise ValueError("删段已拦截：" + "；".join(plan["blockers"]))
+    backup = _backup_doc_version(p, f)
+    reg_backup = ""
+    reg_file = _seg_registry_path(p.root, ep)
+    if reg_file.is_file():
+        hist = reg_file.parent / "历史"
+        hist.mkdir(parents=True, exist_ok=True)
+        n = len(list(hist.glob("段版本_v*.json"))) + 1
+        dst = hist / f"段版本_v{n}.json"
+        while dst.exists():
+            n += 1
+            dst = hist / f"段版本_v{n}.json"
+        shutil.copyfile(reg_file, dst)
+        reg_backup = dst.relative_to(p.root).as_posix()
+    with _SEG_REGISTRY_LOCK:
+        reg = _load_seg_registry(p.root, ep)
+        new_reg = {k: v for k, v in reg.items()
+                   if not str(k).isdigit()}
+        for old_i, new_i in plan["_mapping"].items():
+            if str(old_i) in reg:
+                new_reg[str(new_i)] = reg[str(old_i)]
+        f.write_text(plan["_new_text"], encoding="utf-8")
+        _save_seg_registry(p.root, ep, new_reg)
+    result = {k: v for k, v in plan.items() if not k.startswith("_")}
+    result.update({"ok": True, "backup": backup,
+                   "registry_backup": reg_backup,
+                   "mtime": int(f.stat().st_mtime)})
+    return result
+
+
 
 # ------------------------------------------------------------ ③ 上传视频提示词
 SEGMENT_PROMPT_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
@@ -6002,7 +6344,8 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
     f = _prompts_path(p.root, ep)
     _chars0 = load_character_table(p.root, ep)["characters"]
     _script = load_script_text(p.root, ep)
-    errors = validate_segments(parsed, model, characters=_chars0)
+    errors = validate_segments(parsed, model, characters=_chars0,
+                               script_text=_script)
     _mount = segment_mount_report(parsed, _chars0, model)
     _cfg = p.product_drama() or {}
     _comp = segment_completeness(
@@ -6041,6 +6384,19 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
         warnings.append("段正文完全重复：" + "、".join(_g["segments"])
                         + "（疑似复制凑时长），⑤生成这些段会被拦截，"
                         "导入后请重写指定段")
+    for _g in _comp["duplicate_dialogues"]["exact_groups"]:
+        warnings.append(
+            "段台词完全重复：" + "=".join(_g["segments"])
+            + f"（整段台词{_g['chars']}字逐字相同，②只出现"
+            f"{_g['script_allowance']}次，台词「{_g['preview']}…」），"
+            "③判未完成、⑤拦截超出段"
+            + "、".join(_g["excess_segments"])
+            + "不提交不扣费；导入后请删段或重写指定段")
+    for _g in _comp["duplicate_dialogues"]["similar_pairs"]:
+        warnings.append(
+            "段台词高度相似：" + "≈".join(_g["segments"])
+            + f"（相似度{_g['similarity']}，台词「{_g['preview']}…」），"
+            "仅警告可人工放行，不判未完成、不拦生成")
     if _comp["speech_compressed_count"]:
         warnings.append(
             f"语速异常：{_comp['speech_compressed_count']}镜疑似压缩台词"
@@ -6345,6 +6701,8 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
     _speech = speech_rate_report(parsed)
     _dup_indices = {i for g in _comp["duplicate_bodies"]["exact_groups"]
                     for i in g["indices"]}
+    _dup_dlg = {i: g for g in _comp["duplicate_dialogues"]["exact_groups"]
+                for i in g["indices"]}
     for s in parsed["segments"]:
         uploads = []
         for u in s["uploads"]:
@@ -6398,6 +6756,10 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                              (_speech["per_segment"].get(s["index"]) or {})
                              .get("chars", 0),
                          "duplicate_body": s["index"] in _dup_indices,
+                         "duplicate_dialogue": s["index"] in _dup_dlg,
+                         "duplicate_dialogue_with": (
+                             _dup_dlg[s["index"]]["segments"]
+                             if s["index"] in _dup_dlg else []),
                          "submit_seconds": platform_seconds(
                              model, s["duration"] or 0),
                          "ref_over_limit": _m.get("over_limit"),
@@ -6751,6 +7113,21 @@ def _poll_and_download(client, *, poll_url: str, headers: dict, out: Path,
     raise ValueError("视频任务轮询超时")
 
 
+def _duplicate_block_reason(seg: dict) -> str:
+    """⑤重复硬拦文案（正文完全重复/台词完全重复超出段同口径）。"""
+    if seg.get("duplicate_dialogue"):
+        with_txt = "=".join(seg.get("duplicate_dialogue_with") or [])
+        return (f"段{seg['index']} 台词与其它段完全重复"
+                + (f"（{with_txt}）" if with_txt else "")
+                + "，已拦截不提交不扣费：回③删段或用「重写指定段」"
+                "重写本段后再生成")
+    if seg.get("duplicate_body"):
+        return (f"段{seg['index']} 正文与其它段完全重复"
+                "（疑似复制凑时长），已拦截不提交不扣费："
+                "回③删段或用「重写指定段」重写本段后再生成")
+    return ""
+
+
 def run_segment_api(p, ep: str, index: int, *, model: str,
                     resolution: str | None = None,
                     instruction: str = "", prompt_override=None,
@@ -6770,11 +7147,11 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     resolution = "480P"
     status = segments_status(p, ep, model=model, resolution=resolution)
     seg = next((s for s in status["segments"] if s["index"] == index), None)
-    if seg and seg.get("duplicate_body") and prompt_override is None:
-        raise ValueError(
-            f"段{index} 正文与其它段完全重复（疑似复制凑时长），"
-            "已拦截不扣费：回③用「重写指定段」重写本段覆盖"
-            "缺失台词/场次后再生成")
+    # 重复硬拦：无改稿直接拦；带 prompt_override（前端确认框总会传，
+    # 未改也传）先落改稿再按新提示词复检，仍重复照样拦——不能因
+    # 传了 override 就绕过（旧口径 duplicate_body 可被绕过）。
+    if seg and prompt_override is None and _duplicate_block_reason(seg):
+        raise ValueError(_duplicate_block_reason(seg))
     if not seg:
         raise ValueError(f"段{index} 不存在：还缺③段提示词，先去③生成段提示词")
     if seg.get("ref_over_limit"):
@@ -6799,6 +7176,8 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
                 "提交已拦截不扣费：回③拆段或减挂后再生成")
         if seg["missing"]:
             raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
+    if _duplicate_block_reason(seg):
+        raise ValueError(_duplicate_block_reason(seg))
     spec = model_spec(model)
     _charged = {"charged": False, "provider_task_id": "", "refunded": None}
     _orig_cb = progress_cb
@@ -7072,10 +7451,9 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
     seg = next((s for s in status["segments"] if s["index"] == index), None)
     if not seg:
         raise ValueError(f"段{index} 不存在：还缺③段提示词，先去③生成段提示词")
-    if seg.get("duplicate_body") and prompt_override is None:
-        raise ValueError(
-            f"段{index} 正文与其它段完全重复（疑似复制凑时长），"
-            "建任务已拦截：回③用「重写指定段」重写本段后再生成")
+    if prompt_override is None and _duplicate_block_reason(seg):
+        raise ValueError(_duplicate_block_reason(seg)
+                         .replace("已拦截不提交不扣费", "建任务已拦截"))
     if seg.get("ref_over_limit"):
         raise ValueError(
             f"段{index} 参考素材超限 {seg.get('ref_counts')}，上限 "
@@ -7089,6 +7467,9 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
         seg = next((x for x in status["segments"] if x["index"] == index), None)
         if not seg or seg["missing"] or seg.get("ref_over_limit"):
             raise ValueError(f"段{index} 改后提示词缺图或参考素材超限，建任务已拦截")
+    if _duplicate_block_reason(seg):
+        raise ValueError(_duplicate_block_reason(seg)
+                         .replace("已拦截不提交不扣费", "建任务已拦截"))
     from . import pd_looks as _looks
     prompt = _looks.rewrite_ref_numbers(seg["prompt"], seg.get("refs") or [],
                                         word="图")
