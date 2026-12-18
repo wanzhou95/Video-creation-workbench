@@ -141,7 +141,8 @@ def test_preview_warns_when_no_assets_recognized(tmp_path, monkeypatch):
     # 清单可识别时无此警告
     pv2 = product_drama.preview_segment_prompt_upload(
         p, "EP001", EXTERNAL_DOC.encode("utf-8"), "视频提示词.md")
-    assert pv2["asset_count"] == 4 and pv2["warnings"] == []
+    assert pv2["asset_count"] == 4
+    assert not any("素材清单未识别" in w for w in pv2["warnings"])
 
 
 def test_product_name_maps_prop_asset_to_product(tmp_path, monkeypatch):

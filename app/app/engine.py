@@ -127,11 +127,24 @@ def prune_history(messages: list[dict],
     可重读），再不够剪旧 assistant 正文。system/首轮 user 不动。
     返回剪掉的条数。"""
     pruned = 0
+    # 已落盘文档的 read 结果更早换指针：单条工具结果超2万字先剪，
+    # 不等总量到软上限；含台词清单/缺失清单的消息永不剪（防丢台词）
+    for i, m in enumerate(messages):
+        c = m.get("content")
+        if m.get("role") == "tool" and isinstance(c, str) \
+                and len(c) > 20000 and "台词清单" not in c \
+                and "缺失台词" not in c:
+            messages[i] = {**m, "content":
+                           f"[已落盘文档结果已省略 {len(c)} 字，"
+                           "需要时重新 read_file；台词以结构化清单为准]"}
+            pruned += 1
     while estimate_tokens(messages) > limit:
         target = None
         for i, m in enumerate(messages):
             if m.get("role") == "tool" and isinstance(m.get("content"), str) \
-                    and len(m["content"]) > 500:
+                    and len(m["content"]) > 500 \
+                    and "台词清单" not in m["content"] \
+                    and "缺失台词" not in m["content"]:
                 target = i
                 break
         if target is None:
@@ -435,7 +448,7 @@ _STAGE_TASKS = {
     # --- M2 漫剧前置（民宿跳过 / 商品短剧可跳过或复用 develop）---
     "script-source": "任务：按简报的剧本来源写出《原剧本.md》：有参考视频解析（输入/参考视频/解析.md）时按解析材料还原完整剧本，目标时长以简报为准；无参考视频时根据灵感原创。约 10 分钟故事性短剧：文件头（剧名/目标时长/人物表/场景表/梗概）+ 场次正文（动作+台词），开场 30 秒立冲突。人物表（硬要求，Markdown 表格五列：人物 | 年龄 | 身份 | 造型 | 性格/功能）：每个出场人物一行。身份写清关系+职业+隐藏信息（如继承人隐瞒身份做普工、丈夫爱赌博、之子农村小学生），决定气质与服装档次；造型写到可直接生成人物图且带生活质感——服装款式颜色材质与状态（起球卫衣/洗得发白的校服/脏球鞋/袖口常卷起）、发型（低马尾/头发盘起）、妆容（几乎素颜/唇色转正红）、鞋、配饰标志物（粗金链/手机壳发黄/黑框眼镜+公文包/挂工牌+围裙袖套/脸蛋冻得通红），禁止「普通服装/日常打扮」空话；多造型分阶段标注场景（如前期（工厂/家里）…；后期（公司）…）每套写完整不混写；性格/功能先性格词再用「；」隔开剧情功能（如唯唯诺诺、老实本分；产品的制作人）。造型只写基础造型常态，场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白/哭花妆/临时披外套等单场状态留给正文与段提示词，否则人物图生成湿漉漉的样子）。人物表是④人物图生成依据，缺造型列视为不合格。简报含商品信息时只做剧情铺垫不写硬广。写完停下即可。",
     "product-implant": "任务：读《原剧本.md》与产品输入，写出植入版《剧本.md》：广告段落全片 60%–70%，前面至少 2 处铺垫，产品是剧情解法；原产品整体替换、介绍台词改写，卖点/价格逐字来自输入不编造；简报的剧本修改意见是最高优先级硬约束（改名全局一致）。文件头必须完整保留原剧本人物表（人物/年龄/身份/造型/性格功能五列，身份含关系与隐藏信息，造型含服装状态/发型/妆容/配饰标志物等生活质感细节，多造型分前期/后期标注场景，性格与剧情功能用「；」分开），不得删除或删减造型列、不得把造型改写成「普通服装」空话，造型只写基础造型常态、场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白等单场状态不写进人物表）；商品植入涉及人物（改名/换造型/新增人物）时同步更新人物表对应行。正文必须用简报【③可识别格式】：幕/场标题带起止时间码、每场**场景**/**人物**两行、段落或镜头标时长且注明③把<5s短镜头合并成5–28s段、对白「**人物名**：（语气）台词」、广告段标【广告植入】铺垫标【铺垫】，③能直接拆段不丢结构。文件头后加植入说明（广告位置/铺垫点/卖点落点/意见落实）。写完停下即可。",
-    "segment-prompts": "任务：读植入版《剧本.md》，按简报注入的目标模型【硬格式·段提示词】写出《视频提示词.md》：文件头英文通用负向词 + 逐段（段头标本段秒数与起止时间码、上传素材清单图N=文件名 + 代码块整体描述/引用/六分镜时间戳台词/音效/风格/每段负向行）。单段时长按剧情变、严格 5–28 秒（默认约 12 秒），总时长对齐目标、段数不固定。出镜必挂：每段分镜出镜具名人物（含反应/背景/段尾入场）必须挂对应造型阶段设定图，台词仅提及不挂、无名群演不挂，场景/关键道具实物出镜同理；单段参考图≤10 张（视频≤5 条/音频≤5 条）生成时就限制，冲突时优先主出镜人物+场景+产品、反应/小道具取舍或拆段。台词逐字取自剧本，素材文件名全片一致，写完按硬格式自检清单逐段核对出镜名单与挂载再结束。输入清单里的素材库图片只列文件名、不要读内容；上传素材清单的文件名/资产名尽量与素材库已有图片同名或同词干（如素材库有「医院缴费窗口.jpg」就写 s4b_医院缴费窗口.jpg），系统会在④按同名/词干自动关联那张图，匹配不上才需要生成。",
+    "segment-prompts": "任务：读植入版《剧本.md》，按简报注入的目标模型【硬格式·段提示词】写出《视频提示词.md》：文件头英文通用负向词 + 逐段（段头标本段秒数与起止时间码、上传素材清单图N=文件名 + 代码块整体描述/引用/六分镜时间戳台词/音效/风格/每段负向行）。单段时长由台词量+情绪语速决定、严格 5–28 秒内自由拉长/缩短（禁止默认12s锚定：密集段拉长18–28s、稀疏段5–8s），段数与总时长是台词自然结果。台词逐句全覆盖不删不改，语速按情绪分档（平静5.6/喜悦6.2/急促怒斥6.0/口播6.0/悲伤哽咽4.6/迟疑4.8字/秒），禁止为凑总时长拖慢或压缩语速、禁止复制已有段凑数；每镜标注情绪与台词原文。出镜必挂：每段分镜出镜具名人物（含反应/背景/段尾入场）必须挂对应造型阶段设定图，台词仅提及不挂、无名群演不挂，场景/关键道具实物出镜同理；单段参考图≤10 张（视频≤5 条/音频≤5 条）生成时就限制，冲突时优先主出镜人物+场景+产品、反应/小道具取舍或拆段。台词逐字取自剧本，素材文件名全片一致，写完按硬格式自检清单逐段核对出镜名单与挂载再结束。输入清单里的素材库图片只列文件名、不要读内容；上传素材清单的文件名/资产名尽量与素材库已有图片同名或同词干（如素材库有「医院缴费窗口.jpg」就写 s4b_医院缴费窗口.jpg），系统会在④按同名/词干自动关联那张图，匹配不上才需要生成。",
     "novel-analyze": "任务：分析小说/原著的改编可行性（triage.md）：给出核心看点、爽点梳理、主要改编难点、建议拆解区间。短篇直接快评，长篇先读前几章再给建议拆解范围。只读输入/ 下的原著文件，不要改写原文。",
     "develop": "任务：根据原著分析（若有）或创意点子，写出《creative-brief.md》：项目定位、核心看点、题材落位、核心冲突引擎、人物关系网、分集创意（每集一句话梗概）。轻量项目可合一简纲直接给方向，长篇连载建议写 episode-map.jsonl。写完停下即可。",
     # --- M1 民宿已有 / M2 漫剧共用 ---
@@ -516,8 +529,10 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
 
         parsed = _pd.load_segments(project.root, ep)
         _chars = _pd.load_character_table(project.root, ep)["characters"]
+        _script = _pd.load_script_text(project.root, ep)
         comp = _pd.segment_completeness(parsed, target, model,
-                                        characters=_chars)
+                                        characters=_chars,
+                                        script_text=_script)
         if comp["duplicate_count"] or comp["placeholder_count"]:
             # 重复段/占位行是确定性垃圾：系统直接清理（旧版备份到 历史/，
             # 每段号保留最新版），不打回模型 append——打回只会越追加越多
@@ -525,7 +540,8 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
                 _pd.cleanup_duplicate_segments(project, ep)
                 parsed = _pd.load_segments(project.root, ep)
                 comp = _pd.segment_completeness(parsed, target, model,
-                                                characters=_chars)
+                                                characters=_chars,
+                                                script_text=_script)
             except ValueError:
                 pass
         # 新生成（非续写）出镜漏挂/错造型严格打回修正；续写旧文档
@@ -533,17 +549,21 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
         errs = _pd.validate_segments(
             parsed, model, strict_duration_range=strict_duration,
             require_segment_negative=strict_duration,
-            require_mounts=strict_duration, characters=_chars)
-        if not comp["complete"]:
+            require_mounts=strict_duration, characters=_chars,
+            script_text=_script)
+        if not comp["complete"] and comp["missing_count"]:
             missing = comp["missing_segments"]
             miss_txt = (f"段{missing[0]}–{missing[-1]}" if len(missing) > 1
                         else (f"段{missing[0]}" if missing else "无"))
+            cov = comp["dialogue_coverage"]
             errs.append(
-                f"总时长不足：唯一段号已有 {comp['actual_count']} 段、"
-                f"总时长 {comp['total_seconds']}s/目标 "
-                f"{comp['target_seconds']}s，还差约 {comp['remaining_seconds']}s，"
-                f"按剩余时长续写约 {comp['missing_count']} 段（{miss_txt}，单段 "
-                f"{comp['duration_min']:g}–{comp['duration_max']:g}s 按剧情变、默认约 12s，段头标秒数+起止时间码，每段代码块末尾带负向行）。只用 append 每批最多 6 段续写这些缺失段号，覆盖剧本后续场次；已存在的段号禁止重复追加，"
+                f"台词/场次未覆盖完整：唯一段号已有 {comp['actual_count']} 段、"
+                f"总时长 {comp['total_seconds']}s（目标参考 "
+                f"{comp['target_seconds']}s，偏差不凑数），"
+                f"台词覆盖 {cov['covered_lines']}/{cov['total_lines']} 句"
+                f"、缺失场次 {comp['missing_scenes'] or '无'}，"
+                f"只续写缺失台词/场次约 {comp['missing_count']} 段（{miss_txt}，单段 "
+                f"{comp['duration_min']:g}–{comp['duration_max']:g}s 由台词量+情绪语速决定、禁止默认12s锚定，段头标秒数+起止时间码，每段代码块末尾带负向行）。只用 append 每批最多 6 段续写这些缺失段号；已存在的段号禁止重复追加、禁止复制已有段正文凑时长，"
                 "重复 append 会被系统拒绝")
         return errs
     if stage_id in ("script-source", "product-implant"):
@@ -609,7 +629,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         messages.append({"role": "user", "content":
                          "【续写补齐硬约束】只 append 文档里缺失的段号，"
                          "已存在的段号禁止重写/重复追加（系统会拒绝）；"
-                         "每批最多 6 段，按剩余总时长规划段数，单段 5–28 秒按剧情变（默认约 12 秒），段头标秒数+起止时间码，每段代码块末尾带负向行，出镜具名人物（含反应镜头）必须挂对应造型设定图、单段参考图≤10 张（视频/音频≤5），总时长对齐目标即停。"})
+                         "每批最多 6 段，只补缺失台词/缺失场次（不按总时长凑数、禁止复制已有段），单段 5–28 秒由台词量+情绪语速决定（禁止默认12s锚定，密集拉长稀疏缩短），段头标秒数+起止时间码，每段代码块末尾带负向行，出镜具名人物（含反应镜头）必须挂对应造型设定图、单段参考图≤10 张（视频/音频≤5），台词逐句全覆盖即停。"})
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
     _read_msg_index: dict[str, int] = {}   # read_file 路径 -> 历史消息下标
     if stage_id == "script-source" and (project.product_drama() or {}):
@@ -645,7 +665,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         _target_s = float(_cfg.get("target_seconds") or 0)
         if _target_s > 0:
             import math as _math
-            _est_segs = _math.ceil(_target_s / 12)
+            _est_segs = _math.ceil(_target_s / 16)  # 仅轮次估算，非段长指标
             turns = max(turns, min(120, _math.ceil(_est_segs / 6) * 6 + 12))
     budget = float(max_seconds or settings.max_stage_seconds)
     deadline = time.monotonic() + budget
@@ -688,6 +708,22 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                 f"输入预估约 {_est} token，超过模型上下文上限"
                 "（约 104 万），已在调用前拦截、未发送付费请求。"
                 "请缩短剧本/输入文档，或分批生成。")
+        # 费用熔断：累计估算超阈值（默认¥5）或单次输入超20万token
+        # 暂停明示，已落盘保留，用户确认后点续写只补缺失（估算口径，
+        # 输入约¥1/百万、输出约¥4/百万闲时价，平台流水为准）
+        _fuse_yuan = float(getattr(settings, "stage_cost_fuse_yuan", 5) or 5)
+        _est_cost = (res.usage.get("prompt", 0) / 1e6
+                     + res.usage.get("completion", 0) * 4 / 1e6)
+        if _est > 200_000 or _est_cost > _fuse_yuan:
+            res.incomplete_reason = (
+                f"费用熔断暂停：已调用{turn - 1}轮，累计输入"
+                f"{res.usage.get('prompt', 0)} tokens，估算已花"
+                f"¥{_est_cost:.2f}（阈值¥{_fuse_yuan:.0f}，估算口径"
+                "平台流水为准），本次输入预估"
+                f"{_est} tokens。已落盘内容保留，确认继续请点续写补齐，"
+                "只补缺失不重写")
+            res.log.append(res.incomplete_reason)
+            return res
         reply: Reply = client.chat(messages, _NO_CHECK_TOOLS if stage_id in _NO_CHECK_STAGES else TOOLS)
         if _cancelled():
             # 当前模型调用无法强杀（该轮 token 已产生），但其工具调用/写文件一律不执行

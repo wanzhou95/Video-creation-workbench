@@ -381,8 +381,9 @@ def test_batch_transient_circuit_breaker(env, monkeypatch):
     # 夹具 DOC 只有 2 段，扩到 12 段验证并发10首窗熔断后剩余段不提交
     from app.config import settings
     from tests.test_product_drama_segments import DOC as _DOC
-    body = "**上传素材**" + _DOC.split("**上传素材**", 1)[1]
-    extra = "".join(f"\n## 段 {i}｜场 1｜街道 · 段{i}\n" + body
+    body = "**上传素材**" + _DOC.split("## 段 2", 1)[1].split("**上传素材**", 1)[1]
+    extra = "".join(f"\n## 段 {i}｜场 1｜街道 · 段{i}\n"
+                    + body.replace("好用", f"好用第{i}次")
                     for i in range(3, 13))
     ep_doc = (settings.projects_root / "seg_job" / "剧集" / "EP001"
               / "视频提示词.md")
@@ -417,8 +418,9 @@ def test_batch_cancel_queued_not_submitted(env, monkeypatch):
     # 扩到12段：并发10在途段1-10，段11-12排队可取消
     from app.config import settings
     from tests.test_product_drama_segments import DOC as _DOC
-    body = "**上传素材**" + _DOC.split("**上传素材**", 1)[1]
-    extra = "".join(f"\n## 段 {i}｜场 1｜街道 · 段{i}\n" + body
+    body = "**上传素材**" + _DOC.split("## 段 2", 1)[1].split("**上传素材**", 1)[1]
+    extra = "".join(f"\n## 段 {i}｜场 1｜街道 · 段{i}\n"
+                    + body.replace("好用", f"好用第{i}次")
                     for i in range(3, 13))
     (settings.projects_root / "seg_job" / "剧集" / "EP001"
      / "视频提示词.md").write_text(_DOC + extra, encoding="utf-8")
