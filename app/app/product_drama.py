@@ -2997,6 +2997,12 @@ def _scan_unreferenced_assets(home: Path, known_files: set,
             "group_files": [f.name for f in files],
             "file_count": len(files),
             "prompt_raw": "", "prompt": "",
+            "prompt_parts": {"fixed": "", "variable": "",
+                             "system_variable": "", "full": "",
+                             "manual_locked": False},
+            "prompt_fixed": "", "prompt_variable": "",
+            "prompt_system_variable": "", "prompt_full": "",
+            "prompt_manual_locked": False,
             "prompt_note": "未被当前③段提示词引用（旧剧本/旧清单遗留）",
         })
     return out
@@ -3089,7 +3095,8 @@ def _record_asset_prompt(p, ep: str, file: str, raw: str, *,
         pass
 
 
-def _asset_prompt_stale(state: dict, a: dict, raw: str, f: Path) -> bool:
+def _asset_prompt_stale(state: dict, a: dict, raw: str, f: Path,
+                        legacy_raw: str | None = None) -> bool:
     """已有设定图是否没按当前③总结提示词生成（人物/场景/道具/使用图同口径）。
 
     有指纹记录：与当前③总结不一致标过期（③改了该资产引用内容）；
@@ -3102,12 +3109,223 @@ def _asset_prompt_stale(state: dict, a: dict, raw: str, f: Path) -> bool:
     if not rec:
         return bool(a.get("kind") == "character"
                     and (a.get("look_desc") or ""))
-    if rec.get("hash") != _prompt_hash(raw):
+    if rec.get("hash") != _prompt_hash(raw) and not (
+            legacy_raw and rec.get("hash") == _prompt_hash(legacy_raw)):
+        # legacy_raw：双框改造前旧组装顺序的汇总。内容没变只是
+        # 固定/差异重排时不误标过期；内容真变了新旧指纹都对不上
         return True
     if rec.get("pending") and f.stat().st_mtime <= float(
             rec.get("image_mtime") or 0):
         return True
     return False
+
+# -------------------------------------------------- ④提示词双框
+# 2026-12-18 用户定版：④提示词拆固定框（只读，系统组装：画风
+# 硬约束/三视图规格/空镜/负向等）+ 差异框（可编辑：本人物/
+# 场景/道具具体内容），底部预览拼接全文，提交与预览逐字一致。
+# 组装只在后端做（固定在前、差异在后，段落内容不增删、语义
+# 不变），不增加模型调用。用户改差异框后手动锁定落盘，系统
+# 重新汇总（人物表/③/差异化）不静默覆盖，可一键恢复汇总。
+def _manual_prompt_path(project_root: Path, ep: str) -> Path:
+    return project_root / "剧集" / ep / ".asset-prompt-manual.json"
+
+
+def _load_manual_prompts(project_root: Path, ep: str) -> dict:
+    try:
+        data = json.loads(_manual_prompt_path(
+            project_root, ep).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001 无锁定记录=全走系统汇总
+        return {}
+
+
+def _write_manual_prompts(p, ep: str, data: dict) -> None:
+    path = _manual_prompt_path(p.root, ep)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                    encoding="utf-8")
+
+
+def _set_manual_prompt(p, ep: str, file: str, variable: str) -> None:
+    data = _load_manual_prompts(p.root, ep)
+    data[file] = {"variable": str(variable or "").strip(),
+                  "locked": True, "ts": time.time()}
+    _write_manual_prompts(p, ep, data)
+
+
+def _clear_manual_prompt(p, ep: str, file: str) -> bool:
+    data = _load_manual_prompts(p.root, ep)
+    if file not in data:
+        return False
+    data.pop(file, None)
+    _write_manual_prompts(p, ep, data)
+    return True
+
+
+_FIXED_SEG_PREFIXES = (
+    "【全剧风格】", "全剧风格色调：", "【同人同脸", "【同脸参考",
+    "表情中性自然", "干净浅灰背景", "机位：广角", "严格空镜",
+    "文件纸张平铺特写", "年龄、发型与服装以")
+_FIXED_CLAUSE_MARKERS = (
+    "干净背景", "干净浅灰背景", "主体完整", "无文字", "无水印",
+    "无人物", "严格空镜", "画面中没有任何人物", "无人脸", "无人影",
+    "不要出现任何角色", "光线色调与剧本一致", "包装正面",
+    "不改包装", "写实摄影", "无额外文字", "文件纸张平铺",
+    "印刷标题", "红色印章", "不出现可读个人信息", "无手部特写")
+
+
+def _is_fixed_segment(seg: str) -> bool:
+    if seg.startswith(_FIXED_SEG_PREFIXES):
+        return True
+    if "同一画面内" in seg and "三视图" in seg:
+        return True  # 人物图规格句（三视图全身+人脸近景同图）
+    if "不要默认套用黑色西装" in seg:
+        return True
+    clauses = [c.strip() for c in seg.split("，") if c.strip()]
+    return bool(clauses) and all(
+        any(m in c for m in _FIXED_CLAUSE_MARKERS) for c in clauses)
+
+
+def _split_asset_prompt(raw: str, kind: str = "") -> tuple[str, str]:
+    """系统汇总 raw → (固定段, 差异段)，段落只分类重排不增删。
+
+    固定：画风/全剧风格、三视图规格、空镜机位、背景/无文字、
+    同脸年龄约束、中性表情、通用负向。差异：人物差异/状态/
+    人物表/线索、场景名/环境/要素、道具描述、产品使用环境。
+    识别不了的段默认进差异框（用户可见可改，不丢失）。"""
+    body = re.sub(r"【画风硬约束：[^】]*】[^\n]*(\n避免：[^\n]*)?\n?",
+                  "", raw or "")
+    body = re.sub(r"\n?【画风定版：[^】]*】[^\n]*(\n避免：[^\n]*)?",
+                  "", body)
+    body = re.sub(r"\n?【修改意见[^】]*】.*$", "", body, flags=re.S)
+    fixed: list[str] = []
+    variable: list[str] = []
+    anti = {x.strip() for x in _ANTI_SAMENESS.split("、") if x.strip()}
+    # 先按句号分段；含固定子句的 ； 串（场景机位/空镜）再拆子句
+    # 分类，人物差异/线索的 ； 串整段进差异框不碎片化
+    segs: list[str] = []
+    for seg in (s.strip() for s in re.split(r"[。\n]+", body)):
+        if not seg:
+            continue
+        if "；" in seg or ";" in seg:
+            subs = [x.strip() for x in re.split(r"[；;]+", seg) if x.strip()]
+            if any(_is_fixed_segment(x) or x.startswith(
+                    ("场景首帧空镜图：", "道具图：", "产品使用图："))
+                   for x in subs):
+                segs.extend(subs)
+                continue
+        segs.append(seg)
+    for seg in segs:
+        seg = seg.strip("、，, ")
+        if not seg:
+            continue
+        if all(x.strip() in anti for x in seg.split("、") if x.strip()):
+            # 模型负向自带句号时通用负向成独立段，仍归固定框
+            fixed.append("负向：" + seg)
+            continue
+        if seg.startswith("负向："):
+            items = [x.strip() for x in seg[3:].split("、") if x.strip()]
+            var_items = [x for x in items if x not in anti]
+            fix_items = [x for x in items if x in anti]
+            if var_items:
+                variable.append("负向：" + "、".join(var_items))
+            if fix_items:
+                fixed.append("负向：" + "、".join(fix_items))
+            continue
+        if seg.startswith(("道具图：", "场景首帧空镜图：", "场景首帧图：",
+                           "产品使用图：")) and "，" in seg:
+            clauses = [c.strip() for c in seg.split("，") if c.strip()]
+            variable.append(clauses[0])
+            for c in clauses[1:]:
+                (fixed if any(m in c for m in _FIXED_CLAUSE_MARKERS)
+                 else variable).append(c)
+            continue
+        (fixed if _is_fixed_segment(seg) else variable).append(seg)
+    join = lambda segs: "\n".join(s + "。" for s in segs)  # noqa: E731
+    return join(fixed), join(variable)
+
+
+def _assemble_asset_prompt(fixed: str, variable: str,
+                           instruction: str = "") -> str:
+    """双框拼接全文（预览=提交的唯一口径）：固定框 + 差异框
+    (+ 修改意见硬约束段)。只做拼接不改字，下游不得再注入。"""
+    full = (fixed or "").strip()
+    var = str(variable or "").strip()
+    if var:
+        full = (full + "\n" + var) if full else var
+    instr = str(instruction or "").strip()
+    if instr:
+        full += "\n【修改意见·最高优先级，必须遵守】" + instr
+    return full
+
+
+def _prompt_parts(kind: str, system_raw: str, style,
+                  manual_entry: dict | None = None,
+                  extra_fixed: str = "") -> dict:
+    """状态接口双框分段：fixed（含画风硬约束头）/variable/full。
+
+    body_raw 为指纹口径（固定正文+差异，不含画风头，与改造前
+    prompt_raw 同层）；手动锁定差异纳入 body_raw/full，系统
+    汇总只更新 fixed 与 system_variable，不覆盖锁定内容。"""
+    from . import styles as _styles
+    fixed_body_raw, system_var_raw = _split_asset_prompt(system_raw, kind)
+    fixed_body = _styles.strip_style_conflicts(fixed_body_raw, style)
+    system_variable = _styles.strip_style_conflicts(system_var_raw, style)
+    if extra_fixed and extra_fixed.strip() not in fixed_body:
+        fixed_body = (fixed_body + "\n" + extra_fixed.strip()
+                      if fixed_body else extra_fixed.strip())
+    locked = bool(manual_entry and manual_entry.get("locked"))
+    variable = (str(manual_entry.get("variable") or "").strip()
+                if locked else system_variable)
+    head = _styles.style_head(style)
+    fixed = (head + "\n" + fixed_body) if head and fixed_body else \
+        (head or fixed_body)
+    body_raw = _assemble_asset_prompt(fixed_body, variable)
+    return {"fixed": fixed, "fixed_body": fixed_body,
+            "variable": variable, "system_variable": system_variable,
+            "full": _assemble_asset_prompt(fixed, variable),
+            "body_raw": body_raw, "manual_locked": locked}
+
+
+def _legacy_full_variable(text: str, kind: str = "") -> str | None:
+    """识别旧全文 override（改造前确认框回传的完整提示词）。
+
+    含固定规格标记才算旧全文：抽出差异段迁移为手动锁定，
+    避免新组装把固定段拼两遍；无标记的短文本按差异内容处理。"""
+    t = str(text or "")
+    if not re.search(r"【画风硬约束|【全剧风格】|机位：广角|"
+                     r"严格空镜：画面中没有任何人物|"
+                     r"同一画面内[^。]*三视图", t):
+        return None
+    _fixed, variable = _split_asset_prompt(t, kind)
+    return variable
+
+
+def save_manual_asset_prompt(p, ep: str, file: str,
+                             variable: str) -> dict:
+    """卡片提示词编辑保存：差异框内容手动锁定落盘（免费）。"""
+    var = str(variable or "").strip()
+    if not var:
+        raise ValueError("差异框不能为空：请填写本图的具体内容，"
+                         "或点「恢复系统汇总」回到系统提示词")
+    asset = next((a for a in assets_status(p, ep)["assets"]
+                  if a["file"] == file), None)
+    if asset is None:
+        raise ValueError(f"设定图清单里没有 {file}，无法保存提示词")
+    if asset["kind"] == "product":
+        raise ValueError("产品图用上传原图，不 AI 重画，没有提示词可改")
+    _set_manual_prompt(p, ep, file, var)
+    return next(a for a in assets_status(p, ep)["assets"]
+                if a["file"] == file)
+
+
+def clear_manual_asset_prompt(p, ep: str, file: str) -> dict:
+    """恢复系统汇总：清除手动锁定，差异框回到当前系统汇总。"""
+    cleared = _clear_manual_prompt(p, ep, file)
+    asset = next((a for a in assets_status(p, ep)["assets"]
+                  if a["file"] == file), None)
+    return {"ok": True, "file": file, "cleared": cleared,
+            "manual_locked": False, "asset": asset}
 
 
 def _heal_missing_asset(home: Path, fname: str,
@@ -3749,6 +3967,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
     # 图片只进素材库：③清单缺图先按文件名/资产名/词干自动关联
     # 素材库图片落盘就绪（免费），匹配不上/多候选卡面明示待选
     library_links = _auto_link_library_assets(p, ep, expanded, home)
+    manual_prompts = _load_manual_prompts(p.root, ep)
+    expanded_files = {x["file"] for x in expanded}
     for a in expanded:
         f = resolve_asset_path(home, a["file"])
         if not f.is_file():
@@ -3758,13 +3978,34 @@ def assets_status(p, ep: str = "EP001") -> dict:
             f = resolve_asset_path(home, a["file"])
         # 缺图预备：从③引用段总结专属图片提示词（场景空镜/人物外貌），
         # ③变更后未生成图的总结随之更新；提取不足带 prompt_note 提醒补充
-        raw, note, prompt_source = _current_asset_raw(
+        system_raw, note, prompt_source = _current_asset_raw(
             a, parsed, cfg, _style, characters, prompt_cache)
+        # 双框分段：固定（画风头+规格）/差异（具体内容，手动
+        # 锁定优先）/拼接全文；同脸参考指令是系统固定段，首套
+        # 在清单内（批量先出首套）或已落盘时进固定框，预览=提交
+        _ref = _looks.generation_reference(a, home, p.root)
+        _extra_fixed = (_same_face_ref_instruction(_ref["file"])
+                        if _ref and (_ref["exists"]
+                                     or _ref["file"] in expanded_files)
+                        else "")
+        parts = (_prompt_parts(a["kind"], system_raw, _style,
+                               manual_prompts.get(a["file"]),
+                               extra_fixed=_extra_fixed)
+                 if a["kind"] != "product" else
+                 {"fixed": "", "fixed_body": "", "variable": "",
+                  "system_variable": "", "full": "", "body_raw": "",
+                  "manual_locked": False})
+        raw = parts["body_raw"]
+        if parts["manual_locked"]:
+            prompt_source = "manual_locked"
         char_base = _looks.normalize_character_name(
             a.get("character") or a["name"], a["file"])[0] \
             if a["kind"] == "character" else ""
         link = library_links.get(a["file"]) or {}
-        prompt_stale = _asset_prompt_stale(prompt_state, a, raw, f)
+        prompt_stale = _asset_prompt_stale(
+            prompt_state, a, raw, f,
+            legacy_raw=(system_raw if parts["variable"]
+                        == parts["system_variable"] else None))
         if link.get("just_linked") and f.is_file():
             # 素材库自动关联图视为用户确认图，记指纹消过期（同上传替换）
             prompt_stale = False
@@ -3781,19 +4022,37 @@ def assets_status(p, ep: str = "EP001") -> dict:
                                            and f.stat().st_mtime < style_changed),
                        "prompt_stale": prompt_stale,
                        "character_table_stale": bool(prompt_stale or (
-                           a["kind"] == "character" and f.is_file()
+                           not parts["manual_locked"]
+                           and a["kind"] == "character" and f.is_file()
                            and char_base in (ct_state.get("changed") or [])
                            and f.stat().st_mtime
                            < float(ct_state.get("updated_at") or 0))),
                        "prompt_raw": raw, "prompt_note": note,
                        "prompt_source": prompt_source,
+                       "prompt_parts": {k: parts[k] for k in (
+                           "fixed", "fixed_body", "variable",
+                           "system_variable", "full", "manual_locked")},
+                       "prompt_fixed": parts["fixed"],
+                       "prompt_variable": parts["variable"],
+                       "prompt_system_variable": parts["system_variable"],
+                       "prompt_full": parts["full"],
+                       "prompt_manual_locked": parts["manual_locked"],
+                       "_prompt_incomplete": bool(
+                           a["kind"] != "product" and not (
+                               parts["manual_locked"]
+                               and len(parts["variable"].strip()) >= 4
+                               and not _prompt_template_only(
+                                   parts["variable"]))
+                           and (_prompt_template_only(system_raw)
+                                or (a["kind"] == "prop" and str(
+                                    note or "").startswith(
+                                        "提示词不完整")))),
                        "library_auto_linked": link.get("match") == "linked",
                        "library_source": link.get("source_path") or "",
                        "library_matched_by": link.get("matched_by") or "",
                        "library_match": link.get("match") or "",
                        "library_candidates": link.get("candidates") or [],
-                       "reference": _looks.generation_reference(
-                           a, home, p.root),
+                       "reference": _ref,
                        "download_failed": (
                            {"job_id": _dl_failed[Path(a["file"]).stem]["id"],
                             "error": _dl_failed[Path(a["file"]).stem].get("error") or "",
@@ -3802,11 +4061,11 @@ def assets_status(p, ep: str = "EP001") -> dict:
                         "has_character_table": bool(
                             a["kind"] == "character"
                             and char_base in characters),
-                        # 单张生成确认框展示的最终提示词（画风硬约束已注入；
+                        # 单张生成确认框展示的拼接全文（双框预览=提交；
                        # 产品图不 AI 重画）
-                       "prompt": ("产品图用上传原图，不 AI 重画" if a["kind"] == "product"
-                                  else _final_asset_prompt(
-                                      p, ep, {**a, "prompt_raw": raw}, cfg))})
+                       "prompt": ("产品图用上传原图，不 AI 重画"
+                                  if a["kind"] == "product"
+                                  else parts["full"])})
     # 首套重生后后套标过期提醒：后套是按旧首套保脸生成的，
     # 首套图更新后需按新首套重生，否则同人两张脸
     _by_char: dict[str, list[dict]] = {}
@@ -3842,10 +4101,9 @@ def assets_status(p, ep: str = "EP001") -> dict:
             _prompt_hash(a.get("prompt_raw") or ""), [])
             if x["file"] != a["file"]] if a.get("prompt_raw") else []
         a["prompt_duplicate_with"] = dup
-        a["prompt_incomplete"] = bool(a["kind"] != "product" and (
-            _prompt_template_only(a.get("prompt_raw") or "")
-            or (a["kind"] == "prop" and str(
-                a.get("prompt_note") or "").startswith("提示词不完整"))))
+        # 不完整口径按系统汇总原文判定（双框重排后固定段在前，
+        # 模板空句识别不能看拼接序）；手动锁定补了具体内容即解除
+        a["prompt_incomplete"] = bool(a.pop("_prompt_incomplete", False))
         if dup:
             warn = ("提示词与 " + "、".join(dup) + " 完全相同，"
                     "疑似描述丢失，请核对③引用段")
@@ -3950,7 +4208,7 @@ def _asset_prompt(a: dict, cfg: dict, style: dict | None = None) -> str:
                                 a.get("asset_role") or "sheet",
                                 a.get("look_label") or "")
                 + "，干净浅灰背景，无文字无水印。年龄、发型与服装以"
-                "确认框补充描述为准，不要默认套用黑色西装或职业正装"
+                "差异框补充描述为准，不要默认套用黑色西装或职业正装"
                 "造型，除非描述明确要求。")
     if kind == "scene":
         scene_name = _asset_display_name(a.get("file") or "", name)
@@ -4092,7 +4350,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
     """从③段提示词引用该素材的段落总结专属图片提示词。
 
     返回 (提示词, 不完整提醒)；提醒非空表示规则提取不到足够描述，
-    确认框要提示用户补充，提醒本身不发给生图模型。
+    差异框要提示用户补充，提醒本身不发给生图模型。
     """
     kind, name = a.get("kind") or "prop", a.get("name") or ""
     segs = [s for s in (parsed or {}).get("segments") or []
@@ -4118,7 +4376,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             return body, note
         return _asset_prompt(a, cfg, style), (
             "提示词不完整：③段提示词里没有引用这张图的段落，"
-            "请在确认框补充画面描述再生成" if parsed else "")
+            "请在差异框补充画面描述再生成" if parsed else "")
     char_names = {_looks.normalize_character_name(
                       u.get("character") or u["name"], u["file"])[0]
                   for s in (parsed or {}).get("segments") or []
@@ -4172,7 +4430,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             "不要出现任何角色，无文字无水印"] if x)
         note = "" if (env or elems) else (
             "提示词不完整：引用段里没提取到场景环境描述，"
-            "请在确认框补充地点/时间/光线/陈设再生成")
+            "请在差异框补充地点/时间/光线/陈设再生成")
         return body + "。", note
     if kind == "character":
         base_name = char_base or name
@@ -4254,7 +4512,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             body += "。外貌服装线索（来自段提示词）：" + "；".join(clues[:5])
         if not (info and info.get("look")) and not clues:
             # 匹配不到造型时不编造统一服装，也不让模型默认西装套装
-            body += ("。年龄、发型与服装以确认框补充描述为准，"
+            body += ("。年龄、发型与服装以差异框补充描述为准，"
                      "不要默认套用黑色西装或职业正装造型，"
                      "除非描述明确要求")
         # 负向名单：被剔除线索里的他人服饰优先（真实项目人物多，
@@ -4275,7 +4533,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
         if not clues and not info:
             notes.append(
                 f"提示词不完整：段提示词未描述{base_name}的外貌/年龄/发型/服装，"
-                "请在确认框补充再生成，避免生成随机长相")
+                "请在差异框补充再生成，避免生成随机长相")
         return body, "；".join(notes)
     if kind == "product_use":
         prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
@@ -4333,7 +4591,7 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
         body += "。干净背景，主体完整居中，无人物，无文字无水印。"
     note = "" if clues else (
         "提示词不完整：引用段里没提取到该道具的描述，"
-        "请在确认框补充材质/形状/颜色再生成")
+        "请在差异框补充材质/形状/颜色再生成")
     return body, note
 
 
@@ -4583,7 +4841,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                     confirm: bool = False, files: list[str] | None = None,
                     force: bool = False, provider: str | None = None,
                     model: str | None = None,
-                    prompt_overrides: dict | None = None) -> dict:
+                    prompt_overrides: dict | None = None,
+                    prompt_variable_overrides: dict | None = None) -> dict:
     """缺图生成：产品图直接复制上传原图登记；其余 Muse 建任务 / API 生图（confirm 门禁）。
 
     API 生图产物复制归位到 设定图/<素材文件名> 并登记资产表；
@@ -4614,7 +4873,9 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     # 用户已逐张改提示词（overrides 覆盖全部人物图）则不自动生成。
     # 失败明示回落不阻塞场景/道具；成功后刷新状态按三层提示词组装。
     char_todo = [a for a in todo if a["kind"] == "character"
-                 and not (prompt_overrides or {}).get(a["file"])]
+                 and not (prompt_overrides or {}).get(a["file"])
+                 and a["file"] not in (prompt_variable_overrides or {})
+                 and not a.get("prompt_manual_locked")]
     cp_auto = None
     if char_todo and status.get("character_prompts", {}).get("status") != "fresh":
         cp_auto = ensure_character_prompts(p, ep, suite=suite, confirm=confirm)
@@ -4649,8 +4910,11 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     stopped = None
     for a in todo:
         # 空提示词拦截：只剩模板空句/道具无描述的图不生成不扣费，
-        # 其余图继续；单张可在确认框补充描述后生成
-        if a.get("kind") != "product" and a.get("prompt_incomplete"):
+        # 其余图继续；单张可在差异框补充描述后生成
+        _var_ov = (prompt_variable_overrides or {}).get(a["file"])
+        if a.get("kind") != "product" and a.get("prompt_incomplete") \
+                and not (str(_var_ov or "").strip()
+                         and not _prompt_template_only(str(_var_ov))):
             results.append({**a, "status": "skipped_incomplete_prompt",
                             "error": "提示词不完整已拦截未生成未计费："
                                      + (a.get("prompt_note") or
@@ -4680,13 +4944,44 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             continue
         if force:
             _backup_asset_file(home, a["file"])
-        # 与单张同一口径：用从③引用段总结的专属提示词，不用文件名套模板
+        # 双框组装（与单张同一口径）：固定框系统组装 + 差异框
+        # 内容拼接，预览=提交逐字一致，下游不再注入画风。
+        # prompt_variable_overrides=差异框新内容；旧 prompt_overrides
+        # 全文先抽差异段迁移（防固定段拼两遍），无固定标记的
+        # 短文本按差异内容处理。改过差异即手动锁定落盘。
         from . import styles as _styles2
-        prompt = (prompt_overrides or {}).get(a["file"]) or \
-            a.get("prompt_raw") or summarize_asset_prompt(
-            a, load_segments(p.root, ep), cfg,
-            _styles2.project_style(p, ep),
-            characters=load_character_table(p.root, ep)["characters"])[0]
+        _parts = a.get("prompt_parts") or {}
+        if not _parts.get("fixed"):
+            _raw_fb = a.get("prompt_raw") or summarize_asset_prompt(
+                a, load_segments(p.root, ep), cfg,
+                _styles2.project_style(p, ep),
+                characters=load_character_table(
+                    p.root, ep)["characters"])[0]
+            _parts = _prompt_parts(a["kind"], _raw_fb,
+                                   _styles2.project_style(p, ep))
+        _variable = None
+        if a["file"] in (prompt_variable_overrides or {}):
+            _variable = str(
+                prompt_variable_overrides[a["file"]] or "").strip()
+        elif (prompt_overrides or {}).get(a["file"]):
+            _legacy = str(prompt_overrides[a["file"]]).strip()
+            _extracted = _legacy_full_variable(_legacy, a["kind"])
+            _variable = _extracted if _extracted is not None else _legacy
+        if _variable is None:
+            prompt = _parts.get("full") or a.get("prompt") or ""
+            summary_raw = a.get("prompt_raw") or prompt
+        else:
+            if _variable == (_parts.get("system_variable") or ""):
+                _clear_manual_prompt(p, ep, a["file"])
+                a = {**a, "prompt_manual_locked": False}
+            elif _variable:
+                _set_manual_prompt(p, ep, a["file"], _variable)
+                a = {**a, "prompt_manual_locked": True,
+                     "prompt_variable": _variable}
+            prompt = _assemble_asset_prompt(_parts.get("fixed") or "",
+                                            _variable)
+            summary_raw = _assemble_asset_prompt(
+                _parts.get("fixed_body") or "", _variable)
         refs = []
         if a["kind"] == "product_use":
             imgs = media.product_images(p.root)
@@ -4701,8 +4996,9 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             if gen_ref and gen_ref["exists"]:
                 refs = [{"path": gen_ref["path"], "role": "reference_image",
                          "label": gen_ref["label"]}]
-                prompt = prompt.rstrip("。") + "。" + \
-                    _same_face_ref_instruction(gen_ref["file"])
+                if "【同脸参考" not in prompt:
+                    prompt = prompt.rstrip("。") + "。" + \
+                        _same_face_ref_instruction(gen_ref["file"])
             elif gen_ref:
                 _first_task = next(
                     (r.get("task_id") for r in results
@@ -4715,8 +5011,9 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                     refs = [{"path": gen_ref["path"],
                              "role": "reference_image",
                              "label": gen_ref["label"]}]
-                    prompt = prompt.rstrip("。") + "。" + \
-                        _same_face_ref_instruction(gen_ref["file"])
+                    if "【同脸参考" not in prompt:
+                        prompt = prompt.rstrip("。") + "。" + \
+                            _same_face_ref_instruction(gen_ref["file"])
                     a = {**a, "_blocked_by_task": _first_task}
                 elif _first_in_list:
                     # 首套还没生成/刚失败：后套不无参考硬生成另一张脸
@@ -4744,7 +5041,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                                  prompt=prompt, node_type="asset",
                                  node_id=Path(a["file"]).stem, label=a["name"],
                                  params={"target_file": a["file"],
-                                         "asset_kind": a["kind"]},
+                                         "asset_kind": a["kind"],
+                                         "style_already_applied": True},
                                  references=refs,
                                  category={"character": "character", "scene": "scene",
                                            "prop": "prop", "product_use": "product"}[a["kind"]],
@@ -4763,11 +5061,12 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             nodes._save_task(p, ep, task)
             _record_asset_prompt(
                 p, ep, a["file"], prompt, pending=True,
-                summary_raw=a.get("prompt_raw") or prompt,
+                summary_raw=summary_raw or prompt,
                 image_mtime=(home / a["file"]).stat().st_mtime
                 if (home / a["file"]).is_file() else 0)
             results.append({**a, "status": "muse_task",
                             "task_id": task["task_id"],
+                            "submitted_prompt": prompt,
                             **({"note": a["_no_first_look_note"]}
                                if a.get("_no_first_look_note") else {})})
         else:
@@ -4775,8 +5074,9 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 raise ValueError("A 套设定图生成需 confirm=true（计费闸门）")
             from . import styles as _styles
             try:
-                res = media.run_image(_styles.apply_style_to_prompt(
-                                          prompt, _styles.project_style(p, ep)),
+                # prompt 已是双框拼接全文（含画风硬约束头），
+                # 直接提交与确认框预览逐字一致，不再二次注入
+                res = media.run_image(prompt,
                                       pid=p.root.name, ep=ep,
                                       provider=provider, image_model=model,
                                       aspect_ratio=(_character_aspect(
@@ -4826,9 +5126,10 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 source="api", slot=(a.get("asset_role") or "sheet")
                 if a["kind"] == "character" else "")
             _record_asset_prompt(p, ep, a["file"], prompt,
-                                 summary_raw=a.get("prompt_raw") or prompt,
+                                 summary_raw=summary_raw or prompt,
                                  image_mtime=dst.stat().st_mtime)
-            results.append({**a, "status": "generated", "job": res, "asset": entry})
+            results.append({**a, "status": "generated", "job": res,
+                            "asset": entry, "submitted_prompt": prompt})
     out = {"suite": suite, "character_prompts_auto": cp_auto,
            "provider": provider if suite != "muse" else "muse",
            "model": model if suite != "muse" else "", "results": results,
@@ -4875,7 +5176,9 @@ def _next_asset_version(p, category: str, name: str) -> int:
 
 
 def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "",
-                 prompt: str = "", suite: str | None = None, confirm: bool = False,
+                 prompt: str = "", prompt_variable: str | None = None,
+                 instruction: str = "",
+                 suite: str | None = None, confirm: bool = False,
                  provider: str | None = None, model: str | None = None,
                  aspect: str = "", reference_path: str = "",
                  preview: bool = False,
@@ -4934,14 +5237,66 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         prompt, prompt_note = summarize_asset_prompt(
             hit, parsed, p.product_drama() or {},
             _styles3.project_style(p, ep), characters=characters)
-    # 指纹按当前③总结记（用户改过生成提示词也不误标过期）
-    summary_raw = prompt
+    # 双框单张：prompt_variable=差异框内容，后端按固定框+差异框
+    # (+修改意见) 拼接，预览=提交逐字一致；改过差异手动锁定
+    # （preview 不锁定）。旧全文 prompt 含固定标记时抽差异段
+    # 迁移锁定，防固定段拼两遍；自由提示词保持旧口径。
+    _assembled = False
+    _dual_summary = None
+    _dual_incomplete = None
+    _pending_lock = None
+    _cur_asset = None
+    try:
+        _cur_asset = next((x for x in assets_status(p, ep)["assets"]
+                           if x["file"] == fname), None)
+    except Exception:  # noqa: BLE001 状态读不出走总结兜底
+        _cur_asset = None
+    if prompt_variable is not None or (
+            _cur_asset and str(prompt or "").strip()):
+        from . import styles as _styles5
+        _parts = (_cur_asset or {}).get("prompt_parts") or {}
+        if not _parts.get("fixed"):
+            _parts = _prompt_parts(
+                kind, prompt, _styles5.project_style(p, ep),
+                _load_manual_prompts(p.root, ep).get(fname))
+        _variable = None
+        if prompt_variable is not None:
+            _variable = str(prompt_variable or "").strip()
+        elif str(prompt or "").strip() == (_cur_asset.get("prompt_full")
+                                           or ""):
+            _variable = _parts.get("variable") or ""
+        else:
+            _extracted = _legacy_full_variable(str(prompt or ""), kind)
+            if _extracted is not None:
+                _variable = _extracted
+        if _variable is not None:
+            prompt = _assemble_asset_prompt(
+                _parts.get("fixed") or "", _variable, instruction)
+            _dual_summary = _assemble_asset_prompt(
+                _parts.get("fixed_body") or "", _variable)
+            _assembled = True
+            _pending_lock = (_variable,
+                             _parts.get("system_variable") or "")
+            if _cur_asset:
+                prompt_note = prompt_note or \
+                    (_cur_asset.get("prompt_note") or "")
+                _dual_incomplete = bool(
+                    _cur_asset.get("prompt_incomplete")
+                    and not (len(_variable) >= 4
+                             and not _prompt_template_only(_variable)))
+    if not _assembled and str(instruction or "").strip() \
+            and "【修改意见" not in str(prompt or ""):
+        prompt = str(prompt or "").rstrip() + \
+            "\n【修改意见·最高优先级，必须遵守】" + instruction.strip()
+    # 指纹按当前③总结记（双框按拼接正文含手动差异记）
+    summary_raw = _dual_summary if _dual_summary is not None else prompt
     try:
         # 与 assets_status 完全同口径（含差异化三层/风格色调），
         # 否则重生后指纹与当前汇总永远对不上、过期标记不消
-        cur = next((x for x in assets_status(p, ep)["assets"]
-                    if x["file"] == fname), None)
-        if cur and cur.get("prompt_raw"):
+        cur = _cur_asset
+        if _dual_summary is not None:
+            pass
+        elif cur and cur.get("prompt_raw"):
             summary_raw = cur["prompt_raw"]
         else:
             parsed_s = load_segments(p.root, ep)
@@ -4958,7 +5313,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                 _styles4.project_style(p, ep), characters,
                 character_prompt_cache(p, ep))[0] or prompt
     except Exception:  # noqa: BLE001 指纹总结失败退回生成提示词
-        summary_raw = prompt
+        summary_raw = _dual_summary if _dual_summary is not None else prompt
     refs = []
     if reference_path:
         ref = (p.root / reference_path).resolve()
@@ -4976,8 +5331,9 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         if gen_ref and gen_ref["exists"]:
             refs = [{"path": gen_ref["path"], "role": "reference_image",
                      "label": gen_ref["label"]}]
-            prompt = prompt.rstrip("。") + "。" + \
-                _same_face_ref_instruction(gen_ref["file"])
+            if "【同脸参考" not in prompt:
+                prompt = prompt.rstrip("。") + "。" + \
+                    _same_face_ref_instruction(gen_ref["file"])
             prompt_note = (prompt_note + "；" if prompt_note else "") + \
                 "生成参考：" + gen_ref["label"]
         elif gen_ref:
@@ -4996,13 +5352,14 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                 "本套靠提示词同脸约束生成")
     # 空提示词拦截：只剩模板空句时预览明示、生成需二次确认
     # allow_incomplete，防扣费出自由发挥图
-    incomplete = _prompt_template_only(prompt) or bool(
-        prompt_note.startswith("提示词不完整")
-        and _prompt_template_only(summary_raw))
+    incomplete = _dual_incomplete if _dual_incomplete is not None else (
+        _prompt_template_only(prompt) or bool(
+            prompt_note.startswith("提示词不完整")
+            and _prompt_template_only(summary_raw)))
     if incomplete and not preview and not allow_incomplete:
         raise ValueError(
             "提示词不完整已拦截未生成未计费：提示词只剩模板空句，"
-            "没有主体描述，生成会自由发挥。请在确认框补充画面描述，"
+            "没有主体描述，生成会自由发挥。请在差异框补充画面描述，"
             "或确认仍要生成后再提交")
     mode = "image_to_image" if refs else "text_to_image"
     # 确认框选的通道在此校验（注册清单外模型直接拒绝，不静默换通道）
@@ -5014,7 +5371,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
             "保包装，未生成未计费；请换火山 Seedream 或 Muse ¥0 通道")
     params = {"provider": provider, "model": model,
               "aspect_ratio": aspect or None, "target_file": fname,
-              "asset_kind": kind}
+              "asset_kind": kind,
+              **({"style_already_applied": True} if _assembled else {})}
     if preview:
         out = nodes.generate(p, ep=ep, suite=suite, kind="image", mode=mode,
                              prompt=prompt, node_type="asset",
@@ -5027,8 +5385,19 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         return {**out, "file": fname, "prompt_note": prompt_note,
                 "prompt_incomplete": incomplete,
                 "reference_label": refs[0]["label"] if refs else "",
-                "final_prompt": _styles.apply_style_to_prompt(
-                    prompt, _styles.project_style(p, ep))}
+                "final_prompt": prompt if _assembled else
+                _styles.apply_style_to_prompt(
+                    prompt, _styles.project_style(p, ep)),
+                "submitted_prompt": prompt if _assembled else None,
+                "prompt_manual_locked": bool(
+                    _pending_lock and _pending_lock[0]
+                    and _pending_lock[0] != _pending_lock[1])}
+    if _pending_lock is not None:
+        _var_lock, _sys_var = _pending_lock
+        if _var_lock == _sys_var:
+            _clear_manual_prompt(p, ep, fname)
+        elif _var_lock:
+            _set_manual_prompt(p, ep, fname, _var_lock)
     if suite == "muse":
         _backup_asset_file(home, fname)
         out = nodes.generate(p, ep=ep, suite="muse", kind="image", mode=mode,
@@ -5049,13 +5418,18 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
             p, ep, fname, prompt, pending=True, summary_raw=summary_raw,
             image_mtime=dst.stat().st_mtime if dst.is_file() else 0)
         return {"suite": "muse", "status": "muse_task", "file": fname,
-                "task_id": task["task_id"], "task": task}
+                "task_id": task["task_id"], "task": task,
+                "submitted_prompt": prompt,
+                "prompt_manual_locked": bool(
+                    _pending_lock and _pending_lock[0]
+                    and _pending_lock[0] != _pending_lock[1])}
     if not confirm:
         raise ValueError("A 套设定图生成需 confirm=true（计费闸门）；先 preview 看估价")
     from . import styles as _styles
     try:
-        res = media.run_image(_styles.apply_style_to_prompt(
-                              prompt, _styles.project_style(p, ep)),
+        res = media.run_image(
+            prompt if _assembled else _styles.apply_style_to_prompt(
+                prompt, _styles.project_style(p, ep)),
                           pid=p.root.name, ep=ep,
                               aspect_ratio=(aspect if aspect and aspect != "3:2"
                                             else _character_aspect(
@@ -5087,7 +5461,11 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     _record_asset_prompt(p, ep, fname, prompt, summary_raw=summary_raw,
                          image_mtime=dst.stat().st_mtime)
     return {"suite": "api", "status": "generated", "file": fname,
-            "path": dst.relative_to(p.root).as_posix(), "job": res, "asset": entry}
+            "path": dst.relative_to(p.root).as_posix(), "job": res,
+            "asset": entry, "submitted_prompt": prompt,
+            "prompt_manual_locked": bool(
+                _pending_lock and _pending_lock[0]
+                and _pending_lock[0] != _pending_lock[1])}
 
 
 def redownload_asset(p, ep: str = "EP001", *, kind: str, name: str,

@@ -1101,12 +1101,17 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
     dialogue_voice = params.get("dialogue_voice", True)
     if kind == "video" and not dialogue_voice and "no_dialogue_voice" not in (fragments or []):
         fragments = list(fragments or []) + ["no_dialogue_voice"]
-    prompt = _assemble_prompt(prompt, fragments)
+    if not (params.get("style_already_applied") and not fragments):
+        # 双框拼接全文原样进任务（连尾句号都不剥），预览=提交
+        prompt = _assemble_prompt(prompt, fragments)
     if kind in ("image", "video"):
         # 画风定版注入：生成提示词自动带风格块/负面词，清单带 style
         _style = styles.project_style(p, ep)
         if _style:
-            prompt = styles.apply_style_to_prompt(prompt, _style)
+            # ④双框拼接全文已含画风硬约束头：不再二次注入/剥词，
+            # 保证确认框预览与 Muse 任务提示词逐字一致
+            if not params.get("style_already_applied"):
+                prompt = styles.apply_style_to_prompt(prompt, _style)
             params.setdefault("style", _style)
             if _style.get("negative"):
                 params.setdefault("negative_prompt", _style["negative"])

@@ -2529,7 +2529,8 @@ def _require_studio_image_channel(scene, suite, provider, model):
 
 def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
                        provider, model, confirm: bool, status: dict,
-                       prompt_overrides: dict | None = None) -> dict:
+                       prompt_overrides: dict | None = None,
+                       prompt_variable_overrides: dict | None = None) -> dict:
     """批量缺图后台逐张生成：子 job 先排队落库，进度/取消/失败继续，
     余额不足停批；Muse 逐张建队列任务（巡检回写）。"""
     provider, model, label, price = _asset_channel_meta(
@@ -2585,7 +2586,8 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
                 out = product_drama.generate_assets(
                     proj, ep, suite=suite, confirm=confirm,
                     files=[a["file"]], provider=provider, model=model,
-                    prompt_overrides=prompt_overrides)
+                    prompt_overrides=prompt_overrides,
+                    prompt_variable_overrides=prompt_variable_overrides)
                 res = (out.get("results") or [{}])[0]
                 st = res.get("status") or ""
                 if st == "muse_task":
@@ -2695,6 +2697,9 @@ class ProductAssetsIn(BaseModel):
     model: str | None = None
     scene: str = ""  # studio=商品短剧工作室（生图只留 Seedream/Muse）
     prompt_overrides: dict | None = None
+    # 双框批量：每张差异框内容（改过即手动锁定）；旧全文
+    # prompt_overrides 兼容迁移，固定段不重复拼接
+    prompt_variable_overrides: dict | None = None
 
 
 @app.get("/api/projects/{pid}/product-drama/assets")
@@ -2705,6 +2710,34 @@ def product_drama_assets(pid: str, ep: str = "EP001", request: Request = None):
     out["paid_allowed"] = _paid_allowed(_auth_user(request)) \
         if request is not None else True
     return out
+
+
+class ProductAssetPromptManualIn(BaseModel):
+    file: str = ""
+    variable: str = ""
+
+
+@app.put("/api/projects/{pid}/product-drama/assets/prompt-manual")
+def product_drama_asset_prompt_manual(pid: str,
+                                      body: ProductAssetPromptManualIn,
+                                      ep: str = "EP001"):
+    """卡片差异框编辑保存：手动锁定落盘，系统汇总不覆盖。免费。"""
+    try:
+        return product_drama.save_manual_asset_prompt(
+            _project(pid), ep, body.file, body.variable)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/assets/prompt-manual/clear")
+def product_drama_asset_prompt_manual_clear(
+        pid: str, body: ProductAssetPromptManualIn, ep: str = "EP001"):
+    """恢复系统汇总：清除手动锁定。免费。"""
+    try:
+        return product_drama.clear_manual_asset_prompt(
+            _project(pid), ep, body.file)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/projects/{pid}/product-drama/assets/download-zip")
@@ -2898,9 +2931,11 @@ def product_drama_assets_generate(pid: str, body: ProductAssetsIn, request: Requ
             409, f"已有设定图在生成中（job {active['id']}，"
                  f"{active.get('model_label') or ''}），不要重复提交以免重复扣费，"
                  "等④进度面板更新")
-    job = _start_asset_batch(pid, ep, todo, suite=suite, provider=provider,
-                             model=model, confirm=body.confirm, status=status,
-                             prompt_overrides=body.prompt_overrides)
+    job = _start_asset_batch(
+        pid, ep, todo, suite=suite, provider=provider,
+        model=model, confirm=body.confirm, status=status,
+        prompt_overrides=body.prompt_overrides,
+        prompt_variable_overrides=body.prompt_variable_overrides)
     return {**job, "suite": suite, "total": len(todo),
             "billable": len(billable),
             "skipped_incomplete": skipped}
@@ -3575,6 +3610,10 @@ class ProductCustomAssetIn(BaseModel):
     name: str = ""
     file_id: str = ""
     prompt: str = ""
+    # 双框单张：差异框内容 + 修改意见（后端拼接，预览=提交）；
+    # None=旧全文 prompt 口径
+    prompt_variable: str | None = None
+    instruction: str = ""
     suite: str | None = None
     confirm: bool = False
     provider: str | None = None
@@ -3604,7 +3643,9 @@ def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Re
         try:
             out = product_drama.custom_asset(
                 p, ep, kind=body.kind, name=body.name,
-                file_id=body.file_id, prompt=body.prompt, suite=body.suite,
+                file_id=body.file_id, prompt=body.prompt,
+                prompt_variable=body.prompt_variable,
+                instruction=body.instruction, suite=body.suite,
                 confirm=body.confirm, provider=body.provider, model=body.model,
                 aspect=body.aspect, reference_path=body.reference_path,
                 preview=body.preview,
@@ -3641,6 +3682,8 @@ def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Re
             out = product_drama.custom_asset(
                 Project(settings.projects_root / pid), ep, kind=body.kind,
                 name=body.name, file_id=body.file_id, prompt=body.prompt,
+                prompt_variable=body.prompt_variable,
+                instruction=body.instruction,
                 suite=body.suite, confirm=body.confirm,
                 provider=body.provider, model=body.model,
                 aspect=body.aspect, reference_path=body.reference_path,
