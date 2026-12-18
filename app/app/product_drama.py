@@ -2776,6 +2776,266 @@ def _auto_link_library_assets(p, ep: str, expanded: list[dict],
     return out
 
 
+# -------------------------------------------------- 人物提示词差异化
+# 根因（2026-12-18 用户反馈）：人物图提示词固定模板只换人物表字段，
+# 全剧人物同风格同脸。改为三层：全剧风格DNA（每剧一份）+人物差异轴
+# （同剧互斥）+剧情状态，由文本模型批量产出缓存落盘；无缓存/过期/
+# 生成失败明示回落固定模板，不静默。场景/道具只带风格色调。
+_CHARACTER_PROMPT_FILE = "人物差异化提示词.json"
+_ANTI_SAMENESS = ("不要网红脸、不要精修磨皮感、不要与同剧其他人物同脸、"
+                  "不要统一妆容发型、不要影楼定妆照感")
+
+
+def _character_prompt_path(project_root: Path, ep: str) -> Path:
+    return project_root / "剧集" / ep / _CHARACTER_PROMPT_FILE
+
+
+def _character_prompt_source_hash(project_root: Path, ep: str) -> str:
+    h = hashlib.sha256()
+    ep_dir = project_root / "剧集" / ep
+    for fname in ("原剧本.md", "剧本.md", "视频提示词.md", "人物表.md"):
+        f = ep_dir / fname
+        h.update(fname.encode())
+        if f.is_file():
+            h.update(f.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def character_prompt_cache(p, ep: str = "EP001") -> dict:
+    """差异化提示词缓存状态：missing/fresh/stale/invalid 明示。"""
+    path = _character_prompt_path(p.root, ep)
+    cur = _character_prompt_source_hash(p.root, ep)
+    base = {"status": "missing", "style_dna": {}, "prompts": {},
+            "source_hash": cur, "generated_by": "", "updated_at": "",
+            "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}",
+            "note": "尚未生成差异化提示词，人物图当前回落固定模板，"
+                    "容易同风格同脸；点「生成差异化提示词」后按全剧"
+                    "风格+人物差异+剧情状态组装"}
+    if not path.is_file():
+        return base
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(
+                data.get("prompts"), dict):
+            raise ValueError("结构不合法")
+    except Exception as e:  # noqa: BLE001
+        return {**base, "status": "invalid",
+                "note": f"差异化提示词缓存无法解析（{e}），已回落固定"
+                        "模板；重新生成差异化提示词可修复"}
+    out = {**base, "style_dna": data.get("style_dna") or {},
+           "prompts": data.get("prompts") or {},
+           "generated_by": data.get("generated_by") or "",
+           "updated_at": data.get("updated_at") or ""}
+    if data.get("source_hash") != cur:
+        out["status"] = "stale"
+        out["note"] = ("剧本/人物表/③已变更，差异化提示词已过期，"
+                       "人物图当前回落固定模板；重新生成差异化提示词"
+                       "后再小批重生人物图验证")
+    else:
+        out["status"] = "fresh"
+        out["note"] = ("差异化提示词已就绪：人物图按全剧风格+人物"
+                       "差异+剧情状态组装；已有图不自动重生，"
+                       "可单张重生小批验证差异度")
+    return out
+
+
+def _style_dna_text(style_dna) -> str:
+    if isinstance(style_dna, str):
+        return style_dna.strip()
+    if not isinstance(style_dna, dict):
+        return ""
+    labels = {"era": "时代", "region": "地域", "class_atmosphere": "阶层氛围",
+              "tone": "色调", "lighting": "光线",
+              "clothing_texture": "服装质感", "makeup": "妆发程度"}
+    parts = [f"{labels.get(k, k)}：{v}" for k, v in style_dna.items()
+             if str(v or "").strip()]
+    return "，".join(parts)
+
+
+def _compose_character_prompt(raw: str, cache: dict, file: str) -> tuple[str, str]:
+    """三层组装：风格层+差异层+状态层+原规格（三视图/人物表/线索）。"""
+    entry = (cache.get("prompts") or {}).get(file)
+    if cache.get("status") != "fresh" or not isinstance(entry, dict):
+        return raw, "template_fallback"
+    layers = []
+    dna = _style_dna_text(cache.get("style_dna"))
+    if dna:
+        layers.append("【全剧风格】" + dna)
+    if str(entry.get("difference") or "").strip():
+        layers.append("【人物差异】" + str(entry["difference"]).strip())
+    if str(entry.get("state") or "").strip():
+        layers.append("【剧情状态】" + str(entry["state"]).strip())
+    body = "。".join(layers + [raw.rstrip("。")]) + "。"
+    neg = str(entry.get("negative") or "").strip()
+    body += "负向：" + "、".join(x for x in (neg, _ANTI_SAMENESS) if x) + "。"
+    return body, "differentiated"
+
+
+def save_character_prompts(p, ep: str = "EP001", *, style_dna=None,
+                           prompts: dict | None = None) -> dict:
+    """查看/编辑后保存差异化提示词（免费）；保存即按当前剧本生效。"""
+    if prompts is not None and not isinstance(prompts, dict):
+        raise ValueError("prompts 必须是 {文件名: {difference,state,negative}}")
+    cur = character_prompt_cache(p, ep)
+    data = {"source_hash": _character_prompt_source_hash(p.root, ep),
+            "style_dna": style_dna if style_dna is not None
+            else cur.get("style_dna") or {},
+            "prompts": prompts if prompts is not None
+            else cur.get("prompts") or {},
+            "generated_by": "manual_edit",
+            "updated_at": datetime.now(timezone.utc).astimezone()
+            .isoformat(timespec="seconds")}
+    path = _character_prompt_path(p.root, ep)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file():
+        hist = path.parent / "历史"
+        hist.mkdir(parents=True, exist_ok=True)
+        n = len(list(hist.glob("人物差异化提示词_v*.json"))) + 1
+        shutil.copyfile(path, hist / f"人物差异化提示词_v{n}.json")
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8")
+    return character_prompt_cache(p, ep)
+
+
+def _character_asset_files(p, ep: str) -> list[dict]:
+    parsed = load_segments(p.root, ep)
+    characters = load_character_table(p.root, ep)["characters"]
+    from . import pd_looks as _looks
+    out = []
+    for a in extract_assets(parsed):
+        if a["kind"] == "character":
+            out.extend(_looks.expand_character_asset(a, characters))
+    return out
+
+
+def generate_character_prompts(p, ep: str = "EP001", *,
+                               suite: str | None = None,
+                               confirm: bool = False,
+                               preview: bool = False, client=None) -> dict:
+    """文本模型批量产出三层差异化提示词并缓存；Muse¥0队列/付费确认。
+
+    生成失败/解析失败明示报错且不写缓存，④继续回落固定模板并标注。
+    """
+    from . import nodes
+    suite = nodes.effective_suite(p, ep, suite)
+    ep_dir = p.root / "剧集" / ep
+    docs = [(f, ep_dir / f) for f in
+            ("原剧本.md", "剧本.md", "视频提示词.md", "人物表.md")
+            if (ep_dir / f).is_file() and (ep_dir / f).stat().st_size > 0]
+    assets = _character_asset_files(p, ep)
+    if not docs or not assets:
+        raise ValueError("还没有剧本/③人物清单，先生成剧本与③段提示词，"
+                         "再生成差异化提示词")
+    files = [a["file"] for a in assets]
+    source_hash = _character_prompt_source_hash(p.root, ep)
+    instruction = (
+        "为商品短剧④人物设定图批量产出差异化提示词，只输出 JSON，"
+        "不要解释、不要代码围栏。结构：{\"source_hash\": \""
+        + source_hash + "\", \"style_dna\": {\"era\":\"\",\"region\":\"\","
+        "\"class_atmosphere\":\"\",\"tone\":\"\",\"lighting\":\"\","
+        "\"clothing_texture\":\"\",\"makeup\":\"}, \"prompts\": "
+        "{\"<文件名>\": {\"difference\":\"\",\"state\":\"\","
+        "\"negative\":\"\"}}}。\n"
+        "style_dna 从①②剧本提取全剧风格：时代/地域/阶层氛围/色调/"
+        "光线/服装质感/妆发程度，全剧人物共用保证同一世界。\n"
+        "每人 difference 写差异轴：年龄感/脸型/五官特征/身材/气质/"
+        "发型/服装档次/标志物；同剧人物之间必须互斥分配（圆脸与长脸、"
+        "高瘦与壮实、素颜与浓妆等拉开），与人物表年龄造型不矛盾，"
+        "不编造剧本没有的身份。negative 排除其他人物的显著特征与"
+        "标志服饰，并排除网红脸/精修统一妆容。\n"
+        "state 按该造型在剧情中的处境写常态生活痕迹与情绪气质"
+        "（落魄/翻身/前期/后期），临时雨淋/脏污/泪痕/单场状态不写。\n"
+        "必须覆盖全部文件，键名逐字一致：" + "、".join(files) + "\n"
+        "输入文档：" + "、".join(f"剧集/{ep}/{f}" for f, _ in docs))
+    if preview:
+        return {"preview": True, "suite": suite,
+                "model": "Muse 队列" if suite == "muse"
+                else "DeepSeek-V4.1-Flash（火山方舟）",
+                "estimated_cost": 0 if suite == "muse" else None,
+                "cost_note": "Muse 套 ¥0，巡检生成回写差异化提示词缓存"
+                if suite == "muse" else
+                "付费文本模型按 token 计费（输入约¥1/百万、输出约¥4/百万，"
+                "闲时），一份差异化提示词预计几分钱；确认后才调用",
+                "characters": files,
+                "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}",
+                "cache": character_prompt_cache(p, ep)}
+    if suite == "muse":
+        task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
+        manifest = {
+            "task_id": task_id, "suite": "muse", "kind": "text",
+            "mode": "character_prompts", "project": p.root.name,
+            "episode": ep,
+            "node": {"type": "character_prompts", "id": "人物差异化提示词",
+                     "label": "生成差异化提示词"},
+            "asset": None, "prompt": instruction, "negative_prompt": "",
+            "params": {"character_prompts": True},
+            "inputs": [{"path": f"剧集/{ep}/{f}", "role": "script",
+                        "label": f} for f, _ in docs],
+            "references": [], "dialogue_voice": True, "chain_prev": "",
+            "blocked_by": "", "stale": False, "history": [],
+            "target": {"path": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}",
+                       "version": 1},
+            "status": "pending",
+            "created_at": datetime.now(timezone.utc).astimezone()
+            .isoformat(timespec="seconds"),
+            "result": None}
+        task_dir = ep_dir / ".muse-tasks"
+        task_dir.mkdir(parents=True, exist_ok=True)
+        (task_dir / f"{task_id}.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
+        return {"suite": "muse", "status": "muse_task",
+                "task_id": task_id,
+                "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}"}
+    if not confirm:
+        raise ValueError("付费文本生成差异化提示词需 confirm=true"
+                         "（计费闸门）；先 preview 看模型与费用口径")
+    if client is None:
+        from .config import settings
+        from .llm import LLMClient
+        client = LLMClient.from_settings(settings)
+    material = [f"# {f}\n" + fp.read_text(
+        encoding="utf-8", errors="replace")[:30000] for f, fp in docs]
+    try:
+        client.cost_context = (p.root.name, ep, "character-prompts")
+    except Exception:  # noqa: BLE001
+        pass
+    reply = client.chat(
+        [{"role": "system",
+          "content": "你是短剧视觉设定师，只输出 JSON。"},
+         {"role": "user",
+          "content": instruction + "\n\n" + "\n\n".join(material)}],
+        tools=[])
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "",
+                  (reply.text or "").strip()).strip()
+    try:
+        data = json.loads(text)
+        prompts = data["prompts"]
+        assert isinstance(prompts, dict)
+    except Exception:
+        raise ValueError("文本模型返回的差异化提示词无法解析，未写入缓存；"
+                         "④继续回落固定模板，可重试")
+    missing = [f for f in files if not isinstance(prompts.get(f), dict)
+               or not str(prompts[f].get("difference") or "").strip()]
+    if missing:
+        raise ValueError("差异化提示词覆盖不全，缺：" + "、".join(missing)
+                         + "；未写入缓存，④继续回落固定模板，可重试")
+    out = save_character_prompts(p, ep, style_dna=data.get("style_dna") or {},
+                                 prompts={f: prompts[f] for f in files})
+    # save 标 manual_edit，纠正来源为文本模型
+    path = _character_prompt_path(p.root, ep)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["generated_by"] = getattr(client, "used_label", "") or "api_text"
+    path.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8")
+    return {"suite": "api", "status": "generated",
+            "model": saved["generated_by"],
+            "usage": getattr(reply, "usage", {}),
+            "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}",
+            "characters": files, "cache": character_prompt_cache(p, ep)}
+
+
+
 def assets_status(p, ep: str = "EP001") -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
     parsed = load_segments(p.root, ep)
@@ -2796,6 +3056,7 @@ def assets_status(p, ep: str = "EP001") -> dict:
     except Exception:  # noqa: BLE001 无指纹记录=旧图待核对
         prompt_state = {}
     home = asset_home(p.root, ep)
+    prompt_cache = character_prompt_cache(p, ep)
     cfg = p.product_drama() or {}
     from . import styles as _styles
     style_changed = _styles.style_changed_at(p)
@@ -2828,6 +3089,21 @@ def assets_status(p, ep: str = "EP001") -> dict:
         raw, note = (("", "") if a["kind"] == "product"
                      else summarize_asset_prompt(a, parsed, cfg, _style,
                                                  characters=characters))
+        prompt_source = "template"
+        if a["kind"] == "character":
+            raw, prompt_source = _compose_character_prompt(
+                raw, prompt_cache, a["file"])
+            if prompt_source == "template_fallback":
+                note = (note + "；" if note else "") + (
+                    "差异化提示词" + ("已过期" if prompt_cache["status"] == "stale"
+                                      else "未生成")
+                    + "，当前回落固定模板（易同风格同脸），"
+                      "点上方「生成差异化提示词」")
+        elif a["kind"] in ("scene", "prop") and \
+                prompt_cache["status"] == "fresh":
+            dna = _style_dna_text(prompt_cache.get("style_dna"))
+            if dna:
+                raw = raw.rstrip("。") + "。全剧风格色调：" + dna + "。"
         char_base = _looks.normalize_character_name(
             a.get("character") or a["name"], a["file"])[0] \
             if a["kind"] == "character" else ""
@@ -2854,6 +3130,7 @@ def assets_status(p, ep: str = "EP001") -> dict:
                            and f.stat().st_mtime
                            < float(ct_state.get("updated_at") or 0))),
                        "prompt_raw": raw, "prompt_note": note,
+                       "prompt_source": prompt_source,
                        "library_auto_linked": link.get("match") == "linked",
                        "library_source": link.get("source_path") or "",
                        "library_matched_by": link.get("matched_by") or "",
@@ -2930,6 +3207,7 @@ def assets_status(p, ep: str = "EP001") -> dict:
                                   for k, v in characters.items()}),
                 "missing_characters": [n for n in dict.fromkeys(char_names)
                                        if n not in characters]},
+            "character_prompts": prompt_cache,
             "ready": bool(assets) and not missing,
             "segment_count": len(parsed["segments"]),
             "image_provider": prov, "image_model": model,
@@ -3518,7 +3796,8 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
 def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                     confirm: bool = False, files: list[str] | None = None,
                     force: bool = False, provider: str | None = None,
-                    model: str | None = None) -> dict:
+                    model: str | None = None,
+                    prompt_overrides: dict | None = None) -> dict:
     """缺图生成：产品图直接复制上传原图登记；其余 Muse 建任务 / API 生图（confirm 门禁）。
 
     API 生图产物复制归位到 设定图/<素材文件名> 并登记资产表；
@@ -3588,7 +3867,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             _backup_asset_file(home, a["file"])
         # 与单张同一口径：用从③引用段总结的专属提示词，不用文件名套模板
         from . import styles as _styles2
-        prompt = a.get("prompt_raw") or summarize_asset_prompt(
+        prompt = (prompt_overrides or {}).get(a["file"]) or \
+            a.get("prompt_raw") or summarize_asset_prompt(
             a, load_segments(p.root, ep), cfg,
             _styles2.project_style(p, ep),
             characters=load_character_table(p.root, ep)["characters"])[0]
