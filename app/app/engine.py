@@ -85,6 +85,71 @@ _NO_CHECK_STAGES = {"image-prompts", "video-prompts", "novel-analyze", "develop"
                     "script-source", "product-implant", "segment-prompts"}
 _NO_CHECK_TOOLS = [t for t in TOOLS if t["function"]["name"] != "run_check"]
 
+# 上下文防护（2026-12-18 羊年垃圾袋③超 1M token 事故）：
+# 输入清单含商品图 PNG，模型 read_file 把 1.6MB 图片当文本读进历史，
+# 下一轮 prompt 直接超 DeepSeek 1,048,568 上限；且每批重读剧本
+# （约 10k token/次）旧结果从不清理，历史滚雪球。
+_BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
+                    ".mp4", ".mov", ".webm", ".mp3", ".wav", ".m4a",
+                    ".zip", ".pdf", ".db", ".sqlite"}
+_READ_CHAR_CAP = 120_000          # 单次 read_file 返回上限（字）
+CONTEXT_SOFT_LIMIT = 180_000      # 历史预估 token 软上限：超了先剪旧工具结果
+CONTEXT_HARD_LIMIT = 950_000      # 剪完仍超：调用前拦截明示，不发付费请求
+
+
+def estimate_tokens(messages: list[dict]) -> int:
+    """粗估对话 token：CJK 每字约 1，其余每 4 字约 1；图片 part 按
+    detail=low 约 300/张估。只用于剪枝/拦截，不作计费口径。"""
+    total = 0
+    for m in messages:
+        c = m.get("content")
+        texts = []
+        if isinstance(c, str):
+            texts.append(c)
+        elif isinstance(c, list):
+            for part in c:
+                if isinstance(part, dict):
+                    if part.get("type") == "image_url":
+                        total += 300
+                    elif isinstance(part.get("text"), str):
+                        texts.append(part["text"])
+        for tc in m.get("tool_calls") or []:
+            texts.append(str((tc.get("function") or {}).get("arguments") or ""))
+        for t in texts:
+            cjk = sum(1 for ch in t if "\u4e00" <= ch <= "\u9fff")
+            total += cjk + (len(t) - cjk) // 4
+    return total
+
+
+def prune_history(messages: list[dict],
+                  limit: int = CONTEXT_SOFT_LIMIT) -> int:
+    """历史超软上限时，从最旧的工具结果开始换成短指针（正文已落盘/
+    可重读），再不够剪旧 assistant 正文。system/首轮 user 不动。
+    返回剪掉的条数。"""
+    pruned = 0
+    while estimate_tokens(messages) > limit:
+        target = None
+        for i, m in enumerate(messages):
+            if m.get("role") == "tool" and isinstance(m.get("content"), str) \
+                    and len(m["content"]) > 500:
+                target = i
+                break
+        if target is None:
+            for i, m in enumerate(messages):
+                if m.get("role") == "assistant" \
+                        and isinstance(m.get("content"), str) \
+                        and len(m["content"]) > 500:
+                    target = i
+                    break
+        if target is None:
+            break
+        old = messages[target]["content"]
+        messages[target] = {**messages[target],
+                            "content": f"[早期结果已省略 {len(old)} 字，"
+                                       "需要时重新 read_file]"}
+        pruned += 1
+    return pruned
+
 # 分镜「输入参考图」硬规则——无实景照片分支（当前默认；0.4 实测踩坑后固化下来的版本）
 STORYBOARD_SYNTAX_NO_PHOTO = """# 开工前（只做一次）
 先用 read_file 读 `references/format-spec.md`（只读这一份，一次即可，不要反复读；stage-contract 不需要读）。
@@ -206,7 +271,21 @@ class _Toolkit:
             return f"[不存在] {path}"
         if p.is_dir():
             return "[目录] " + ", ".join(sorted(x.name for x in p.iterdir()))
-        return p.read_text(encoding="utf-8", errors="replace")
+        if p.suffix.lower() in _BINARY_SUFFIXES:
+            return (f"[二进制文件] {path}（{p.stat().st_size} 字节）是图片/"
+                    "视频/音频，不能用 read_file 读文本（会把二进制灌进"
+                    "上下文超限）。商品图信息以简报为准，图片由系统挂载，"
+                    "不要再读此文件。")
+        raw = p.read_bytes()
+        if b"\x00" in raw[:65536]:
+            return (f"[二进制文件] {path}（{len(raw)} 字节）含二进制内容，"
+                    "已拒绝按文本读取，不要再读此文件。")
+        text = raw.decode("utf-8", errors="replace")
+        if len(text) > _READ_CHAR_CAP:
+            return (text[:_READ_CHAR_CAP]
+                    + f"\n[已截断：全文 {len(text)} 字，只返回前 "
+                      f"{_READ_CHAR_CAP} 字]")
+        return text
 
     def write_file(self, path: str, content: str, mode: str = "overwrite") -> str:
         """write_file 工具实现：只允许写本阶段目标文档；append 追加、overwrite 覆盖。"""
@@ -301,7 +380,9 @@ class _Toolkit:
             if "*" in pattern:
                 for p in sorted(self.project.root.glob(pattern)):
                     if p.is_file():
-                        lines.append(f"- {p.relative_to(self.project.root).as_posix()}  ({p.stat().st_size} 字节)")
+                        note = ("（二进制图片/媒体，勿用 read_file 读）"
+                                if p.suffix.lower() in _BINARY_SUFFIXES else "")
+                        lines.append(f"- {p.relative_to(self.project.root).as_posix()}  ({p.stat().st_size} 字节){note}")
             elif (self.project.root / pattern).exists():
                 lines.append(f"- {pattern}")
         return "\n".join(dict.fromkeys(lines)) or "（无）"
@@ -496,6 +577,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                          "已存在的段号禁止重写/重复追加（系统会拒绝）；"
                          "每批最多 6 段，按剩余总时长规划段数，单段 5–28 秒按剧情变（默认约 12 秒），段头标秒数+起止时间码，每段代码块末尾带负向行，出镜具名人物（含反应镜头）必须挂对应造型设定图、单段参考图≤10 张（视频/音频≤5），总时长对齐目标即停。"})
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
+    _read_msg_index: dict[str, int] = {}   # read_file 路径 -> 历史消息下标
     if stage_id == "script-source" and (project.product_drama() or {}):
         # 付费套真参考：全部关键帧 + 本地转写台词一起附进对话（每轮随
         # 历史重发，token 计入 prompt 用量与文本成本账本）。超限/读图失败
@@ -549,6 +631,16 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         if time.monotonic() > deadline:
             res.log.append(f"超过单阶段时限 {int(budget)}s，早停转「待人工」（已产生费用不再继续）")
             return res
+        _pruned = prune_history(messages)
+        if _pruned:
+            res.log.append(f"上下文剪枝：省略 {_pruned} 条早期工具结果，"
+                           f"预估 token 降至约 {estimate_tokens(messages)}")
+        _est = estimate_tokens(messages)
+        if _est > CONTEXT_HARD_LIMIT:
+            raise ValueError(
+                f"输入预估约 {_est} token，超过模型上下文上限"
+                "（约 104 万），已在调用前拦截、未发送付费请求。"
+                "请缩短剧本/输入文档，或分批生成。")
         reply: Reply = client.chat(messages, _NO_CHECK_TOOLS if stage_id in _NO_CHECK_STAGES else TOOLS)
         if _cancelled():
             # 当前模型调用无法强杀（该轮 token 已产生），但其工具调用/写文件一律不执行
@@ -590,6 +682,15 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             except Exception as e:  # noqa: BLE001 —— 工具错误要回喂给模型，不能让流程崩
                 out = f"[工具出错] {type(e).__name__}: {e}"
             res.log.append(f"T{turn} {tc.name}({list(tc.arguments)[:2]}) -> {out[:120]!r}")
+            if tc.name == "read_file":
+                _rp = str(tc.arguments.get("path") or "")
+                _old_i = _read_msg_index.get(_rp)
+                if _old_i is not None and _old_i < len(messages) \
+                        and messages[_old_i].get("role") == "tool":
+                    messages[_old_i] = {
+                        **messages[_old_i],
+                        "content": "[同文件已重新读取，旧结果省略]"}
+                _read_msg_index[_rp] = len(messages)
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": out})
         if reply.tool_calls:
             continue

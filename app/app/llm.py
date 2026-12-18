@@ -101,6 +101,12 @@ class LLMClient:
                     self._record_cost(ch, reply)
                     return reply
                 except Exception as e:
+                    # 上下文超限：换通道同样超限，不切兜底/不重试重复发送
+                    if _context_limit_error(e):
+                        raise RuntimeError(
+                            "输入超过模型上下文上限（约 104 万 token），"
+                            "已中止且未切兜底重复发送。请缩短剧本/输入"
+                            f"文档或分批生成。原始错误：{e}") from e
                     # 主通道明确拒绝图片输入：报错中止，不静默降级纯文本冒充看过
                     if idx == 0 and _has_images(messages) and _image_rejected(e):
                         raise RuntimeError(
@@ -178,6 +184,17 @@ def _balance_msg_for(channel: dict, err: Exception) -> str:
                 else "硅基流动" if "硅基" in label
                 else "智谱" if "智谱" in label else label or "文本供应商")
     return provider_errors.friendly_error(provider, str(err), status) or ""
+
+
+def _context_limit_error(err: Exception) -> bool:
+    """400 且指向上下文超限：所有通道同上限，切兜底只会重复失败。"""
+    status = getattr(err, "status_code", None) or getattr(
+        getattr(err, "response", None), "status_code", None)
+    if status != 400:
+        return False
+    msg = str(err).lower()
+    return "context" in msg and ("exceed" in msg or "limit" in msg
+                                 or "too long" in msg)
 
 
 def _retryable(err: Exception) -> bool:
