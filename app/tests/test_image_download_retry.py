@@ -85,3 +85,18 @@ def test_redownload_without_url_errors(env, monkeypatch):
                       output_path="/tmp/x.jpeg", created_at=1)
     with pytest.raises(media.MediaError, match="没有保存图片URL"):
         media.redownload_image_job("abc123")
+
+
+def test_legacy_failed_with_url_in_error_is_redownloadable(env, monkeypatch, tmp_path):
+    media._record_job(
+        id="legacy1", pid="demo", ep="EP001", shot="01_苏总_换装后",
+        node_id="01_苏总_换装后", provider="volcengine-image",
+        status="failed", output_path=str(tmp_path / "legacy.jpeg"), created_at=2,
+        error="下载失败: HTTPSConnectionPool Max retries exceeded "
+              "with url: https://example.com/old.jpeg?sig=x (SSLError)")
+    assert media.latest_download_failed("demo")["01_苏总_换装后"]["id"] == "legacy1"
+    monkeypatch.setattr(requests, "get",
+                        lambda url, timeout=None: Resp(content=b"old-bytes"))
+    job = media.redownload_image_job("legacy1")
+    assert env["n"] == 0  # 零生成调用
+    assert job["status"] == "succeeded"

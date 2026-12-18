@@ -600,7 +600,12 @@ def latest_download_failed(pid: str, ep: str = "EP001") -> dict:
         if not node or node in seen:
             continue
         seen.add(node)
-        if j.get("status") == "download_failed":
+        if j.get("status") == "download_failed" or (
+                j.get("status") == "failed"
+                and "下载失败" in (j.get("error") or "")
+                and "http" in (j.get("error") or "")):
+            # 旧版本下载失败标 failed 且签名URL在 error 里，
+            # 同样视为已生成待下载，可重新下载找回不重复扣费
             out[node] = j
     return out
 
