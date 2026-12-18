@@ -6658,6 +6658,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       ];
       if (pv.asset_files && pv.asset_files.length)
         lines.push('引用素材：' + listSummaryText(pv.asset_files, '张'));
+      // 硬警告：有段但素材清单 0 张识别时明示后果，不静默导入
+      // （④将为空、⑤挂载为空；用户仍可确认导入）
+      (pv.warnings || []).forEach(w => lines.push('⛔ ' + w));
+      if (pv.segment_count && !pv.asset_count && !(pv.warnings || []).length)
+        lines.push('⛔ 素材清单未识别，④将为空：共 ' + pv.segment_count +
+          ' 段但引用素材 0 张，每段需有「上传素材：图 N = 文件名（名字）」' +
+          '清单行；照常导入后④没有设定图清单、⑤每段挂载为空');
       if (pv.errors && pv.errors.length)
         lines.push('⚠ 格式问题 ' + pv.errors.length + ' 条：' +
           pv.errors.slice(0, 8).join('；') +
@@ -6672,7 +6679,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         : '确认后写入视频提示词.md；④设定图清单与⑤段卡片按新提示词生成');
       lines.push('上传导入不计费，不会自动触发任何生成');
       const ok = await appConfirm({ icon: '⬆', title: '上传视频提示词',
-        message: lines.join('\n'), okText: '确认导入', cancelText: '取消' });
+        message: lines.join('\n'),
+        okText: (pv.segment_count && !pv.asset_count)
+          ? '仍要导入（④将为空）' : '确认导入',
+        cancelText: '取消' });
       if (!ok) return notify('已取消导入，现有视频提示词.md 未改动');
       try {
         const r = await send(base + 'upload?ep=' + encodeURIComponent(ep) +
@@ -7598,10 +7608,20 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const kindLabel = { character: '人物', scene: '场景首帧', prop: '道具', product: '产品图（原图）', product_use: '产品使用图' };
         const box = root.querySelector('#pdAssetsBox');
         if (!d.assets.length) {
-          box.innerHTML = '<div class="hint">还没有素材清单：设定图清单来自③段提示词的上传素材清单。' +
-            '先去③生成段提示词，再回本步生成设定图（也可以先去节点工作台独立生成设定图）；' +
-            '或先打开素材库批量上传自己生成的图片，之后选图替换/引用登记。</div>' +
-            '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③生成段提示词</button>' +
+          // 分情形：③已有段但清单为零是清单行格式未识别，不让用户
+          // 回③重新生成（会覆盖已有③还花钱）；还没有③才引导生成
+          const hasSegs = (d.segment_count || 0) > 0;
+          box.innerHTML = (hasSegs
+            ? '<div class="hint">③已有 ' + d.segment_count + ' 段，但素材清单未识别：' +
+              '④设定图清单来自③每段的上传素材清单行。请回③检查每段是否有' +
+              '「上传素材：图 N = 文件名（名字）」清单行（点③「编辑」修正，' +
+              '或重新上传带清单行的提示词），不用重新生成③；' +
+              '或先打开素材库批量上传自己生成的图片，之后选图替换/引用登记。</div>' +
+              '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③检查素材清单</button>'
+            : '<div class="hint">还没有素材清单：设定图清单来自③段提示词的上传素材清单。' +
+              '先去③生成段提示词，再回本步生成设定图（也可以先去节点工作台独立生成设定图）；' +
+              '或先打开素材库批量上传自己生成的图片，之后选图替换/引用登记。</div>' +
+              '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③生成段提示词</button>') +
             pdMaterialsBrowserBtn() + '</div>' +
             pdUnreferencedHtml(d);
           const go3 = box.querySelector('#pdGoStep3');
