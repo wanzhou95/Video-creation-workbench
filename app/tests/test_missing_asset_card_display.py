@@ -87,4 +87,4 @@ def test_compact_asset_card_no_ready_row():
         assert token in ADAPTER, token
     # 按钮两行：素材库/下载不再整行 flex:1 1 100%，与生成/上传并排
     assert "🗂 素材库</button>" in ADAPTER
-    assert ADAPTER.count("flex:1 1 0;padding-left:4px") == 2
+    assert ADAPTER.count("flex:1 1 0;padding-left:4px") == 3

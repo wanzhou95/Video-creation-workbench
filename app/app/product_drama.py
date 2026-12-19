@@ -6846,6 +6846,12 @@ def assets_status(p, ep: str = "EP001") -> dict:
                if not a["exists"] and not a.get("skip_generate")]
     skipped_missing = [a for a in assets
                        if not a["exists"] and a.get("skip_generate")]
+    # 缺图分口径对账：缺图=可生成+提示词不完整跳过；不生成单列。
+    # 批量按钮张数=可生成张数，不把跳过项算进按钮误导计费。
+    missing_generatable = [a for a in missing
+                           if not a.get("prompt_incomplete")]
+    missing_incomplete = [a for a in missing
+                          if a.get("prompt_incomplete")]
     from . import media as _media
     from .config import settings as _settings
     prov = _asset_image_provider()
@@ -6862,6 +6868,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
         char_assets.append((_base, a.get("look_tag") or _tag))
     gaps = character_table_gaps(characters, char_assets)
     return {"assets": assets, "missing": missing,
+            "missing_generatable": missing_generatable,
+            "missing_incomplete": missing_incomplete,
             "skipped_missing": skipped_missing,
             "unreferenced": unreferenced,
             "unreferenced_count": len(unreferenced),
@@ -9421,6 +9429,37 @@ def segments_selected_done(p, ep: str = "EP001") -> bool:
     return True
 
 
+def mount_text_description(seg: dict, ref: dict) -> dict:
+    """段提示词里该挂载资产的文字描述原文（移除挂载确认框展示）。
+
+    按资产名/文件名词干匹配提示词行；场景首帧泛称不算描述。
+    有描述=移除后靠这段文字生成；没有=模型无依据须警告。
+    """
+    name = str(ref.get("name") or "").strip()
+    stem = Path(str(ref.get("file") or "")).stem
+    keys = []
+    for k in (name, stem):
+        k = re.sub(r"^(?:s\d+_|01_|\d+_)", "", k or "").strip()
+        # 小牛_老金 这类复合名拆词匹配提示词里的「小牛」
+        for part in re.split(r"[_\-·\s]+", k):
+            if part and part not in ("场景首帧", "关键道具", "产品图") \
+                    and len(part) >= 2 and part not in keys:
+                keys.append(part)
+    lines = []
+    for ln in str(seg.get("prompt") or "").splitlines():
+        t = ln.strip().strip("`")
+        if not t or "上传素材" in t:
+            continue
+        if any(k in t for k in keys):
+            # 只摘含关键词的句子，避免整段塞进确认框
+            for sent in re.split(r"(?<=[。；])", t):
+                if any(k in sent for k in keys) and sent.strip():
+                    lines.append(sent.strip()[:160])
+    lines = list(dict.fromkeys(lines))[:4]
+    return {"has_text_description": bool(lines),
+            "text_description": "；".join(lines)}
+
+
 def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                     resolution: str | None = None) -> dict:
     """段卡片数据源：提示词/按序图片/缺图/版本/选版/单段与总价预览。"""
@@ -9487,6 +9526,7 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                 _reason = "skip_generate"
             elif not _r["exists"] and _r["kind"] == "prop":
                 _reason = "prop_missing"
+            _r = {**_r, **mount_text_description(s, _r)}
             if _reason:
                 _degraded.append({**_r, "reason": _reason})
             else:
