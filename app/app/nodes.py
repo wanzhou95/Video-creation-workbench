@@ -336,8 +336,14 @@ def save_text(p: Project, ep: str, name: str, content: str, expected_mtime: int 
     _check_mtime(f, expected_mtime)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(content, encoding="utf-8")
-    return {"ok": True, "name": name, "mtime": int(f.stat().st_mtime),
-            "placeholder_removed": placeholder_removed}
+    out = {"ok": True, "name": name, "mtime": int(f.stat().st_mtime),
+           "placeholder_removed": placeholder_removed}
+    if name == "视频提示词.md":
+        # ③保存即明示段头/分镜时长不一致（段号+段头秒数+分镜
+        # 最大秒数），前端提示后横幅有一键同步入口，⑤生成硬拦
+        out["duration_mismatches"] = _pd.duration_mismatch_report(
+            _pd.parse_segment_prompts(content))
+    return out
 
 
 def save_shot(p: Project, ep: str, shot: str, fields: dict, expected_mtime: int | None = None) -> dict:

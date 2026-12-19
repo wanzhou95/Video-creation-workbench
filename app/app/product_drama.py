@@ -263,7 +263,7 @@ _UPLOAD_LINE = re.compile(
 _UPLOAD_ITEM = re.compile(
     r"(?:图|图片)\s*(\d+)\s*=\s*`?([^\s`、，,（(]+)`?"
     r"\s*(?:[（(]([^）)]*)[）)])?")
-_SHOT_LINE = re.compile(r"分镜\s*(\d+)\s*[（(]\s*([\d.]+)\s*[-–~]\s*([\d.]+)\s*s\s*[）)]\s*[:：]\s*(.*)")
+_SHOT_LINE = re.compile(r"分镜\s*(\d+)\s*[（(]\s*([\d.]+)\s*[-–~]\s*([\d.]+)\s*(?:s|秒)\s*[）)]\s*[:：]\s*(.*)")
 # ④ 裸段标题格式（2026-12-16 用户实测）：单独一行「段1」，随后
 # 「场景：…」「人物：…」「站位：…」「参考图：场景【04_店堂】｜
 # 角色【林挽清_果坊、林父】」「镜号1（2.5s）：…」共 N 镜。
@@ -324,6 +324,131 @@ def _upload_name_from_prompt(prompt: str, n: int) -> str:
     m = re.search(r"(?:图|图片)\s*" + str(n) + r"\s*[（(]([^）)]+)[）)]",
                   prompt or "")
     return _clean_upload_name(m.group(1)) if m else ""
+
+
+# ------------------------------------------------------------ 段头/分镜时长一致性
+# 2026-12-19 用户实测：段头 1:05-1:20｜15s，用户把正文分镜改到
+# 25-28s，⑤确认框仍按段头 15s 提交，后半分镜被压缩/丢弃。段头
+# 秒数是提交参数，分镜最大结束秒是正文实际时长，两者必须比对：
+# 分镜超时（>段头+0.5s）/段头起止跨度不符 = 硬拦不提交不扣费；
+# 分镜未填满段头只警告（尾部无分镜，不丢内容）可人工放行。
+# 恢复入口：一键同步段头（sync_segment_durations）按分镜最大
+# 结束秒改段头秒数+起止、后续段顺延，正文台词不动。
+DURATION_MISMATCH_TOLERANCE = 0.5
+_HEADER_RANGE_TOKEN = re.compile(
+    r"(\d+):(\d{1,2}(?:\.\d+)?)\s*[-–~]\s*(\d+):(\d{1,2}(?:\.\d+)?)")
+_HEADER_DUR_TOKEN = re.compile(r"(?:约\s*)?(\d+(?:\.\d+)?)\s*s")
+
+
+def _header_clock_parts(raw_title: str) -> tuple:
+    """段头标题里的起止时间码与标注秒数（按｜分段整段匹配，
+    防标题正文里的时间/秒数误认；整段匹配不到再回退旧正则）。"""
+    start = end = header_dur = None
+    for tok in re.split(r"[｜|]", raw_title or ""):
+        tok = tok.strip()
+        m = _HEADER_RANGE_TOKEN.fullmatch(tok)
+        if m and start is None:
+            start = int(m.group(1)) * 60 + float(m.group(2))
+            end = int(m.group(3)) * 60 + float(m.group(4))
+            continue
+        m = _HEADER_DUR_TOKEN.fullmatch(tok)
+        if m and header_dur is None:
+            header_dur = float(m.group(1))
+    if header_dur is None:
+        m = re.search(r"[｜|]\s*(?:约\s*)?(\d+(?:\.\d+)?)\s*s\s*(?:[｜|]|$)",
+                      raw_title or "")
+        if m:
+            header_dur = float(m.group(1))
+    if start is None and header_dur is not None:
+        m = _HEADER_RANGE_TOKEN.search(raw_title or "")
+        if m:
+            start = int(m.group(1)) * 60 + float(m.group(2))
+            end = int(m.group(3)) * 60 + float(m.group(4))
+    return start, end, header_dur
+
+
+def segment_duration_mismatch(seg: dict) -> dict | None:
+    """单段段头秒数/起止跨度 vs 分镜最大结束秒比对（容差 0.5s）。
+
+    返回 None=一致或无段头标注（时长随分镜走，提交即分镜秒数）；
+    否则 {kinds: overtime/span/underfill, blocking, header_seconds,
+    shot_seconds, span_seconds, message}。message 明示段号+段头
+    秒数+分镜最大秒数+恢复入口，③横幅/上传预览/⑤拦截共用。"""
+    header = seg.get("header_duration")
+    shot = float(seg.get("shot_max_end") or 0)
+    span = seg.get("header_span")
+    if not shot or (header is None and span is None):
+        return None
+    if header is None:
+        # 段头只有起止跨度无秒数：跨度即段头标注时长口径，
+        # 与分镜不符同样拦截，同步时补秒数 token
+        header = float(span)
+        kinds = ["span"] if abs(shot - header) \
+            > DURATION_MISMATCH_TOLERANCE else []
+    else:
+        header = float(header)
+        kinds = []
+        if shot > header + DURATION_MISMATCH_TOLERANCE:
+            kinds.append("overtime")
+        elif shot < header - DURATION_MISMATCH_TOLERANCE:
+            kinds.append("underfill")
+        if span is not None and abs(float(span) - header) \
+                > DURATION_MISMATCH_TOLERANCE:
+            kinds.append("span")
+    if not kinds:
+        return None
+    label = seg.get("label") or f"段{seg.get('index')}"
+    blocking = "overtime" in kinds or "span" in kinds
+    parts = [f"{label} 分镜时长与段头不一致：段头{header:g}s、"
+             f"分镜最大结束{shot:g}s"]
+    if span is not None:
+        parts.append(f"段头起止跨度{float(span):g}s")
+    msg = "、".join(parts) + "。"
+    if "overtime" in kinds:
+        msg += (f"分镜超时{shot - header:g}s：按段头{header:g}s提交会"
+                "压缩/丢弃后半分镜，⑤已拦截不提交不扣费；")
+        if shot > SEGMENT_DURATION_MAX:
+            msg += (f"分镜已超单段上限{SEGMENT_DURATION_MAX:g}s，"
+                    "同步段头也不能截断，请回③拆段后再生成")
+        else:
+            msg += ("回③点「一键同步段头」按分镜秒数改段头"
+                    "（后续段起止顺延、正文不动），或改短分镜后再生成")
+    elif "span" in kinds:
+        msg += ("段头起止跨度与段头秒数不符，⑤已拦截不提交不扣费；"
+                "回③点「一键同步段头」按分镜秒数重排起止后再生成")
+    else:
+        msg += (f"分镜未填满段头（尾部约{header - shot:g}s无分镜），"
+                "仅警告不拦生成；可回③一键同步段头缩到分镜秒数，"
+                "或补尾镜填满")
+    return {"index": seg.get("index"), "label": label, "kinds": kinds,
+            "blocking": blocking, "header_seconds": header,
+            "shot_seconds": shot,
+            "span_seconds": float(span) if span is not None else None,
+            "message": msg}
+
+
+def duration_mismatch_report(parsed: dict) -> list[dict]:
+    """全文档段头/分镜时长不一致清单（③横幅/上传预览/⑤共用）。"""
+    out = []
+    for s in parsed.get("segments") or []:
+        mm = s.get("duration_mismatch") or segment_duration_mismatch(s)
+        if mm:
+            out.append(mm)
+    return out
+
+
+def _seg_mismatch_of(segments: list, index: int) -> dict | None:
+    seg = next((s for s in segments
+                if s.get("declared_index") == index), None) \
+        or next((s for s in segments if s.get("index") == index), None)
+    return (seg or {}).get("duration_mismatch")
+
+
+def _duration_block_reason(seg: dict) -> str:
+    """⑤硬拦文案：分镜超时/跨度不符才拦，未填满警告放行。"""
+    mm = (seg or {}).get("duration_mismatch") \
+        or segment_duration_mismatch(seg or {})
+    return mm["message"] if mm and mm["blocking"] else ""
 
 
 def parse_segment_prompts(text: str) -> dict:
@@ -497,13 +622,18 @@ def parse_segment_prompts(text: str) -> dict:
                 shots.append({"n": int(n), "start": round(acc, 1),
                               "end": round(acc + d, 1), "text": t.strip()})
                 acc += d
-        duration = round(max((s["end"] for s in shots), default=0.0), 1)
+        shot_max_end = round(max((s["end"] for s in shots), default=0.0), 1)
+        duration = shot_max_end
         # DeepSeek 模板段头带生成秒数（段1｜场1｜标题｜0:00–0:12｜
-        # 12s｜6分镜）：段头秒数是生成参数，优先于分镜时间预算求和
-        hm = re.search(r"[｜|]\s*(?:约\s*)?(\d+(?:\.\d+)?)\s*s\s*(?:[｜|]|$)",
-                       raw_title)
-        if hm:
-            duration = float(hm.group(1))
+        # 12s｜6分镜）：段头秒数是生成参数，优先于分镜时间预算求和；
+        # 但必须与分镜最大结束秒比对（duration_mismatch），用户改
+        # 正文分镜后段头没跟上时⑤硬拦+一键同步，不静默按段头提交
+        header_start = header_end = header_duration = None
+        if kind == "seg":
+            header_start, header_end, header_duration = \
+                _header_clock_parts(raw_title)
+        if header_duration is not None:
+            duration = header_duration
         if not duration and kind in ("seg_bare", "seg_xiaojie"):
             # 无镜号时长：小节标题「约Xs」优先，否则回退默认段长
             duration = float(h.group(4)) if kind == "seg_xiaojie" \
@@ -526,12 +656,20 @@ def parse_segment_prompts(text: str) -> dict:
             "scene_no": seg_scene_no,
             "title": title, "scene": scene, "uploads": uploads,
             "prompt": prompt, "shots": shots, "duration": duration,
+            "head_kind": kind, "shot_max_end": shot_max_end,
+            "header_duration": header_duration,
+            "header_start": header_start, "header_end": header_end,
+            "header_span": (round(header_end - header_start, 1)
+                            if header_start is not None
+                            and header_end is not None else None),
             # 每段负向：文档写了用文档的；缺失（旧文档）标记出来，
             # ⑤提交时 prompt_with_negatives 自动补齐，不阻断生成
             "negative": seg_negative or SEGMENT_NEGATIVE_CN,
             "negative_missing": not seg_negative,
             "ref_declared": ref_declared, "ref_counts": _ref_counts,
         })
+        segments[-1]["duration_mismatch"] = \
+            segment_duration_mismatch(segments[-1])
     # 人物名归一化 + 造型变体：清单括号名常带描述后缀（「张佳琳
     # 前期人物图，三视图+人脸同图」「万鑫人物图」），不剥掉就匹配
     # 不到人物表、造型一个没用上（2026-12-16 用户截图：三人全生成
@@ -1507,6 +1645,10 @@ def segment_completeness(parsed: dict, target_seconds: float,
     out_of_range = [s.get("label") or f"段{s['index']}"
                     for s in latest.values()
                     if not (lo <= float(s.get("duration") or 0) <= hi)]
+    # 段头/分镜时长不一致：横幅明示+一键同步入口；不改 complete
+    # 口径（台词覆盖），否则一键自动化会误判③未完成去重跑文本
+    # 阶段付费——拦截点在⑤生成前（validate/run_segment_api）
+    duration_mismatches = duration_mismatch_report(uniq)
     complete = (actual > 0 and not dup_keys and not gaps
                 and placeholders == 0
                 and not dup_body["exact_groups"]
@@ -1542,6 +1684,10 @@ def segment_completeness(parsed: dict, target_seconds: float,
             "negative_missing_segments": negative_missing,
             "negative_missing_count": len(negative_missing),
             "duration_out_of_range": out_of_range,
+            "duration_mismatches": duration_mismatches,
+            "duration_mismatch_count": len(duration_mismatches),
+            "duration_mismatch_blocking_count":
+                sum(1 for x in duration_mismatches if x["blocking"]),
             "dialogue_coverage": coverage,
             "duplicate_bodies": dup_body,
             "duplicate_dialogues": dup_dialogue,
@@ -1693,6 +1839,12 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
                           f"{_lo:g}–{_hi:g}s 范围"
                           + ("（新生成单段严格 5–28s 按剧情变）"
                              if strict_duration_range else ""))
+        # 段头/分镜时长不一致硬拦（分镜超时/跨度不符）：生成自检
+        # 打回修正、上传预览明示、⑤ errors 拦截同口径；未填满
+        # 只进完整性横幅警告，不在此报错放行
+        _mm = s.get("duration_mismatch") or segment_duration_mismatch(s)
+        if _mm and _mm["blocking"]:
+            errors.append(_mm["message"])
         word = spec["ref_word"]
         if s.get("ref_declared"):
             continue
@@ -1738,6 +1890,168 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
                 "对应造型阶段设定图，场景/关键道具实物出镜同理；"
                 "台词仅提及不挂、无名群演不挂")
     return errors
+
+
+# ------------------------------------------------------------ 一键同步段头
+def _fmt_header_clock(sec: float) -> str:
+    """段头起止时间码：整数秒 m:ss，小数秒保留一位（11.8s 段
+    累计起止不四舍五入成整秒，防跨度被改出 >0.5s 误差）。"""
+    sec = round(max(0.0, float(sec)), 1)
+    m, s = int(sec // 60), round(sec - int(sec // 60) * 60, 1)
+    return f"{m}:{int(s):02d}" if s == int(s) else f"{m}:{s:04.1f}"
+
+
+def _rewrite_segment_head(line: str, new_start: float, new_dur: float,
+                          has_range: bool, has_dur: bool) -> str:
+    """只改段头行的起止时间码与秒数 token，标题/分镜数原样保留。"""
+    range_txt = f"{_fmt_header_clock(new_start)}–{_fmt_header_clock(new_start + new_dur)}"
+    dur_txt = f"{new_dur:g}s"
+    if has_range:
+        line = _HEADER_RANGE_TOKEN.sub(range_txt, line, count=1)
+    if has_dur:
+        line = re.sub(r"([｜|]\s*)(?:约\s*)?\d+(?:\.\d+)?\s*s"
+                      r"(?=\s*(?:[｜|]|$))",
+                      lambda m: m.group(1) + dur_txt, line, count=1)
+    if not has_range and has_dur:
+        line = re.sub(r"([｜|]\s*)" + re.escape(dur_txt) +
+                      r"(?=\s*(?:[｜|]|$))",
+                      lambda m: m.group(1) + range_txt + "｜" + dur_txt,
+                      line, count=1)
+    elif has_range and not has_dur:
+        line = line.replace(range_txt, range_txt + "｜" + dur_txt, 1)
+    return line
+
+
+def sync_segment_duration_text(text: str, index: int | None = None) -> tuple:
+    """按分镜最大结束秒同步段头（纯文本变换，预览/执行共用）。
+
+    不一致段（超时/跨度不符/未填满）段头秒数改成分镜最大结束秒、
+    起止按累计时长重排、后续段起止顺延；正文/台词逐字不动。
+    同步后段长须 5–28s：超 28 明示拆段不截断、不足 5 明示补
+    动作/合并，该段不改并列入 blocked。index 只同步指定段
+    （后续段仍顺延）。返回 (新文本, plan)。"""
+    text = text or ""
+    parsed = parse_segment_prompts(text)
+    heads = iter(_SEG_HEAD.finditer(text))
+    changes, shifted, blocked, replacements = [], [], [], []
+    cursor: float | None = None
+    for seg in parsed["segments"]:
+        h = next(heads, None) if seg.get("head_kind") == "seg" else None
+        if h is None:
+            # 裸段/小节格式无段头秒数可同步，只推进累计时长
+            base = cursor if cursor is not None else 0.0
+            cursor = base + float(seg.get("duration") or 0)
+            continue
+        header = seg.get("header_duration")
+        shot = float(seg.get("shot_max_end") or 0)
+        orig_start = seg.get("header_start")
+        base_start = cursor if cursor is not None \
+            else float(orig_start or 0)
+        new_dur = float(header) if header is not None \
+            else float(seg.get("duration") or 0)
+        mm = seg.get("duration_mismatch")
+        want = bool(mm) and (index is None or seg["index"] == index)
+        dur_changed = False
+        if want:
+            if shot > SEGMENT_DURATION_MAX:
+                blocked.append({
+                    "index": seg["index"], "label": seg["label"],
+                    "header_seconds": header, "shot_seconds": shot,
+                    "reason": f"{seg['label']} 分镜最大结束{shot:g}s超单段"
+                              f"上限{SEGMENT_DURATION_MAX:g}s，同步不截断，"
+                              "请回③拆段后再同步/生成"})
+            elif shot < SEGMENT_DURATION_MIN:
+                blocked.append({
+                    "index": seg["index"], "label": seg["label"],
+                    "header_seconds": header, "shot_seconds": shot,
+                    "reason": f"{seg['label']} 分镜最大结束{shot:g}s不足单段"
+                              f"下限{SEGMENT_DURATION_MIN:g}s，同步不硬缩，"
+                              "请补动作/反应镜或与相邻段合并后再同步"})
+            else:
+                new_dur = shot
+                dur_changed = header is None or \
+                    abs(new_dur - float(header)) \
+                    > DURATION_MISMATCH_TOLERANCE
+        # 起止重写条件：本段改时长/跨度不符，或前段改时长使本段
+        # 原起止与累计时长错位（顺延）；原有间隔/重叠不擅自抹平
+        span_bad = bool(mm and "span" in mm["kinds"])
+        start_shifted = orig_start is not None and \
+            abs(base_start - float(orig_start)) \
+            > DURATION_MISMATCH_TOLERANCE
+        if orig_start is not None and (dur_changed or span_bad
+                                       or start_shifted):
+            new_start = base_start
+            new_line = _rewrite_segment_head(
+                h.group(0), new_start, new_dur,
+                has_range=True, has_dur=header is not None)
+            if new_line != h.group(0):
+                replacements.append((h.start(), h.end(), new_line))
+                entry = {"index": seg["index"], "label": seg["label"],
+                         "old_header_seconds": header,
+                         "new_seconds": new_dur,
+                         "shot_seconds": shot,
+                         "old_range": f"{_fmt_header_clock(float(orig_start))}–"
+                                      f"{_fmt_header_clock(float(seg['header_end']))}",
+                         "new_range": f"{_fmt_header_clock(new_start)}–"
+                                      f"{_fmt_header_clock(new_start + new_dur)}"}
+                (changes if dur_changed or span_bad
+                 else shifted).append(entry)
+            cursor = new_start + new_dur
+        elif dur_changed:
+            # 段头只有秒数无起止：补起止（累计位置）+改秒数
+            new_start = base_start
+            new_line = _rewrite_segment_head(
+                h.group(0), new_start, new_dur,
+                has_range=False, has_dur=True)
+            replacements.append((h.start(), h.end(), new_line))
+            changes.append({"index": seg["index"], "label": seg["label"],
+                            "old_header_seconds": header,
+                            "new_seconds": new_dur, "shot_seconds": shot,
+                            "old_range": "",
+                            "new_range": f"{_fmt_header_clock(new_start)}–"
+                                         f"{_fmt_header_clock(new_start + new_dur)}"})
+            cursor = new_start + new_dur
+        else:
+            cursor = (float(orig_start) + new_dur
+                      if orig_start is not None else base_start + new_dur)
+    new_text = text
+    for start, end, line in sorted(replacements, reverse=True):
+        new_text = new_text[:start] + line + new_text[end:]
+    total_before = parsed["total_seconds"]
+    total_after = parse_segment_prompts(new_text)["total_seconds"] \
+        if replacements else total_before
+    plan = {"changes": changes, "shifted": shifted, "blocked": blocked,
+            "changed_count": len(changes), "shifted_count": len(shifted),
+            "total_before": total_before, "total_after": total_after,
+            "total_delta": round(total_after - total_before, 1)}
+    return new_text, plan
+
+
+def sync_segment_durations(p, ep: str = "EP001", *, confirm: bool = False,
+                           index: int | None = None,
+                           expected_mtime: int | None = None) -> dict:
+    """一键同步段头：confirm=False 只预览（改动段数/总时长变化/
+    拆段拦截清单，不写盘不计费）；confirm=True 备份旧版到历史/
+    后写回（与③其它编辑一致），正文台词不动。"""
+    f = _prompts_path(p.root, ep)
+    if not f.is_file():
+        raise ValueError("还没有视频提示词.md，无可同步")
+    text = f.read_text(encoding="utf-8", errors="replace")
+    new_text, plan = sync_segment_duration_text(text, index=index)
+    plan.update({"confirm": bool(confirm), "backup": "",
+                 "existing_mtime": int(f.stat().st_mtime)})
+    if not confirm:
+        return plan
+    if not plan["changes"] and not plan["shifted"]:
+        reasons = "；".join(x["reason"] for x in plan["blocked"])
+        raise ValueError("没有可同步的段头不一致"
+                         + (f"：{reasons}" if reasons else
+                            "（段头与分镜已一致）"))
+    _check_doc_mtime(f, expected_mtime, "视频提示词.md")
+    plan["backup"] = _backup_doc_version(p, f)
+    f.write_text(new_text, encoding="utf-8")
+    plan["mtime"] = int(f.stat().st_mtime)
+    return plan
 
 
 # ---------------------------------------------------------------- 素材提取
@@ -1839,7 +2153,7 @@ def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECO
 {UNIVERSAL_NEGATIVE}
 ```
 
-每段格式（段号从 1 连续；段头秒数=本段生成时长，起止时间码按各段时长累加）：
+每段格式（段号从 1 连续；段头秒数=本段生成时长=分镜最大结束秒、起止跨度与段头秒数一致，起止时间码按各段时长累加；三者不一致⑤拦截）：
 ## 段 1｜场 1｜<场景名> · <本段标题>｜0:00–0:18｜18s｜6分镜（秒数按本段台词量定，示例非固定12s）
 {upload_example}
 （参考素材每段硬上限：图片最多 {limits['image']} 张、视频 {limits['video']} 条、音频 {limits['audio']} 条，生成时就数清、绝不写需要超限的段；{word}1 固定场景首帧，其后按出场顺序排人物/道具/产品；
@@ -5874,9 +6188,10 @@ def update_segment_prompt(p, ep: str, index: int, prompt: str, *,
         if old_prompt == prompt:
             _record_segment_prompt_history(p, ep, index, prompt,
                                            instruction, source)
+            segs = segments_status(p, ep)["segments"]
             return {"index": index, "prompt": prompt, "changed": False,
-                    "backup": "",
-                    "segments": segments_status(p, ep)["segments"]}
+                    "backup": "", "segments": segs,
+                    "duration_mismatch": _seg_mismatch_of(segs, index)}
         if m:
             body = _CODE_BLOCK.sub(lambda mm: "```text\n" + prompt + "\n```", body, count=1)
         else:
@@ -5888,9 +6203,10 @@ def update_segment_prompt(p, ep: str, index: int, prompt: str, *,
                                            "previous")
         _record_segment_prompt_history(p, ep, index, prompt,
                                        instruction, source)
+        segs = segments_status(p, ep)["segments"]
         return {"index": index, "prompt": prompt, "changed": True,
-                "backup": backup,
-                "segments": segments_status(p, ep)["segments"]}
+                "backup": backup, "segments": segs,
+                "duration_mismatch": _seg_mismatch_of(segs, index)}
     raise ValueError(f"段{index} 不存在")
 
 
@@ -6542,6 +6858,10 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
         warnings.append(_comp["anchor_warning"]["message"])
     if _comp["duration_warning"]:
         warnings.append(_comp["duration_warning"])
+    for _mm in _comp["duration_mismatches"]:
+        warnings.append(_mm["message"]
+                        + ("（导入后回③一键同步段头再去⑤生成）"
+                           if _mm["blocking"] else ""))
     if parsed["segments"] and not assets:
         warnings.append(
             "素材清单未识别，④将为空：共 %d 段但引用素材 0 张，"
@@ -6565,6 +6885,7 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
         "unreferenced_after_files": [a["file"] for a in _orphans_after],
         "errors": errors,
         "warnings": warnings,
+        "duration_mismatches": _comp["duration_mismatches"],
         "mount_missing_count": _mount["missing_count"],
         "mount_missing_items": _mount["missing_items"],
         "ref_over_limit_segments": _mount["over_limit_segments"],
@@ -6863,7 +7184,9 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
         # 提交时长=③标注时长（小数向上取整，见 platform_seconds），
         # 无标注时长不回落12s：价格按0并在 errors 明示无法生成
         price = segment_price(model, s["duration"] or 0, resolution)
-        if not missing:
+        # 段头/分镜不一致硬拦段不进预览总价（批量跳过不扣费，
+        # 总价口径与可生成段一致，不按段头秒数误报）
+        if not missing and not _duration_block_reason(s):
             total += price["cost"]
         entry = reg.get(str(s["index"]), {"versions": [], "selected": 0})
         # 下载名按段序补零（EP001_段001_标题_v1.mp4），下载到同一文件夹
@@ -6914,6 +7237,7 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
             "negative": parsed["negative"], "segments": segments,
             "total_seconds": parsed["total_seconds"],
             "completeness": _comp,
+            "duration_mismatches": _comp["duration_mismatches"],
             "mount_missing_count": mount["missing_count"],
             "mount_missing_items": mount["missing_items"],
             "ref_over_limit_segments": mount["over_limit_segments"],
@@ -7287,6 +7611,8 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     # 传了 override 就绕过（旧口径 duplicate_body 可被绕过）。
     if seg and prompt_override is None and _duplicate_block_reason(seg):
         raise ValueError(_duplicate_block_reason(seg))
+    if seg and prompt_override is None and _duration_block_reason(seg):
+        raise ValueError(_duration_block_reason(seg))
     if not seg:
         raise ValueError(f"段{index} 不存在：还缺③段提示词，先去③生成段提示词")
     if seg.get("ref_over_limit"):
@@ -7313,6 +7639,11 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
             raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     if _duplicate_block_reason(seg):
         raise ValueError(_duplicate_block_reason(seg))
+    # 确认框里改长分镜（如 15s 段头改到 28s）改稿已落盘保留，
+    # 但提交秒数仍是段头：硬拦不扣费，先一键同步段头到 28s
+    # 再确认生成（费用按新秒数重新确认），不静默按段头提交
+    if _duration_block_reason(seg):
+        raise ValueError(_duration_block_reason(seg))
     spec = model_spec(model)
     _charged = {"charged": False, "provider_task_id": "", "refunded": None}
     _orig_cb = progress_cb
@@ -7589,6 +7920,9 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
     if prompt_override is None and _duplicate_block_reason(seg):
         raise ValueError(_duplicate_block_reason(seg)
                          .replace("已拦截不提交不扣费", "建任务已拦截"))
+    if prompt_override is None and _duration_block_reason(seg):
+        raise ValueError(_duration_block_reason(seg)
+                         .replace("⑤已拦截不提交不扣费", "建任务已拦截"))
     if seg.get("ref_over_limit"):
         raise ValueError(
             f"段{index} 参考素材超限 {seg.get('ref_counts')}，上限 "
@@ -7605,6 +7939,9 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
     if _duplicate_block_reason(seg):
         raise ValueError(_duplicate_block_reason(seg)
                          .replace("已拦截不提交不扣费", "建任务已拦截"))
+    if _duration_block_reason(seg):
+        raise ValueError(_duration_block_reason(seg)
+                         .replace("⑤已拦截不提交不扣费", "建任务已拦截"))
     from . import pd_looks as _looks
     prompt = _looks.rewrite_ref_numbers(seg["prompt"], seg.get("refs") or [],
                                         word="图")

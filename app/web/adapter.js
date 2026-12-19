@@ -1573,7 +1573,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   const segDurationText = s => {
     const p = s.price || {};
     const base = s.duration + 's';
-    return (p.duration_note ? base + '（平台生成约' + p.platform_seconds + 's）' : base) +
+    const mm = s.duration_mismatch;
+    const mmTxt = mm ? (mm.blocking
+      ? '⛔ 段头' + mm.header_seconds + 's/分镜' + mm.shot_seconds +
+        's 不一致（生成拦截，先同步段头）· '
+      : '⚠ 段头' + mm.header_seconds + 's/分镜' + mm.shot_seconds +
+        's 未填满 · ') : '';
+    return mmTxt +
+      (p.duration_note ? base + '（平台生成约' + p.platform_seconds + 's）' : base) +
       ' · ¥' + p.cost;
   };
   const segStatusText = s => {
@@ -1814,22 +1821,45 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   const segRegenForm = async (seg, opts) => {
     const o = opts || {};
     const mounts = (seg.uploads || []).map(u => '图' + u.n + ' ' + u.name).join('、');
-    const price = o.isMuse ? 'Muse ￥0'
-      : ('￥' + ((seg.price || {}).cost ?? '') +
-         ((seg.price || {}).duration_note ? '（' + seg.price.duration_note + '）' : ''));
     const hist = (seg.prompt_history || []).length;
-    const v = await appForm({
-      title: (seg.versions && seg.versions.length ? '重新生成本段' : '生成本段'),
-      okText: o.isMuse ? '建任务生成' : '确认计费生成',
-      sub: '新版不覆盖旧片，旧提示词备份可查' +
-        (hist ? ' · 已有提示词历史 ' + hist + ' 版' : ''),
-      rows: [
+    /* 段头/分镜时长一致性：确认框实时算编辑后分镜最大结束秒，
+       超段头硬拦不扣费；左下「同步段头到分镜秒数」保存提示词
+       +预览确认后改段头（后续顺延），上方秒数/费用刷新再确认 */
+    const ep = o.ep || (META && META.episode) || 'EP001';
+    let syncedSeconds = null;
+    const shotMaxOf = prompt => {
+      let mx = 0;
+      const re = /分镜\s*\d+\s*[（(]\s*[\d.]+\s*[-–~]\s*([\d.]+)\s*(?:s|秒)\s*[）)]/g;
+      let m;
+      while ((m = re.exec(prompt || ''))) mx = Math.max(mx, parseFloat(m[1]) || 0);
+      return mx;
+    };
+    const headerSeconds = () => syncedSeconds != null ? syncedSeconds
+      : (seg.header_duration != null ? seg.header_duration
+        : (seg.header_span != null ? seg.header_span : null));
+    const priceText = () => {
+      if (o.isMuse) return 'Muse ￥0';
+      if (syncedSeconds != null) {
+        const unit = (seg.price || {}).unit_price_per_second;
+        return '￥' + (unit != null
+          ? Math.ceil(unit * Math.ceil(syncedSeconds) * 100) / 100 : '');
+      }
+      return '￥' + ((seg.price || {}).cost ?? '') +
+        ((seg.price || {}).duration_note ? '（' + seg.price.duration_note + '）' : '');
+    };
+    const buildRows = () => {
+      const mm = syncedSeconds != null ? null : seg.duration_mismatch;
+      const dur = syncedSeconds != null ? syncedSeconds : seg.duration;
+      const submit = syncedSeconds != null ? Math.ceil(syncedSeconds)
+        : (seg.submit_seconds != null ? seg.submit_seconds : seg.duration);
+      return [
         { label: '段', value: '段' + seg.index + '《' + (seg.title || '') + '》' },
         { label: '模型', value: (o.modelLabel || '') +
           (o.resolution ? ' · ' + o.resolution : '') },
-        { label: '时长 / 费用', value: '标注' + seg.duration + 's→提交' +
-          (seg.submit_seconds != null ? seg.submit_seconds : seg.duration) +
-          's（小数向上取整）· ' + price, tone: 'cost' },
+        { label: '时长 / 费用', value: '标注' + dur + 's→提交' + submit +
+          's（小数向上取整）· ' + priceText(), tone: 'cost' },
+        ...(mm ? [{ label: '提示', value: (mm.blocking ? '⛔ ' : '⚠ ') +
+          mm.message }] : []),
         ...(seg.dialogue_chars ? [{ label: '台词 / 语速', value:
           seg.dialogue_chars + '字' +
           (seg.speech && seg.speech.implied_rate
@@ -1845,7 +1875,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           '⛔ 本段正文与其它段完全重复（疑似复制凑时长），生成会被拦截；回③删段或重写指定段' }] : []),
         { label: '挂载素材', value: mounts ? mounts + '（不变）' : '无（不变）' },
         ...(o.extraWarn ? [{ label: '提示', value: String(o.extraWarn).replace(/^\s*[·⚠]\s*/, '') }] : []),
-      ],
+      ];
+    };
+    const v = await appForm({
+      title: (seg.versions && seg.versions.length ? '重新生成本段' : '生成本段'),
+      okText: o.isMuse ? '建任务生成' : '确认计费生成',
+      sub: '新版不覆盖旧片，旧提示词备份可查' +
+        (hist ? ' · 已有提示词历史 ' + hist + ' 版' : ''),
+      rows: buildRows(),
       fields: [
         { key: 'prompt', label: '本段提示词（可编辑，改后保存为当前提示词）',
           type: 'textarea', value: seg.prompt || '',
@@ -1854,7 +1891,51 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           type: 'textarea', value: o.instruction || '',
           placeholder: '如：镜头再慢一点 / 不要有人物 / 招牌文字保持清晰\n留空 = 只按上面提示词生成',
           hint: '意见作为最高优先级硬约束拼在生成提示词顶部，Muse 队列卡上可核对' }],
-      validate: x => x.prompt ? '' : '提示词不能为空' });
+      extraAction: { label: '同步段头到分镜秒数', onClick: async h => {
+        const v = h.collect();
+        const shot = shotMaxOf(v.prompt);
+        const header = headerSeconds();
+        if (!v.prompt) return h.note('提示词不能为空', true);
+        if (!shot) return h.note('提示词里没找到「分镜N（起-止s）」时间戳，无法按分镜秒数同步段头', true);
+        if (shot > 28) return h.note('⛔ 分镜最大结束' + shot + 's 超单段上限28s，同步不截断：请拆段或改短分镜后再生成', true);
+        if (shot < 5) return h.note('⛔ 分镜最大结束' + shot + 's 不足单段下限5s：请补动作/反应镜或与相邻段合并后再同步', true);
+        if (header != null && Math.abs(shot - header) <= 0.5 &&
+            !(seg.duration_mismatch && seg.duration_mismatch.blocking))
+          return h.note('段头' + header + 's 与分镜最大结束' + shot + 's 已一致，无需同步');
+        // 先保存编辑后的提示词（旧版备份+历史），再预览同步段头
+        await api('/api/projects/' + encodeURIComponent(PID) +
+          '/product-drama/segments/' + (seg.declared_index || seg.index) +
+          '/prompt?ep=' + encodeURIComponent(ep),
+          { method: 'PUT', body: JSON.stringify({ prompt: v.prompt }) });
+        const r = await pdSyncDurations(ep, seg.index);
+        if (!r) return h.note('已取消同步，段头未改（提示词改动已保存）；生成会被拦截，直到同步段头或改短分镜', true);
+        syncedSeconds = shot;
+        seg.duration = shot;
+        seg.header_duration = shot;
+        seg.duration_mismatch = null;
+        seg.submit_seconds = Math.ceil(shot);
+        h.setRows(buildRows());
+        h.note('已同步段头到' + shot + 's（后续段顺延' + r.shifted_count +
+          '段，总时长' + r.total_before + 's→' + r.total_after + 's' +
+          (r.backup ? '，旧版已备份' + r.backup : '') +
+          '）。请核对上方时长/费用后确认生成。');
+      } },
+      validate: x => {
+        if (!x.prompt) return '提示词不能为空';
+        const shot = shotMaxOf(x.prompt);
+        const header = headerSeconds();
+        if (header != null && shot > header + 0.5)
+          return '⛔ 分镜最大结束' + shot + 's 超段头' + header +
+            's：按段头提交会压缩/丢弃后半分镜，已拦截不扣费。' +
+            '点左下「同步段头到分镜秒数」同步后核对新费用再确认，或改短分镜到' +
+            header + 's 内。';
+        const mm = seg.duration_mismatch;
+        if (syncedSeconds == null && mm && mm.blocking &&
+            (mm.kinds || []).includes('span'))
+          return '⛔ ' + mm.message +
+            '（点左下「同步段头到分镜秒数」可重排起止）';
+        return '';
+      } });
     if (!v) return null;
     return { prompt: v.prompt, instruction: (v.instruction || '').trim() };
   };
@@ -4893,10 +4974,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       const ta = body.querySelector('[data-node-seg-prompt="' + idx + '"]');
       try {
         const ep = (NODE.data || {}).episode || 'EP001';
-        await api('/api/projects/' + encodeURIComponent(PID) + '/product-drama/segments/' + idx +
+        const saved = await api('/api/projects/' + encodeURIComponent(PID) + '/product-drama/segments/' + idx +
           '/prompt?ep=' + encodeURIComponent(ep),
           { method: 'PUT', body: JSON.stringify({ prompt: ta.value }) });
-        msg('段' + idx + ' 提示词已保存回 视频提示词.md');
+        msg('段' + idx + ' 提示词已保存回 视频提示词.md' +
+          (saved.duration_mismatch
+            ? '；⏱ ' + saved.duration_mismatch.message : ''));
       } catch (e) { msg('保存提示词失败：' + e.message); }
     });
     body.querySelectorAll('[data-node-seg-upload]').forEach(inp => inp.onchange = async () => {
@@ -4933,7 +5016,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         msg('段' + idx + ' 参考素材超限（图片≤10/视频≤5/音频≤5），回③拆段或减挂后再生成。');
         return;
       }
-      const form = await segRegenForm(seg, { isMuse: useMuse,
+      const form = await segRegenForm(seg, { isMuse: useMuse, ep,
         modelLabel: sd.model_label, resolution: segResVal() || sd.resolution,
         instruction: segInstrVal(),
         extraWarn: (seg.mount_missing || []).length
@@ -7175,6 +7258,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       // 硬警告：有段但素材清单 0 张识别时明示后果，不静默导入
       // （④将为空、⑤挂载为空；用户仍可确认导入）
       (pv.warnings || []).forEach(w => lines.push('⛔ ' + w));
+      if ((pv.duration_mismatches || []).length)
+        lines.push('⏱ 段头/分镜时长不一致 ' + pv.duration_mismatches.length +
+          ' 段：' + pv.duration_mismatches.slice(0, 5).map(x => x.label +
+            ' 段头' + x.header_seconds + 's/分镜最大结束' + x.shot_seconds +
+            's' + (x.blocking ? '（⑤拦截）' : '（未填满警告）')).join('、') +
+          '；导入后回③点「一键同步段头」按分镜秒数改段头再去⑤生成');
       if (pv.segment_count && !pv.asset_count && !(pv.warnings || []).length)
         lines.push('⛔ 素材清单未识别，④将为空：共 ' + pv.segment_count +
           ' 段但引用素材 0 张，每段需有「上传素材：图 N = 文件名（名字）」' +
@@ -7292,6 +7381,40 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (!m.length) return '';
     return m.length > 1 ? '段' + m[0] + '–' + m[m.length - 1] : '段' + m[0];
   }
+  /* 一键同步段头（③横幅/⑤确认框共用）：先预览改动段数/总时长
+     变化/超28拆段拦截，确认后才写回（备份历史/，正文不动，
+     不计费）。取消/无可同步返回 null。 */
+  async function pdSyncDurations(ep, index) {
+    const url = '/api/projects/' + encodeURIComponent(PID) +
+      '/product-drama/segment-prompts/sync-durations?ep=' +
+      encodeURIComponent(ep || 'EP001');
+    const pv = await api(url, { method: 'POST',
+      body: JSON.stringify({ confirm: false, index: index || null }) });
+    if (!pv.changed_count && !pv.shifted_count) {
+      notify((pv.blocked || []).length
+        ? '⛔ ' + pv.blocked.map(x => x.reason).join('；')
+        : '段头与分镜已一致，无需同步');
+      return null;
+    }
+    const lines = [
+      ...(pv.changes || []).map(x => x.label + ' 段头' +
+        (x.old_header_seconds != null ? x.old_header_seconds + 's' : '无秒数') +
+        '→' + x.new_seconds + 's（分镜最大结束' +
+        x.shot_seconds + 's，起止 ' + x.old_range + '→' + x.new_range + '）'),
+      pv.shifted_count ? '后续段起止顺延 ' + pv.shifted_count + ' 段' : '',
+      ...(pv.blocked || []).map(x => '⛔ ' + x.reason),
+      '总时长 ' + pv.total_before + 's→' + pv.total_after + 's（' +
+        (pv.total_delta >= 0 ? '+' : '') + pv.total_delta + 's）',
+      '只改段头秒数与起止，正文台词不动；旧版备份到历史/，不计费、不触发任何生成。' +
+        '同步后⑤按新秒数提交，费用在生成确认框重新确认。',
+    ].filter(Boolean);
+    const ok = await appConfirm({ icon: '⏱', title: '一键同步段头',
+      message: lines.join('\n'), okText: '确认同步', cancelText: '取消' });
+    if (!ok) return null;
+    return await api(url, { method: 'POST',
+      body: JSON.stringify({ confirm: true, index: index || null,
+        expected_mtime: pv.existing_mtime }) });
+  }
   function pdCompletenessHtml(c, runningStage) {
     if (!c || (!c.actual_count && !c.entry_count)) return '';
     const box = (inner) => '<div style="margin-top:8px;padding:10px 12px;' +
@@ -7353,7 +7476,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const durWarnTxt = c.duration_warning
       ? '<div style="font-weight:400;font-size:12px;margin-top:4px">⚠ ' +
         esc(c.duration_warning) + '</div>' : '';
-    const extraTxt = covTxt + dupBodyTxt + dupDlgTxt + simDlgTxt + speechTxt + anchorTxt;
+    const mmItems = c.duration_mismatches || [];
+    const mmTxt = mmItems.length
+      ? '，' + (c.duration_mismatch_blocking_count ? '⛔' : '⚠') +
+        ' 段头/分镜时长不一致：' +
+        mmItems.slice(0, 5).map(x => x.label + ' 段头' + x.header_seconds +
+          's/分镜最大结束' + x.shot_seconds + 's' +
+          (x.blocking ? '（⑤拦截不扣费）' : '（未填满警告）')).join('、') +
+        (mmItems.length > 5 ? ' 等' + mmItems.length + '段' : '') +
+        ' <button class="btn btn-ghost btn-sm" id="pdSyncDurations">一键同步段头</button>'
+      : '';
+    const extraTxt = covTxt + dupBodyTxt + dupDlgTxt + simDlgTxt + speechTxt + anchorTxt + mmTxt;
     const overTxt = (c.ref_over_limit_segments || []).length
       ? '，⛔ ' + c.ref_over_limit_segments.map(x => x.label).join('、') +
         ' 参考素材超限（图片≤10/视频≤5/音频≤5，⑤提交拦截，请拆段或减挂）'
@@ -7365,7 +7498,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
         '生成结束后按唯一段号重算；重复段会被系统自动清理，不用现在处理</div>');
     }
-    if (c.complete && !mountTxt && !overTxt && !speechTxt && !anchorTxt && !simDlgTxt)
+    if (c.complete && !mountTxt && !overTxt && !speechTxt && !anchorTxt && !simDlgTxt && !mmTxt)
       return '<div class="hint" style="margin-top:6px;color:#7ee2a0">✅ 台词全覆盖·无重复：' +
         c.actual_count + ' 段 · 实际' + c.total_seconds + 's（目标参考' + c.target_seconds + 's' + durSrcTxt + '）' + covTxt + negTxt + '</div>' + durWarnTxt;
     if (c.complete) return box('✅ 台词全覆盖·无重复：' + c.actual_count + ' 段 · 实际' +
@@ -7381,7 +7514,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (!c.missing_count && needCleanup && !c.over_count) {
       return box('⚠ 段数已齐：唯一段号 ' + c.actual_count + '/目标 ' +
         c.target_count + ' 段 · ' + c.total_seconds + 's/' + c.target_seconds +
-        's' + dupTxt + phTxt + mountTxt + overTxt + cleanupBtn +
+        's' + dupTxt + phTxt + mountTxt + overTxt + mmTxt + cleanupBtn +
         '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
         '只清理占位行/重复条目，已有段正文原样保留，旧版先备份到历史/，不计费</div>');
     }
@@ -7389,7 +7522,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       return box('⚠ 段数超额：唯一段号 ' + c.actual_count + '/目标 ' +
         c.target_count + ' 段（多 ' + c.over_count + ' 段）· ' +
         c.total_seconds + 's/' + c.target_seconds + 's' + dupTxt + phTxt +
-        cleanupBtn +
+        mmTxt + cleanupBtn +
         '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
         '超额不续写；要减段请编辑③删除多余段，或重新生成本步</div>');
     }
@@ -7742,6 +7875,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 '。保存后④设定图与⑤段卡片将无段可用。仍要保存吗？',
               okText: '仍要保存', cancelText: '返回修改', danger: true });
             if (!go) { syncState(); return; }
+          } else if ((pv.duration_mismatches || []).length) {
+            notify('解析到 ' + pv.segment_count + ' 段，⏱ 段头/分镜时长不一致：' +
+              pv.duration_mismatches.slice(0, 3).map(x => x.label + ' 段头' +
+                x.header_seconds + 's/分镜最大结束' + x.shot_seconds + 's' +
+                (x.blocking ? '（⑤拦截）' : '（未填满警告）')).join('、') +
+              '；保存后在③横幅点「一键同步段头」');
           } else if (pv.errors && pv.errors.length) {
             notify('解析到 ' + pv.segment_count + ' 段，有 ' + pv.errors.length +
               ' 条格式问题，保存后到⑤顶部看详情');
@@ -7758,7 +7897,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         exitEdit();
         notify('已保存 ' + doc +
           (r.placeholder_removed ? '，已自动剔除占位行 ' + r.placeholder_removed + ' 行' : '') +
-          '，下游已有产物标过期，可进下一步');
+          ((r.duration_mismatches || []).length
+            ? '；⏱ 段头/分镜时长不一致 ' + r.duration_mismatches.length +
+              ' 段（' + r.duration_mismatches.slice(0, 3).map(x => x.label +
+                ' 段头' + x.header_seconds + 's/分镜' + x.shot_seconds + 's').join('、') +
+              '），在③横幅点「一键同步段头」，⑤生成前会拦截不一致段'
+            : '，下游已有产物标过期，可进下一步'));
         await reload();
       } catch (e) {
         syncState();
@@ -8157,6 +8301,22 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (r.backup ? '；旧版已备份 ' + r.backup : ''));
             await reload();
           } catch (e) { notify('补挂失败：' + e.message); fixMountsBtn.disabled = false; }
+        };
+        const syncDurBtn = root.querySelector('#pdSyncDurations');
+        if (syncDurBtn) syncDurBtn.onclick = async () => {
+          syncDurBtn.disabled = true;
+          try {
+            const r = await pdSyncDurations(ep, null);
+            if (!r) { syncDurBtn.disabled = false; return; }
+            notify('已同步段头 ' + r.changed_count + ' 段' +
+              (r.shifted_count ? '、后续顺延 ' + r.shifted_count + ' 段' : '') +
+              '，总时长 ' + r.total_before + 's→' + r.total_after + 's' +
+              ((r.blocked || []).length
+                ? '；未同步：' + r.blocked.map(x => x.reason).join('；') : '') +
+              (r.backup ? '；旧版已备份 ' + r.backup : '') +
+              '。去⑤按新秒数确认生成');
+            await reload();
+          } catch (e) { notify('同步段头失败：' + e.message); syncDurBtn.disabled = false; }
         };
         const contBtn = root.querySelector('#pdContinueSegs');
         if (contBtn) contBtn.onclick = async () => {
@@ -8639,7 +8799,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             const mountWarn = seg && (seg.mount_missing || []).length
               ? ' · 出镜漏挂：' + seg.mount_missing.map(x => x.name + (x.look || '')).join('、') +
                 '（不阻断，脸可能不一致）' : '';
-            const form = await segRegenForm(seg, { isMuse,
+            const form = await segRegenForm(seg, { isMuse, ep,
               modelLabel: d.model_label, resolution: d.resolution,
               instruction: instruction(), extraWarn: mountWarn });
             if (!form) return;
@@ -8668,10 +8828,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           } catch (e) { notify('取消失败：' + e.message); pdCancelBtn.disabled = false; }
         };
         box.querySelector('#pdGenAll').onclick = async (ev) => {
-          const runnable = d.segments.filter(s => !s.missing.length && !s.ref_over_limit && !s.duplicate_body && !s.duplicate_dialogue);
+          const runnable = d.segments.filter(s => !s.missing.length && !s.ref_over_limit && !s.duplicate_body && !s.duplicate_dialogue && !(s.duration_mismatch && s.duration_mismatch.blocking));
           const overSegs = d.segments.filter(s => s.ref_over_limit);
+          const mmSegs = d.segments.filter(s => s.duration_mismatch && s.duration_mismatch.blocking);
           const mountSegs = d.segments.filter(s => (s.mount_missing || []).length);
           if (!runnable.length) {
+            if (mmSegs.length && !d.segments.some(s => s.missing.length))
+              return showPrereqDialog({ studio: 'product', step: 3, stepLabel: '③段提示词',
+                msg: mmSegs.map(s => s.duration_mismatch.message).join('；') +
+                  '。先回③一键同步段头，再回来一键生成。' });
             const missNames = [...new Set(d.segments.flatMap(s => s.missing))];
             return showPrereqDialog({ studio: 'product', step: 4, stepLabel: '④设定图',
               msg: '所有段都缺设定图（' + listSummaryText(missNames, '张') + '）：先去④设定图补齐，再回来一键生成。' });
@@ -8694,11 +8859,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             (overSegs.length
               ? '\n⛔ 超限段 ' + overSegs.map(s => s.index).join('、') +
                 ' 参考素材超图片≤10/视频≤5/音频≤5，将拦截跳过不扣费，回③拆段或减挂' : '') +
+            (mmSegs.length
+              ? '\n⛔ 段头/分镜时长不一致段 ' + mmSegs.map(s =>
+                  (s.label || ('段' + s.index)) + ' 段头' +
+                  s.duration_mismatch.header_seconds + 's/分镜' +
+                  s.duration_mismatch.shot_seconds + 's').join('、') +
+                ' 将拦截跳过不提交不扣费，回③一键同步段头后再生成这些段' : '') +
             (mountSegs.length
               ? '\n⚠ ' + mountSegs.length + ' 段出镜漏挂（不阻断生成，脸可能不一致；可先回③一键补挂）' : '');
           if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
             rows: [{ label: '范围', value: 'API 套一键生成全部可生成段' +
-                (skippedN ? '（' + skippedN + ' 段缺图/超限将跳过）' : '') },
+                (skippedN ? '（' + skippedN + ' 段缺图/超限/时长不一致将跳过不扣费）' : '') },
               { label: '模型', value: d.model_label + ' · ' + d.resolution },
               { label: '预览总价', value: '¥' + d.preview_total_cost, tone: 'cost' }],
             message: batchWarn.trim() }))) return;
