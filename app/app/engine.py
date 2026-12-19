@@ -32,11 +32,12 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "write_file",
-        "description": "写入本阶段目标文档。mode=overwrite 覆盖写入；mode=append 追加（长文档请分多次写，每次一段完整内容）。",
+        "description": "写入本阶段目标文档。mode=overwrite 覆盖写入；mode=append 追加（长文档分多次写）；mode=replace_scene 只替换②剧本指定一场（content 恰含一个场标题，其余场原样保留，时长超支打回时用）。",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string", "description": "目标文档路径，相对项目根目录"},
             "content": {"type": "string"},
-            "mode": {"type": "string", "enum": ["overwrite", "append"]}},
+            "mode": {"type": "string",
+                     "enum": ["overwrite", "append", "replace_scene"]}},
             "required": ["path", "content"]}}},
     {"type": "function", "function": {
         "name": "run_check",
@@ -327,11 +328,30 @@ class _Toolkit:
             return ("[拒绝] 本次是重新生成，第一批必须用 mode=overwrite "
                     "覆盖旧文档，禁止 append 到旧文档后面（旧版有运行前快照/"
                     "历史备份）。请用 overwrite 写第一批，再 append 后续批次")
+        if mode == "replace_scene":
+            # ②时长超支只改超支场：系统确定性替换同号场整块，
+            # 达标场/页眉/人物表原样保留，不整篇重写烧 token
+            if self.stage.id not in ("script-source", "product-implant"):
+                return "[拒绝] replace_scene 只用于①②剧本逐场替换"
+            if not self.target.is_file():
+                return "[拒绝] 目标文档不存在，replace_scene 无可替换场次"
+            from . import product_drama as _pd_rs
+            try:
+                new_text, scene_no = _pd_rs.replace_script_scene(
+                    self.target.read_text(encoding="utf-8",
+                                          errors="replace"), content)
+            except ValueError as e:
+                return f"[拒绝] {e}"
+            self.target.write_text(new_text, encoding="utf-8")
+            self.wrote = True
+            return (f"[已写入 replace_scene] {self.target.name} 场{scene_no} "
+                    "已替换，其余场原样保留")
         if self.continue_mode and self.stage.id in (
                 "script-source", "product-implant", "segment-prompts") \
                 and mode != "append":
             return ("[拒绝] 续写补齐模式禁止 overwrite 整篇，只能用 "
-                    "mode=append 只补文档里缺失的场次/段落/段号"
+                    "mode=append 只补缺失场次/段落/段号，或 "
+                    "mode=replace_scene 只替换时长超支场"
                     "（每批最多 1 场/6 段）；已有内容原样保留，不要重写")
         shrink_err = self._overwrite_shrink_error(content or "", mode)
         if shrink_err:
@@ -339,6 +359,74 @@ class _Toolkit:
         dup_err = self._duplicate_append_error(content or "", mode)
         if dup_err:
             return dup_err
+        num_err = self._segment_numbering_error(content or "", mode)
+        if num_err:
+            return num_err
+        # ③生成落盘前确定性修复（不靠模型自检）：超28s段按分镜
+        # 边界拆上/下、乱序按段号排序、上传同名去重；拆不了的
+        # 本批段（单镜>28s/整段<5s）拒绝落盘打回模型拆镜重写，
+        # 禁止静默接受超限段（2026-12-19 山珍海味42s/32s段）
+        repair_note = ""
+        if self.stage.id == "segment-prompts":
+            from . import product_drama as _pd_fix
+            existing = self.target.read_text(
+                encoding="utf-8", errors="replace") \
+                if mode == "append" and self.target.is_file() else ""
+            candidate = existing + (content if content.endswith("\n")
+                                    else content + "\n") \
+                if existing else content
+            if candidate.count("```") % 2 == 1:
+                # 半段未写完（代码块未闭合，后续 append 补齐）：
+                # 不做确定性修复/时长拦截，收尾完整性恒 strict 兜底
+                fixed, plan = candidate, {"blocked": [], "changed": False,
+                                          "splits": [], "order_sorted": False,
+                                          "deduped_uploads": [],
+                                          "renumbered": False}
+            else:
+                fixed, plan = _pd_fix.repair_segment_format_text(
+                    candidate, renumber=False)
+            batch_labels = {
+                s.get("label") for s in
+                _pd_fix.parse_segment_prompts(content)["segments"]}
+            blocked_batch = [b for b in plan["blocked"]
+                             if any(lbl and b.startswith(lbl)
+                                    for lbl in batch_labels)]
+            if blocked_batch:
+                return ("[拒绝] 本批段格式不合格、未落盘："
+                        + "；".join(blocked_batch)
+                        + "。请只重写本批这些段（单段5–28s、"
+                        "台词逐字保留、段号不变）后重新 write_file")
+            if plan["changed"] and (plan["splits"]
+                                    or plan["order_sorted"]
+                                    or plan["deduped_uploads"]
+                                    or plan["renumbered"]):
+                content = fixed
+                mode = "overwrite"
+                bits = []
+                for sp in plan["splits"]:
+                    bits.append(
+                        f"{sp['label']} {sp['from_seconds']:g}s 已按"
+                        f"分镜边界拆为"
+                        + "+".join(f"{x:g}s" for x in sp["to_seconds"])
+                        + "（台词逐字保留）")
+                if plan["order_sorted"]:
+                    bits.append("段块已按段号排序")
+                if plan["deduped_uploads"]:
+                    bits.append("上传素材重复文件名已去重："
+                                + "、".join(
+                                    x["label"] for x in
+                                    plan["deduped_uploads"]))
+                if plan["renumbered"]:
+                    bits.append("段号已顺序重排："
+                                + "、".join(
+                                    f"{x['from']}→{x['to']}"
+                                    for x in plan["declared_mapping"][:8]))
+                _parsed = _pd_fix.parse_segment_prompts(fixed)
+                _declared = [s.get("declared_index") or s["index"]
+                             for s in _parsed["segments"]]
+                _next = (max(_declared) + 1) if _declared else 1
+                repair_note = ("；系统确定性修复：" + "；".join(bits)
+                               + f"。下一批段号从段{_next}连续写")
         self.target.parent.mkdir(parents=True, exist_ok=True)
         if mode == "append" and self.target.exists():
             with self.target.open("a", encoding="utf-8") as f:
@@ -349,7 +437,7 @@ class _Toolkit:
         if mode != "append":
             self.wrote_overwrite = True
         note = f"，已自动剔除占位行 {_stripped} 行" if _stripped else ""
-        return f"[已写入 {mode}] {self.target.name}，当前 {self.target.stat().st_size} 字节，{len(self.target.read_text(encoding='utf-8').splitlines())} 行{note}"
+        return f"[已写入 {mode}] {self.target.name}，当前 {self.target.stat().st_size} 字节，{len(self.target.read_text(encoding='utf-8').splitlines())} 行{note}{repair_note}"
 
     def _overwrite_shrink_error(self, content: str, mode: str) -> str:
         """overwrite 后段数比现有文档少 → 拦截不落盘（旧版原样保留，
@@ -382,6 +470,56 @@ class _Toolkit:
             return (f"[拒绝] 本次 overwrite 只有 {new_n} 段，少于现有 "
                     f"{old_n} 段，已拦截不落盘、旧版原样保留。"
                     "续写只 append 缺失段号，不要整篇重写")
+        return ""
+
+    def _segment_numbering_error(self, content: str, mode: str) -> str:
+        """③段号由系统分配校验：批内连续、append 紧接已有最大段号
+        或先补最小缺口，跳号/乱序批次拒绝落盘并明示应写段号。
+        防模型先写段37–42再补段30–36 造成乱序+重复尾段膨胀
+        （2026-12-19 山珍海味：43段920s、台词重复段37=34）。"""
+        if self.stage.id != "segment-prompts":
+            return ""
+        from . import product_drama as _pd
+        segs = _pd.parse_segment_prompts(content)["segments"]
+        if not segs:
+            return ""
+        keys = [(s.get("declared_index") or s["index"],
+                 s.get("part") or "") for s in segs]
+        for (a, pa), (b, pb) in zip(keys, keys[1:]):
+            if b == a and pa == "上" and pb == "下":
+                continue
+            if b != a + 1:
+                return (f"[拒绝] 本批段号不连续：段{a}{pa}之后是"
+                        f"段{b}{pb}，应写段{a + 1}。段号由系统校验"
+                        "唯一连续，请按顺序重写本批（每批最多6段）")
+        if mode == "append" and self.target.is_file():
+            existing = {(s.get("declared_index") or s["index"],
+                         s.get("part") or "")
+                        for s in _pd.parse_segment_prompts(
+                            self.target.read_text(
+                                encoding="utf-8",
+                                errors="replace"))["segments"]}
+            if existing:
+                declared = {n for n, _ in existing}
+                gaps = [n for n in range(1, max(declared) + 1)
+                        if n not in declared]
+                first = keys[0][0]
+                if gaps and first not in gaps and first > gaps[0]:
+                    return (f"[拒绝] 文档还缺段{gaps[0]}"
+                            + (f"–{gaps[-1]}" if len(gaps) > 1 else "")
+                            + f"，本批从段{first}写会造成乱序、未落盘。"
+                            f"请先 append 缺失的段{gaps[0]}起连续批次，"
+                            "不要先写后面的段")
+                if not gaps and first != max(declared) + 1 \
+                        and (first, keys[0][1]) not in existing:
+                    return (f"[拒绝] 本批段号应从段{max(declared) + 1}"
+                            f"连续写，收到段{first}，跳号会造成段号"
+                            "缺口/乱序、未落盘。请改段号后重新 "
+                            "write_file 本批")
+        if mode != "append" and self.require_overwrite_first \
+                and not self.wrote_overwrite and keys[0][0] != 1:
+            return (f"[拒绝] 重新生成第一批段号应从段1连续写，"
+                    f"收到段{keys[0][0]}，未落盘。请改段号后重试")
         return ""
 
     def _duplicate_append_error(self, content: str, mode: str) -> str:
@@ -458,7 +596,7 @@ _STAGE_TASKS = {
     "product-analyze": "任务：读取输入/商品图/（至少 1 张）+ 输入/卖点（至少 3 条），写出《product-brief.md》：商品信息卡（品类/卖点/目标用户/价格带）、剧情核心钩子（2 秒抓住信息流里的目标用户）、四幕式商品短片结构（钩子→冲突/痛点→解决方案→效果+CTA）、情绪曲线、风格关键词、角色建议、可用元素清单、待确认清单。卖点必须逐字来自商品图/卖点文本，钩子必须能在 2 秒内让目标用户停下来。",
     # --- M2 漫剧前置（民宿跳过 / 商品短剧可跳过或复用 develop）---
     "script-source": "任务：按简报的剧本来源写出《原剧本.md》：有参考视频解析（输入/参考视频/解析.md）时按解析材料还原完整剧本，目标时长以简报为准；无参考视频时根据灵感原创。约 10 分钟故事性短剧：文件头（剧名/目标时长/人物表/场景表/梗概）+ 场次正文（动作+台词），开场 30 秒立冲突。人物表（硬要求，Markdown 表格五列：人物 | 年龄 | 身份 | 造型 | 性格/功能）：每个出场人物一行。身份写清关系+职业+隐藏信息（如继承人隐瞒身份做普工、丈夫爱赌博、之子农村小学生），决定气质与服装档次；造型写到可直接生成人物图且带生活质感——服装款式颜色材质与状态（起球卫衣/洗得发白的校服/脏球鞋/袖口常卷起）、发型（低马尾/头发盘起）、妆容（几乎素颜/唇色转正红）、鞋、配饰标志物（粗金链/手机壳发黄/黑框眼镜+公文包/挂工牌+围裙袖套/脸蛋冻得通红），禁止「普通服装/日常打扮」空话；多造型分阶段标注场景（如前期（工厂/家里）…；后期（公司）…）每套写完整不混写；性格/功能先性格词再用「；」隔开剧情功能（如唯唯诺诺、老实本分；产品的制作人）。造型只写基础造型常态，场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白/哭花妆/临时披外套等单场状态留给正文与段提示词，否则人物图生成湿漉漉的样子）。人物表是④人物图生成依据，缺造型列视为不合格。简报含商品信息时只做剧情铺垫不写硬广。写完停下即可。",
-    "product-implant": "任务：读《原剧本.md》与产品输入，写出植入版《剧本.md》：广告段落全片 60%–70%，前面至少 2 处铺垫，产品是剧情解法；原产品整体替换、介绍台词改写，卖点/价格逐字来自输入不编造；简报的剧本修改意见是最高优先级硬约束（改名全局一致）。文件头必须完整保留原剧本人物表（人物/年龄/身份/造型/性格功能五列，身份含关系与隐藏信息，造型含服装状态/发型/妆容/配饰标志物等生活质感细节，多造型分前期/后期标注场景，性格与剧情功能用「；」分开），不得删除或删减造型列、不得把造型改写成「普通服装」空话，造型只写基础造型常态、场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白等单场状态不写进人物表）；商品植入涉及人物（改名/换造型/新增人物）时同步更新人物表对应行。正文必须用简报【③可识别格式】：幕/场标题带起止时间码、每场**场景**/**人物**两行、段落或镜头标时长且注明③把<5s短镜头合并成5–28s段、对白「**人物名**：（语气）台词」、广告段标【广告植入】铺垫标【铺垫】，③能直接拆段不丢结构。文件头后加植入说明（广告位置/铺垫点/卖点落点/意见落实）。写完停下即可。",
+    "product-implant": "任务：读《原剧本.md》与产品输入，写出植入版《剧本.md》：广告段落全片 60%–70%，前面至少 2 处铺垫，产品是剧情解法；原产品整体替换、介绍台词改写，卖点/价格逐字来自输入不编造；简报的剧本修改意见是最高优先级硬约束（改名全局一致）。文件头必须完整保留原剧本人物表（人物/年龄/身份/造型/性格功能五列，身份含关系与隐藏信息，造型含服装状态/发型/妆容/配饰标志物等生活质感细节，多造型分前期/后期标注场景，性格与剧情功能用「；」分开），不得删除或删减造型列、不得把造型改写成「普通服装」空话，造型只写基础造型常态、场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白等单场状态不写进人物表）；商品植入涉及人物（改名/换造型/新增人物）时同步更新人物表对应行。正文必须用简报【③可识别格式】：幕/场标题带起止时间码、每场**场景**/**人物**两行、段落或镜头标时长且注明③把<5s短镜头合并成5–28s段、对白「**人物名**：（语气）台词」、广告段标【广告植入】铺垫标【铺垫】，③能直接拆段不丢结构。文件头后加植入说明（广告位置/铺垫点/卖点落点/意见落实/关键剧情点逐条去向）。时长按简报【时长预算】逐场预算改写压缩到目标时长：原剧本比目标长时在②就合并场次/精简重复台词/砍支线空镜，禁止保留原时长正文只在页眉自报目标、禁止「同比例压缩交付」、禁止加速语速；系统按正文实测校验，偏差>10%打回只改超支场（replace_scene），页眉由系统实测生成。写完停下即可。",
     "segment-prompts": "任务：读植入版《剧本.md》，按简报注入的目标模型【硬格式·段提示词】写出《视频提示词.md》：文件头英文通用负向词 + 逐段（段头标本段秒数与起止时间码、上传素材清单图N=文件名 + 代码块整体描述/引用/六分镜时间戳台词/音效/风格/每段负向行）。单段时长由台词量+情绪语速决定、严格 5–28 秒内自由拉长/缩短（禁止默认12s锚定：密集段拉长18–28s、稀疏段5–8s），段数与总时长是台词自然结果。台词逐句全覆盖不删不改，语速按情绪分档（平静5.6/喜悦6.2/急促怒斥6.0/口播6.0/悲伤哽咽4.6/迟疑4.8字/秒），禁止为凑总时长拖慢或压缩语速、禁止复制已有段凑数；每镜标注情绪与台词原文。出镜必挂：每段分镜出镜具名人物（含反应/背景/段尾入场）必须挂对应造型阶段设定图，台词仅提及不挂、无名群演不挂，场景/关键道具实物出镜同理；单段参考图≤10 张（视频≤5 条/音频≤5 条）生成时就限制，冲突时优先主出镜人物+场景+产品、反应/小道具取舍或拆段。台词逐字取自剧本，素材文件名全片一致，写完按硬格式自检清单逐段核对出镜名单与挂载再结束。输入清单里的素材库图片只列文件名、不要读内容；上传素材清单的文件名/资产名尽量与素材库已有图片同名或同词干（如素材库有「医院缴费窗口.jpg」就写 s4b_医院缴费窗口.jpg），系统会在④按同名/词干自动关联那张图，匹配不上才需要生成。",
     "novel-analyze": "任务：分析小说/原著的改编可行性（triage.md）：给出核心看点、爽点梳理、主要改编难点、建议拆解区间。短篇直接快评，长篇先读前几章再给建议拆解范围。只读输入/ 下的原著文件，不要改写原文。",
     "develop": "任务：根据原著分析（若有）或创意点子，写出《creative-brief.md》：项目定位、核心看点、题材落位、核心冲突引擎、人物关系网、分集创意（每集一句话梗概）。轻量项目可合一简纲直接给方向，长篇连载建议写 episode-map.jsonl。写完停下即可。",
@@ -534,9 +672,14 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
     # 目标时长走统一口径（手动>修改意见>参考/剧本标注>默认600）：
     # 手动留空时 cfg 无 target_seconds，旧口径直接默认600，
     # 与意见要求的660s不一致、完整性误判（山珍海味）
-    target = float(_pd.effective_target_seconds(
-        cfg, _pd.load_script_text(project.root, ep))["seconds"])
     ep_dir = project.ep_dir(ep)
+    _orig_for_target = ep_dir / "原剧本.md"
+    target = float(_pd.effective_target_seconds(
+        cfg, (_orig_for_target.read_text(encoding="utf-8",
+                                         errors="replace")
+              if stage_id == "product-implant"
+              and _orig_for_target.is_file()
+              else _pd.load_script_text(project.root, ep)))["seconds"])
     if stage_id == "segment-prompts":
         model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
 
@@ -557,10 +700,25 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
                                                 script_text=_script)
             except ValueError:
                 pass
-        # 新生成（非续写）出镜漏挂/错造型严格打回修正；续写旧文档
-        # 漏挂只进完整性横幅提示不阻断，超限恒报错（⑤提交拦截）
+        # 落盘文档先确定性修复再校验（存量乱序/超限/重复上传名
+        # 在生成收尾闭环，不等⑤才报）；修复后台词不变才写回
+        _f = ep_dir / "视频提示词.md"
+        if _f.is_file():
+            _text = _f.read_text(encoding="utf-8", errors="replace")
+            _fixed, _plan = _pd.repair_segment_format_text(
+                _text, renumber=False)
+            if _plan["changed"] and not _plan["blocked"]:
+                _pd._backup_doc_version(project, _f)
+                _f.write_text(_fixed, encoding="utf-8")
+                parsed = _pd.load_segments(project.root, ep)
+                comp = _pd.segment_completeness(
+                    parsed, target, model, characters=_chars,
+                    script_text=_script)
+        # 单段5–28s恒严格（含续写：旧口径续写关strict只查API
+        # 4–30，29/30s段被接受）；漏挂/负向仍只新生成严格打回，
+        # 续写旧文档只进横幅提示不阻断
         errs = _pd.validate_segments(
-            parsed, model, strict_duration_range=strict_duration,
+            parsed, model, strict_duration_range=True,
             require_segment_negative=strict_duration,
             require_mounts=strict_duration, characters=_chars,
             script_text=_script)
@@ -588,15 +746,19 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
         # 保留），不打回模型——打回只会让模型再抄一遍占位说明
         _pd.cleanup_placeholder_doc(project, ep, name)
         text = f.read_text(encoding="utf-8", errors="replace")
-        # ③可识别结构校验：场标题/场景人物行/五列人物表/时长总和，
-        # 不合格打回修正（见 product_drama.script_structure_errors）
-        errs = _pd.script_structure_errors(text, target)
+        # ③可识别结构校验 + ②时长预算闸门：正文实测偏差>10%/
+        # 页眉自报不一致/关键剧情点缺失不标完成（山珍海味888s
+        # 页眉自报660曾照样完成）；①不启用时长闸门（还原原片）
+        orig_f = ep_dir / "原剧本.md"
+        orig_text = orig_f.read_text(encoding="utf-8", errors="replace") \
+            if stage_id == "product-implant" and orig_f.is_file() else None
+        errs = _pd.script_structure_errors(
+            text, target, orig_text=orig_text,
+            enforce_duration=(stage_id == "product-implant"))
         if stage_id == "product-implant" and any(
                 "覆盖不足" in e for e in errs):
-            orig_f = ep_dir / "原剧本.md"
-            if orig_f.is_file():
-                orig_scenes = _pd.script_scene_numbers(orig_f.read_text(
-                    encoding="utf-8", errors="replace"))
+            if orig_text:
+                orig_scenes = _pd.script_scene_numbers(orig_text)
                 have = _pd.script_scene_numbers(text)
                 missing = [n for n in orig_scenes if n not in have]
                 if missing:
@@ -606,6 +768,13 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
                         + "、".join(str(n) for n in missing)
                         + "；续写只 append 缺失场次（保留已有场/段落，"
                         "如场5段落1–6已落盘就从下一场补），禁止整篇重写")
+        if stage_id == "product-implant" and not errs:
+            # 达标后页眉由系统按正文实测生成，模型自报行被替换，
+            # 页眉数字从此是系统校验结果而非模型宣称
+            new_text, _rep = _pd.apply_system_duration_header(
+                text, target, orig_text)
+            if new_text != text:
+                f.write_text(new_text, encoding="utf-8")
         return errs
     return []
 
@@ -655,8 +824,12 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     """
     stage = STAGES[stage_id]
     from . import product_drama as _pd
-    _pb = _pd.product_brief(project.product_drama() or {}, stage_id,
-                            _pd.load_script_text(project.root, "EP001"))
+    _orig_f = project.ep_dir(ep) / "原剧本.md"
+    _pb = _pd.product_brief(
+        project.product_drama() or {}, stage_id,
+        _pd.load_script_text(project.root, ep),
+        orig_text=(_orig_f.read_text(encoding="utf-8", errors="replace")
+                   if _orig_f.is_file() else None))
     if _pb:
         brief = (brief.rstrip() + "\n\n" + _pb) if brief.strip() else _pb
     # 每个阶段启动前都把实景目录 hash 文件名回填到场景登记.md —— 引擎运行看到的永远是最新场景
@@ -960,12 +1133,29 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                     fix_rounds += 1
                     _mount_fix = ("漏挂" in res.check_output
                                   or "超上限" in res.check_output
-                                  or "③可识别格式" in res.check_output)
+                                  or "③可识别格式" in res.check_output
+                                  or "段时长" in res.check_output
+                                  or "段号不连续" in res.check_output
+                                  or "段号重复" in res.check_output
+                                  or "上传素材文件名重复"
+                                  in res.check_output)
+                    _dur_fix = ("时长预算" in res.check_output
+                                or "页眉时长" in res.check_output
+                                or "关键剧情点" in res.check_output)
                     messages.append({"role": "user", "content":
-                                     ("校验未通过：已有段的问题不要 overwrite "
+                                     ("校验未通过：②时长/页眉/剧情点问题只改"
+                                      "超支场——write_file mode=replace_scene "
+                                      "逐场替换超支场（达标场原样保留），"
+                                      "禁止 overwrite 整篇、禁止 append "
+                                      "重复场次、禁止只改页眉数字宣称达标。错误如下：\n"
+                                      if _dur_fix else
+                                      "校验未通过：已有段的问题不要 overwrite "
                                       "整篇（续写模式系统会拒绝），本轮只 append "
-                                      "缺失段号；漏挂可用页面一键补挂、超限段"
-                                      "回③手动拆段。错误如下：\n"
+                                      "缺失段号；漏挂可用页面一键补挂、超限/"
+                                      "乱序/重复文件名段回③点「拆分超限段/"
+                                      "重排段号」确定性修复（系统已自动修复"
+                                      "可拆段，仍报错的是单镜超限等需重写段）。"
+                                      "错误如下：\n"
                                       if _mount_fix and _continue_mode else
                                       "校验未通过：按下面错误修正"
                                       "（漏挂/超限改上传素材清单与引用；"
