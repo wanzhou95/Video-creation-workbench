@@ -248,7 +248,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
      （登记资产/设定图及历史版本/输入素材），预览+搜索+来源筛选，
      选中确认覆盖后复制落盘为该设定图，取消不改动。 */
   const pdLibraryBtn = a =>
-    '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;padding-left:4px;padding-right:4px" ' +
+    '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px" ' +
     'data-pd-library="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' +
     (a.exists ? '1' : '') + '" title="从素材库选择：从本项目素材库选一张图用作这张设定图（等同上传替换，旧图备份历史）">🗂 素材库</button>';
   const bindPdLibraryPick = (scope, ep, reload) => {
@@ -518,26 +518,27 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
      缺图卡不渲染下载。批量打包已就绪图 zip（内含同名+清单），
      无已就绪时禁用并明示原因。 */
   const pdAssetDownloadBtn = a => (a.exists && a.path)
-    ? '<a class="btn btn-ghost btn-sm" style="flex:1 1 0;padding-left:4px;padding-right:4px;text-align:center" href="/api/projects/' +
+    ? '<a class="btn btn-ghost btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px;text-align:center" href="/api/projects/' +
       encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
       '&download=1&dl_name=' + encodeURIComponent(a.file) + '" download title="' +
-      esc('下载 ' + a.file + '（文件名与卡片显示一致）') + '">⬇ 下载</a>'
+      esc('下载 ' + a.file + '（文件名与卡片显示一致）') + '">下载</a>'
     : '';
   /* 已生成待下载：图片已生成并扣费、只是下载落盘失败，URL已保存；
      点重新下载零生成调用不重复扣费，区别于生成失败重试生成。 */
   const assetDownloadFailed = a => !!(a && (a.download_failed ||
     (a.job && a.job.phase === 'download_failed')));
   const pdRedownloadBtn = a => assetDownloadFailed(a)
-    ? '<button class="btn btn-primary btn-sm" style="flex:1 1 0;padding-left:4px;padding-right:4px" data-pd-asset-redownload="' +
+    ? '<button class="btn btn-primary btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px" data-pd-asset-redownload="' +
       esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) +
-      '" title="图片已生成并扣费，只是下载失败；重新下载不重新生成、不重复扣费（URL约24小时内有效）">⬇ 重新下载（不扣费）</button>'
+      '" title="图片已生成并扣费，只是下载失败；重新下载不重新生成、不重复扣费（URL约24小时内有效）">重新下载</button>'
     : '';
-  /* ④卡片按钮全部直接显示三行（用户 2026-12-19 改口径，不要
-     更多菜单）：第一行生成/重新生成+不生成，第二行上传替换+
-     素材库，第三行提示词双框+下载（重新下载按状态替换下载位）。
-     每行 flex 等宽紧凑，邻居不消失、移动端不溢出。 */
+  /* ④卡片按钮全部直接显示三行（用户 2026-12-20 选方案二）：
+     第一行重新生成+不生成，第二行上传替换+素材库，第三行
+     提示词/下载/删除三等分（重新下载按状态替换下载位，删除
+     红色文字）。每钮 flex:1 1 0+min-width:0 防内容撑出卡片，
+     工作室/节点同源，邻居不消失、移动端不溢出。 */
   const pdAssetSkipBtn = a => a.kind === 'product' ? ''
-    : '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px' +
+    : '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px' +
       (a.skip_generate ? ';border-color:#e8c476;color:#e8c476' : '') +
       '" data-pd-asset-skip="' + esc(a.file) + '|' + (a.skip_generate ? '0' : '1') +
       '" title="' + (a.skip_generate
@@ -545,7 +546,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         : '标记不生成：批量生成跳过不扣费，⑤引用段降级文字描述由视频模型自行生成，可恢复') +
       '">' + (a.skip_generate ? '恢复生成' : '不生成') + '</button>';
   const pdAssetRow = inner => inner
-    ? '<div data-asset-btn-row style="flex:1 1 100%;display:flex;gap:4px">' +
+    ? '<div data-asset-btn-row style="flex:1 1 100%;width:100%;min-width:0;box-sizing:border-box;display:flex;gap:4px">' +
       inner + '</div>' : '';
   const pdAssetMoreHtml = (a, uploadHtml) =>
     pdAssetSkipBtn(a) +
@@ -553,8 +554,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     pdAssetRow(pdAssetPromptBtns(a) +
       (assetDownloadFailed(a) ? pdRedownloadBtn(a) : pdAssetDownloadBtn(a)) +
       (a.exists ? '<button class="btn btn-ghost btn-sm" data-pd-asset-delete="' +
-        esc(a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;color:#f87171" ' +
-        'title="删除/取消选定：移入备份可恢复，回到缺图待选，⑤引用段同步变缺图">删除图片</button>' : ''));
+        esc(a.file) + '" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px;color:#f87171" ' +
+        'title="删除/取消选定：移入备份可恢复，回到缺图待选，⑤引用段同步变缺图">删除</button>' : '')) +
+    pdAssetRow(pdAssetPromptRestoreBtn(a));
   const bindPdAssetSkip = (scope, ep, refresh) => {
     if (!scope) return;
     scope.querySelectorAll('[data-pd-asset-skip]').forEach(btn => {
@@ -612,7 +614,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           if (refresh) await refresh();
         } catch (e) {
           notify('重新下载失败：' + e.message);
-          btn.disabled = false; btn.textContent = '⬇ 重新下载（不扣费）';
+          btn.disabled = false; btn.textContent = '重新下载';
         }
       };
     });
@@ -821,7 +823,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           }
           const promptBtn = card.querySelector('[data-pd-asset-prompt]');
           if (promptBtn) promptBtn.textContent = a.prompt_manual_locked
-            ? '✎ 提示词·已手动修改' : '提示词双框';
+            ? '✎ 提示词' : '提示词';
           const restoreBtn = card.querySelector(
             '[data-pd-asset-prompt-restore]');
           if (restoreBtn) restoreBtn.style.display =
@@ -1481,15 +1483,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     ];
   };
   const pdAssetPromptBtns = a => (a.kind === 'product' ? '' :
-    '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;' +
+    '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;' +
     'padding-right:4px" data-pd-asset-prompt="' + esc(a.file) +
     '" title="查看/编辑提示词双框：固定框只读，差异框可改并锁定">' +
-    (a.prompt_manual_locked ? '✎ 提示词·已手动修改' : '提示词双框') +
-    '</button>' +
-    '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;' +
-    'padding-right:4px' + (a.prompt_manual_locked ? '' : ';display:none') +
-    '" data-pd-asset-prompt-restore="' + esc(a.file) +
-    '" title="清除手动锁定，差异框恢复系统汇总">恢复汇总</button>');
+    (a.prompt_manual_locked ? '✎ 提示词' : '提示词') + '</button>');
+  const pdAssetPromptRestoreBtn = a =>
+    (a.kind !== 'product' && a.prompt_manual_locked)
+      ? '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;min-width:0;' +
+        'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' +
+        'padding-left:4px;padding-right:4px" data-pd-asset-prompt-restore="' +
+        esc(a.file) + '" title="差异框已手动修改并锁定；清除锁定，' +
+        '恢复系统汇总">恢复汇总（差异框已手动修改）</button>' : '';
   const bindAssetPromptCards = (root, ep, onDone) => {
     if (!root) return;
     const base = '/api/projects/' + encodeURIComponent(PID) +
@@ -5319,12 +5323,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               esc(assetStatusText(a)) + '</div>' +
               '<div data-asset-actions style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
-                ? '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
-                : '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
+                ? '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
+                : '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px" data-pd-asset-gen="' + esc(a.file) + '|' + esc(a.kind) +
                   '|' + esc(a.name) + '" data-asset-gen-ready="改提示词重生" data-asset-gen-missing="传提示词生成"' + (assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交"' : '') + '>' +
                   (assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…')
                     : (a.job && a.job.status === 'error' && !assetDownloadFailed(a) ? '重试生成' : (a.exists ? '改提示词重生' : '传提示词生成'))) + '</button>') +
-              pdAssetMoreHtml(a, '<label class="btn btn-ghost btn-sm" title="' + esc('上传任意图片，自动按资产名对应：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
+              pdAssetMoreHtml(a, '<label class="btn btn-ghost btn-sm" title="' + esc('上传任意图片，自动按资产名对应：' + a.file) + '" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px;text-align:center">' +
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
               'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' + (a.exists ? '1' : '') + '"></label>') + '</div></div>').join('') + '</div>' +
             pdUnreferencedHtml(d);
@@ -8955,9 +8959,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               `<div data-asset-status="${esc(a.file)}" style="font-size:12px;line-height:1.5;color:${a.job && a.job.status === 'error' ? '#ff8a8e' : 'var(--txt2)'}">${esc(assetStatusText(a))}</div>` +
               '<div data-asset-actions style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
               (a.kind === 'product'
-                ? '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
-                : `<button class="btn btn-primary btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-studio-gen="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}" data-asset-gen-ready="重新生成" data-asset-gen-missing="生成图片"${assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交以免重复扣费"' : ''}>${assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…') : (a.job && a.job.status === 'error' && !assetDownloadFailed(a) ? '重试生成' : (a.exists ? '重新生成' : '生成图片'))}</button>`) +
-              pdAssetMoreHtml(a, `<label class="btn btn-ghost btn-sm" title="${esc('上传任意图片，自动按资产名对应：' + a.file)}" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">` +
+                ? '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
+                : `<button class="btn btn-primary btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px" data-pd-studio-gen="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}" data-asset-gen-ready="重新生成" data-asset-gen-missing="生成图片"${assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交以免重复扣费"' : ''}>${assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…') : (a.job && a.job.status === 'error' && !assetDownloadFailed(a) ? '重试生成' : (a.exists ? '重新生成' : '生成图片'))}</button>`) +
+              pdAssetMoreHtml(a, `<label class="btn btn-ghost btn-sm" title="${esc('上传任意图片，自动按资产名对应：' + a.file)}" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px;text-align:center">` +
               `${a.exists ? '上传替换' : '上传图片'}` +
               `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}|${a.exists ? '1' : ''}"></label>`) + '</div></div>';
           }).join('') + '</div>' +

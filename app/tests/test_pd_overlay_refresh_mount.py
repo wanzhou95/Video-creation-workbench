@@ -155,3 +155,19 @@ def test_delete_asset_image_backup_and_frontend(tmp_path, monkeypatch):
     js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
     assert "data-pd-asset-delete" in js and "删除/取消选定图片" in js
     assert "回到缺图待选" in js
+
+
+def test_asset_card_third_row_three_equal_scheme2():
+    """方案二：第三行提示词/下载/删除三等分，删除红字不溢出。"""
+    assert "提示词/下载/删除三等分" in JS
+    assert "flex:1 1 0;min-width:0" in JS
+    assert "width:100%;min-width:0;box-sizing:border-box" in JS
+    # 第三行三钮标签与方案图一致，删除红色且走既有确认
+    assert "'提示词') + '</button>')" in JS
+    assert '\">下载</a>' in JS
+    assert "color:#f87171" in JS and ">删除</button>" in JS
+    assert "data-pd-asset-delete" in JS and "移入备份" in JS
+    # 恢复汇总不挤第三行：锁定才单独一行，邻居不消失
+    assert "pdAssetRow(pdAssetPromptRestoreBtn(a))" in JS
+    # 第一/二行同源入口不变（工作室/节点共用 pdAssetMoreHtml）
+    assert JS.count("pdAssetMoreHtml(a,") == 2
