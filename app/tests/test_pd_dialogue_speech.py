@@ -268,8 +268,24 @@ def test_duration_source_priority():
         "总时长 14:13\n" + SCRIPT)
     assert man["source"] == "manual" and man["seconds"] == 660
     assert "手动设定" in man["label"] and man["warning"]
-    legacy = pd.effective_target_seconds({"target_seconds": 660})
-    assert legacy["source"] == "manual" and legacy["seconds"] == 660
+    # 无手动标记旧值（旧默认600）不算手动：有上传实际时以上传为准
+    # （团2：600旧默认 vs 参考视频850.2）
+    legacy = pd.effective_target_seconds(
+        {"target_seconds": 600,
+         "reference": {"file": "x.mp4", "duration": 850.2}})
+    assert legacy["source"] == "reference" and legacy["seconds"] == 850.2
+    legacy_scr = pd.effective_target_seconds(
+        {"target_seconds": 600}, "总时长 14:10\n" + SCRIPT)
+    assert legacy_scr["source"] == "script_annotated"
+    assert legacy_scr["seconds"] == 850
+    legacy_insp = pd.effective_target_seconds({"target_seconds": 660})
+    assert legacy_insp["source"] == "default"
+    assert legacy_insp["seconds"] == 600
+    comp = pd.segment_completeness(
+        pd.parse_segment_prompts(FULL), legacy["seconds"],
+        "seedance-2.5", script_text=SCRIPT, duration_source=legacy)
+    assert comp["target_seconds"] == 850.2
+    assert comp["duration_source"]["source"] == "reference"
     # 清空手动：回实际来源
     cleared = pd.effective_target_seconds(
         {"target_seconds": 660, "target_seconds_manual": False},

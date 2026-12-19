@@ -454,11 +454,25 @@ def _meta(p: Project, light: bool = False) -> dict:
                         if f.is_file() and f.suffix.lower() in ALLOWED_IMAGE_EXT)
         if photos:
             cover = f"/api/projects/{p.root.name}/assets/{photos[0]}?category=%E5%AE%9E%E6%99%AF"
+    # 商品短剧顶部时长走统一口径（手动>修改意见>实际/标注>默认600）：
+    # 手动留空时 format.target_seconds_per_episode 为空，旧口径回落
+    # 民宿22s 显示在商品短剧页头（山珍海味 9:16·22s 误读）
+    _pd_cfg = cfg.get("product_drama") or {}
+    _dur = product_drama.effective_target_seconds(
+        _pd_cfg, product_drama.load_script_text(p.root, ep)) \
+        if _pd_cfg.get("flow") == "drama10" else None
     return {
         "id": p.root.name,
         "title": cfg.get("title", p.root.name),
         "aspect": fmt.get("aspect_ratio", "9:16"),
-        "seconds": fmt.get("target_seconds_per_episode") or 22,
+        "seconds": (int(round(_dur["seconds"])) if _dur
+                    else fmt.get("target_seconds_per_episode") or 22),
+        "duration_source": _dur,
+        # 编辑表单只回填手动值，避免把有效时长存成手动覆盖实际来源
+        "manual_seconds": (int(_pd_cfg["target_seconds"])
+                           if _pd_cfg.get("target_seconds")
+                           and _pd_cfg.get("target_seconds_manual")
+                           is True else None),
         "generation_suite": cfg.get("generation_suite") or "",
         "video_provider": cfg.get("video_provider") or "",
         # 顶部模型选择器与剧本生成标注同源：studio_model=当前选中通道，
@@ -2257,7 +2271,7 @@ def product_drama_settings(pid: str):
                 product_drama.load_segments(p.root, "EP001"), target, model,
                 characters=product_drama.load_character_table(
                     p.root, "EP001")["characters"],
-                script_text=_script),
+                script_text=_script, duration_source=_dur),
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
             "text_models": settings.text_channel_options(),
@@ -3292,6 +3306,13 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
                      f"上限 {seg.get('ref_limits')}（图片≤10/视频≤5/"
                      "音频≤5），提交已拦截不扣费：回③拆段或减挂"
                      "（优先主出镜人物+场景+产品，反应/小道具先取舍）")
+        _mm = seg.get("duration_mismatch") or {}
+        if _mm.get("blocking") and (body.prompt_override is None
+                                    or body.prompt_override.strip()
+                                    == (seg.get("prompt") or "").strip()):
+            # 段头/分镜不一致：不建 job 不扣费（改了提示词的
+            # 由 run_segment_api 落稿后复检同口径拦截）
+            raise HTTPException(400, _mm["message"])
         if seg["missing"]:
             raise HTTPException(400, f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     except ValueError as e:
@@ -3351,6 +3372,7 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
             and not x.get("ref_over_limit")
             and not x.get("duplicate_body")
             and not x.get("duplicate_dialogue")
+            and not (x.get("duration_mismatch") or {}).get("blocking")
             and (not body.only_missing or not x["versions"])]
     skipped = [{"index": x["index"], "missing": x["missing"]}
                for x in status["segments"] if x["missing"]]
@@ -3372,6 +3394,11 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                  "reason": "参考素材超限（图片≤10/视频≤5/音频≤5），"
                            "已拦截不提交不扣费，回③拆段或减挂"}
                 for x in status["segments"] if x.get("ref_over_limit")]
+    skipped += [{"index": x["index"], "missing": [],
+                 "duration_mismatch": x.get("duration_mismatch"),
+                 "reason": (x.get("duration_mismatch") or {})["message"]}
+                for x in status["segments"]
+                if (x.get("duration_mismatch") or {}).get("blocking")]
     # 生成时校验前置：无段/全缺图先拦并指明去哪步补，不建任务不计费
     if not status["segments"]:
         raise HTTPException(400, "还缺③段提示词：先去③生成段提示词，再生成段视频")
@@ -3384,8 +3411,13 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                 400, f"段{'、'.join(map(str, dup))} 正文/台词与其它段"
                      "完全重复，提交已拦截不扣费：回③删段或重写指定段"
                      "后再一键生成")
-        over = [x["index"] for x in skipped if x.get("ref_over_limit")]
+        mm_segs = [x for x in skipped if x.get("duration_mismatch")]
         miss = sorted({m for x in skipped for m in x["missing"]})
+        if mm_segs and not miss and not dup:
+            raise HTTPException(
+                400, "；".join(x["reason"] for x in mm_segs[:5])
+                + "。先回③一键同步段头后再一键生成")
+        over = [x["index"] for x in skipped if x.get("ref_over_limit")]
         if over and not miss:
             raise HTTPException(
                 400, f"段{'、'.join(map(str, over))} 参考素材超限"
@@ -3851,6 +3883,29 @@ def product_drama_segment_prompts_fix_mounts(pid: str, ep: str = "EP001"):
         raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再补挂")
     try:
         return product_drama.fix_segment_mounts(_project(pid), ep)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class SyncDurationsIn(BaseModel):
+    confirm: bool = False
+    index: int | None = None
+    expected_mtime: int | None = None
+
+
+@app.post("/api/projects/{pid}/product-drama/segment-prompts/sync-durations")
+def product_drama_segment_prompts_sync_durations(
+        pid: str, body: SyncDurationsIn, ep: str = "EP001"):
+    """③一键同步段头：按分镜最大结束秒改段头秒数+起止、后续段
+    顺延，正文台词不动。confirm=False 只预览（改动段数/总时长
+    变化/超28拆段拦截清单）；confirm=True 备份旧版到历史/后
+    写回。不计费、不触发任何生成；生成中拒绝防并发写文档。"""
+    if body.confirm and _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再同步段头")
+    try:
+        return product_drama.sync_segment_durations(
+            _project(pid), ep, confirm=body.confirm, index=body.index,
+            expected_mtime=body.expected_mtime)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

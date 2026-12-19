@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.engine import _Toolkit, run_stage  # noqa: E402
+from app.engine import _Toolkit, _scaled_turns, run_stage  # noqa: E402
 from app.llm import Reply, ToolCall  # noqa: E402
 from app.project import Project  # noqa: E402
 from app.skills import STAGES  # noqa: E402
@@ -108,11 +108,13 @@ def test_turn_limit_scaled_by_target_and_reason(tmp_path: Path):
     p = _proj(tmp_path)
     (p.ep_dir("EP001") / "剧本.md").write_text("# 剧本\n场1 台词。\n",
                                                encoding="utf-8")
+    # 600s≈50段：轮次上限放大到 >30，不再写死 30 轮断掉
+    assert _scaled_turns(p, "EP001", "segment-prompts", 30) > 30
+    # 但模型只重复读同一文件时无进展早停，不烧满放大后的轮次
     mock = _AlwaysTool()
     res = run_stage(p, "EP001", "segment-prompts", "mock 简报", client=mock)
-    # 600s≈50段：轮次上限放大到 >30，不再写死 30 轮断掉
-    assert res.turns > 30, res.turns
-    assert "轮次上限" in res.incomplete_reason
+    assert res.turns <= 8, res.turns
+    assert "无进展" in res.incomplete_reason
 
 
 def test_frontend_shows_incomplete_reason():

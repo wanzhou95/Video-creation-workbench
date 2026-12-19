@@ -49,8 +49,12 @@ def test_ready_assets_not_stale_when_prompts_touched(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     _ready_images(p)
     ep = p.root / "剧集/EP001"
-    (ep / "原剧本.md").write_text("# 原剧本\n内容内容内容", encoding="utf-8")
-    (ep / "剧本.md").write_text("# 剧本\n内容内容内容", encoding="utf-8")
+    full = ("# 剧本\n\n## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+        "|---|---|---|---|---|\n| 路人甲 | 30 | 店主 | 米白大衣低马尾 | 坚定；配角 |\n\n"
+        "### 第1场｜街道｜0:00–10:00\n**场景**｜外景·街道·清晨\n"
+        "**人物**｜路人甲\n【段落1｜600s｜全景】街道空镜。\n")
+    (ep / "原剧本.md").write_text(full, encoding="utf-8")
+    (ep / "剧本.md").write_text(full, encoding="utf-8")
     # ③之后被重新保存/touch（内容没变）+ 目录里有未引用旧图
     future = time.time() + 3600
     os.utime(ep / "视频提示词.md", (future, future))

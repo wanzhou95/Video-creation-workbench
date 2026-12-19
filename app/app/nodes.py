@@ -336,8 +336,14 @@ def save_text(p: Project, ep: str, name: str, content: str, expected_mtime: int 
     _check_mtime(f, expected_mtime)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(content, encoding="utf-8")
-    return {"ok": True, "name": name, "mtime": int(f.stat().st_mtime),
-            "placeholder_removed": placeholder_removed}
+    out = {"ok": True, "name": name, "mtime": int(f.stat().st_mtime),
+           "placeholder_removed": placeholder_removed}
+    if name == "视频提示词.md":
+        # ③保存即明示段头/分镜时长不一致（段号+段头秒数+分镜
+        # 最大秒数），前端提示后横幅有一键同步入口，⑤生成硬拦
+        out["duration_mismatches"] = _pd.duration_mismatch_report(
+            _pd.parse_segment_prompts(content))
+    return out
 
 
 def save_shot(p: Project, ep: str, shot: str, fields: dict, expected_mtime: int | None = None) -> dict:
@@ -2257,6 +2263,16 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
              or (t.get("checker") or {}).get("user_instruction") or "")
     if (t.get("checker") or {}).get("no_check_stage"):
         errs = instruction_errors(stage, p.ep_dir(ep), instr)
+        if stage in ("script-source", "product-implant"):
+            # Muse 回写确认同口径完整性闸门：正文场次/段落覆盖不足
+            # 不得确认标完成（梗概时间码不算覆盖，见 script_body_stats）
+            from . import product_drama as _pd2
+            _cfg2 = p.product_drama() or {}
+            if _cfg2:
+                _tgt = float(_pd2.effective_target_seconds(
+                    _cfg2, _pd2.load_script_text(p.root, ep))["seconds"])
+                errs = errs + _pd2.script_structure_errors(
+                    f.read_text(encoding="utf-8", errors="replace"), _tgt)
         if stage == "segment-prompts":
             from . import product_drama as _pd
             _model = "seedance-2.5"  # 商品短剧固定，旧 target 回退

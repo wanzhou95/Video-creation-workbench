@@ -97,10 +97,33 @@ def splice_path(p, ep: str) -> Path:
 
 
 def step_done(p, ep: str, step: int) -> bool:
+    # 完成判定走完整性闸门，不只看文档存在：截断的②（只写到场5）
+    # 或缺台词的③不得被自动化当已完成跳过（山珍海味事故）
     if step in (1, 2):
-        return _doc_done(p, ep, STEPS[step - 1]["doc"])
+        doc = STEPS[step - 1]["doc"]
+        if not _doc_done(p, ep, doc):
+            return False
+        cfg = p.product_drama() or {}
+        if not cfg:
+            return True
+        target = float(pd.effective_target_seconds(
+            cfg, pd.load_script_text(p.root, ep))["seconds"])
+        text = (p.ep_dir(ep) / doc).read_text(
+            encoding="utf-8", errors="replace")
+        return not pd.script_structure_errors(text, target)
     if step == 3:
-        return bool(pd.load_segments(p.root, ep)["segments"])
+        parsed = pd.load_segments(p.root, ep)
+        if not parsed["segments"]:
+            return False
+        cfg = p.product_drama() or {}
+        target = float(pd.effective_target_seconds(
+            cfg, pd.load_script_text(p.root, ep))["seconds"]) \
+            if cfg else pd.DEFAULT_TARGET_SECONDS
+        comp = pd.segment_completeness(
+            parsed, target, "seedance-2.5",
+            characters=pd.load_character_table(p.root, ep)["characters"],
+            script_text=pd.load_script_text(p.root, ep))
+        return bool(comp["complete"])
     if step == 4:
         return bool(pd.assets_status(p, ep)["ready"])
     if step == 5:

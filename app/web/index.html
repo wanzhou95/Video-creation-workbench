@@ -1171,7 +1171,7 @@ function s1Drama(p){
     '<div class="field-label" style="margin-top:10px">手动目标时长（可选；留空按上传剧本/视频实际，灵感原创留空默认约10分钟）</div>'+
     '<div class="btn-row" id="pdDurRow" style="align-items:center;gap:6px">'+
     [1,3,5,10].map(function(m){return '<button type="button" class="btn btn-ghost btn-sm pdDurPreset" data-min="'+m+'">'+m+' 分钟</button>';}).join('')+
-    '<input class="input" id="pdTargetMin" type="number" min="0.5" max="30" step="0.5" placeholder="留空=实际" value="'+(function(){var pd=window.__REAL__&&window.__REAL__.meta&&window.__REAL__.meta.product_drama;return pd&&pd.target_seconds&&pd.target_seconds_manual!==false?pd.target_seconds/60:'';})()+'" style="width:110px"> 分钟'+
+    '<input class="input" id="pdTargetMin" type="number" min="0.5" max="30" step="0.5" placeholder="留空=实际" value="'+(function(){var pd=window.__REAL__&&window.__REAL__.meta&&window.__REAL__.meta.product_drama;return pd&&pd.target_seconds&&pd.target_seconds_manual===true?pd.target_seconds/60:'';})()+'" style="width:110px"> 分钟'+
     '<span class="hint" id="pdPlanHint" style="margin:0">留空按实际时长，填了覆盖实际；失焦即保存</span></div>'+
     '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="pdSave1">保存设置</button>'+
     '<span class="hint" style="margin:0">保存后点下方上传原剧本同行的生成原剧本；商品图可在下方上传（可选，作剧情铺垫参考）</span></div>'+
