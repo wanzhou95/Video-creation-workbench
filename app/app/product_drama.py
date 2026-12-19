@@ -1964,6 +1964,22 @@ def effective_target_seconds(cfg: dict, script_text: str | None = None) -> dict:
         return {"seconds": manual, "source": "manual",
                 "label": f"按手动设定时长 {manual:.0f}s（创建/页面手动填写，覆盖实际）",
                 "configured": manual, "warning": warn}
+    # 修改意见明示时长（最高优先级硬约束，如「控制在11分钟左右」）：
+    # 手动字段留空时以意见为准，不回落原剧本标注（16分15秒）或默认600，
+    # 否则简报/完整性/轮次缩放全按错目标走（2026-12-19 山珍海味）
+    _instr = str(cfg.get("instruction") or "")
+    _im = re.search(r"(?:控制在|总时长|全片|时长|剧情)[^。；\n]{0,16}?"
+                    r"(\d+(?:\.\d+)?)\s*分钟", _instr) or \
+        re.search(r"(\d+(?:\.\d+)?)\s*分钟左右", _instr)
+    if _im:
+        _sec = float(_im.group(1)) * 60
+        _warn = ""
+        if actual and abs(_sec - actual) / actual > 0.1:
+            _warn = (f"修改意见要求约{_sec:.0f}s，与实际/标注约{actual:.0f}s"
+                     "不一致，按修改意见压缩/扩写")
+        return {"seconds": _sec, "source": "instruction",
+                "label": f"按修改意见时长约{_im.group(1)}分钟（{_sec:.0f}s）",
+                "configured": 0, "warning": _warn}
     if actual:
         return {"seconds": float(actual), "source": src, "label": label,
                 "configured": 0, "warning": ""}
@@ -2449,6 +2465,43 @@ SCRIPT_FORMAT_RULE = (
 )
 
 
+def script_scene_numbers(text: str) -> list[int]:
+    """正文场号（第N场/场N 标题行），顺序保留、去重。"""
+    out: list[int] = []
+    for m in re.finditer(r"(?m)^#{1,4}\s*(?:第\s*(\d+)\s*场|场\s*(\d+))\b",
+                         text or ""):
+        n = int(m.group(1) or m.group(2))
+        if n not in out:
+            out.append(n)
+    return out
+
+
+def script_body_stats(text: str) -> dict:
+    """①②正文覆盖统计：场号/正文末时间码/【段落N｜Xs】段数与总秒。
+
+    时间码只认场标题行——梗概/植入说明里规划的未来场次时间码
+    （如写到14:20）不能掩盖正文只写到第5场5:56（山珍海味事故：
+    全文扫时间码最大值，截断剧本被误判完整、标完成）。
+    """
+    text = text or ""
+    heads = list(re.finditer(
+        r"(?m)^#{1,4}\s*(?:第\s*(\d+)\s*场|场\s*(\d+))\b[^\n]*", text))
+    ends = []
+    for m in heads:
+        tc = re.findall(r"[–—-]\s*(\d+)[:：](\d{2})", m.group(0))
+        if tc:
+            ends.append(int(tc[-1][0]) * 60 + int(tc[-1][1]))
+    paras = re.findall(r"【段落\s*(\d+)\s*[｜|]\s*([\d.]+)\s*s", text)
+    bare = re.findall(r"【段落\s*([\d.]+)\s*s", text)
+    return {"scenes": script_scene_numbers(text),
+            "body_end_seconds": max(ends) if ends else 0,
+            "paragraph_count": len(paras) + len(bare),
+            "paragraph_seconds": round(
+                sum(float(x[1]) for x in paras)
+                + sum(float(x) for x in bare), 1),
+            "last_paragraph": int(paras[-1][0]) if paras else 0}
+
+
 def script_structure_errors(text: str, target_seconds: float = 0) -> list[str]:
     """①②剧本③可识别结构校验：场次/场景人物行/人物表/时长总和。
 
@@ -2489,13 +2542,29 @@ def script_structure_errors(text: str, target_seconds: float = 0) -> list[str]:
             errs.append("③可识别格式不合格：人物表缺造型列："
                         + "、".join(no_look[:8])
                         + "；请 overwrite 补造型（服装/发型/妆容/标志物）")
-    ends = [int(a) * 60 + int(b) for a, b in
-            re.findall(r"[–—-]\s*(\d+)[:：](\d{2})", text)]
-    if target_seconds and ends and max(ends) < target_seconds * 0.8:
-        errs.append(f"场次时长覆盖不足：剧本只到 {max(ends)}s/目标 "
-                    f"{target_seconds:.0f}s、{len(scene_heads)} 场，"
-                    "须 append 续写后续场次到目标时长（场标题带时间码）")
-    elif target_seconds and not ends:
+    stats = script_body_stats(text)
+    scenes = stats["scenes"]
+    gaps = [n for n in range(1, max(scenes) + 1) if n not in scenes] \
+        if scenes else []
+    if gaps:
+        errs.append("场次缺失：正文场号缺 "
+                    + "、".join(f"场{n}" for n in gaps)
+                    + f"（已有场{scenes}），须 append 续写补齐缺失场次，"
+                    "已有场次禁止重写")
+    body_end = stats["body_end_seconds"]
+    para_s = stats["paragraph_seconds"]
+    covered = max(body_end, para_s)
+    if target_seconds and covered and covered < target_seconds * 0.8:
+        nxt = (max(scenes) + 1) if scenes else 1
+        errs.append(
+            f"场次时长覆盖不足：正文只到场{max(scenes) if scenes else 0}"
+            f"（场标题末时间码 {body_end}s、【段落N】共 "
+            f"{stats['paragraph_count']} 段合计 {para_s:g}s）/目标 "
+            f"{target_seconds:.0f}s，缺约 {target_seconds - covered:.0f}s；"
+            f"须 append 从场{nxt}续写后续场次/段落到目标时长"
+            "（场标题带时间码、段落标【段落N｜Xs】），"
+            "已有场次/段落原样保留禁止重写，梗概里规划的时间码不算正文覆盖")
+    elif target_seconds and not body_end and not para_s:
         errs.append("③可识别格式不合格：场标题无起止时间码，"
                     "无法校验时长总和；请 overwrite 给每场补时间码"
                     "（如 0:00–1:10，全片连续对齐目标时长）")

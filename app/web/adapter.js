@@ -3270,7 +3270,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           </div>
           <div style="flex:1">
             <div class="muted" style="font-size:11.5px;margin-bottom:4px">${curForm === '商品短剧' ? '目标时长（秒，可选；留空按上传剧本/视频实际，灵感原创留空默认约10分钟）' : '目标时长（秒）'}</div>
-            <input id="pfSeconds" type="number" min="5" max="${curForm === '商品短剧' ? 3600 : 300}" placeholder="${curForm === '商品短剧' ? '留空=实际时长' : ''}" value="${proj && (proj.seconds || proj.target_seconds) || (curForm === '商品短剧' ? '' : 22)}" style="${FIELD_CSS}">
+            <input id="pfSeconds" type="number" min="5" max="${curForm === '商品短剧' ? 3600 : 300}" placeholder="${curForm === '商品短剧' ? '留空=实际时长' : ''}" value="${proj && (curForm === '商品短剧' ? (proj.manual_seconds || '') : (proj.seconds || proj.target_seconds)) || (curForm === '商品短剧' ? '' : 22)}" style="${FIELD_CSS}">
           </div>
         </div>
         <div>
@@ -6395,6 +6395,27 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           : (root.querySelector('#pdUploadPrompts') || {}).parentElement;
       if (anchor) anchor.appendChild(btn);
       else if (!btn.parentElement) head.insertBefore(btn, head.firstChild);
+      // ①②续写补齐入口：已有文档但场次/段落缺失时只 append 缺失，
+      // 不重写已有（③续写入口在完整性横幅 pdContinueSegs）
+      const contBtns = root.querySelectorAll('#pdContinueStage');
+      contBtns.forEach((el, i) => { if (i > 0) el.remove(); });
+      if (exists && stage !== 'segment-prompts') {
+        const cbtn = contBtns[0] || document.createElement('button');
+        cbtn.id = 'pdContinueStage'; cbtn.disabled = false;
+        cbtn.className = 'btn btn-ghost btn-sm';
+        cbtn.textContent = '续写补齐缺失场次（不重写已有）';
+        cbtn.title = '只 append 缺失场次/段落，已落盘内容原样保留；' +
+          '付费套按 token 计费、费用熔断暂停后确认可续，Muse 套 ¥0';
+        cbtn.onclick = () => runStage(stage, label + '续写补齐', cbtn, {
+          instruction: '续写补齐：只 append 文档里缺失的场次/段落' +
+            '（如已写到场5段落6，就从下一场补齐到目标时长/原剧本' +
+            '场次全覆盖），已存在的场号/段落禁止重写/重复追加，' +
+            '每批最多1场，场标题带时间码、段落标【段落N｜Xs】' });
+        if (btn.parentElement && cbtn.parentElement !== btn.parentElement)
+          btn.parentElement.appendChild(cbtn);
+        else if (!cbtn.parentElement && btn.parentElement)
+          btn.parentElement.appendChild(cbtn);
+      } else if (contBtns[0]) contBtns[0].remove();
     } else if (!btn.parentElement) head.insertBefore(btn, head.firstChild);
     checkRunLock(btn, head);
     if (isMuse) checkMuseStageTask(btn, head, stage, label);
@@ -6790,6 +6811,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       } catch (e) { /* 设置拉不到不阻塞确认，基础信息已够 */ }
     }
     if (opts && opts.instruction) lines.push('修改意见（最高优先级）：' + opts.instruction);
+    if (opts && /^续写补齐/.test(opts.instruction || '')) {
+      lines.push('续写模式：只补缺失场次/段落/段号，已落盘内容原样保留、禁止整篇覆盖（系统后端拦截 overwrite 与重复编号）');
+      lines.push(isMuse ? '预计追加费用：¥0（Muse 半自动）'
+        : '预计追加费用：按缺失量计文本 token，无法精确预估；单阶段估算超 ¥5 或单次输入超20万token 会费用熔断暂停明示，确认后点续写可继续，不静默结束');
+    }
     const exists = /重新生成|重生/.test(btn.textContent || '');
     if (exists) lines.push('⚠ 已有' + label + '：确认后将重新生成并覆盖当前内容（运行前版备份到历史/，取消不回滚已落盘内容）');
     return appConfirm({

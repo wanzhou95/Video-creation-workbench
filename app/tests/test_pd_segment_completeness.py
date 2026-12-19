@@ -79,7 +79,7 @@ def test_stage_completeness_segment_and_script(tmp_path):
     (ep / "原剧本.md").write_text(
         "## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
             "|---|---|---|---|---|\n| 小满 | 30 | 店主 | 米白大衣低马尾 | 坚定；主角 |\n"
-            "### 场 8｜老街｜8:50–10:10\n**场景**｜外景·老街·清晨\n"
+            "### 场 1｜老街｜0:00–10:10\n**场景**｜外景·老街·清晨\n"
             "**人物**｜小满\n" + "正文台词。" * 500, encoding="utf-8")
     assert _stage_completeness(p, "EP001", "script-source") == []
 
@@ -210,7 +210,8 @@ def test_history_args_no_copyable_text():
         "content": "正文" * 500})
     args = _history_args(tc)
     assert "content" not in args
-    assert args["content_omitted"] is True and args["content_chars"] == 1000
+    # 不留 content_omitted 标记：模型会模仿成缺 content 空调用耗轮
+    assert "content_omitted" not in args and "content_chars" not in args
     assert "历史参数已省略" not in str(args)
 
 
@@ -232,7 +233,7 @@ def test_script_completeness_auto_cleans_placeholder(tmp_path):
     ep = p.ep_dir("EP001")
     body = ("## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
             "|---|---|---|---|---|\n| 小满 | 30 | 店主 | 米白大衣低马尾 | 坚定；主角 |\n"
-            "### 场 8｜老街｜8:50–10:10\n**场景**｜外景·老街·清晨\n"
+            "### 场 1｜老街｜0:00–10:10\n**场景**｜外景·老街·清晨\n"
             "**人物**｜小满\n" + "正文台词。" * 500)
     (ep / "原剧本.md").write_text(body + NEW_PH * 3, encoding="utf-8")
     # 占位行系统自动清理（备份历史/），不再打回烧 token

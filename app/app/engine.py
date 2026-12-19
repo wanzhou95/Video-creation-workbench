@@ -136,7 +136,8 @@ def prune_history(messages: list[dict],
                 and "缺失台词" not in c:
             messages[i] = {**m, "content":
                            f"[已落盘文档结果已省略 {len(c)} 字，"
-                           "需要时重新 read_file；台词以结构化清单为准]"}
+                           "不要重新 read_file；按已读内容与完整性"
+                           "缺失清单继续 write_file，台词以结构化清单为准]"}
             pruned += 1
     while estimate_tokens(messages) > limit:
         target = None
@@ -159,7 +160,7 @@ def prune_history(messages: list[dict],
         old = messages[target]["content"]
         messages[target] = {**messages[target],
                             "content": f"[早期结果已省略 {len(old)} 字，"
-                                       "需要时重新 read_file]"}
+                                       "不要重新 read_file，按缺失清单继续写入]"}
         pruned += 1
     return pruned
 
@@ -326,11 +327,12 @@ class _Toolkit:
             return ("[拒绝] 本次是重新生成，第一批必须用 mode=overwrite "
                     "覆盖旧文档，禁止 append 到旧文档后面（旧版有运行前快照/"
                     "历史备份）。请用 overwrite 写第一批，再 append 后续批次")
-        if self.continue_mode and self.stage.id == "segment-prompts" \
+        if self.continue_mode and self.stage.id in (
+                "script-source", "product-implant", "segment-prompts") \
                 and mode != "append":
             return ("[拒绝] 续写补齐模式禁止 overwrite 整篇，只能用 "
-                    "mode=append 只补文档里缺失的段号（每批最多 6 段）；"
-                    "已有段原样保留，不要重写")
+                    "mode=append 只补文档里缺失的场次/段落/段号"
+                    "（每批最多 1 场/6 段）；已有内容原样保留，不要重写")
         shrink_err = self._overwrite_shrink_error(content or "", mode)
         if shrink_err:
             return shrink_err
@@ -353,12 +355,22 @@ class _Toolkit:
         """overwrite 后段数比现有文档少 → 拦截不落盘（旧版原样保留，
         等同恢复旧版）。首次重新生成的第一批 overwrite 不拦（旧版有
         运行前历史备份）；续写模式或本轮已 overwrite 过再覆盖才拦。"""
-        if mode == "append" or self.stage.id != "segment-prompts" \
+        if mode == "append" or self.stage.id not in (
+                "script-source", "product-implant", "segment-prompts") \
                 or not self.target.is_file():
             return ""
         if not (self.continue_mode or self.wrote_overwrite):
             return ""
         from . import product_drama as _pd
+        if self.stage.id in ("script-source", "product-implant"):
+            old_n = len(_pd.script_scene_numbers(
+                self.target.read_text(encoding="utf-8", errors="replace")))
+            new_n = len(_pd.script_scene_numbers(content))
+            if old_n and new_n < old_n:
+                return (f"[拒绝] 本次 overwrite 只有 {new_n} 场，少于现有 "
+                        f"{old_n} 场，已拦截不落盘、旧版原样保留。"
+                        "续写只 append 缺失场次，不要整篇重写")
+            return ""
         def _count(text):
             return len({(x.get("declared_index") or x["index"],
                          x.get("part") or "")
@@ -402,11 +414,10 @@ class _Toolkit:
             return ""
         if self.stage.id in ("script-source", "product-implant") \
                 and mode == "append" and self.target.is_file():
-            scene_re = r"(?m)^#{1,4}\s*场\s*(\d+)"
-            new_scenes = [int(x) for x in re.findall(scene_re, content)]
-            old_scenes = {int(x) for x in re.findall(
-                scene_re, self.target.read_text(
-                    encoding="utf-8", errors="replace"))}
+            from . import product_drama as _pd2
+            new_scenes = _pd2.script_scene_numbers(content)
+            old_scenes = set(_pd2.script_scene_numbers(
+                self.target.read_text(encoding="utf-8", errors="replace")))
             dup = sorted(set(new_scenes) & old_scenes)
             if dup:
                 names = "、".join(f"场{n}" for n in dup)
@@ -507,11 +518,9 @@ def _history_args(tc) -> dict:
     「（历史参数已省略…禁止抄入文件）」整批抄回③文档 14 行。"""
     args = dict(tc.arguments)
     if tc.name == "write_file":
-        content = args.get("content")
-        if isinstance(content, str) and len(content) > 240:
-            del args["content"]
-            args["content_omitted"] = True
-            args["content_chars"] = len(content)
+        # 只留 path/mode：content_omitted/content_chars 标记会被模型
+        # 模仿成下一次调用参数（山珍海味②连发十余轮缺 content 空调用）
+        args = {k: args[k] for k in ("path", "mode") if k in args}
     return args
 
 
@@ -522,7 +531,11 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
     cfg = project.product_drama() or {}
     if not cfg:
         return []
-    target = float(cfg.get("target_seconds") or _pd.DEFAULT_TARGET_SECONDS)
+    # 目标时长走统一口径（手动>修改意见>参考/剧本标注>默认600）：
+    # 手动留空时 cfg 无 target_seconds，旧口径直接默认600，
+    # 与意见要求的660s不一致、完整性误判（山珍海味）
+    target = float(_pd.effective_target_seconds(
+        cfg, _pd.load_script_text(project.root, ep))["seconds"])
     ep_dir = project.ep_dir(ep)
     if stage_id == "segment-prompts":
         model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
@@ -578,8 +591,56 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
         # ③可识别结构校验：场标题/场景人物行/五列人物表/时长总和，
         # 不合格打回修正（见 product_drama.script_structure_errors）
         errs = _pd.script_structure_errors(text, target)
+        if stage_id == "product-implant" and any(
+                "覆盖不足" in e for e in errs):
+            orig_f = ep_dir / "原剧本.md"
+            if orig_f.is_file():
+                orig_scenes = _pd.script_scene_numbers(orig_f.read_text(
+                    encoding="utf-8", errors="replace"))
+                have = _pd.script_scene_numbers(text)
+                missing = [n for n in orig_scenes if n not in have]
+                if missing:
+                    errs.append(
+                        f"场次未覆盖完整：②已有场{have}，①原剧本共"
+                        f"{len(orig_scenes)}场，缺场"
+                        + "、".join(str(n) for n in missing)
+                        + "；续写只 append 缺失场次（保留已有场/段落，"
+                        "如场5段落1–6已落盘就从下一场补），禁止整篇重写")
         return errs
     return []
+
+
+def _scaled_turns(project: Project, ep: str, stage_id: str,
+                  base: int) -> int:
+    """①②③轮次按目标规模放大（统一口径，手动留空也生效）。
+
+    旧口径只有③且 cfg.target_seconds 有值才放大：手动时长默认空后
+    ③恒30轮、①②恒30轮，长剧本读文件+分批写必然到顶断掉
+    （2026-12-19 山珍海味：②③多次30轮只读不写/写一半）。
+    批数估算：③段数/6，①②场数（1场/批）；每批给4轮
+    （写+读+校验打回+缺参重试）+18轮固定开销，上限150。
+    """
+    if stage_id not in ("script-source", "product-implant",
+                        "segment-prompts"):
+        return base
+    from . import product_drama as _pd
+    import math as _math
+    cfg = project.product_drama() or {}
+    script = _pd.load_script_text(project.root, ep)
+    target = float(_pd.effective_target_seconds(cfg, script)["seconds"])
+    if stage_id == "segment-prompts":
+        batches = _math.ceil(max(1, _math.ceil(target / 16)) / 6)
+    else:
+        src = script
+        if stage_id == "product-implant":
+            orig = project.ep_dir(ep) / "原剧本.md"
+            if orig.is_file():
+                src = orig.read_text(encoding="utf-8", errors="replace")
+        scenes = len(_pd.script_scene_numbers(src))
+        dlg = len(_pd.extract_script_dialogues(src))
+        batches = max(scenes, _math.ceil(target / 75),
+                      _math.ceil(dlg / 18), 1)
+    return max(base, min(150, batches * 4 + 18))
 
 
 def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMClient | None = None,
@@ -626,6 +687,15 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                          "write_file mode=overwrite 覆盖旧文档（旧版已快照备份），"
                          "禁止 append 到旧文档后面；之后每批 append 最多 6 段/1 场，"
                          "段号/场号不得与已写重复。"})
+    elif _continue_mode and stage_id in ("script-source",
+                                         "product-implant"):
+        messages.append({"role": "user", "content":
+                         "【续写补齐硬约束】只 append 文档里缺失的场次/"
+                         "段落，已存在的场号/段落禁止重写/重复追加"
+                         "（系统会拒绝 overwrite 与重复场号）；每批最多"
+                         "1 场，场标题带起止时间码、每场**场景**/**人物**"
+                         "两行、段落标【段落N｜Xs｜景别】、对白逐句保留，"
+                         "写到目标时长/原剧本场次全覆盖即停。"})
     elif _continue_mode and stage_id == "segment-prompts":
         messages.append({"role": "user", "content":
                          "【续写补齐硬约束】只 append 文档里缺失的段号，"
@@ -659,15 +729,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     except Exception:  # noqa: BLE001 mock client 无此属性也不阻塞
         pass
     turns = max_turns or settings.max_turns_per_stage
-    if max_turns is None and stage_id == "segment-prompts":
-        # ③轮次按目标段数放大：600s≈50段、每批≤6段，光写入就约9批，
-        # 加读剧本/完整性打回，写死30轮必然到顶断掉（2026-12-18实测）
-        _cfg = project.product_drama() or {}
-        _target_s = float(_cfg.get("target_seconds") or 0)
-        if _target_s > 0:
-            import math as _math
-            _est_segs = _math.ceil(_target_s / 16)  # 仅轮次估算，非段长指标
-            turns = max(turns, min(120, _math.ceil(_est_segs / 6) * 6 + 12))
+    if max_turns is None:
+        turns = _scaled_turns(project, ep, stage_id, turns)
     budget = float(max_seconds or settings.max_stage_seconds)
     deadline = time.monotonic() + budget
     fix_rounds = 0
@@ -682,7 +745,34 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
 
     turn = 0
     _malformed_extensions = 0
-    while turn < turns:
+    _read_seen: dict[str, tuple] = {}  # path -> (文件签名, 上次读轮次)
+    _no_progress = 0        # 连续只有重复读/缺参空调用的轮数
+    _last_write_turn = -99
+    _auto_extensions = 0    # 到顶自动续跑次数（只补缺失，不整篇重写）
+    while True:
+        if turn >= turns:
+            # 到顶未完成但最近仍在落盘推进：自动续跑+15轮只补缺失
+            # （最多2次），不静默结束等用户发现缺段；无推进则停
+            _comp = _stage_completeness(
+                project, ep, stage_id,
+                strict_duration=not _continue_mode) \
+                if stage_id in ("script-source", "product-implant",
+                                "segment-prompts") else []
+            if (_comp and _auto_extensions < 2
+                    and _last_write_turn >= turn - 12
+                    and not _cancelled()):
+                _auto_extensions += 1
+                turns += 15
+                res.log.append(
+                    f"已达轮次上限但完整性不足且仍在推进，自动续跑"
+                    f"第{_auto_extensions}次（+15轮，上限{turns}轮），"
+                    "只补缺失、已落盘保留")
+                messages.append({"role": "user", "content":
+                                 "完整性校验未通过，不要停下，请续写补齐"
+                                 "（保留已有内容，append 分批）：\n"
+                                 + "\n".join(_comp)})
+            else:
+                break
         turn += 1
         if _cancelled():
             res.cancelled = True
@@ -749,6 +839,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                                      "function": {"name": tc.name, "arguments": json.dumps(_history_args(tc), ensure_ascii=False)}}
                                     for tc in reply.tool_calls]
         messages.extend(msgs)
+        _turn_progress = False
         for tc in reply.tool_calls:
             try:
                 if tc.name == "read_file":
@@ -759,19 +850,44 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                             _malformed_extensions += 1
                             turns += 1
                     else:
-                        out = kit.read_file(tc.arguments["path"])
+                        _rp2 = str(tc.arguments["path"])
+                        try:
+                            _f2 = kit._resolve_read(_rp2)
+                            _sig2 = (_f2.stat().st_size,
+                                     int(_f2.stat().st_mtime)) \
+                                if _f2.is_file() else None
+                        except Exception:  # noqa: BLE001 白名单外走原路径报错
+                            _sig2 = "?"
+                        _prev = _read_seen.get(_rp2)
+                        if (_prev and _prev[0] == _sig2
+                                and turn - _prev[1] < 8):
+                            # 重复读同一未变文件：不回全文烧 token，
+                            # 明示直接写下一批（山珍海味②③30轮只读不写）
+                            out = (f"[已读过] {_rp2} 内容未变，不要再读；"
+                                   "请直接用 write_file 写下一批"
+                                   "（每批最多1场/6段，append 续写），"
+                                   "缺失清单以完整性校验为准")
+                        else:
+                            out = kit.read_file(_rp2)
+                            _read_seen[_rp2] = (_sig2, turn)
+                            _turn_progress = True
                 elif tc.name == "write_file":
                     if not tc.arguments.get("path") or not isinstance(
                             tc.arguments.get("content"), str) \
                             or not tc.arguments.get("content", "").strip():
                         out = ("[参数错误] write_file 缺 content（或 path）参数，"
-                               "本次未写入、不计轮次。请带完整 content 正文"
-                               "重新调用（每批最多6段/1场），不要只发空调用")
+                               "本次未写入、不计轮次。content 必须是本批"
+                               "真实正文全文，不要模仿历史里的省略格式、"
+                               "不要只发空调用；请带完整 content 重新调用"
+                               "（每批最多6段/1场）")
                         if _malformed_extensions < 10:
                             _malformed_extensions += 1
                             turns += 1
                     else:
                         out = kit.write_file(tc.arguments["path"], tc.arguments["content"], tc.arguments.get("mode", "overwrite"))
+                        if out.startswith("[已写入"):
+                            _turn_progress = True
+                            _last_write_turn = turn
                 elif tc.name == "run_check":
                     c = kit.check()
                     out = (f"exit={'0' if c.ok else '1'}\n" + (c.output or "(无输出)"))
@@ -794,6 +910,15 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                 _read_msg_index[_rp] = len(messages)
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": out})
         if reply.tool_calls:
+            _no_progress = 0 if _turn_progress else _no_progress + 1
+            if _no_progress >= 6:
+                # 连续6轮只有重复读/缺参空调用：早停明示，不再烧到轮次上限
+                res.incomplete_reason = (
+                    f"未完成：模型连续{_no_progress}轮重复读同一文件/"
+                    "缺参空调用无进展已早停（防烧 token），已落盘内容"
+                    "保留；请点续写补齐只补缺失，或换文本模型重试")
+                res.log.append(res.incomplete_reason)
+                return res
             continue
 
         # 模型停止调用工具：判断是否达标
@@ -831,7 +956,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                     res.log.append("完整性缺口连续两轮无进展，早停转「待人工」，"
                                    "不再重复 append 烧 token")
                     return res
-                if fix_rounds < max_fix_rounds + 6:
+                if fix_rounds < max_fix_rounds + 12:
                     fix_rounds += 1
                     _mount_fix = ("漏挂" in res.check_output
                                   or "超上限" in res.check_output

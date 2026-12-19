@@ -454,11 +454,25 @@ def _meta(p: Project, light: bool = False) -> dict:
                         if f.is_file() and f.suffix.lower() in ALLOWED_IMAGE_EXT)
         if photos:
             cover = f"/api/projects/{p.root.name}/assets/{photos[0]}?category=%E5%AE%9E%E6%99%AF"
+    # 商品短剧顶部时长走统一口径（手动>修改意见>实际/标注>默认600）：
+    # 手动留空时 format.target_seconds_per_episode 为空，旧口径回落
+    # 民宿22s 显示在商品短剧页头（山珍海味 9:16·22s 误读）
+    _pd_cfg = cfg.get("product_drama") or {}
+    _dur = product_drama.effective_target_seconds(
+        _pd_cfg, product_drama.load_script_text(p.root, ep)) \
+        if _pd_cfg.get("flow") == "drama10" else None
     return {
         "id": p.root.name,
         "title": cfg.get("title", p.root.name),
         "aspect": fmt.get("aspect_ratio", "9:16"),
-        "seconds": fmt.get("target_seconds_per_episode") or 22,
+        "seconds": (int(round(_dur["seconds"])) if _dur
+                    else fmt.get("target_seconds_per_episode") or 22),
+        "duration_source": _dur,
+        # 编辑表单只回填手动值，避免把有效时长存成手动覆盖实际来源
+        "manual_seconds": (int(_pd_cfg["target_seconds"])
+                           if _pd_cfg.get("target_seconds")
+                           and _pd_cfg.get("target_seconds_manual")
+                           is True else None),
         "generation_suite": cfg.get("generation_suite") or "",
         "video_provider": cfg.get("video_provider") or "",
         # 顶部模型选择器与剧本生成标注同源：studio_model=当前选中通道，

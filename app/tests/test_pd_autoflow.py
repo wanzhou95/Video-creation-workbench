@@ -12,6 +12,17 @@ from tests.test_product_drama_segments import DOC
 
 pd_auto.POLL_SEC = 0.01
 
+# 完整性闸门下「已完成」夹具必须是真完整文档（目标60s、1场全覆盖、
+# 台词「来了」与③ DOC 对齐），占位短文会被判未完成重跑
+SCRIPT = ("# 测试剧\n\n## 人物表\n\n"
+          "| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
+          "|---|---|---|---|---|\n"
+          "| 路人甲 | 30 | 店主 | 米白大衣，低马尾 | 坚定；配角 |\n\n"
+          "#### 第1场｜街道 0:00–1:00\n"
+          "**场景**｜外景·街道·清晨\n**人物**｜小林\n"
+          "【段落1｜60s｜全景】小林走进画面。\n"
+          "**小林**（抬头）：来了。\n")
+
 
 def _proj(tmp_path, suite="api"):
     root = tmp_path / "proj"
@@ -21,7 +32,7 @@ def _proj(tmp_path, suite="api"):
         "title": "t", "format": {"aspect_ratio": "16:9"},
         "generation_suite": suite,
         "creator_authority": {"production_profile": {"choices": {"form": "商品短剧"}}},
-        "product_drama": {"flow": "drama10", "target_seconds": 60,
+        "product_drama": {"flow": "drama10", "target_seconds": 60, "target_seconds_manual": True,
                           "target_model": "wan3", "inspiration": "女主翻身",
                           "product": {"name": "测试产品", "selling_points": "卖点",
                                       "price": "9.9"}}}, ensure_ascii=False),
@@ -48,7 +59,7 @@ def _fake_stage(monkeypatch, calls, fail_stage=""):
         calls.append(stage)
         if stage == fail_stage:
             raise pd_auto.AutoError("checker 校验未通过：mock")
-        content = DOC if stage == "segment-prompts" else f"# {stage}\n内容足够长的内容"
+        content = DOC if stage == "segment-prompts" else SCRIPT
         (p.ep_dir(ep) / docs[stage]).write_text(content, encoding="utf-8")
         return {"turns": 1}
     monkeypatch.setattr(pd_auto, "STAGE_API_RUNNER", runner)
@@ -107,8 +118,8 @@ def test_run_to_video_with_splice_and_skip_done(tmp_path, monkeypatch):
     """已完成步跳过；跑到⑤含逐段生成与拼接。"""
     p = _proj(tmp_path)
     ep_dir = p.ep_dir("EP001")
-    (ep_dir / "原剧本.md").write_text("# 原剧本\n已有内容足够长", encoding="utf-8")
-    (ep_dir / "剧本.md").write_text("# 剧本\n已有内容足够长", encoding="utf-8")
+    (ep_dir / "原剧本.md").write_text(SCRIPT, encoding="utf-8")
+    (ep_dir / "剧本.md").write_text(SCRIPT, encoding="utf-8")
     (ep_dir / "视频提示词.md").write_text(DOC, encoding="utf-8")
     home = pd.asset_home(p.root)
     home.mkdir(parents=True, exist_ok=True)
@@ -190,8 +201,8 @@ def test_state_persisted_and_interrupted(tmp_path):
 
 def _write_done_docs(p, stale=False):
     ep_dir = p.ep_dir("EP001")
-    (ep_dir / "原剧本.md").write_text("# 原剧本\n新版内容足够长", encoding="utf-8")
-    (ep_dir / "剧本.md").write_text("# 剧本\n旧版内容足够长", encoding="utf-8")
+    (ep_dir / "原剧本.md").write_text(SCRIPT, encoding="utf-8")
+    (ep_dir / "剧本.md").write_text(SCRIPT, encoding="utf-8")
     (ep_dir / "视频提示词.md").write_text(DOC, encoding="utf-8")
     home = pd.asset_home(p.root)
     home.mkdir(parents=True, exist_ok=True)
