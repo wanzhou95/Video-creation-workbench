@@ -2800,6 +2800,39 @@ def product_drama_asset_prompt_manual_clear(
         raise HTTPException(400, str(e))
 
 
+class ProductAssetSkipIn(BaseModel):
+    file: str = ""
+    skip: bool = True
+
+
+@app.put("/api/projects/{pid}/product-drama/assets/skip")
+def product_drama_asset_skip(pid: str, body: ProductAssetSkipIn,
+                             ep: str = "EP001"):
+    """④卡片「不生成/恢复生成」开关：批量跳过不扣费、⑤降级文字。免费。"""
+    try:
+        return product_drama.set_asset_skip(
+            _project(pid), ep, body.file, body.skip)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class SegmentMountOptionalIn(BaseModel):
+    file: str = ""
+    optional: bool = True
+
+
+@app.put("/api/projects/{pid}/product-drama/segments/{index}/mount-optional")
+def product_drama_segment_mount_optional(
+        pid: str, index: int, body: SegmentMountOptionalIn,
+        ep: str = "EP001"):
+    """⑤段卡移除/恢复挂载：移除后不被缺图拦截，文字描述生成。免费。"""
+    try:
+        return product_drama.set_segment_mount_optional(
+            _project(pid), ep, index, body.file, body.optional)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/projects/{pid}/product-drama/assets/download-zip")
 def product_drama_assets_download_zip(pid: str, ep: str = "EP001"):
     """批量下载④全部已就绪设定图 zip（内含文件名=卡片显示名+清单）。

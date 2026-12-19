@@ -124,7 +124,7 @@ def test_frontend_download_wiring():
     assert "pdAssetDownloadBtn" in adapter
     assert "a.exists && a.path" in adapter
     assert "dl_name=' + encodeURIComponent(a.file)" in adapter
-    assert adapter.count("pdAssetDownloadBtn(a)") == 3  # 工作室④+节点④+增量更新器
+    assert adapter.count("pdAssetDownloadBtn(a)") == 2  # 更多菜单 helper+增量更新器（工作室/节点共用）
     # 批量：顶部按钮，无已就绪禁用明示
     assert "pdAssetsDownloadZipBtn" in adapter
     assert "assets/download-zip" in adapter

@@ -240,3 +240,48 @@ def test_regen_clears_stale_with_differentiation(tmp_path, monkeypatch):
     a2 = {x["file"]: x for x in
           product_drama.assets_status(p, "EP001")["assets"]}["01_张佳琳.jpg"]
     assert a2["prompt_stale"], a2
+
+
+def test_consent_once_then_auto_no_confirm(tmp_path, monkeypatch):
+    """确认一次后长期授权：剧本真变过期也自动刷新不再弹确认；
+    preview 明示 auto_approved。"""
+    p = _proj(tmp_path, monkeypatch)
+    pv = product_drama.generate_character_prompts(p, "EP001", preview=True)
+    assert pv["auto_approved"] is False
+    client = _CountingClient(_payload(p))
+    out = product_drama.ensure_character_prompts(
+        p, "EP001", confirm=True, client=client)
+    assert out["status"] == "generated" and client.calls == 1
+    pv = product_drama.generate_character_prompts(p, "EP001", preview=True)
+    assert pv["auto_approved"] is True
+    # 剧本真变 -> stale，未 confirm 也自动生成（已授权）
+    (p.root / "剧集" / "EP001" / "剧本.md").write_text(
+        TABLE + "\n新剧情：张佳琳翻身。\n", encoding="utf-8")
+    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "stale"
+    out = product_drama.ensure_character_prompts(p, "EP001", client=client)
+    assert out["status"] == "generated" and client.calls == 2
+    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "fresh"
+
+
+def test_hash_ignores_upload_timecode_negative_churn(tmp_path, monkeypatch):
+    """③挂载/时间码/负向小修不判差异化过期，不反复弹确认。"""
+    p = _proj(tmp_path, monkeypatch)
+    product_drama.generate_character_prompts(
+        p, "EP001", confirm=True, client=_Client(_payload(p)))
+    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "fresh"
+    doc = p.root / "剧集" / "EP001" / "视频提示词.md"
+    doc.write_text(PROMPTS.replace(
+        "分镜1（0-2s）", "分镜1（0:00-0:02）").replace(
+        "**上传素材**：图 1 = `s1_工厂.jpg`（场景首帧）、",
+        "**上传素材**：图 1 = `s1_工厂.jpg`（场景首帧）、图 9 = `x.jpg`（道具）、")
+        + "负向：不要字幕。\n", encoding="utf-8")
+    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "fresh"
+
+
+def test_frontend_cancel_session_and_auto_approved_wiring():
+    adapter = (Path(__file__).resolve().parent.parent / "web"
+               / "adapter.js").read_text(encoding="utf-8")
+    assert "cpAutoCancelled" in adapter
+    assert "sessionStorage.setItem(cpCancelKey" in adapter
+    assert "auto_approved" in adapter
+    assert "本会话不再提示" in adapter

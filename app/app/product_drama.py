@@ -459,6 +459,74 @@ def _duration_block_reason(seg: dict) -> str:
     return mm["message"] if mm and mm["blocking"] else ""
 
 
+_PRICE_PITCH_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:元|块钱|块|包|袋|盒|瓶|斤)"
+    r"|\d+\.\d+|包邮|下单|链接|六包|整整十|到手价|原价")
+
+
+def _is_price_pitch_scene(file: str, name: str = "") -> bool:
+    """场景文件名/名把产品价格话术当场景名（s9_山珍海味_9.9六包）。
+
+    广告场场景图应是环境空镜，产品包装关联上传原图
+    _ref_product.png，不 AI 生成带价格文字的场景图。"""
+    stem = Path(str(file or "")).stem
+    if not re.match(r"[sS]\d+[a-zA-Z]?_", stem):
+        return False
+    return bool(_PRICE_PITCH_RE.search(stem)
+                or _PRICE_PITCH_RE.search(str(name or "")))
+
+
+def _canonicalize_price_scenes(segments: list) -> None:
+    """存量③价格话术场景归一：同场合并为 s<场>_场景首帧 一张
+    环境空镜，段挂载同步改名去重；广告段补挂产品原图
+    _ref_product.png（包装不 AI 重绘）。④清单/批量/⑤同口径，
+    刷新即合并，批量不再生成价格场景图。"""
+    for s in segments:
+        scene_no = s.get("scene_no")
+        changed = False
+        uploads = []
+        seen = set()
+        for u in s.get("uploads") or []:
+            _was_price = _is_price_pitch_scene(u.get("file") or "",
+                                              u.get("name") or "")
+            if _was_price:
+                m = re.match(r"[sS](\d+)", Path(u["file"]).stem)
+                num = scene_no or (int(m.group(1)) if m else 0)
+                u = {**u, "file": f"s{num}_场景首帧.jpg",
+                     "name": "场景首帧", "code": f"s{num}_场景首帧.jpg"}
+                changed = True
+            if u["file"] in seen and _was_price:
+                # 只合并价格场景重复；普通重复挂载保留给格式校验/
+                # 一键修复明示，不在解析层静默吞掉
+                changed = True
+                continue
+            seen.add(u["file"])
+            uploads.append(u)
+        # 只在价格场景归一/明确广告标记时补挂产品原图：普通段台词
+        # 提到价格不等于产品出镜，避免误挂+提示词未引用图号报错
+        is_ad = changed or "【广告植入】" in (s.get("prompt") or "")
+        if is_ad and "_ref_product.png" not in seen:
+            uploads.append({"n": len(uploads) + 1,
+                            "file": "_ref_product.png",
+                            "code": "_ref_product.png",
+                            "source": "", "name": "产品包装原图"})
+            changed = True
+        if changed:
+            for i, u in enumerate(uploads, 1):
+                u["n"] = i
+            s["uploads"] = uploads
+            s["ref_counts"] = {**(s.get("ref_counts") or {}),
+                               "image": len(uploads)}
+            # 补挂的产品原图要在提示词里有图号引用（校验/模型同口径）
+            _pn = next((u["n"] for u in uploads
+                        if u["file"] == "_ref_product.png"), None)
+            if _pn and f"图{_pn}" not in (s.get("prompt") or "") \
+                    and f"图 {_pn}" not in (s.get("prompt") or ""):
+                s["prompt"] = (s.get("prompt") or "").rstrip() + \
+                    f"\n产品包装参考图{_pn}（产品包装原图），" \
+                    "包装外观与文字以原图为准，不重绘价格文字。"
+
+
 def parse_segment_prompts(text: str) -> dict:
     """解析《视频提示词.md》：通用负向词 + 逐段（上传素材/代码块/分镜时间戳）。
 
@@ -717,6 +785,7 @@ def parse_segment_prompts(text: str) -> dict:
     # ③横幅与⑤格式问题同口径提示改标题格式（2026-12-19 用户
     # 疑解析漏认标题——本例山珍海味原始标题与解析序列一致，
     # 乱序在文档本身；此警告防未来变体被静默吞段）
+    _canonicalize_price_scenes(segments)
     _event_starts = {pos for pos, _k, _h in events}
     unparsed_headings = []
     _in_code = False
@@ -752,7 +821,9 @@ def parse_segment_prompts(text: str) -> dict:
 # 出镜同理。单段参考图≤10（视频/音频≤5）与必挂冲突时优先主出镜
 # 人物+场景+产品，反应/背景/小道具取舍并在报告明示。
 _GENERIC_ASSET_NAMES = {"产品", "产品包装", "包装", "场景首帧", "场景",
-                        "人物", "角色", "道具", "产品图", "使用图"}
+                        "人物", "角色", "道具", "产品图", "使用图",
+                        "关键道具", "主要道具", "核心道具", "关键人物",
+                        "道具图", "场景图", "人物图", "设定图", "参考图"}
 _FILE_DOC_WORDS = ("协议", "合同", "报告", "通知书", "证明", "证书",
                    "账本", "收据", "发票", "单据", "文件", "文书")
 
@@ -1430,10 +1501,15 @@ def _scene_name_from_block(block: dict) -> str:
     for part in reversed(parts):
         if re.fullmatch(r"(?:第?\s*\d+\s*场|场\s*\d+)", part):
             continue
-        name = re.split(r"[·・]", part)[-1].strip()
-        name = re.sub(r"[\s/\\:：*?\"<>|]+", "", name)
-        if name:
-            return name[:20]
+        subs = [x.strip() for x in re.split(r"[·・]", part) if x.strip()]
+        # 地点优先：末段是价格话术（山珍海味9.9六包）时取地点段，
+        # 不把台词价格当场景名
+        subs.sort(key=lambda x: bool(_PRICE_PITCH_RE.search(x)))
+        for sub in subs:
+            name = re.sub(r"[\s/\\:：*?\"<>|]+", "", sub)
+            name = _PRICE_PITCH_RE.sub("", name).strip("_-")
+            if name and not _PRICE_PITCH_RE.search(name):
+                return name[:20]
     return ""
 
 
@@ -6051,14 +6127,63 @@ def _character_prompt_path(project_root: Path, ep: str) -> Path:
 
 
 def _character_prompt_source_hash(project_root: Path, ep: str) -> str:
+    """差异化源指纹：只认影响人物差异的内容。
+
+    ③的上传清单/时间码/负向行/挂载修复不改变人物差异，旧口径
+    全文哈希让每次③小修都判过期、反复弹付费确认。归一化去掉
+    这些易变行与空白，剧本/人物表/分镜画面真变才过期。"""
     h = hashlib.sha256()
     ep_dir = project_root / "剧集" / ep
     for fname in ("原剧本.md", "剧本.md", "视频提示词.md", "人物表.md"):
         f = ep_dir / fname
         h.update(fname.encode())
         if f.is_file():
-            h.update(f.read_bytes())
+            text = f.read_text(encoding="utf-8", errors="replace")
+            if fname == "视频提示词.md":
+                keep = []
+                for line in text.splitlines():
+                    t = line.strip()
+                    if t.startswith(("**上传素材**", "上传素材", "负向",
+                                     "音效", "风格")):
+                        continue
+                    t = re.sub(r"\d{1,2}:\d{2}(?::\d{2})?\s*[-–—~]\s*"
+                               r"\d{1,2}:\d{2}(?::\d{2})?", "", t)
+                    t = re.sub(r"[（(][^）)]*\d+(?:\.\d+)?\s*[-–—~]\s*"
+                               r"\d+(?:\.\d+)?\s*s[）)]", "", t)
+                    t = re.sub(r"[（(]\s*[）)]", "", t)
+                    t = re.sub(r"图\s*\d+", "", t)
+                    if t:
+                        keep.append(t)
+                text = "\n".join(keep)
+            h.update(re.sub(r"\s+", "", text).encode())
     return h.hexdigest()[:16]
+
+
+_CHARACTER_PROMPT_CONSENT_FILE = ".character-prompts-consent.json"
+
+
+def _character_prompt_consent(p, ep: str) -> dict:
+    """差异化付费确认的长期授权：用户确认过一次后同项目自动
+    刷新不再弹确认（默认自动口径），费用口径变化才需再确认。"""
+    path = p.root / "剧集" / ep / _CHARACTER_PROMPT_CONSENT_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001 无授权记录=未确认过
+        return {}
+
+
+def _record_character_prompt_consent(p, ep: str, model: str = "") -> None:
+    path = p.root / "剧集" / ep / _CHARACTER_PROMPT_CONSENT_FILE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(
+            {"approved": True, "model": model,
+             "ts": datetime.now(timezone.utc).astimezone()
+             .isoformat(timespec="seconds")},
+            ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:  # noqa: BLE001 授权落盘失败不阻塞生成
+        pass
 
 
 def character_prompt_cache(p, ep: str = "EP001") -> dict:
@@ -6254,6 +6379,8 @@ def generate_character_prompts(p, ep: str = "EP001", *,
                 "付费文本模型按 token 计费（输入约¥1/百万、输出约¥4/百万，"
                 "闲时），一份差异化提示词预计几分钱；确认后才调用",
                 "characters": files,
+                "auto_approved": bool(
+                    _character_prompt_consent(p, ep).get("approved")),
                 "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}",
                 "cache": character_prompt_cache(p, ep)}
     if suite == "muse":
@@ -6284,9 +6411,14 @@ def generate_character_prompts(p, ep: str = "EP001", *,
         return {"suite": "muse", "status": "muse_task",
                 "task_id": task_id,
                 "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}"}
-    if not confirm:
+    if not confirm and not _character_prompt_consent(p, ep).get("approved"):
         raise ValueError("付费文本生成差异化提示词需 confirm=true"
                          "（计费闸门）；先 preview 看模型与费用口径")
+    if confirm:
+        # 首次确认即长期授权：之后同项目自动刷新不再弹确认，
+        # 生成失败重试也不重复弹（费用口径不变）
+        _record_character_prompt_consent(
+            p, ep, "DeepSeek-V4.1-Flash（火山方舟）")
     if client is None:
         from .config import settings
         from .llm import LLMClient
@@ -6371,13 +6503,16 @@ def ensure_character_prompts(p, ep: str = "EP001", *, suite: str | None = None,
                     "cache": cache,
                     "note": "差异化提示词 Muse 任务已在排队，巡检回写后"
                             "自动生效；完成前人物图暂回落固定模板"}
-    elif not confirm:
+    elif not confirm and not _character_prompt_consent(p, ep).get("approved"):
         return {"status": "needs_confirm", "auto": True, "cache": cache,
                 "note": "付费文本自动生成差异化提示词需确认（含文本费"
                         "约几分钱，缓存后不再收）；未确认前回落固定模板"}
     try:
         out = generate_character_prompts(
-            p, ep, suite=suite, confirm=confirm, client=client)
+            p, ep, suite=suite,
+            confirm=confirm or bool(
+                _character_prompt_consent(p, ep).get("approved")),
+            client=client)
     except Exception as e:  # noqa: BLE001 失败明示回落，不阻塞其他图
         return {"status": "fallback", "auto": True,
                 "cache": character_prompt_cache(p, ep),
@@ -6392,6 +6527,79 @@ def ensure_character_prompts(p, ep: str = "EP001", *, suite: str | None = None,
     else:
         out["note"] = "差异化提示词已自动生成并缓存，后续零调用复用"
     return out
+
+
+_ASSET_SKIP_FILE = ".asset-skip.json"
+_OPTIONAL_MOUNTS_FILE = ".optional-mounts.json"
+
+
+def _ep_state_json(p, ep: str, fname: str) -> dict:
+    try:
+        data = json.loads((p.ep_dir(ep) / fname).read_text(
+            encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_ep_state_json(p, ep: str, fname: str, data: dict) -> None:
+    d = p.ep_dir(ep)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / fname).write_text(json.dumps(data, ensure_ascii=False, indent=1),
+                           encoding="utf-8")
+
+
+def asset_skip_files(p, ep: str = "EP001") -> set:
+    """④「不生成」清单：批量跳过不扣费、⑤挂载降级文字描述。"""
+    return {str(k) for k, v in _ep_state_json(
+        p, ep, _ASSET_SKIP_FILE).items() if v}
+
+
+def set_asset_skip(p, ep: str, file: str, skip: bool) -> dict:
+    file = Path(str(file or "")).name
+    if not file:
+        raise ValueError("缺文件名")
+    data = _ep_state_json(p, ep, _ASSET_SKIP_FILE)
+    if skip:
+        data[file] = True
+    else:
+        data.pop(file, None)
+    _write_ep_state_json(p, ep, _ASSET_SKIP_FILE, data)
+    return {"file": file, "skip_generate": bool(skip),
+            "note": ("已标记不生成：批量生成跳过不扣费，⑤引用段降级为"
+                     "文字描述由视频模型自行生成，可恢复生成"
+                     if skip else "已恢复生成：回到缺图/批量生成清单")}
+
+
+def optional_mounts(p, ep: str = "EP001") -> dict:
+    """⑤手动移除挂载清单 {段号: [文件名]}，可恢复重新挂载。"""
+    out = {}
+    for k, v in _ep_state_json(p, ep, _OPTIONAL_MOUNTS_FILE).items():
+        if isinstance(v, list):
+            out[str(k)] = [str(x) for x in v]
+    return out
+
+
+def set_segment_mount_optional(p, ep: str, index: int, file: str,
+                               optional: bool) -> dict:
+    file = Path(str(file or "")).name
+    if not file:
+        raise ValueError("缺文件名")
+    data = optional_mounts(p, ep)
+    cur = data.get(str(index), [])
+    if optional and file not in cur:
+        cur.append(file)
+    if not optional:
+        cur = [x for x in cur if x != file]
+    if cur:
+        data[str(index)] = cur
+    else:
+        data.pop(str(index), None)
+    _write_ep_state_json(p, ep, _OPTIONAL_MOUNTS_FILE, data)
+    return {"index": index, "file": file, "optional": bool(optional),
+            "note": ("已移除挂载：本段不再等这张图，提示词保留文字描述"
+                     "由视频模型自行生成，图号已同步，可恢复挂载"
+                     if optional else "已恢复挂载：本段重新引用这张设定图")}
 
 
 def assets_status(p, ep: str = "EP001") -> dict:
@@ -6554,9 +6762,9 @@ def assets_status(p, ep: str = "EP001") -> dict:
                                and not _prompt_template_only(
                                    parts["variable"]))
                            and (_prompt_template_only(system_raw)
-                                or (a["kind"] == "prop" and str(
-                                    note or "").startswith(
-                                        "提示词不完整")))),
+                                or (a["kind"] in ("prop", "scene")
+                                    and "提示词不完整" in str(
+                                        note or "")))),
                        "library_auto_linked": link.get("match") == "linked",
                        "library_source": link.get("source_path") or "",
                        "library_matched_by": link.get("matched_by") or "",
@@ -6631,7 +6839,13 @@ def assets_status(p, ep: str = "EP001") -> dict:
     else:
         assets.extend(orphans)
         unreferenced = []
-    missing = [a for a in assets if not a["exists"]]
+    _skip = asset_skip_files(p, ep)
+    for a in assets:
+        a["skip_generate"] = a["file"] in _skip
+    missing = [a for a in assets
+               if not a["exists"] and not a.get("skip_generate")]
+    skipped_missing = [a for a in assets
+                       if not a["exists"] and a.get("skip_generate")]
     from . import media as _media
     from .config import settings as _settings
     prov = _asset_image_provider()
@@ -6648,6 +6862,7 @@ def assets_status(p, ep: str = "EP001") -> dict:
         char_assets.append((_base, a.get("look_tag") or _tag))
     gaps = character_table_gaps(characters, char_assets)
     return {"assets": assets, "missing": missing,
+            "skipped_missing": skipped_missing,
             "unreferenced": unreferenced,
             "unreferenced_count": len(unreferenced),
             "unreferenced_file_count": sum(
@@ -6729,10 +6944,8 @@ def _asset_prompt(a: dict, cfg: dict, style: dict | None = None) -> str:
                 "包装正面清晰可读且与参考的商品原图完全一致，不改包装文字与版式，"
                 "写实摄影，无额外文字水印。")
     prop_name = _asset_display_name(a.get("file") or "", name)
-    if _is_file_doc(prop_name, a.get("file") or ""):
-        return (f"道具图：{prop_name}，文件纸张平铺特写，印刷标题与文字行"
-                "清晰成行、红色印章醒目，不出现可读个人信息，干净背景，"
-                "主体完整居中，无人物，无水印。")
+    # 无本体描述不套文件模板硬凑可生成：只剩模板空句，
+    # 由不完整闸门拦截/批量跳过，用户补描述后生成
     return f"道具图：{prop_name}，干净背景，主体完整，无文字无水印。"
 
 
@@ -6837,7 +7050,7 @@ def _seg_env_line(seg: dict) -> str:
     parts = []
     for line in (seg.get("prompt") or "").splitlines():
         line = line.strip()
-        if not line or line.startswith(("分镜", "音效", "风格")) \
+        if not line or line.startswith(("分镜", "音效", "风格", "负向")) \
                 or "人物形象参考" in line or "场景参考" in line:
             if parts:
                 break
@@ -6845,6 +7058,8 @@ def _seg_env_line(seg: dict) -> str:
         parts.append(line)
     keep = [c for c in _clauses("。".join(parts))
             if not re.search(r"\d+(?:\.\d+)?\s*秒|分镜|节奏", c)
+            and not c.startswith("负向")
+            and not any(w in c for w in ("不要字幕", "不要水印", "负向："))
             and c not in ("写实电影感短剧", "写实电影感", "电影感短剧")]
     return "，".join(dict.fromkeys(keep))
 
@@ -6852,6 +7067,57 @@ def _seg_env_line(seg: dict) -> str:
 def _seg_style_line(seg: dict) -> str:
     m = re.search(r"^风格\s*[:：]\s*(.+)$", seg.get("prompt") or "", re.M)
     return _clean_desc(m.group(1)) if m else ""
+
+
+
+# 道具本体描述判定（2026-12-19 山珍海味小罐实测）：引用段里提到
+# 道具的子句多是人物动作句（岳小满把小罐举到胸前/又看了一眼
+# 小罐/拿干布擦外壁），旧提取照单全收凑成提示词，主体还是泛称
+# 「关键道具」。口径与转让协议一致：提取不到材质/形状/颜色/状态
+# 等物体本体描述 = 提示词不完整，单张拦截、批量跳过不扣费，
+# 不拿动作句或资产名模板硬凑到可生成。
+_PROP_BODY_WORDS = (
+    "陶", "瓷", "木", "竹", "铁", "铜", "铝", "塑料", "玻璃", "纸",
+    "布", "皮", "石", "陶瓷", "金属", "不锈钢", "搪瓷", "瓦", "藤",
+    "圆", "方", "长", "扁", "粗", "细", "厚", "薄", "大", "小",
+    "旧", "新", "破", "裂", "缺口", "磨损", "斑驳", "锈", "脏",
+    "沾", "粘", "粉", "灰", "油", "水渍", "划痕", "凹", "凸",
+    "红", "黑", "白", "黄", "绿", "蓝", "灰色", "褐", "金", "银",
+    "罐口", "罐身", "罐盖", "瓶口", "瓶身", "盖子", "把手", "提手",
+    "外壁", "内壁", "表面", "边缘", "底部", "顶部", "封口", "标签",
+    "印章", "红章", "落款", "签名", "字迹", "印刷", "手写", "摊开",
+    "平铺", "折叠", "卷起", "系着", "绑着", "装满", "盛着", "空着",
+    "现金", "钞票", "硬币", "钥匙", "锁", "绳", "线", "针", "刀",
+    "碗", "盘", "杯", "壶", "锅", "篮", "筐", "袋", "箱", "盒",
+    "信封", "地址条", "单据", "票据", "协议", "合同", "账本")
+_PROP_ACTION_WORDS = (
+    "把", "拿", "举", "看", "擦", "握", "抱", "递", "推", "拉",
+    "放下", "打开", "关上", "拎", "提着", "端着", "捧", "摸", "碰",
+    "转身", "走", "跑", "站", "坐", "蹲", "说", "喊", "笑", "哭",
+    "盯", "望", "瞥", "伸手", "抬手", "低头", "抬头", "点头",
+    "摇头", "胸前", "手里", "手中", "怀里", "肩上", "背上")
+
+
+def _prop_body_clause(clause: str, keys: list, char_names: set) -> bool:
+    """子句是否含道具本体描述（材质/形状/颜色/状态），非人物动作。"""
+    c = str(clause or "").strip()
+    if not c or c.startswith("负向") or "不要字幕" in c:
+        return False
+    if any(n and n in c for n in char_names):
+        return False
+    if any(w in c for w in _PERSON_WORDS):
+        return False
+    # 动作句：含动作词且本体词不足两个，判动作不判本体
+    body_hits = [w for w in _PROP_BODY_WORDS if w in c]
+    if any(w in c for w in _PROP_ACTION_WORDS) and len(body_hits) < 2:
+        return False
+    if not body_hits:
+        return False
+    # 只有资产名本身（如「小罐」含罐）不算本体描述，
+    # 须另有材质/状态/颜色等修饰
+    key_chars = set("".join(keys))
+    extra = [w for w in body_hits if not set(w) <= key_chars]
+    return bool(extra)
 
 
 def summarize_asset_prompt(a: dict, parsed: dict | None,
@@ -6907,15 +7173,20 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             if best > 0:
                 segs = [s for sc, s in scored if sc == best]
         seg_scene = next((s["scene"] for s in segs if s.get("scene")), "")
-        scene_name = disp if disp not in _GENERIC_ASSET_NAMES else \
-            (seg_scene or disp)
+        if _PRICE_PITCH_RE.search(seg_scene):
+            seg_scene = re.split(r"[·・]", seg_scene)[0].strip()
+        scene_name = disp if disp not in _GENERIC_ASSET_NAMES \
+            and not _PRICE_PITCH_RE.search(disp) else \
+            (seg_scene or "场景首帧")
         env = list(dict.fromkeys(
-            x for x in (_seg_env_line(s) for s in segs) if x))[:2]
+            x for x in (_seg_env_line(s) for s in segs)
+            if x and not _PRICE_PITCH_RE.search(x)))[:2]
         elems: list[str] = []
         for s in segs:
             for sh in s.get("shots") or []:
                 for c in _clauses(sh["text"]):
                     if any(w in c for w in _ENV_WORDS) \
+                            and not _PRICE_PITCH_RE.search(c) \
                             and not any(n in c for n in char_names) \
                             and not any(w in c for w in _PERSON_WORDS) \
                             and c not in elems:
@@ -6938,7 +7209,11 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             ("光线色调：" + style) if style else "",
             "严格空镜：画面中没有任何人物、无人脸、无人影、无手部特写，"
             "不要出现任何角色，无文字无水印"] if x)
-        note = "" if (env or elems) else (
+        # 场景名本身是明确地点（客厅/卫生院走廊）即有环境主体，
+        # 可生成空镜；只有泛称/某地且无环境要素才不完整拦截
+        _generic_scene = scene_name in _GENERIC_ASSET_NAMES or \
+            scene_name in ("某地", "场景", "地点", "室内", "室外")
+        note = "" if (env or elems or not _generic_scene) else (
             "提示词不完整：引用段里没提取到场景环境描述，"
             "请在差异框补充地点/时间/光线/陈设再生成")
         return body + "。", note
@@ -7052,9 +7327,10 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
         if env:
             body = body.rstrip("。") + f"。使用场景环境：{env}。"
         return body, ""
-    # 道具：取引用段里提到该物件的描述子句。长名逐字匹配不到时
-    # 用词干/去「道具」后缀核心词的后缀简称模糊匹配（作坊转让协议
-    # 道具→转让协议→协议），长词优先，防只剩资产名空提示词
+    # 道具：只取物体本体描述子句（材质/形状/颜色/状态），人物
+    # 动作句一律过滤；提取不到 = 提示词不完整拦截/批量跳过，
+    # 不拿动作句或模板硬凑。长名逐字匹配不到时用词干简称模糊
+    # 匹配（作坊转让协议道具→转让协议→协议），长词优先。
     disp = _asset_display_name(a.get("file") or "", name)
     keys = []
     for cand in (disp, _stem_descriptive(a.get("file") or "")):
@@ -7066,44 +7342,49 @@ def summarize_asset_prompt(a: dict, parsed: dict | None,
             suffix = cand[i:]
             if len(suffix) >= 2 and suffix not in keys:
                 keys.append(suffix)
+        # 核心名词单字（小罐→罐）：本体描述常写陶罐/罐口，
+        # 不逐字含资产名；单字只作本体子句匹配，不单独判完整
+        if len(cand) >= 2 and cand[-1] not in keys:
+            keys.append(cand[-1])
     keys.sort(key=len, reverse=True)
     clues, clue_segs = [], []
     for s in segs:
         for sh in s.get("shots") or []:
             clauses = _clauses(sh["text"])
-            for i, c in enumerate(clauses):
-                if any(k in c for k in keys):
-                    # 同镜相邻子句一并取（协议旁的现金/红章），
-                    # 人物/台词子句剔除
-                    for j in (i, i - 1, i + 1, i + 2):
-                        if 0 <= j < len(clauses):
-                            cc = clauses[j]
-                            if cc not in clues and (j == i or _is_file_doc(disp, a.get("file") or "") or any(w in cc for w in ("现金", "红章", "印章", "纸", "木案", "桌", "旁边", "压", "盖", "落款", "票据"))) and not any(
-                                    w in cc for w in _PERSON_WORDS) \
-                                    and "说" not in cc:
-                                clues.append(cc)
-                    if s not in clue_segs:
-                        clue_segs.append(s)
-    clues.sort(key=lambda c: -max(
-        (len(k) for k in keys if k in c), default=0))
+            for i, cl in enumerate(clauses):
+                if not any(k in cl for k in keys):
+                    continue
+                # 本句与相邻子句都须过本体判定（协议旁现金/红章
+                # 这类物体状态可留，人物动作句不留）
+                for j in (i, i - 1, i + 1, i + 2):
+                    if 0 <= j < len(clauses):
+                        cc = clauses[j]
+                        if cc not in clues and _prop_body_clause(
+                                cc, keys, char_names):
+                            clues.append(cc)
+                            if s not in clue_segs:
+                                clue_segs.append(s)
+    clues.sort(key=lambda cl: -max(
+        (len(k) for k in keys if k in cl), default=0))
     env = next((_seg_env_line(s) for s in clue_segs
-                if _seg_env_line(s)), "")
+                if _seg_env_line(s)), "") if clues else ""
     body = f"道具图：{disp}"
     if clues:
         body += "，" + "；".join(clues[:3])
     if env:
         body += f"。所处环境：{env}"
-    if _is_file_doc(disp, a.get("file") or ""):
+    if clues and _is_file_doc(disp, a.get("file") or ""):
         body += ("。文件纸张平铺特写，印刷标题与文字行清晰成行、"
                  "红色印章醒目，不出现可读个人信息，干净背景，"
                  "主体完整居中，无人物，无水印。")
     else:
         body += "。干净背景，主体完整居中，无人物，无文字无水印。"
     note = "" if clues else (
-        "提示词不完整：引用段里没提取到该道具的描述，"
-        "请在差异框补充材质/形状/颜色再生成")
+        "提示词不完整：引用段里没提取到该道具的本体描述"
+        "（材质/形状/颜色/状态），人物动作句不算描述，"
+        "请在差异框补充材质/形状/颜色再生成；"
+        "批量生成将跳过本张不扣费")
     return body, note
-
 
 def _pending_character_table_task(p, ep: str):
     """已有补生成人物表 Muse 任务排队/生成中则复用，不重复建
@@ -7379,7 +7660,15 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     home = asset_home(p.root, ep)
     pool = status["assets"] if force else status["missing"]
     todo = _dedupe_assets_by_file(
-        [a for a in pool if not files or a["file"] in files])
+        [a for a in pool if not a.get("skip_generate")
+         and (not files or a["file"] in files)])
+    _skip_results = [{**a, "status": "skipped_not_generate",
+                      "note": "已标记不生成，批量跳过未计费；"
+                              "⑤降级文字描述，可恢复生成"}
+                     for a in status["assets"]
+                     if a.get("skip_generate")
+                     and (not files or a["file"] in files)
+                     and (force or not a["exists"])]
     # 生成时校验前置（步骤可任意打开）：缺③段提示词/缺商品图整批先拦，
     # 不建孤儿任务、不计费；单张重生（files 指定）不受段提示词缺失影响。
     if not status["segment_count"] and not files:
@@ -7411,7 +7700,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             status = assets_status(p, ep)
             pool = status["assets"] if force else status["missing"]
             todo = _dedupe_assets_by_file(
-                [a for a in pool if not files or a["file"] in files])
+                [a for a in pool if not a.get("skip_generate")
+                 and (not files or a["file"] in files)])
     # 批量整批统一通道：确认框选的 provider/model 在此校验后全批共用；
     # Muse 套不走付费通道，provider/model 忽略
     if suite != "muse":
@@ -7437,7 +7727,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
         if all(x["file"] != a["file"] for x in _ordered):
             _ordered.append(a)
     todo = _ordered
-    results = []
+    results = list(_skip_results)
     stopped = None
     for a in todo:
         # 空提示词拦截：只剩模板空句/道具无描述的图不生成不扣费，
@@ -7643,8 +7933,19 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                                     "note": "已生成待下载：点重新下载"
                                             "不重新生成不重复扣费"})
                     continue
-                # 单张失败不中断整批：记失败原因继续下一张，失败卡可单独重试
-                results.append({**a, "status": "failed", "error": str(e)})
+                # 单张失败不中断整批：记失败原因继续下一张，失败卡可单独重试。
+                # 网络异常状态不明：可能已提交已扣费，明示先看卡片
+                # 「重新下载」入口/平台流水，不要直接重试生成重复扣费
+                _err = str(e)
+                _note = ("网络异常状态不明：若卡片出现「重新下载」"
+                         "先点它找回（不重复扣费）；没有入口再查平台"
+                         "流水确认未扣费后重试生成"
+                         if any(w in _err for w in (
+                             "网络", "连接", "超时", "timeout",
+                             "Connection", "URLError", "502", "503"))
+                         else "生成失败未落图，可单独重试生成")
+                results.append({**a, "status": "failed", "error": _err,
+                                "note": _note})
                 continue
             src = Path(res["output_path"])
             dst = home / a["file"]
@@ -9169,7 +9470,45 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
             s, home=home, project_root=p.root, characters=characters,
             asset_kind_fn=asset_kind,
             max_refs=limits["image"] if model != "h3" else 0)
-        missing = resolved["missing"]
+        # 可选挂载降级：手动移除/④不生成/道具缺图默认降级为文字
+        # 描述由视频模型自行生成，不阻断；人物/场景/产品缺图仍
+        # 阻断（手动移除需前端风险确认）。移除后 refs 重编号，
+        # prompt_submit 里被移除图号换成资产名文字，保留描述。
+        _opt_manual = set(optional_mounts(p, ep).get(
+            str(s["index"]), []))
+        _skip_files = asset_skip_files(p, ep)
+        _degraded = []
+        _kept_refs = []
+        for _r in resolved["refs"]:
+            _reason = ""
+            if _r["file"] in _opt_manual:
+                _reason = "manual"
+            elif _r["file"] in _skip_files:
+                _reason = "skip_generate"
+            elif not _r["exists"] and _r["kind"] == "prop":
+                _reason = "prop_missing"
+            if _reason:
+                _degraded.append({**_r, "reason": _reason})
+            else:
+                _kept_refs.append(_r)
+        for _i, _r in enumerate(_kept_refs, 1):
+            _r["n"] = _i
+        resolved["refs"] = _kept_refs
+        missing = [r["file"] for r in _kept_refs if not r["exists"]]
+        _prompt_submit = s.get("prompt") or ""
+        for _r in _degraded:
+            _label = _r.get("name") or Path(_r["file"]).stem
+            _prompt_submit = re.sub(
+                r"(?:参考|形象参考|场景参考)?\s*(?:图|图片)\s*"
+                + str(_r.get("src_n") or _r.get("n") or "")
+                + r"(?:\s*[（(][^）)]*[）)])?",
+                _label, _prompt_submit)
+        if _degraded:
+            _prompt_submit = _prompt_submit.rstrip() + (
+                "\n以下道具/素材无参考图，按文字描述自行生成："
+                + "、".join((_r.get("name")
+                             or Path(_r["file"]).stem)
+                            for _r in _degraded) + "。")
         if model == "h3":
             scene_refs = [r for r in resolved["refs"] if r["kind"] == "scene"]
             missing = [r["file"] for r in scene_refs if not r["exists"]]
@@ -9203,6 +9542,8 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
             dl_missing.append(s["index"])
         _m = mount["segments"].get(s["index"], {})
         segments.append({**s, "uploads": uploads, "missing": missing,
+                         "missing_optional": _degraded,
+                         "prompt_submit": _prompt_submit,
                          "duration_out_of_range": bool(
                              _duration_range_block_reason(s)),
                          "duration_range_reason":
@@ -9693,7 +10034,7 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     # ⑤视频提示词带当前画风（段提示词已含风格块时 apply 内部不重复堆叠）；
     # 图号按实际传入参考图重写（超限舍弃后顺移，清单与传入一致）
     from . import pd_looks as _looks
-    prompt = _looks.rewrite_ref_numbers(seg["prompt"], seg.get("refs") or [],
+    prompt = _looks.rewrite_ref_numbers(seg.get("prompt_submit") or seg["prompt"], seg.get("refs") or [],
                                         word=spec["ref_word"])
     prompt = _styles.apply_style_to_prompt(prompt, _style)
     if instruction.strip():
@@ -9955,7 +10296,7 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
         raise ValueError(_duration_range_block_reason(seg)
                          .replace("⑤已拦截不提交不扣费", "建任务已拦截"))
     from . import pd_looks as _looks
-    prompt = _looks.rewrite_ref_numbers(seg["prompt"], seg.get("refs") or [],
+    prompt = _looks.rewrite_ref_numbers(seg.get("prompt_submit") or seg["prompt"], seg.get("refs") or [],
                                         word="图")
     prompt = prompt_with_negatives(prompt, status["negative"])
     refs = [{"path": r["path"], "role": "reference_image",
