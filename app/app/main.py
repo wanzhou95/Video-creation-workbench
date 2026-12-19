@@ -2257,7 +2257,7 @@ def product_drama_settings(pid: str):
                 product_drama.load_segments(p.root, "EP001"), target, model,
                 characters=product_drama.load_character_table(
                     p.root, "EP001")["characters"],
-                script_text=_script),
+                script_text=_script, duration_source=_dur),
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
             "text_models": settings.text_channel_options(),

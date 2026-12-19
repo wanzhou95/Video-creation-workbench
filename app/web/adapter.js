@@ -7322,6 +7322,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       : '';
     const anchorTxt = c.anchor_warning
       ? '，⚠ ' + c.anchor_warning.message : '';
+    const durSrcTxt = (c.duration_source && c.duration_source.label)
+      ? '，' + c.duration_source.label : '';
     const durWarnTxt = c.duration_warning
       ? '<div style="font-weight:400;font-size:12px;margin-top:4px">⚠ ' +
         esc(c.duration_warning) + '</div>' : '';
@@ -7339,9 +7341,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     }
     if (c.complete && !mountTxt && !overTxt && !speechTxt && !anchorTxt && !simDlgTxt)
       return '<div class="hint" style="margin-top:6px;color:#7ee2a0">✅ 台词全覆盖·无重复：' +
-        c.actual_count + ' 段 · 实际' + c.total_seconds + 's（目标参考' + c.target_seconds + 's）' + covTxt + negTxt + '</div>' + durWarnTxt;
+        c.actual_count + ' 段 · 实际' + c.total_seconds + 's（目标参考' + c.target_seconds + 's' + durSrcTxt + '）' + covTxt + negTxt + '</div>' + durWarnTxt;
     if (c.complete) return box('✅ 台词全覆盖·无重复：' + c.actual_count + ' 段 · 实际' +
-      c.total_seconds + 's（目标参考' + c.target_seconds + 's）' + extraTxt + negTxt + mountTxt + overTxt + durWarnTxt +
+      c.total_seconds + 's（目标参考' + c.target_seconds + 's' + durSrcTxt + '）' + extraTxt + negTxt + mountTxt + overTxt + durWarnTxt +
       '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
       '漏挂可一键补挂（旧版备份历史/，不计费）或忽略直接去⑤生成；' +
       '超限段⑤提交会被拦截，须回③拆段或减挂</div>');
@@ -7370,7 +7372,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       : '续写补齐台词';
     if (!c.missing_count) {
       return box('⚠ ③未完成：唯一段号已有 ' + c.actual_count +
-        ' 段 · 实际' + c.total_seconds + 's（目标参考' + c.target_seconds + 's）' +
+        ' 段 · 实际' + c.total_seconds + 's（目标参考' + c.target_seconds + 's' + durSrcTxt + '）' +
         extraTxt + dupTxt + phTxt + negTxt + mountTxt + overTxt + cleanupBtn +
         '<div style="font-weight:400;font-size:12px;margin-top:4px">' +
         '正文/台词重复请用下方「删除指定段」删超出段（预览后确认，段号重排+登记迁移）' +
@@ -7379,7 +7381,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     }
     return box('⚠ 台词/场次未覆盖完整：唯一段号已有 ' + c.actual_count +
       ' 段 · 实际' + c.total_seconds + 's（目标参考' + c.target_seconds +
-      's，偏差不凑数），只续写缺失台词/场次约 ' +
+      's' + durSrcTxt + '，偏差不凑数），只续写缺失台词/场次约 ' +
       c.missing_count + ' 段（' + pdMissingText(c) + '，单段 ' +
       (c.duration_min || 5) + '–' + (c.duration_max || 28) + 's 由台词量+情绪语速定）' +
       extraTxt + dupTxt + phTxt + negTxt + mountTxt + overTxt +
@@ -7890,7 +7892,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           `<select class="select" id="pdModel">${pdModelOptions(d.models, 'seedance-2.5')}</select>`;
         if (insp && document.activeElement !== insp) insp.value = cfg.inspiration || '';
         if (durEl && document.activeElement !== durEl)
-          durEl.value = (cfg.target_seconds && cfg.target_seconds_manual !== false)
+          durEl.value = (cfg.target_seconds && cfg.target_seconds_manual === true)
             ? cfg.target_seconds / 60 : '';
         const modelEl = root.querySelector('#pdModel');
         if (modelEl) modelEl.addEventListener('change', syncDur);
@@ -8148,7 +8150,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           await runStage('segment-prompts', '段提示词续写补齐', contBtn, { ep,
             instruction: '续写补齐：唯一段号已有 ' + c.actual_count +
               ' 段（实际' + c.total_seconds + 's，目标参考' + c.target_seconds +
-              's，偏差不凑数），只 append 缺失台词/场次的 ' +
+              's' + ((c.duration_source && c.duration_source.label) ? '，' + c.duration_source.label : '') + '，偏差不凑数），只 append 缺失台词/场次的 ' +
               pdMissingText(c) +
               '，已存在的段号禁止重写/重复追加、禁止复制已有段正文，每批最多 6 段，' +
               '单段5–28s由台词量+情绪语速定（禁止默认12s锚定）、段头标秒数+起止时间码、' +

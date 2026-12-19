@@ -1432,7 +1432,8 @@ DIALOGUE_RULE_BLOCK = """【台词完整+语速·硬规则】
 def segment_completeness(parsed: dict, target_seconds: float,
                          model: str = "wan3",
                          characters: dict | None = None,
-                         script_text: str | None = None) -> dict:
+                         script_text: str | None = None,
+                         duration_source: dict | None = None) -> dict:
     """③完整性对照（2026-12-18 新口径）。
 
     完成条件 = 台词全覆盖（有②可提取对白时）+ 无正文完全重复 +
@@ -1517,7 +1518,10 @@ def segment_completeness(parsed: dict, target_seconds: float,
     duration_warning = ""
     if actual and abs(deviation) > tolerance:
         duration_warning = (
-            f"实际总时长{total:g}s，目标{target:g}s，偏差{deviation:+g}s"
+            f"实际总时长{total:g}s，目标{target:g}s"
+            + (f"（{(duration_source or {}).get('label')}）"
+               if (duration_source or {}).get("label") else "")
+            + f"，偏差{deviation:+g}s"
             f"（{'台词量超出/段时长偏长' if deviation > 0 else '台词量不足/段时长偏短'}）；"
             "总时长是台词自然结果，不靠改语速/复制段/拉长空镜凑数，"
             "调整只能拆合分镜、增删无台词动作镜或回②改剧本")
@@ -1530,6 +1534,7 @@ def segment_completeness(parsed: dict, target_seconds: float,
             "missing_scenes": missing_scenes,
             "over_count": 0,
             "target_seconds": target, "total_seconds": total,
+            "duration_source": duration_source or {},
             "remaining_seconds": remaining,
             "duration_deviation": deviation,
             "duration_warning": duration_warning,
@@ -1924,12 +1929,15 @@ def effective_target_seconds(cfg: dict, script_text: str | None = None) -> dict:
     """时长口径：手动填写 > 参考视频实际 > 剧本标注/台词估算 > 系统默认。
 
     手动值默认空：新建/①留空不存手动值，自动按上传实际时长；
-    手动填了才覆盖实际并明示。已有已填值保留（无标记旧值不擅自清除）；
-    清空（manual=False）后回实际来源。灵感原创未填用系统默认约10分钟。
+    手动填了才覆盖实际并明示。无手动标记的旧 target_seconds 多为
+    旧版默认600（如团2），不算手动填写，不得覆盖上传剧本/参考视频
+    实际时长（2026-12-19 用户定：以上传剧本为准）；只有
+    target_seconds_manual=True 的明确填写才覆盖。灵感原创未填用
+    系统默认约10分钟。
     """
     cfg = cfg or {}
     manual = float(cfg.get("target_seconds") or 0)
-    has_manual = manual > 0 and cfg.get("target_seconds_manual") is not False
+    has_manual = manual > 0 and cfg.get("target_seconds_manual") is True
     ref = cfg.get("reference") if isinstance(cfg.get("reference"), dict) else {}
     actual, src, label = 0.0, "", ""
     if ref.get("duration"):
@@ -5926,11 +5934,11 @@ def _rewrite_report(p, ep: str, indices: list[int],
     parsed = parse_segment_prompts(merged)
     cfg = p.product_drama() or {}
     script = load_script_text(p.root, ep)
+    _dur = effective_target_seconds(cfg, script)
     comp = segment_completeness(
-        parsed, float(cfg.get("target_seconds")
-                      or DEFAULT_TARGET_SECONDS), "seedance-2.5",
+        parsed, _dur["seconds"], "seedance-2.5",
         characters=load_character_table(p.root, ep)["characters"],
-        script_text=script)
+        script_text=script, duration_source=_dur)
     old_assets = {a["file"] for a in
                   extract_assets(parse_segment_prompts(text))}
     new_assets = [a for a in extract_assets(parsed)
@@ -5965,10 +5973,10 @@ def _rewrite_instruction(p, ep: str, indices: list[int],
     parsed = parse_segment_prompts(text)
     assets = extract_assets(parsed)
     script = load_script_text(p.root, ep)
+    _dur = effective_target_seconds(p.product_drama() or {}, script)
     comp = segment_completeness(
-        parsed, float((p.product_drama() or {}).get("target_seconds")
-                      or DEFAULT_TARGET_SECONDS), "seedance-2.5",
-        script_text=script)
+        parsed, _dur["seconds"], "seedance-2.5",
+        script_text=script, duration_source=_dur)
     missing = comp["dialogue_coverage"]["missing"]
     return (
         f"重写指定段：只重写段{indices}，段号不变，只输出这些段的"
@@ -6191,14 +6199,15 @@ def _delete_segments_plan(p, ep: str, spec) -> dict:
     new_parsed = parse_segment_prompts(out)
     script = load_script_text(p.root, ep)
     cfg = p.product_drama() or {}
-    target = float(cfg.get("target_seconds") or DEFAULT_TARGET_SECONDS)
+    _dur = effective_target_seconds(cfg, script)
+    target = _dur["seconds"]
     chars = load_character_table(p.root, ep)["characters"]
     comp_before = segment_completeness(
         parsed, target, "seedance-2.5", characters=chars,
-        script_text=script)
+        script_text=script, duration_source=_dur)
     comp_after = segment_completeness(
         new_parsed, target, "seedance-2.5", characters=chars,
-        script_text=script)
+        script_text=script, duration_source=_dur)
     reg = _load_seg_registry(p.root, ep)
     stale_keys = [k for k in reg if str(k).isdigit()
                   and int(k) > len(segs)]
@@ -6405,10 +6414,10 @@ def _segment_prompt_upload_summary(p, ep: str, text: str, filename: str,
                                script_text=_script)
     _mount = segment_mount_report(parsed, _chars0, model)
     _cfg = p.product_drama() or {}
+    _dur = effective_target_seconds(_cfg, _script)
     _comp = segment_completeness(
-        parsed, float(_cfg.get("target_seconds")
-                      or DEFAULT_TARGET_SECONDS), model,
-        characters=_chars0, script_text=_script)
+        parsed, _dur["seconds"], model,
+        characters=_chars0, script_text=_script, duration_source=_dur)
     # 导入后旧图去向预览：未被新③引用的设定图转入④未引用折叠区
     from . import pd_looks as _looks2
     _chars = load_character_table(p.root, ep)["characters"]
@@ -6751,10 +6760,10 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
     mount = segment_mount_report(parsed, characters, model)
     limits = mount["ref_limits"]
     _script = load_script_text(p.root, ep)
+    _dur = effective_target_seconds(cfg, _script)
     _comp = segment_completeness(
-        parsed, float(cfg.get("target_seconds")
-                      or DEFAULT_TARGET_SECONDS), model,
-        characters=characters, script_text=_script)
+        parsed, _dur["seconds"], model,
+        characters=characters, script_text=_script, duration_source=_dur)
     _speech = speech_rate_report(parsed)
     _dup_indices = {i for g in _comp["duplicate_bodies"]["exact_groups"]
                     for i in g["indices"]}
