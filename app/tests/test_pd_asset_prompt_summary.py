@@ -404,4 +404,5 @@ def test_asset_skip_batch_and_segment_degrade(tmp_path, monkeypatch):
     js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
           ).read_text(encoding="utf-8")
     assert "pdAssetMoreHtml" in js and "data-pd-asset-skip" in js
-    assert "更多 ▾" in js and "恢复挂载" in js and "移除挂载" in js
+    assert "data-asset-btn-row" in js and "更多 ▾" not in js
+    assert "恢复挂载" in js and "移除挂载" in js

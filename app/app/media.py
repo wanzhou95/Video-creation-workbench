@@ -1428,6 +1428,33 @@ _SEEDREAM_SIZE = {"9:16": "1584x2816", "16:9": "2816x1584", "1:1": "2048x2048",
                   "4:3": "2368x1776", "4:5": "1664x2080", "21:9": "3136x1344"}
 
 
+def image_network_error_text(e, provider="图片服务") -> str:
+    """生图网络异常中文化：不外露原始英文/URL/主机名。"""
+    s = str(e or "")
+    if _image_connect_failed(e):
+        return (f"{provider}网络异常：连接未建立，请求未提交、未扣费，"
+                "可直接重试生成")
+    if any(k in s for k in ("ConnectionReset", "ReadTimeout", "timed out",
+                            "Connection aborted", "RemoteDisconnected",
+                            "HTTPSConnectionPool", "Max retries")):
+        return (f"{provider}网络异常：连接中断，生成状态不明，可能已提交"
+                "扣费。先点「重新下载」或查平台流水确认未扣费，"
+                "再重试生成，不要直接重复生成")
+    return f"{provider}请求失败：网络或服务异常，状态不明，先查平台流水再重试"
+
+
+def _image_connect_failed(e) -> bool:
+    """仅连接从未建立（DNS/拒连/连接超时）才保证未提交，可安全重试。"""
+    s = str(e or "")
+    name = type(e).__name__
+    if name == "ConnectTimeout":
+        return True
+    return any(k in s for k in ("NewConnectionError",
+                                "Failed to establish a new connection",
+                                "NameResolutionError", "getaddrinfo failed",
+                                "Connection refused", "积极拒绝"))
+
+
 def _run_image_volcengine(prompt, *, pid, ep, aspect_ratio, image_model, shot,
                           anchor_label, out_dir, node_type, reference_image=None) -> dict:
     """火山方舟 Seedream 生图：文生图/参考图生图，¥0.12/张，输入图免费。
@@ -1465,16 +1492,32 @@ def _run_image_volcengine(prompt, *, pid, ep, aspect_ratio, image_model, shot,
             mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
                     ".bmp": "image/bmp"}.get(ref.suffix.lower(), "image/png")
             payload["image"] = f"data:{mime};base64," + base64.b64encode(ref.read_bytes()).decode()
-        r = requests.post(f"{settings.ark_base_url}/images/generations", json=payload,
-                          headers={"Authorization": f"Bearer {settings.ark_api_key}",
-                                   "Content-Type": "application/json"}, timeout=300)
+        # 自动重试一次仅限连接未建立（保证未提交未扣费）；连接重置/
+        # 读超时状态不明不自动重试，防重复扣费。
+        for _attempt in range(2):
+            try:
+                r = requests.post(
+                    f"{settings.ark_base_url}/images/generations",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {settings.ark_api_key}",
+                             "Content-Type": "application/json"}, timeout=300)
+                break
+            except Exception as _e:  # noqa: BLE001
+                if _attempt == 0 and _image_connect_failed(_e):
+                    time.sleep(2)
+                    continue
+                raise
         data = r.json()
     except MediaError:
         _update_job(run_id, status="failed", error="参考图不存在")
         raise
     except Exception as e:  # noqa: BLE001
-        _update_job(run_id, status="failed", error=str(e)[:300])
-        raise MediaError(f"火山 Seedream 图片请求异常: {e}", submitted=False)
+        # 原始英文异常不外露/不落卡：连接未建立=未提交未扣费；
+        # 连接重置/读超时=状态不明，可能已提交扣费，禁止自动重试，
+        # 先查平台流水/重新下载确认再手动重试。
+        _msg = image_network_error_text(e, "火山 Seedream")
+        _update_job(run_id, status="failed", error=_msg)
+        raise MediaError(_msg, submitted=False)
     err = data.get("error") or {}
     if err:
         _update_job(run_id, status="failed",
