@@ -209,8 +209,11 @@ def test_history_args_no_copyable_text():
         "path": "剧集/EP001/视频提示词.md", "mode": "append",
         "content": "正文" * 500})
     args = _history_args(tc)
-    assert "content" not in args
-    # 不留 content_omitted 标记：模型会模仿成缺 content 空调用耗轮
+    # 历史形状必须带 content 字段：只留 path/mode 时模型照抄成
+    # 缺 content 空调用（山珍海味②③连发空调用到无进展早停）；
+    # 占位串带系统标记，抄回会被占位剔除拒绝，不进正文
+    assert set(args) == {"path", "mode", "content"}
+    assert "系统占位" in args["content"]
     assert "content_omitted" not in args and "content_chars" not in args
     assert "历史参数已省略" not in str(args)
 

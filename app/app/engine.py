@@ -245,7 +245,10 @@ class _Toolkit:
 
     def __init__(self, project: Project, ep: str, stage: Stage, duration_range: tuple[int, int] | None = None,
                  cancel_event=None, require_overwrite_first: bool = False,
-                 continue_mode: bool = False):
+                 continue_mode: bool = False,
+                 segment_plan: dict | None = None,
+                 implant_plan: dict | None = None,
+                 enforce_plan: bool = True):
         self.project, self.ep, self.stage = project, ep, stage
         self.duration_range = duration_range
         # 重新生成①②③：第一批必须 overwrite，禁止 append 到旧文档
@@ -255,6 +258,11 @@ class _Toolkit:
         # 续写补齐：后端强制只 append 缺失段号，禁止 overwrite 整篇
         # （2026-12-18 羊年垃圾袋③：续写三轮整篇重写，42段一度写小到12段）
         self.continue_mode = continue_mode
+        # 规划式生成：系统分段/逐场规划，批落盘前校验（见
+        # product_drama.plan_segment_dialogues/implant_scene_plan）
+        self.segment_plan = segment_plan
+        self.implant_plan = implant_plan
+        self.enforce_plan = enforce_plan
         self.wrote_overwrite = False
         self.cancel_event = cancel_event   # threading.Event：置位后 write_file 一律拒绝
         self.ep_dir = project.ep_dir(ep)
@@ -336,6 +344,12 @@ class _Toolkit:
             if not self.target.is_file():
                 return "[拒绝] 目标文档不存在，replace_scene 无可替换场次"
             from . import product_drama as _pd_rs
+            if self.enforce_plan and self.implant_plan:
+                _perrs = _pd_rs.validate_implant_batch_plan(
+                    content, self.implant_plan)
+                if _perrs:
+                    return ("[拒绝] 本场不符合逐场规划、未落盘："
+                            + "；".join(_perrs))
             try:
                 new_text, scene_no = _pd_rs.replace_script_scene(
                     self.target.read_text(encoding="utf-8",
@@ -362,6 +376,26 @@ class _Toolkit:
         num_err = self._segment_numbering_error(content or "", mode)
         if num_err:
             return num_err
+        # 规划批校验：③本批段台词逐字齐全/不串段/正文非空，
+        # ②本批场字数上限/广告铺垫标记——不合格当场打回只重写
+        # 本批，不落盘等整篇写完才发现（山珍海味缺74句根因）
+        if self.enforce_plan and self.stage.id == "segment-prompts" \
+                and self.segment_plan:
+            from . import product_drama as _pd_plan
+            _perrs = _pd_plan.validate_segment_batch_plan(
+                content or "", self.segment_plan)
+            if _perrs:
+                return ("[拒绝] 本批不符合系统分段规划、未落盘："
+                        + "；".join(_perrs[:8])
+                        + ("；……" if len(_perrs) > 8 else ""))
+        if self.enforce_plan and self.stage.id == "product-implant" \
+                and self.implant_plan and mode != "replace_scene":
+            from . import product_drama as _pd_plan2
+            _perrs = _pd_plan2.validate_implant_batch_plan(
+                content or "", self.implant_plan)
+            if _perrs:
+                return ("[拒绝] 本批不符合系统逐场规划、未落盘："
+                        + "；".join(_perrs[:8]))
         # ③生成落盘前确定性修复（不靠模型自检）：超28s段按分镜
         # 边界拆上/下、乱序按段号排序、上传同名去重；拆不了的
         # 本批段（单镜>28s/整段<5s）拒绝落盘打回模型拆镜重写，
@@ -383,8 +417,15 @@ class _Toolkit:
                                           "deduped_uploads": [],
                                           "renumbered": False}
             else:
+                _batch_labels = {
+                    s.get("label") for s in
+                    _pd_fix.parse_segment_prompts(content)["segments"]}
                 fixed, plan = _pd_fix.repair_segment_format_text(
-                    candidate, renumber=False)
+                    candidate, renumber=False,
+                    characters=_pd_fix.load_character_table(
+                        self.project.root, self.ep)["characters"],
+                    # append 只修本批，已有段逐字保留
+                    only_labels=_batch_labels if existing else None)
             batch_labels = {
                 s.get("label") for s in
                 _pd_fix.parse_segment_prompts(content)["segments"]}
@@ -399,7 +440,11 @@ class _Toolkit:
             if plan["changed"] and (plan["splits"]
                                     or plan["order_sorted"]
                                     or plan["deduped_uploads"]
-                                    or plan["renumbered"]):
+                                    or plan["renumbered"]
+                                    or plan.get("negatives_filled")
+                                    or plan.get("speech_timing_fixed")
+                                    or plan.get("header_synced")
+                                    or plan.get("mounts_fixed")):
                 content = fixed
                 mode = "overwrite"
                 bits = []
@@ -416,6 +461,22 @@ class _Toolkit:
                                 + "、".join(
                                     x["label"] for x in
                                     plan["deduped_uploads"]))
+                if plan.get("negatives_filled"):
+                    bits.append("缺负向已系统补齐："
+                                + "、".join(plan["negatives_filled"]))
+                if plan.get("speech_timing_fixed"):
+                    bits.append("拖延/压缩镜已缩扩镜重排："
+                                + "、".join(x["label"] for x in
+                                            plan["speech_timing_fixed"]))
+                if plan.get("header_synced"):
+                    bits.append("段头起止已按分镜累计同步："
+                                + "、".join(x["label"] for x in
+                                            plan["header_synced"]))
+                if plan.get("mounts_fixed"):
+                    bits.append("出镜漏挂已补挂："
+                                + "、".join(
+                                    f"{x['label']}{x['name']}"
+                                    for x in plan["mounts_fixed"]))
                 if plan["renumbered"]:
                     bits.append("段号已顺序重排："
                                 + "、".join(
@@ -656,9 +717,15 @@ def _history_args(tc) -> dict:
     「（历史参数已省略…禁止抄入文件）」整批抄回③文档 14 行。"""
     args = dict(tc.arguments)
     if tc.name == "write_file":
-        # 只留 path/mode：content_omitted/content_chars 标记会被模型
-        # 模仿成下一次调用参数（山珍海味②连发十余轮缺 content 空调用）
-        args = {k: args[k] for k in ("path", "mode") if k in args}
+        # 历史形状必须带 content 字段：只留 path/mode 时模型照抄
+        # 成缺 content 空调用（山珍海味②③两阶段都连发空调用到
+        # 无进展早停）。占位串带系统标记，模型抄回会被占位剔除+
+        # 空正文拒绝，且与真实正文形态完全不同。
+        content = str(args.get("content") or "")
+        args = {"path": args.get("path", ""),
+                "mode": args.get("mode", "overwrite"),
+                "content": f"〈系统占位·本批{len(content)}字正文已落盘"
+                           "不重发，下一批必须写真实正文全文〉"}
     return args
 
 
@@ -706,7 +773,7 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
         if _f.is_file():
             _text = _f.read_text(encoding="utf-8", errors="replace")
             _fixed, _plan = _pd.repair_segment_format_text(
-                _text, renumber=False)
+                _text, renumber=False, characters=_chars)
             if _plan["changed"] and not _plan["blocked"]:
                 _pd._backup_doc_version(project, _f)
                 _f.write_text(_fixed, encoding="utf-8")
@@ -752,6 +819,16 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
         orig_f = ep_dir / "原剧本.md"
         orig_text = orig_f.read_text(encoding="utf-8", errors="replace") \
             if stage_id == "product-implant" and orig_f.is_file() else None
+        if stage_id == "product-implant" and orig_text:
+            # 段落秒数/场起止系统按逐场预算标注（字数超上限场
+            # 不标注、不掩盖超支），模型自报秒数不再判达标
+            _plan = _pd.implant_scene_plan(cfg, orig_text, target)
+            _norm, _ninfo = _pd.normalize_script_paragraph_seconds(
+                text, _plan)
+            if _norm != text:
+                _pd._backup_doc_version(project, f)
+                f.write_text(_norm, encoding="utf-8")
+                text = _norm
         errs = _pd.script_structure_errors(
             text, target, orig_text=orig_text,
             enforce_duration=(stage_id == "product-implant"))
@@ -835,13 +912,55 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     # 每个阶段启动前都把实景目录 hash 文件名回填到场景登记.md —— 引擎运行看到的永远是最新场景
     sync_scene_registry(project)
     _continue_mode = (user_instruction or "").lstrip().startswith("续写补齐")
+    # 规划式生成：启动先算系统规划（③分段/②逐场），批落盘校验
+    # 与任务卡下发都以规划为准。用户自定义修改意见（非续写）时
+    # 规划只作参考不硬拦（意见可能要求改台词/结构，最高优先级）。
+    _cfg = project.product_drama() or {}
+    _enforce_plan = _continue_mode or not (user_instruction or "").strip()
+    _segment_plan = _implant_plan = None
+    _plan_brief_extra = ""
+    if _cfg and stage_id == "segment-prompts":
+        _script = _pd.load_script_text(project.root, ep)
+        _target = float(_pd.effective_target_seconds(
+            _cfg, _script)["seconds"])
+        if _continue_mode:
+            _parsed = _pd.load_segments(project.root, ep)
+            _comp = _pd.segment_completeness(
+                _parsed, _target, "seedance-2.5",
+                characters=_pd.load_character_table(
+                    project.root, ep)["characters"],
+                script_text=_script)
+            _declared = [x.get("declared_index") or x["index"]
+                         for x in _parsed.get("segments") or []]
+            _segment_plan = _pd.plan_segment_dialogues(
+                _script, _target,
+                start_index=(max(_declared) + 1) if _declared else 1,
+                only_lines=_comp["dialogue_coverage"]["missing"])
+            _plan_brief_extra = (
+                "【续写规划覆盖全片规划】简报里的全片分段规划段号"
+                "仅供参考，本次只按下面续写任务卡 append 缺失段，"
+                "已有段禁止重写：\n"
+                + _pd.segment_plan_brief(_segment_plan))
+        else:
+            _segment_plan = _pd.plan_segment_dialogues(
+                _script, _target)
+    if _cfg and stage_id == "product-implant" and _orig_f.is_file():
+        _orig_text = _orig_f.read_text(encoding="utf-8",
+                                       errors="replace")
+        _target2 = float(_pd.effective_target_seconds(
+            _cfg, _orig_text)["seconds"])
+        _implant_plan = _pd.implant_scene_plan(
+            _cfg, _orig_text, _target2)
     kit = _Toolkit(project, ep, stage, duration_range=duration_range,
                    cancel_event=cancel_event,
                    require_overwrite_first=(
                        stage_id in ("script-source", "product-implant",
                                     "segment-prompts")
                        and not _continue_mode),
-                   continue_mode=_continue_mode)
+                   continue_mode=_continue_mode,
+                   segment_plan=_segment_plan,
+                   implant_plan=_implant_plan,
+                   enforce_plan=_enforce_plan)
     # 分镜阶段：按实景目录当前照片选参考图语法分支；其余阶段 photos 不参与
     messages = build_messages(
         stage, brief, kit.input_listing(), marketing,
@@ -874,6 +993,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                          "【续写补齐硬约束】只 append 文档里缺失的段号，"
                          "已存在的段号禁止重写/重复追加（系统会拒绝）；"
                          "每批最多 6 段，只补缺失台词/缺失场次（不按总时长凑数、禁止复制已有段），单段 5–28 秒由台词量+情绪语速决定（禁止默认12s锚定，密集拉长稀疏缩短），段头标秒数+起止时间码，每段代码块末尾带负向行，出镜具名人物（含反应镜头）必须挂对应造型设定图、单段参考图≤10 张（视频/音频≤5），台词逐句全覆盖即停。"})
+    if _plan_brief_extra:
+        messages.append({"role": "user", "content": _plan_brief_extra})
     res = StageResult(stage=stage_id, ok=False, turns=0, target=stage.target)
     _read_msg_index: dict[str, int] = {}   # read_file 路径 -> 历史消息下标
     if stage_id == "script-source" and (project.product_drama() or {}):
@@ -922,6 +1043,75 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     _no_progress = 0        # 连续只有重复读/缺参空调用的轮数
     _last_write_turn = -99
     _auto_extensions = 0    # 到顶自动续跑次数（只补缺失，不整篇重写）
+    _stall_recoveries = 0   # 无进展自动续跑次数（重下发任务卡）
+    _best_progress = None   # (覆盖句数, 段/场数) 进度单调判定
+    _fix_budget = max_fix_rounds + 12
+    if _segment_plan:
+        _fix_budget = max(_fix_budget, min(
+            40, _segment_plan["segment_count"] // 6 * 2 + 14))
+    if _implant_plan:
+        _fix_budget = max(_fix_budget, min(
+            40, len(_implant_plan.get("scenes") or []) * 2 + 12))
+
+    def _est_cost_yuan() -> float:
+        return (res.usage.get("prompt", 0) / 1e6
+                + res.usage.get("completion", 0) * 4 / 1e6)
+
+    def _progress_snapshot():
+        """当前落盘进度 (覆盖句数, 段/场数, 说明, 下一任务卡)。"""
+        try:
+            if stage_id == "segment-prompts" and _cfg:
+                _script = _pd.load_script_text(project.root, ep)
+                _parsed = _pd.load_segments(project.root, ep)
+                _comp = _pd.segment_completeness(
+                    _parsed, float(_pd.effective_target_seconds(
+                        _cfg, _script)["seconds"]), "seedance-2.5",
+                    characters=_pd.load_character_table(
+                        project.root, ep)["characters"],
+                    script_text=_script)
+                _cov = _comp["dialogue_coverage"]
+                _declared = {x.get("declared_index") or x["index"]
+                             for x in _parsed.get("segments") or []}
+                _next = ""
+                if _segment_plan:
+                    _todo = [x for x in _segment_plan["segments"]
+                             if x["index"] not in _declared][:6]
+                    if _todo:
+                        _next = _pd.segment_plan_brief(
+                            {**_segment_plan, "segments": _todo})
+                return (_cov["covered_lines"], _comp["actual_count"],
+                        f"已落盘{_comp['actual_count']}段/"
+                        f"{_comp['total_seconds']:g}s，台词覆盖"
+                        f"{_cov['covered_lines']}/{_cov['total_lines']}句"
+                        f"，缺失场次{_comp['missing_scenes'] or '无'}",
+                        _next)
+            if stage_id == "product-implant" and _cfg:
+                _f = project.ep_dir(ep) / "剧本.md"
+                _text = _f.read_text(encoding="utf-8",
+                                     errors="replace") \
+                    if _f.is_file() else ""
+                _blocks = _pd.script_scene_blocks(_text)
+                _chars = sum(b["dialogue_chars"] for b in _blocks)
+                _have = {b["scene"] for b in _blocks}
+                _next = ""
+                if _implant_plan:
+                    _todo = [x for x in _implant_plan["scenes"]
+                             if x["scene"] not in _have][:1]
+                    if _todo:
+                        _next = _pd.implant_plan_brief(
+                            {**_implant_plan, "scenes": _todo})
+                return (_chars, len(_blocks),
+                        f"已落盘{len(_blocks)}场、台词{_chars}字",
+                        _next)
+        except Exception:  # noqa: BLE001 进度反馈失败不阻塞生成
+            pass
+        return (0, 0, "", "")
+
+    def _incomplete_with_summary(reason: str) -> str:
+        _cov_n, _n, _note, _next = _progress_snapshot()
+        return (reason + (f"；当前{_note}" if _note else "")
+                + f"；本阶段估算已花¥{_est_cost_yuan():.2f}"
+                  "（估算口径，平台流水为准）")
     while True:
         if turn >= turns:
             # 到顶未完成但最近仍在落盘推进：自动续跑+15轮只补缺失
@@ -959,7 +1149,9 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             except Exception:  # noqa: BLE001 —— emit 失败不阻塞引擎
                 pass
         if time.monotonic() > deadline:
-            res.incomplete_reason = f"未完成：超过单阶段时限 {int(budget)}s 已早停，已落盘内容保留，可续写补齐"
+            res.incomplete_reason = _incomplete_with_summary(
+                f"未完成：超过单阶段时限 {int(budget)}s 已早停，"
+                "已落盘内容保留，可续写补齐")
             res.log.append(f"超过单阶段时限 {int(budget)}s，早停转「待人工」（已产生费用不再继续）")
             return res
         _pruned = prune_history(messages)
@@ -1061,6 +1253,20 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                         if out.startswith("[已写入"):
                             _turn_progress = True
                             _last_write_turn = turn
+                            # 批后进度反馈+下一任务卡：模型每批都
+                            # 知道已覆盖多少、下一批写什么，不靠
+                            # 自己记账（跳场/重复/空调用源头）
+                            if stage_id in ("segment-prompts",
+                                            "product-implant") and _cfg:
+                                _pn, _cnt, _note, _next = \
+                                    _progress_snapshot()
+                                if _note:
+                                    out += f"；系统进度：{_note}"
+                                if _next:
+                                    out += ("\n下一批任务卡（照卡写，"
+                                            "write_file 必须带真实"
+                                            "content 正文全文）：\n"
+                                            + _next)
                 elif tc.name == "run_check":
                     c = kit.check()
                     out = (f"exit={'0' if c.ok else '1'}\n" + (c.output or "(无输出)"))
@@ -1085,11 +1291,42 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         if reply.tool_calls:
             _no_progress = 0 if _turn_progress else _no_progress + 1
             if _no_progress >= 6:
-                # 连续6轮只有重复读/缺参空调用：早停明示，不再烧到轮次上限
-                res.incomplete_reason = (
+                # 无进展先自动续跑：重下发完整性缺失+下一任务卡
+                # （模型空调用多因丢任务上下文，系统重给任务而非
+                # 直接停半成品等手动续写）；连续恢复2次仍无进展
+                # 才停并明示缺失+已花费用。费用熔断在轮首拦截。
+                _comp = _stage_completeness(
+                    project, ep, stage_id,
+                    strict_duration=not _continue_mode) \
+                    if stage_id in ("script-source",
+                                    "product-implant",
+                                    "segment-prompts") and _cfg else []
+                if _comp and _stall_recoveries < 2 \
+                        and not _cancelled():
+                    _stall_recoveries += 1
+                    _no_progress = 0
+                    turns += 10
+                    _pn, _cnt, _note, _next = _progress_snapshot()
+                    res.log.append(
+                        f"模型连续6轮无进展，自动续跑第"
+                        f"{_stall_recoveries}次：重下发缺失清单+"
+                        "下一任务卡，只补缺失")
+                    messages.append({"role": "user", "content":
+                        "你连续多轮没有写入新内容（空调用/重复读/"
+                        "重复追加都会被拒绝）。不要停下，不要重读"
+                        "已读文件，不要重复已写段/场。当前进度："
+                        + (_note or "见缺失清单")
+                        + "\n完整性缺失：\n" + "\n".join(_comp[:12])
+                        + ("\n下一批任务卡：\n" + _next if _next else "")
+                        + "\n现在用 write_file 带真实 content 正文"
+                          "全文写下一批（每批最多6段/1场）。"})
+                    continue
+                res.incomplete_reason = _incomplete_with_summary(
                     f"未完成：模型连续{_no_progress}轮重复读同一文件/"
-                    "缺参空调用无进展已早停（防烧 token），已落盘内容"
-                    "保留；请点续写补齐只补缺失，或换文本模型重试")
+                    "缺参空调用，自动续跑重下发任务仍无进展已早停"
+                    "（防烧 token），已落盘内容保留；请点续写补齐"
+                    "只补缺失，或换文本模型重试")
+                res.check_output = "\n".join(_comp)
                 res.log.append(res.incomplete_reason)
                 return res
             continue
@@ -1118,18 +1355,25 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             comp_errs = _stage_completeness(project, ep, stage_id, strict_duration=not _continue_mode)
             if comp_errs:
                 res.check_output = "\n".join(comp_errs)
-                sig = res.check_output[:2000]
-                if sig == last_error_sig:
-                    same_error_hits += 1
+                # 无进展按真实进度判定（覆盖句数/段场数单调），
+                # 不按错误文本签名：错误清单前2000字不变但台词
+                # 覆盖在涨时旧口径误判无进展早停半成品
+                _prog = _progress_snapshot()[:2]
+                if _best_progress is None or _prog > _best_progress:
+                    _best_progress = _prog
+                    same_error_hits = 0
                 else:
-                    last_error_sig, same_error_hits = sig, 1
-                if same_error_hits >= 2:
+                    same_error_hits += 1
+                if same_error_hits >= 3:
                     res.final_text = reply.text
-                    res.incomplete_reason = "未完成：完整性缺口连续两轮无进展已早停，已落盘内容保留，可续写补齐或手动处理"
-                    res.log.append("完整性缺口连续两轮无进展，早停转「待人工」，"
-                                   "不再重复 append 烧 token")
+                    res.incomplete_reason = _incomplete_with_summary(
+                        "未完成：完整性缺口连续三轮无真实进展"
+                        "（覆盖/段场数未涨）已早停，已落盘内容保留，"
+                        "可续写补齐或手动处理")
+                    res.log.append("完整性缺口连续三轮无真实进展，"
+                                   "早停转「待人工」")
                     return res
-                if fix_rounds < max_fix_rounds + 12:
+                if fix_rounds < _fix_budget:
                     fix_rounds += 1
                     _mount_fix = ("漏挂" in res.check_output
                                   or "超上限" in res.check_output
@@ -1168,7 +1412,9 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                                      + res.check_output})
                     continue
                 res.final_text = reply.text
-                res.incomplete_reason = "未完成：完整性不足且续写轮次用尽，已落盘内容保留，请点续写补齐继续"
+                res.incomplete_reason = _incomplete_with_summary(
+                    "未完成：完整性不足且自动续写轮次用尽，"
+                    "已落盘内容保留，请点续写补齐继续")
                 res.log.append("完整性不足且续写轮次用尽，转「待人工」，不标完成")
                 return res
             res.ok = True
@@ -1205,8 +1451,9 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             res.ok = True
         elif comp_errs:
             res.check_output = "\n".join(comp_errs)
-            res.incomplete_reason = (f"未完成：已达轮次上限 {turns} 轮且完整性不足，"
-                                     "已落盘内容保留，请点续写补齐继续（只补缺失段）")
+            res.incomplete_reason = _incomplete_with_summary(
+                f"未完成：已达轮次上限 {turns} 轮且完整性不足，"
+                "已落盘内容保留，请点续写补齐继续（只补缺失段）")
             res.log.append("达到最大轮数且完整性不足，不标完成")
         return res
     c = kit.check()

@@ -110,10 +110,12 @@ def test_turn_limit_scaled_by_target_and_reason(tmp_path: Path):
                                                encoding="utf-8")
     # 600s≈50段：轮次上限放大到 >30，不再写死 30 轮断掉
     assert _scaled_turns(p, "EP001", "segment-prompts", 30) > 30
-    # 但模型只重复读同一文件时无进展早停，不烧满放大后的轮次
+    # 模型只重复读同一文件：无进展先自动续跑重下发任务2次，
+    # 仍无进展早停，不烧满放大后的轮次
     mock = _AlwaysTool()
     res = run_stage(p, "EP001", "segment-prompts", "mock 简报", client=mock)
-    assert res.turns <= 8, res.turns
+    assert res.turns <= 24, res.turns
+    assert any("自动续跑" in x for x in res.log), res.log
     assert "无进展" in res.incomplete_reason
 
 
