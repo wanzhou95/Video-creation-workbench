@@ -986,8 +986,13 @@ def segment_mount_report(parsed: dict, characters: dict | None = None,
                 scene_names += [u.get("name") or "",
                                 _stem_descriptive(u["file"])]
             elif kind == "character":
-                base = u.get("character") or _looks.normalize_character_name(
-                    u["name"], u["file"])[0]
+                # 文件名是资产ID：01_村婶甲.jpg 即村婶甲，括号名带
+                # 「试吃反应/成年主」后缀不能让已挂人物被判漏挂，
+                # 否则补挂把同一文件再挂一次（段22/38/39重复根因）
+                _stem = re.sub(r"^\d+_", "", Path(u["file"]).stem)
+                base = _stem if _stem in roster else (
+                    u.get("character") or _looks.normalize_character_name(
+                        u["name"], u["file"])[0])
                 mounted_chars.setdefault(base, []).append(
                     u.get("look_tag") or "")
         texts = _visible_shot_text(s)
@@ -1169,6 +1174,8 @@ def fix_segment_mounts(p, ep: str = "EP001",
                                  f"{limits['image']}，优先主出镜人物+场景"
                                  "+产品，此项取舍不补（拆段或减挂后可补）"})
                 continue
+            if x.get("asset_file") in {u["file"] for u in seg.get("uploads") or []}:
+                continue  # 已挂同文件不重复补挂/堆参考行
             n = cur + len(adds) + 1
             adds.append(f"{word} {n} = `{x['asset_file']}`"
                         f"（{x['asset_name']}）")
@@ -2762,6 +2769,61 @@ def _dedupe_uploads_in_block(block: str) -> tuple[str, list]:
     return block[:pos] + body.replace("\x00", ""), removed
 
 
+def _dedupe_reference_lines(block: str) -> str:
+    """同一参考行重复堆叠去重（每次修复/补挂追加不去重曾堆8次）。"""
+    seen, out = set(), []
+    for ln in block.splitlines(keepends=True):
+        key = ln.strip()
+        if key and re.fullmatch(
+                r"(?:人物形象|场景|道具)?参考(?:图片|图)\s*\d+"
+                r"(?:（[^）]*）)?。?", key):
+            if key in seen:
+                continue
+            seen.add(key)
+        out.append(ln)
+    return "".join(out)
+
+
+def _reference_unreferenced_uploads_in_block(block: str) -> tuple[str, list]:
+    """上传清单正文未引用图N：补一条参考句（不摘挂载）。
+
+    段35式挂了村婶甲/宁母但分镜没引用图号：补引用后⑤不再报
+    未引用，人物一致性保留；已有同参考句不重复追加。
+    """
+    block = _dedupe_reference_lines(block)
+    um = _UPLOAD_LINE.search(block)
+    if not um:
+        return block, []
+    items = list(_UPLOAD_ITEM.finditer(um.group(1)))
+    if not items:
+        return block, []
+    body = block[um.end():]
+    referenced = {int(m.group(1)) for m in re.finditer(
+        r"(?:@\s*)?(?:图片|图)\s*(\d+)(?!\d)", body)}
+    adds, names = [], []
+    for m in items:
+        n, fn, name = int(m.group(1)), m.group(2), m.group(3)
+        if n in referenced:
+            continue
+        word = "图片" if m.group(0).startswith("图片") else "图"
+        label = (name or Path(fn).stem).strip()
+        kind_txt = "场景" if "场景" in label else "人物形象"
+        line = f"{kind_txt}参考{word}{n}（{label}）。"
+        if line not in block:
+            adds.append(line)
+            names.append(Path(fn).name)
+    if not adds:
+        return block, []
+    # 参考句须进提示词正文（代码块内首镜前），放上传行后代码块外
+    # 解析器不认、⑤仍报未引用
+    shot_m = re.search(r"(?m)^分镜\s*1\s*[（(]", block)
+    if shot_m:
+        at = shot_m.start()
+        return block[:at] + "".join(adds) + "\n" + block[at:], names
+    at = um.end()
+    return block[:at] + "\n" + "".join(adds) + block[at:], names
+
+
 def _rewrite_head_tokens(head: str, *, declared: int, part: str,
                          start: float, dur: float, shots: int) -> str:
     """段头行改段号/起止/秒数/分镜数 token，其余标题逐字保留。"""
@@ -2787,7 +2849,10 @@ def _rewrite_head_tokens(head: str, *, declared: int, part: str,
 def repair_segment_format_text(text: str, model: str = "seedance-2.5",
                                *, renumber: bool = True,
                                characters: dict | None = None,
-                               only_labels: set | None = None
+                               only_labels: set | None = None,
+                               script_text: str = "",
+                               drop_duplicate_dialogue: bool = False,
+                               sync_header: bool = True
                                ) -> tuple[str, dict]:
     """确定性修复③硬格式问题（纯文本变换，预览/生成落盘/确认共用）。
 
@@ -2810,7 +2875,8 @@ def repair_segment_format_text(text: str, model: str = "seedance-2.5",
             "splits": [], "deduped_uploads": [], "blocked": [],
             "order_sorted": False, "renumbered": False,
             "negatives_filled": [], "speech_timing_fixed": [],
-            "header_synced": [], "mounts_fixed": [],
+            "header_synced": [], "mounts_fixed": [], "referenced_unreferenced": [],
+            "dropped_duplicate_dialogue": [],
             "declared_mapping": [], "registry_mapping": {},
             "dropped_registry": [],
             "dialogue_chars_before": 0, "dialogue_chars_after": 0,
@@ -2843,6 +2909,17 @@ def repair_segment_format_text(text: str, model: str = "seedance-2.5",
             items.append({"kind": "seg", "block": text[pos:end],
                           "seg": segs[seg_i], "origin": seg_i + 1})
             seg_i += 1
+    if drop_duplicate_dialogue and script_text:
+        # 生成落盘前：台词完全重复且超出②出现次数的超出段当场
+        # 删除去重再落盘，不打回模型、不带问题进横幅
+        _dup = duplicate_dialogue_report(parsed, script_text)
+        _excess_idx = {i for g in _dup["exact_groups"]
+                       for i in g.get("indices") or []}
+        if _excess_idx:
+            plan["dropped_duplicate_dialogue"] = sorted(_excess_idx)
+            items = [it for it in items if it["kind"] != "seg"
+                     or it["seg"]["index"] not in _excess_idx]
+            segs = [s for s in segs if s["index"] not in _excess_idx]
     # 1) 上传去重 + 超限拆分（逐段）
     expanded = []
     for it in items:
@@ -2858,6 +2935,10 @@ def repair_segment_format_text(text: str, model: str = "seedance-2.5",
             if _removed_old:
                 plan["deduped_uploads"].append(
                     {"label": seg["label"], "files": _removed_old})
+            block, _unref_old = _reference_unreferenced_uploads_in_block(block)
+            if _unref_old:
+                plan["referenced_unreferenced"].append(
+                    {"label": seg["label"], "files": _unref_old})
             _dur = float(seg.get("shot_max_end") or 0) or \
                 float(seg.get("duration") or 0)
             expanded.append({**it, "block": block, "dur": _dur,
@@ -2866,6 +2947,10 @@ def repair_segment_format_text(text: str, model: str = "seedance-2.5",
                                  "header_placeholder")})
             continue
         block, removed = _dedupe_uploads_in_block(block)
+        block, _unref = _reference_unreferenced_uploads_in_block(block)
+        if _unref:
+            plan["referenced_unreferenced"].append(
+                {"label": seg["label"], "files": _unref})
         # 兜底确定性修复（规划式生成后只处理残余）：缺负向系统
         # 补齐、拖延/压缩镜缩扩镜重排时间戳（台词逐字不动）
         block, _neg = _fill_segment_negative(block, seg)
@@ -2893,10 +2978,11 @@ def repair_segment_format_text(text: str, model: str = "seedance-2.5",
         # 段时长以分镜最大结束为准（段头秒数/起止跨度是标注，
         # 0:00–0:00 占位或写错时系统按分镜累计同步段头，
         # 不再报「段头9s/分镜9s不一致」式跨度误报）
-        dur = shot_end or float(seg.get("duration") or 0)
+        dur = (shot_end or float(seg.get("duration") or 0)) if sync_header \
+            else float(seg.get("duration") or 0)
         _mm = seg.get("duration_mismatch") or \
             segment_duration_mismatch(seg)
-        if _mm:
+        if _mm and sync_header:
             plan["header_synced"].append(
                 {"label": seg["label"],
                  "header_seconds": _mm["header_seconds"],
@@ -3113,13 +3199,26 @@ def repair_segment_format_text(text: str, model: str = "seedance-2.5",
         plan["mounts_fixed"] = [
             {"label": x["label"], "name": x["name"]}
             for x in _mount["fixed"]]
+        # 补挂后终局再去重/摘未引用，保证一键修复清零不回潮
+        _final = parse_segment_prompts(new_text)
+        for _s in _final["segments"]:
+            pass
+        _blocks = re.split(r"(?m)(?=^#{2,4}\s*段\s*\d+)", new_text)
+        _out = []
+        for _b in _blocks:
+            if re.match(r"#{2,4}\s*段\s*\d+", _b):
+                _b, _rm = _dedupe_uploads_in_block(_b)
+                _b, _un = _reference_unreferenced_uploads_in_block(_b)
+            _out.append(_b)
+        new_text = "".join(_out)
     new_parsed = parse_segment_prompts(new_text)
     plan["after_count"] = len(new_parsed["segments"])
     plan["after_seconds"] = new_parsed["total_seconds"]
     plan["dialogue_chars_after"] = sum(
         len(d["normalized"]) for s in new_parsed["segments"]
         for d in extract_segment_dialogues(s))
-    if plan["dialogue_chars_after"] != plan["dialogue_chars_before"]:
+    if not plan["dropped_duplicate_dialogue"] and \
+            plan["dialogue_chars_after"] != plan["dialogue_chars_before"]:
         plan["blocked"].append(
             "修复后台词字数变化（"
             f"{plan['dialogue_chars_before']}→"
@@ -6602,6 +6701,72 @@ def set_segment_mount_optional(p, ep: str, index: int, file: str,
                      if optional else "已恢复挂载：本段重新引用这张设定图")}
 
 
+def auto_repair_deterministic(p, ep: str = "EP001") -> dict:
+    """确定性格式问题识别即自动修复落盘备份，不等用户点按钮。
+
+    只自动修：重复挂载去重、参考行重复、占位时间码、未引用
+    补参考句、漏挂补挂、段头同步。拆分/重排/删段/改台词仍
+    需用户确认（手动按钮预览）。返回已自动修复清单供横幅报告。
+    """
+    f = _prompts_path(p.root, ep)
+    if not f.is_file():
+        return {"changed": False, "items": []}
+    text = f.read_text(encoding="utf-8", errors="replace")
+    # 段头/分镜时长不一致涉及费用变化，仍需用户确认同步，不自动改
+    if any((s.get("duration_mismatch") or {}).get("blocking")
+           for s in parse_segment_prompts(text)["segments"]):
+        return {"changed": False, "items": []}
+    new_text, plan = repair_segment_format_text(
+        text, renumber=False,
+        characters=load_character_table(p.root, ep)["characters"])
+    if not plan["changed"] or plan["splits"] or plan["order_sorted"] \
+            or plan["renumbered"] or plan["blocked"]:
+        return {"changed": False, "items": [],
+                "remaining_issues": plan.get("remaining_issues") or []}
+    items = []
+    for x in plan.get("deduped_uploads") or []:
+        items.append(f"{x['label']}重复挂载已去重：{'、'.join(x['files'])}")
+    for x in plan.get("referenced_unreferenced") or []:
+        items.append(f"{x['label']}未引用挂载已补参考句：{'、'.join(x['files'])}")
+    for x in plan.get("mounts_fixed") or []:
+        items.append(f"{x['label']}已补挂{x['name']}")
+    for x in plan.get("header_synced") or []:
+        items.append(f"{x['label']}段头已同步")
+    if not items and new_text == text:
+        return {"changed": False, "items": []}
+    backup = _backup_doc_version(p, f)
+    f.write_text(new_text, encoding="utf-8")
+    return {"changed": True, "items": items, "backup": backup}
+
+
+def delete_asset_image(p, ep: str, fname: str) -> dict:
+    """④删除/取消选定图片：移入设定图/历史/删除_<时间>/可恢复，
+    卡片回到缺图待选；⑤引用该图的段变为缺图（道具降级文字，
+    人物/场景/产品阻断生成），不改③挂载清单。免费。"""
+    import shutil as _sh
+    from datetime import datetime as _dt
+    home = asset_home(p.root, ep)
+    src = resolve_asset_path(home, fname)
+    if not src.is_file():
+        raise ValueError(f"图片不存在：{fname}（已是缺图待选状态）")
+    stamp = _dt.now().strftime("%Y%m%d-%H%M%S")
+    dest_dir = home / "历史" / f"删除_{stamp}"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / src.name
+    _sh.move(str(src), str(dest))
+    parsed = load_segments(p.root, ep)
+    affected = [s["label"] for s in parsed["segments"]
+                if any(Path(u["file"]).stem == src.stem
+                       for u in s.get("uploads") or [])]
+    return {"ok": True, "file": src.name,
+            "backup": dest.relative_to(p.root).as_posix(),
+            "affected_segments": affected,
+            "note": "已移入备份可恢复，卡片回到缺图待选；⑤引用段"
+                    + ("、".join(affected) if affected else "无")
+                    + "变为缺图（道具自动降级文字描述，"
+                      "人物/场景/产品需补图后才能生成）"}
+
+
 def assets_status(p, ep: str = "EP001") -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
     parsed = load_segments(p.root, ep)
@@ -9463,6 +9628,7 @@ def mount_text_description(seg: dict, ref: dict) -> dict:
 def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                     resolution: str | None = None) -> dict:
     """段卡片数据源：提示词/按序图片/缺图/版本/选版/单段与总价预览。"""
+    _auto = auto_repair_deterministic(p, ep)
     cfg = p.product_drama() or {}
     model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
     spec = model_spec(model)
@@ -9628,6 +9794,7 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                                         characters=characters,
                                         script_text=_script)
                       if segments else [],
+            "auto_repaired": _auto,
             "preview_total_cost": round(total, 2),
             "price_estimated": spec["price_estimated"],
             "splice": ({"path": splice_file.relative_to(p.root).as_posix(),

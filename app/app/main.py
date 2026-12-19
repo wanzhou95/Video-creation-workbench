@@ -2276,6 +2276,8 @@ def product_drama_settings(pid: str):
     except ValueError:
         resolution = product_drama.default_resolution(model)
     _holder = _lock_holder(_project_lock_key(pid))
+    if not _holder:
+        product_drama.auto_repair_deterministic(p, "EP001")
     return {"settings": cfg,
             "models": {PD_MODEL: product_drama.VIDEO_MODELS[PD_MODEL]},
             "running_stage": (_holder or {}).get("stage") or "",
@@ -2286,11 +2288,13 @@ def product_drama_settings(pid: str):
                 st: _direct_estimate(p, st)
                 for st in ("product-implant", "segment-prompts")},
             "plan": product_drama.plan_segments(target, model),
-            "completeness": product_drama.segment_completeness(
+            "completeness": {**product_drama.segment_completeness(
                 product_drama.load_segments(p.root, "EP001"), target, model,
                 characters=product_drama.load_character_table(
                     p.root, "EP001")["characters"],
                 script_text=_script, duration_source=_dur),
+                "auto_repaired": product_drama.auto_repair_deterministic(
+                    p, "EP001")},
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
             "text_models": settings.text_channel_options(),
@@ -2829,6 +2833,16 @@ def product_drama_segment_mount_optional(
     try:
         return product_drama.set_segment_mount_optional(
             _project(pid), ep, index, body.file, body.optional)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/product-drama/assets/delete")
+def product_drama_asset_delete(pid: str, body: ProductAssetSkipIn,
+                               ep: str = "EP001"):
+    """④删除/取消选定图片：移入备份可恢复，回到缺图待选。免费。"""
+    try:
+        return product_drama.delete_asset_image(_project(pid), ep, body.file)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

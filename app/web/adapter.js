@@ -551,7 +551,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     pdAssetSkipBtn(a) +
     pdAssetRow(uploadHtml + pdLibraryBtn(a)) +
     pdAssetRow(pdAssetPromptBtns(a) +
-      (assetDownloadFailed(a) ? pdRedownloadBtn(a) : pdAssetDownloadBtn(a)));
+      (assetDownloadFailed(a) ? pdRedownloadBtn(a) : pdAssetDownloadBtn(a)) +
+      (a.exists ? '<button class="btn btn-ghost btn-sm" data-pd-asset-delete="' +
+        esc(a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;color:#f87171" ' +
+        'title="删除/取消选定：移入备份可恢复，回到缺图待选，⑤引用段同步变缺图">删除图片</button>' : ''));
   const bindPdAssetSkip = (scope, ep, refresh) => {
     if (!scope) return;
     scope.querySelectorAll('[data-pd-asset-skip]').forEach(btn => {
@@ -567,6 +570,29 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           notify(r.note || file);
           if (refresh) await refresh();
         } catch (e) { notify('操作失败：' + e.message); btn.disabled = false; }
+      };
+    });
+  };
+  const bindPdAssetDelete = (scope, ep, refresh) => {
+    if (!scope) return;
+    scope.querySelectorAll('[data-pd-asset-delete]').forEach(btn => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.onclick = async () => {
+        const file = btn.dataset.pdAssetDelete;
+        if (!(await appConfirm({ icon: '🗑', title: '删除/取消选定图片',
+          okText: '确认删除（移入备份）', danger: true,
+          message: file + ' 将移入设定图/历史备份（可恢复），卡片回到缺图待选；' +
+            '⑤引用该图的段同步变为缺图：道具自动降级文字描述，' +
+            '人物/场景/产品需补图后才能生成。③挂载清单不变。' }))) return;
+        btn.disabled = true;
+        try {
+          const r = await api('/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/assets/delete?ep=' + encodeURIComponent(ep),
+            { method: 'POST', body: JSON.stringify({ file }) });
+          notify(r.note || '已删除图片（移入备份）');
+          if (refresh) await refresh();
+        } catch (e) { notify('删除失败：' + e.message); btn.disabled = false; }
       };
     });
   };
@@ -5302,7 +5328,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
               'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' + (a.exists ? '1' : '') + '"></label>') + '</div></div>').join('') + '</div>' +
             pdUnreferencedHtml(d);
-          bindPdRedownload(pdBox, ep, async () => openNodeWorkbench()); bindPdAssetSkip(pdBox, ep, async () => openNodeWorkbench());
+          bindPdRedownload(pdBox, ep, async () => openNodeWorkbench()); bindPdAssetSkip(pdBox, ep, async () => openNodeWorkbench()); bindPdAssetDelete(pdBox, ep, async () => openNodeWorkbench());
           bindPdLibraryPick(pdBox, ep, async () => openNodeWorkbench());
           bindPdMaterialsBrowser(pdBox, async () => openNodeWorkbench());
           bindCharTableGen(pdBox, ep, async () => openNodeWorkbench()); bindCharPrompts(pdBox, ep, async () => openNodeWorkbench(), d);
@@ -7724,6 +7750,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       return null;
     }
     const lines = [
+      '将修：超限拆分/段号重排/上传重复去重/未引用补参考句/漏挂补挂/段头同步（见下清单）；不修：重复台词/重复正文/总时长偏差（需删段或重写，横幅有删除入口）',
       '段数 ' + pv.before_count + '→' + pv.after_count + ' 段，总时长 ' +
         pv.before_seconds + 's→' + pv.after_seconds + 's，台词字数 ' +
         pv.dialogue_chars_before + '→' + pv.dialogue_chars_after +
@@ -7738,9 +7765,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       ...(pv.deduped_uploads || []).map(x => x.label +
         ' 上传素材重复文件名去重：' + x.files.join('、') +
         '（保留首次，图号顺延、引用同步）'),
+      ...(pv.referenced_unreferenced || []).map(x => x.label +
+        ' 未引用挂载补参考句：' + x.files.join('、') +
+        '（保留挂载，参考行去重不堆叠）'),
       (pv.dropped_registry || []).length
         ? '被拆段的旧选定版登记解除（视频文件保留，拆后段需在⑤重新生成选版）：位置' +
           pv.dropped_registry.join('、') : '',
+      ...((pv.remaining_issues || []).length
+        ? ['修复后仍剩：' + pv.remaining_issues.join('；')] : []),
       ...(pv.blocked || []).map(x => '⛔ 仍拦截：' + x),
       '旧③与旧段版本.json 先备份到历史/，不计费、不触发任何生成；' +
         '修复后总时长不变，重复尾段/总时长偏差仍需用「删除指定段」处理。',
@@ -7794,7 +7826,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           g.segments.join('=') + '（整段台词' + g.chars + '字逐字相同，②只出现' +
           g.script_allowance + '次，台词「' + String(g.preview || '').slice(0, 30) +
           '…」，⑤拦截超出段' + (g.excess_segments || []).join('、') +
-          '不扣费，请用下方「删除指定段」删超出段或重写指定段）').join('；')
+          '不扣费） <button class="btn btn-ghost btn-sm" data-delete-dup="' +
+          esc((g.excess_segments || []).join(',')) +
+          '">删除超出段' + esc((g.excess_segments || []).join('、')) +
+          '（预览覆盖变化）</button>').join('；')
       : '';
     const simDlgTxt = ((c.duplicate_dialogues || {}).similar_pairs || []).length
       ? '，⚠ 台词高度相似：' + c.duplicate_dialogues.similar_pairs.map(g =>
@@ -7824,6 +7859,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         (mmItems.length > 5 ? ' 等' + mmItems.length + '段' : '') +
         ' <button class="btn btn-ghost btn-sm" id="pdSyncDurations">一键同步段头</button>'
       : '';
+    const autoTxt = (c.auto_repaired && c.auto_repaired.changed)
+      ? '，✅ 已自动修复：' + esc((c.auto_repaired.items || []).join('；')) +
+        '（已备份）' : '';
     const fmtMsgs = c.format_issue_messages || [];
     const formatTxt = fmtMsgs.length
       ? '，⛔ 段格式问题：' + fmtMsgs.slice(0, 6).map(x => esc(x)).join('；') +
@@ -7831,7 +7869,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         '（完整性不标完成，⑤超限段拦截不扣费）' +
         ' <button class="btn btn-ghost btn-sm" id="pdRepairFormat">拆分超限段/重排段号</button>'
       : '';
-    const extraTxt = covTxt + dupBodyTxt + dupDlgTxt + simDlgTxt + speechTxt + anchorTxt + mmTxt + formatTxt;
+    const extraTxt = covTxt + dupBodyTxt + dupDlgTxt + simDlgTxt + speechTxt + anchorTxt + mmTxt + formatTxt + autoTxt;
     const overTxt = (c.ref_over_limit_segments || []).length
       ? '，⛔ ' + c.ref_over_limit_segments.map(x => x.label).join('、') +
         ' 参考素材超限（图片≤10/视频≤5/音频≤5，⑤提交拦截，请拆段或减挂）'
@@ -8676,6 +8714,14 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             await reload();
           } catch (e) { notify('同步段头失败：' + e.message); syncDurBtn.disabled = false; }
         };
+        root.querySelectorAll('[data-delete-dup]').forEach(b => {
+          b.onclick = () => {
+            const inp = root.querySelector('#pdDeleteSpec');
+            const btn = root.querySelector('#pdDeleteSegs');
+            if (inp && btn) { inp.value = b.dataset.deleteDup; btn.click(); }
+            else notify('删除指定段入口在下方，填段号 ' + b.dataset.deleteDup + ' 预览删除');
+          };
+        });
         const repairFmtBtn = root.querySelector('#pdRepairFormat');
         if (repairFmtBtn) repairFmtBtn.onclick = async () => {
           repairFmtBtn.disabled = true;
@@ -8688,6 +8734,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               r.dialogue_chars_after + ' 字不变' +
               (r.backup ? '；旧版已备份 ' + r.backup : '') +
               '。重复尾段仍需删段处理，再去⑤生成');
+            ['#pdSegmentsBox', '#pdAssetsBox'].forEach(sel => {
+              const b = root.querySelector(sel);
+              if (b) delete b.dataset.pdBound;
+            });
             await reload();
           } catch (e) { notify('修复段格式失败：' + e.message); repairFmtBtn.disabled = false; }
         };
@@ -8919,7 +8969,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             ? '确认模型/总价后后台逐张生成，进度面板看 x/N 与当前张，可取消未开始的；产品图直接复制上传原图'
             : '设定图已处理完（已就绪+不生成），去⑤生成视频。') + '</span></div>' +
           pdUnreferencedHtml(d);
-        bindPdRedownload(box, ep, reload); bindPdAssetSkip(box, ep, reload);
+        bindPdRedownload(box, ep, reload); bindPdAssetSkip(box, ep, reload); bindPdAssetDelete(box, ep, reload);
         bindPdLibraryPick(box, ep, reload);
         bindPdMaterialsBrowser(box, reload);
         bindCharTableGen(box, ep, reload); bindCharPrompts(box, ep, async () => { await refreshAssetCards(ep, () => api(`/api/projects/${encodeURIComponent(PID)}/product-drama/assets?ep=${ep}`), null); }, d);
@@ -9095,7 +9145,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           `<div class="hint">${isMuse ? 'Muse 半自动 ¥0（目标模型 ' + esc(d.model_label) + ' 仅作段提示词规格）' : '模型 ' + esc(d.model_label)} · ${d.resolution} · 共 ${d.segments.length} 段 / ${d.total_seconds}s · ` +
           (isMuse ? '建任务巡检生成，不计费' : `可生成段预览总价 ¥${d.preview_total_cost}${d.price_estimated ? '（估算）' : ''}`) +
           '<span data-seg-batch>' + esc(segBatchText(d)) + '</span>' +
-          (d.errors && d.errors.length ? `<br><span style="color:#ff8a8e">格式问题：${esc(d.errors.slice(0, 5).join('；'))}</span>` : '') + '</div>' +
+          (d.errors && d.errors.length ? `<br><span style="color:#ff8a8e">格式问题（来源③视频提示词.md，共 ${d.segments.length} 段/${d.total_seconds}s，与③横幅同源）：${esc(d.errors.slice(0, 5).join('；'))}</span> <button class="btn btn-ghost btn-sm" id="pdRepairFormat5">一键修复格式（去重/摘未引用/重排）</button>` : '') + '</div>' +
           segToolbarHtml(d.segments,
             '<span style="flex-basis:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
             '<label style="font-size:13px">分辨率 <select class="select" id="pdResolution" ' +
@@ -9207,6 +9257,21 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             notify('批次取消中：排队段 ' + (r.cancelled_segments || []).join('、') + ' 已取消未计费，当前段完成后停止');
             await reload();
           } catch (e) { notify('取消失败：' + e.message); pdCancelBtn.disabled = false; }
+        };
+        const repair5Btn = box.querySelector('#pdRepairFormat5');
+        if (repair5Btn) repair5Btn.onclick = async () => {
+          repair5Btn.disabled = true;
+          try {
+            const r = await pdRepairSegmentFormat(ep);
+            if (!r) { repair5Btn.disabled = false; return; }
+            notify('已修复段格式：' + r.before_count + '→' + r.after_count +
+              ' 段，总时长 ' + r.before_seconds + 's→' + r.after_seconds +
+              's（备份 ' + (r.backup || '历史/') + '），正在刷新⑤');
+            delete pdBox5.dataset.pdBound;
+            const ab = root.querySelector('#pdAssetsBox');
+            if (ab) delete ab.dataset.pdBound;
+            await reload();
+          } catch (e) { notify('修复段格式失败：' + e.message); repair5Btn.disabled = false; }
         };
         box.querySelector('#pdGenAll').onclick = async (ev) => {
           const runnable = d.segments.filter(s => !s.missing.length && !s.ref_over_limit && !s.duplicate_body && !s.duplicate_dialogue && !s.duration_out_of_range && !(s.duration_mismatch && s.duration_mismatch.blocking));

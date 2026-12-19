@@ -72,3 +72,86 @@ def test_mount_text_description_present_and_absent(tmp_path, monkeypatch):
     assert "card.style.opacity = a.skip_generate" in JS
     # 已就绪+不生成=已处理；批量按钮常驻禁用明示
     assert "已处理" in JS and "批量生成缺图（无缺图）" in JS
+
+def test_repair_dedupe_not_readded_by_mount_fix():
+    """山珍海味形态：括号名带后缀已挂人物被判漏挂，补挂把同文件
+    再挂一次，修复按钮点了跟没点一样。修复后重复清零。"""
+    text = (
+        "## 段 22｜场 8｜试吃｜0:00–0:22｜22s｜2分镜\n\n"
+        "**上传素材**：图片 1 = `s8_院子.jpg`（场景首帧）、"
+        "图片 2 = `01_村婶甲.jpg`（村婶甲试吃反应）、"
+        "图片 3 = `01_村婶甲.jpg`（村婶甲）\n\n"
+        "```text\n分镜1（0-11s）：参考图片1，村婶甲参考图片2试吃。\n"
+        "分镜2（11-22s）：村婶甲点头说好吃。\n负向：不要字幕。\n```\n\n"
+        "## 段 35｜场 11｜结尾｜0:22–0:44｜22s｜2分镜\n\n"
+        "**上传素材**：图片 1 = `s11_场景首帧.jpg`（场景首帧）、"
+        "图片 2 = `01_宁母.jpg`（宁母）\n\n"
+        "```text\n分镜1（0-11s）：参考图片1，宁母站在院门口。\n"
+        "分镜2（11-22s）：宁母笑着点头。\n负向：不要字幕。\n```\n")
+    chars = {"村婶甲": {}, "宁母": {}}
+    new, plan = product_drama.repair_segment_format_text(
+        text, renumber=True, characters=chars)
+    assert plan["deduped_uploads"]
+    assert plan["remaining_issues"] == []
+    parsed = product_drama.parse_segment_prompts(new)
+    for s in parsed["segments"]:
+        files = [u["file"] for u in s["uploads"]]
+        assert len(files) == len(set(files)), files
+    errs = product_drama.validate_segments(parsed)
+    assert not [e for e in errs if "重复" in e or "未引用" in e], errs
+    # 预览明示将修/不修、重复台词删除入口、⑤修复入口
+    assert "将修：" in JS and "不修：重复台词" in JS
+    assert "data-delete-dup" in JS and "pdRepairFormat5" in JS
+    # 参考行堆叠8次去重
+    stacked = text.replace(
+        "分镜1（0-11s）：参考图片1，村婶甲参考图片2试吃。",
+        "人物形象参考图片2（岳小满成年）。\n" * 8 +
+        "分镜1（0-11s）：参考图片1，村婶甲参考图片2试吃。")
+    fixed2, _ = product_drama.repair_segment_format_text(
+        stacked, renumber=True, characters=chars)
+    assert fixed2.count("人物形象参考图片2（岳小满成年）。") == 1
+
+def test_auto_repair_and_drop_duplicate_dialogue(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch)
+    doc = (
+        "## 段 1｜场 1｜院子｜0:00–0:10｜10s｜1分镜\n\n"
+        "**上传素材**：图片 1 = `s1_院子.jpg`（场景首帧）、"
+        "图片 2 = `01_村婶甲.jpg`（村婶甲试吃）、"
+        "图片 3 = `01_村婶甲.jpg`（村婶甲）\n\n"
+        "```text\n分镜1（0-10s）：参考图片1，村婶甲参考图片2说。"
+        "村婶甲：「这碗还是我煮的，你说谁傻？我爸为两个不认得的人卖了牛，让人笑了二十年」\n负向：不要字幕。\n```\n\n"
+        "## 段 2｜场 1｜院子｜0:10–0:20｜10s｜1分镜\n\n"
+        "**上传素材**：图片 1 = `s1_院子.jpg`（场景首帧）\n\n"
+        "```text\n分镜1（0-10s）：参考图片1。村婶甲：「这碗还是我煮的，你说谁傻？我爸为两个不认得的人卖了牛，让人笑了二十年」\n"
+        "负向：不要字幕。\n```\n")
+    f = p.root / "剧集" / "EP001" / "视频提示词.md"
+    f.write_text(doc, encoding="utf-8")
+    # 存量识别即自动修复重复挂载（不删段）
+    out = product_drama.auto_repair_deterministic(p, "EP001")
+    assert out["changed"] and out["items"]
+    assert f.read_text(encoding="utf-8").count("01_村婶甲.jpg") == 1
+    # 生成路径：重复台词超出②出现次数当场删超出段
+    script = "村婶甲：这碗还是我煮的，你说谁傻？我爸为两个不认得的人卖了牛，让人笑了二十年\n"
+    new, plan = product_drama.repair_segment_format_text(
+        doc, renumber=True, script_text=script,
+        drop_duplicate_dialogue=True)
+    assert plan["dropped_duplicate_dialogue"]
+    assert len(product_drama.parse_segment_prompts(new)["segments"]) == 1
+
+def test_delete_asset_image_backup_and_frontend(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch)
+    home = product_drama.asset_home(p.root, "EP001")
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "小牛.jpg").write_bytes(b"fake")
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        "## 段 31｜场 11｜院子｜0:00–0:10｜10s｜1分镜\n\n"
+        "**上传素材**：图 1 = `小牛.jpg`（关键道具）\n\n"
+        "```text\n分镜1（0-10s）：参考图1小牛。\n负向：不要字幕。\n```\n",
+        encoding="utf-8")
+    out = product_drama.delete_asset_image(p, "EP001", "小牛.jpg")
+    assert out["affected_segments"] == ["段31"]
+    assert not (home / "小牛.jpg").exists()
+    assert (p.root / out["backup"]).is_file()
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    assert "data-pd-asset-delete" in js and "删除/取消选定图片" in js
+    assert "回到缺图待选" in js

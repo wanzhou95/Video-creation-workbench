@@ -422,6 +422,9 @@ class _Toolkit:
                     _pd_fix.parse_segment_prompts(content)["segments"]}
                 fixed, plan = _pd_fix.repair_segment_format_text(
                     candidate, renumber=False,
+                    script_text=_pd_fix.load_script_text(
+                        self.project.root, self.ep),
+                    drop_duplicate_dialogue=True,
                     characters=_pd_fix.load_character_table(
                         self.project.root, self.ep)["characters"],
                     # append 只修本批，已有段逐字保留
@@ -444,7 +447,9 @@ class _Toolkit:
                                     or plan.get("negatives_filled")
                                     or plan.get("speech_timing_fixed")
                                     or plan.get("header_synced")
-                                    or plan.get("mounts_fixed")):
+                                    or plan.get("mounts_fixed")
+                                    or plan.get("referenced_unreferenced")
+                                    or plan.get("dropped_duplicate_dialogue")):
                 content = fixed
                 mode = "overwrite"
                 bits = []
