@@ -772,7 +772,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       const running = fresh.batch_job &&
         ['queued', 'running'].includes(fresh.batch_job.status);
       btn.disabled = !!running;
-      btn.textContent = '批量生成缺图（' + missing + ' 张）';
+      const batchText = running ? '批量生成中（缺 ' + missing + ' 张）'
+        : '批量生成缺图（' + missing + ' 张）';
+      if (btn.textContent !== batchText) btn.textContent = batchText;
       btn.style.display = missing ? '' : 'none';
     });
     const panelHtml = assetProgressHtml(fresh);
@@ -780,10 +782,27 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (panelHtml) {
       const tmp = document.createElement('div');
       tmp.innerHTML = panelHtml;
-      if (panel) panel.replaceWith(tmp.firstChild);
-      else {
+      const next = tmp.firstChild;
+      if (panel && next) {
+        // 增量更新进度面板：只改文字/进度条宽度，取消按钮 DOM 不重建防闪烁
+        const curText = panel.querySelector('[data-asset-progress-text]');
+        const nextText = next.querySelector('[data-asset-progress-text]');
+        if (curText && nextText && curText.textContent !== nextText.textContent)
+          curText.textContent = nextText.textContent;
+        const curBar = panel.querySelector('[data-asset-progress-bar]');
+        const nextBar = next.querySelector('[data-asset-progress-bar]');
+        if (curBar && nextBar && curBar.style.width !== nextBar.style.width)
+          curBar.style.width = nextBar.style.width;
+        const curCancel = panel.querySelector('[data-asset-cancel]');
+        const nextCancel = next.querySelector('[data-asset-cancel]');
+        if (curCancel && !nextCancel) curCancel.remove();
+        else if (!curCancel && nextCancel) {
+          const row = panel.querySelector('div');
+          if (row) row.appendChild(nextCancel);
+        }
+      } else if (next) {
         const grid = document.querySelector('[data-asset-grid]');
-        if (grid && tmp.firstChild) grid.before(tmp.firstChild);
+        if (grid) grid.before(next);
       }
       if (ep) bindAssetCancel(document, ep, null, fetchFresh);
     } else if (panel) {
@@ -1717,6 +1736,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       const syncBtn = (selector, html) => {
         const old = subRow.querySelector(selector);
         if (!html) { if (old) old.remove(); return; }
+        if (old && old.outerHTML === html) return;  // 未变化不重建，防轮询闪烁
         if (old) {
           const tmp = document.createElement('span');
           tmp.innerHTML = html;
@@ -6440,6 +6460,38 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     };
   }
 
+  /* 阶段运行态单一来源：runStage 本地提交与 checkRunLock 服务端锁都写这里。
+     enhance/addGenButton 只读它渲染稳定禁用态，绝不把运行中按钮重置为
+     高亮可点（旧逻辑：进度文字变化→MutationObserver→enhance 重置
+     disabled=false+原文案，运行锁因状态条已存在不再禁用→按钮闪烁）。 */
+  let _stageRunState = null;
+  function setTextIfChanged(el, text) {
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+  function stageRunButtonText() {
+    if (!_stageRunState) return '';
+    const secs = Math.max(0, Math.round(
+      (Date.now() - (_stageRunState.startedAt || Date.now())) / 1000));
+    return '生成中 · ' + (_stageRunState.label || '阶段') +
+      (_stageRunState.turns ? ' · 第' + _stageRunState.turns + '轮' : '') +
+      ' · ' + secs + 's';
+  }
+  function applyStageRunState(btn) {
+    if (!btn) return false;
+    if (_stageRunState) {
+      btn.disabled = true;
+      btn.dataset.running = '1';
+      btn.title = '正在生成，不要重复提交以免重复扣费；可点取消生成';
+      setTextIfChanged(btn, stageRunButtonText());
+      return true;
+    }
+    if (btn.dataset.running) {
+      delete btn.dataset.running;
+      btn.removeAttribute('title');
+    }
+    return false;
+  }
+
   /** 在当前步骤的标题栏插入「生成/重新生成」按钮；已有产物时按钮文案换成「重新生成」。 */
   function addGenButton(root) {
     const conf = curStageConf();
@@ -6458,12 +6510,15 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const genBtns = root.querySelectorAll('#genBtn');
     genBtns.forEach((el, i) => { if (i > 0) el.remove(); });
     const btn = genBtns[0] || document.createElement('button');
-    btn.id = 'genBtn'; btn.disabled = false;
+    btn.id = 'genBtn';
     btn.className = 'btn btn-primary btn-sm';
     const isMuse = META && META.generation_suite === 'muse';
-    btn.textContent = isMuse ? '建 Muse 任务 · ' + label + '（¥0）'
+    if (!applyStageRunState(btn)) {
+      btn.disabled = false;
+      setTextIfChanged(btn, isMuse ? '建 Muse 任务 · ' + label + '（¥0）'
                              : (exists ? '重新生成' : '生成') + label +
-                               '（' + ((META && META.llm_model) || '文本模型') + '）';
+                               '（' + ((META && META.llm_model) || '文本模型') + '）');
+    }
     btn.onclick = () => runStage(stage, label, btn);
     const dramaStep = curPage === 'product' && META && META.product_drama &&
       META.product_drama.flow === 'drama10' &&
@@ -6476,17 +6531,20 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         : stage === 'product-implant'
           ? (root.querySelector('#pdSave2') || {}).parentElement
           : (root.querySelector('#pdUploadPrompts') || {}).parentElement;
-      if (anchor) anchor.appendChild(btn);
-      else if (!btn.parentElement) head.insertBefore(btn, head.firstChild);
+      // 只在父节点不对时移动 DOM；同父 appendChild 也会摘下重挂造成闪烁/跳位
+      if (anchor && btn.parentElement !== anchor) anchor.appendChild(btn);
+      else if (!anchor && !btn.parentElement) head.insertBefore(btn, head.firstChild);
       // ①②续写补齐入口：已有文档但场次/段落缺失时只 append 缺失，
       // 不重写已有（③续写入口在完整性横幅 pdContinueSegs）
       const contBtns = root.querySelectorAll('#pdContinueStage');
       contBtns.forEach((el, i) => { if (i > 0) el.remove(); });
       if (exists && stage !== 'segment-prompts') {
         const cbtn = contBtns[0] || document.createElement('button');
-        cbtn.id = 'pdContinueStage'; cbtn.disabled = false;
+        cbtn.id = 'pdContinueStage';
+        cbtn.disabled = !!_stageRunState;
         cbtn.className = 'btn btn-ghost btn-sm';
-        cbtn.textContent = '续写补齐缺失场次（不重写已有）';
+        setTextIfChanged(cbtn, _stageRunState
+          ? '生成中，续写暂不可用' : '续写补齐缺失场次（不重写已有）');
         cbtn.title = '只 append 缺失场次/段落，已落盘内容原样保留；' +
           '付费套按 token 计费、费用熔断暂停后确认可续，Muse 套 ¥0';
         cbtn.onclick = () => runStage(stage, label + '续写补齐', cbtn, {
@@ -6584,52 +6642,94 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     });
   }
 
-  /** 运行锁可见化：有阶段在跑时禁用生成、显示阶段/已运行时长/取消按钮，结束自动刷新。 */
+  /** 运行锁可见化：有阶段在跑时禁用生成、显示阶段/已运行时长/取消按钮，结束自动刷新。
+   *  状态条/取消按钮只建一次，轮询只增量更新文字节点，不重建 DOM 防闪烁；
+   *  每次调用都重新套用禁用态（旧逻辑状态条存在就 return，按钮被 enhance
+   *  重置后无人再禁用，是闪烁根因之一）。 */
   async function checkRunLock(btn, head) {
-    if (!LIVE || !PID || head.querySelector('#runLockBar')) return;
+    if (!LIVE || !PID) return;
     let info;
     try { info = await api(`/api/projects/${encodeURIComponent(PID)}/run-lock`); } catch (e) { return; }
-    if (!info || !info.locked) return;
-    btn.disabled = true;
-    const bar = document.createElement('span');
-    bar.id = 'runLockBar';
-    bar.style.cssText = 'margin-left:8px;font-size:13px;font-weight:600;color:#f0b429';
-    const mins = Math.floor((info.elapsed || 0) / 60);
+    if (!info || !info.locked) {
+      if (_stageRunState && _stageRunState.source === 'run-lock') _stageRunState = null;
+      return;
+    }
     const tail = (info.events_tail || []).slice(-1)[0];
-    bar.textContent = info.cancelling
+    const turnMatch = tail && String(tail.chunk || '').match(/第\s*(\d+)\s*轮/);
+    _stageRunState = {
+      stage: info.stage, label: info.stage_label || info.stage,
+      turns: turnMatch ? Number(turnMatch[1]) : ((_stageRunState || {}).turns || 0),
+      startedAt: Date.now() - (info.elapsed || 0) * 1000,
+      source: 'run-lock', cancelling: !!info.cancelling,
+    };
+    applyStageRunState(btn);
+    const contBtn = document.getElementById('pdContinueStage');
+    if (contBtn) { contBtn.disabled = true;
+      setTextIfChanged(contBtn, '生成中，续写暂不可用'); }
+    let bar = head.querySelector('#runLockBar');
+    if (!bar) {
+      bar = document.createElement('span');
+      bar.id = 'runLockBar';
+      bar.style.cssText = 'margin-left:8px;font-size:13px;font-weight:600;color:#f0b429';
+      head.appendChild(bar);
+    }
+    const mins = Math.floor((info.elapsed || 0) / 60);
+    setTextIfChanged(bar, info.cancelling
       ? `🛑 ${info.stage_label || info.stage}取消中…已等待 ${Math.round(info.cancel_elapsed || 0)} 秒` +
         `，最长再等 ${Math.ceil(info.cancel_force_in || 0)} 秒自动释放 · 已落盘内容保留不回滚`
       : `⏳ ${info.stage_label || info.stage}（${info.stage}）运行中 · 模型 ${info.model || ''}` +
         ` · 已 ${mins} 分钟${tail ? ' · ' + tail.chunk : ''}` +
-        (info.elapsed > 300 ? ' · ⚠ 超过 5 分钟，建议取消重试或查文本 API' : '');
-    const cancel = document.createElement('button');
-    cancel.className = 'btn btn-ghost btn-sm';
-    cancel.textContent = info.cancelling ? '取消中…' : '取消运行';
-    cancel.disabled = !!info.cancelling;
-    cancel.onclick = async () => {
-      const ok = await appConfirm({ icon: '🛑', title: '取消正在运行的生成',
-        message: `取消「${info.stage_label || info.stage}」？停止后续生成，已落盘内容保留不回滚；` +
-          '当前模型调用最长再等 60 秒自动释放，其 token 费用已产生。',
-        okText: '取消生成', cancelText: '继续生成', danger: true });
-      if (!ok) return;
-      cancel.disabled = true; cancel.textContent = '取消中…';
-      try {
-        const r = await api(`/api/projects/${encodeURIComponent(PID)}/run-lock/cancel`, { method: 'POST' });
-        bar.textContent = '🛑 ' + (r.message || '已请求取消，等待当前调用结束…');
-        notify(r.message || '已请求取消');
-        // 不立即 reload：等轮询确认锁释放（线程真正退出）后再刷新
-      } catch (e) { notify('取消失败：' + e.message); cancel.disabled = false; cancel.textContent = '取消运行'; }
-    };
-    head.appendChild(bar);
-    head.appendChild(cancel);
-    // 轮询锁释放后自动刷新页面状态（最多约 10 分钟）
+        (info.elapsed > 300 ? ' · ⚠ 超过 5 分钟，建议取消重试或查文本 API' : ''));
+    let cancel = head.querySelector('#runLockCancel');
+    if (!cancel) {
+      cancel = document.createElement('button');
+      cancel.id = 'runLockCancel';
+      cancel.className = 'btn btn-ghost btn-sm';
+      cancel.onclick = async () => {
+        const label = (_stageRunState && _stageRunState.label) || '阶段';
+        const ok = await appConfirm({ icon: '🛑', title: '取消正在运行的生成',
+          message: `取消「${label}」？停止后续生成，已落盘内容保留不回滚；` +
+            '当前模型调用最长再等 60 秒自动释放，其 token 费用已产生。',
+          okText: '取消生成', cancelText: '继续生成', danger: true });
+        if (!ok) return;
+        cancel.disabled = true; cancel.dataset.cancelling = '1';
+        setTextIfChanged(cancel, '取消中…');
+        try {
+          const r = await api(`/api/projects/${encodeURIComponent(PID)}/run-lock/cancel`, { method: 'POST' });
+          setTextIfChanged(bar, '🛑 ' + (r.message || '已请求取消，等待当前调用结束…'));
+          notify(r.message || '已请求取消');
+          // 不立即 reload：等轮询确认锁释放（线程真正退出）后再刷新
+        } catch (e) {
+          notify('取消失败：' + e.message);
+          cancel.disabled = false; delete cancel.dataset.cancelling;
+          setTextIfChanged(cancel, '取消运行');
+        }
+      };
+      head.appendChild(cancel);
+    }
+    if (!cancel.dataset.cancelling) {
+      cancel.disabled = !!info.cancelling;
+      setTextIfChanged(cancel, info.cancelling ? '取消中…' : '取消运行');
+    }
+    // 轮询锁释放后自动刷新页面状态（最多约 10 分钟）；只起一个定时器
+    if (head.dataset.runLockWatch) return;
+    head.dataset.runLockWatch = '1';
     let tries = 0;
     const timer = setInterval(async () => {
-      if (++tries > 200 || !document.body.contains(bar)) { clearInterval(timer); return; }
+      if (++tries > 200 || !document.body.contains(bar)) {
+        clearInterval(timer); delete head.dataset.runLockWatch; return;
+      }
       try {
         const now = await api(`/api/projects/${encodeURIComponent(PID)}/run-lock`);
-        if (!now.locked) { clearInterval(timer); notify('阶段运行结束'); await reload(); }
-      } catch (e) { clearInterval(timer); }
+        if (!now.locked) {
+          clearInterval(timer); delete head.dataset.runLockWatch;
+          if (_stageRunState && _stageRunState.source === 'run-lock')
+            _stageRunState = null;
+          notify('阶段运行结束'); await reload();
+        } else {
+          checkRunLock(btn, head);  // 增量更新文字/禁用态，不重建
+        }
+      } catch (e) { clearInterval(timer); delete head.dataset.runLockWatch; }
     }, 3000);
   }
 
@@ -6950,8 +7050,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (err) err.style.display = 'none';
 
     const old = btn.textContent;
-    btn.disabled = true;
     const t0 = Date.now();
+    // 运行态单一来源：enhance 重挂时按此渲染稳定禁用态，不重置闪烁
+    _stageRunState = { stage, label, turns: 0, startedAt: t0, source: 'local' };
+    applyStageRunState(btn);
+    const contBtn0 = document.getElementById('pdContinueStage');
+    if (contBtn0) { contBtn0.disabled = true;
+      setTextIfChanged(contBtn0, '生成中，续写暂不可用'); }
     let stream = null, eventCount = 0, turnsSeen = 0;
     // 进度条：直接在 btn 右边挂一个小 span 显示实时轮数+token
     let live = document.getElementById('genLive');
@@ -6959,7 +7064,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       live = document.createElement('span'); live.id = 'genLive';
       live.style.cssText = 'margin-left:8px;font-size:12px;color:#7a8393';
       btn.parentElement.appendChild(live);
-    } else live.textContent = '';
+    } else if (live.parentElement !== btn.parentElement) {
+      btn.parentElement.appendChild(live);
+    }
 
     try {
       if (stage === 'novel-analyze' && window.__saveNovel) await window.__saveNovel();
@@ -6978,28 +7085,31 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       live.textContent = `⏳ 已提交 · ${job.stage_label || label}（${stage}）· 模型 ${job.model || ''}（原配置文本 API）· 已运行 0s`;
       // 生成中取消按钮：真取消（后端停后续调用、已落盘内容保留不回滚）
       let cancelBtn = document.getElementById('genCancelBtn');
-      if (cancelBtn) cancelBtn.remove();
-      cancelBtn = document.createElement('button');
-      cancelBtn.id = 'genCancelBtn';
-      cancelBtn.className = 'btn btn-ghost btn-sm';
-      cancelBtn.textContent = '取消生成';
-      cancelBtn.style.marginLeft = '8px';
+      if (!cancelBtn) {
+        cancelBtn = document.createElement('button');
+        cancelBtn.id = 'genCancelBtn';
+        cancelBtn.className = 'btn btn-ghost btn-sm';
+        cancelBtn.style.marginLeft = '8px';
+      }
+      cancelBtn.disabled = false;
+      setTextIfChanged(cancelBtn, '取消生成');
       cancelBtn.onclick = async () => {
         const ok = await appConfirm({ icon: '🛑', title: '取消生成' + label,
           message: '停止后续生成，已落盘内容保留不回滚；当前模型调用最长再等 60 秒自动释放，其 token 费用已产生，后续轮次不再调用。',
           okText: '取消生成', cancelText: '继续生成', danger: true });
         if (!ok) return;
-        cancelBtn.disabled = true; cancelBtn.textContent = '取消中…';
+        cancelBtn.disabled = true; setTextIfChanged(cancelBtn, '取消中…');
         try {
           const r = await api(`/api/projects/${encodeURIComponent(PID)}/run-lock/cancel`, { method: 'POST' });
-          live.textContent = '🛑 ' + (r.message || '已请求取消，等待当前调用结束…');
+          setTextIfChanged(live, '🛑 ' + (r.message || '已请求取消，等待当前调用结束…'));
           notify(r.message || '已请求取消');
         } catch (e) {
           notify('取消失败：' + e.message);
-          cancelBtn.disabled = false; cancelBtn.textContent = '取消生成';
+          cancelBtn.disabled = false; setTextIfChanged(cancelBtn, '取消生成');
         }
       };
-      btn.parentElement.appendChild(cancelBtn);
+      if (cancelBtn.parentElement !== btn.parentElement)
+        btn.parentElement.appendChild(cancelBtn);
       // 建 SSE：EventSource 自动重连，失败不影响主流程
       try {
         stream = new EventSource(`/api/jobs/${job.id}/stream`);
@@ -7009,11 +7119,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             const e = JSON.parse(ev.data);
             if (e.action === 'start' && e.turn) {
               turnsSeen = Math.max(turnsSeen, e.turn);
+              if (_stageRunState) _stageRunState.turns = turnsSeen;
+              applyStageRunState(btn);
               const u = e.usage || {};
-              live.textContent = `⏳ ${label}（${stage}）第 ${e.turn} 轮 · prompt=${u.prompt || 0} · comp=${u.completion || 0}` +
-                ` · 已运行 ${Math.round((Date.now() - t0) / 1000)}s`;
+              setTextIfChanged(live, `⏳ ${label}（${stage}）第 ${e.turn} 轮 · prompt=${u.prompt || 0} · comp=${u.completion || 0}` +
+                ` · 已运行 ${Math.round((Date.now() - t0) / 1000)}s`);
             } else if (e.chunk) {
-              live.textContent = `⏳ ${label}：${e.chunk}`;
+              setTextIfChanged(live, `⏳ ${label}：${e.chunk}`);
             }
           } catch (_) {}
         };
@@ -7022,13 +7134,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       let j = job;
       while (j.status === 'running') {
         const secs = Math.round((Date.now() - t0) / 1000);
-        btn.textContent = `${turnsSeen ? 'T' + turnsSeen : '生成中'} ${secs}s`;
         const tail = (j.events_tail || []).slice(-1)[0] || (j.log_tail || []).slice(-1)[0];
-        live.textContent = j.cancelling
+        const turnMatch = tail && String(tail.chunk || tail).match(/第\s*(\d+)\s*轮/);
+        if (turnMatch) turnsSeen = Math.max(turnsSeen, Number(turnMatch[1]));
+        if (_stageRunState) _stageRunState.turns = turnsSeen;
+        applyStageRunState(btn);  // 稳定禁用态，只增量改文字
+        setTextIfChanged(live, j.cancelling
           ? `🛑 ${label}取消中…已落盘内容保留不回滚，最长再等 60 秒自动释放`
           : `⏳ ${j.stage_label || label}（${stage}）· 模型 ${j.model || ''} · 已运行 ${secs}s` +
             (tail ? ' · ' + (tail.chunk || tail) : '') +
-            (secs > 300 ? ' · ⚠ 超过 5 分钟，建议取消重试或查文本 API' : '');
+            (secs > 300 ? ' · ⚠ 超过 5 分钟，建议取消重试或查文本 API' : ''));
         await sleep(2000);
         j = await api('/api/jobs/' + job.id);
       }
@@ -7049,8 +7164,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     } catch (e) {
       notify('提交失败：' + e.message);
     } finally {
-      btn.disabled = false; btn.textContent = old;
-      live.textContent = '';
+      if (_stageRunState && _stageRunState.source === 'local')
+        _stageRunState = null;
+      btn.disabled = false; delete btn.dataset.running;
+      btn.removeAttribute('title');
+      setTextIfChanged(btn, old);
+      setTextIfChanged(live, '');
       const cb = document.getElementById('genCancelBtn');
       if (cb) cb.remove();
       if (stream) try { stream.close(); } catch (_) {}
@@ -7670,7 +7789,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   function pdAutoRender(root, state) {
     const panel = root.querySelector('#pdAutoPanel');
     if (!panel) return;
-    if (!state) { panel.style.display = 'none'; panel.innerHTML = ''; return; }
+    if (!state) { panel.style.display = 'none'; panel.innerHTML = '';
+      delete panel.dataset.autoSig; return; }
     panel.style.display = '';
     const running = state.status === 'running' && state.alive;
     const chips = (state.steps || []).map(s => {
@@ -7685,17 +7805,29 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         `padding:2px 10px;font-size:12px">${esc(s.label)} · ${statusText}</span>`;
     }).join(' ');
     const elapsed = state.elapsed != null ? ` · 已运行 ${Math.round(state.elapsed)}s` : '';
+    // 结构签名不含 elapsed/detail：轮询只增量更新文字，取消按钮不重建防闪烁
+    const sig = JSON.stringify([state.status, state.alive, state.target_step,
+      state.suite, state.model, state.error || '',
+      (state.splice || {}).path || '',
+      (state.steps || []).map(x => [x.status, x.rerun, x.stale])]);
+    if (panel.dataset.autoSig === sig && panel.querySelector('#pdAutoElapsed')) {
+      setTextIfChanged(panel.querySelector('#pdAutoElapsed'), elapsed);
+      setTextIfChanged(panel.querySelector('#pdAutoDetail'), state.detail || '');
+      return;
+    }
+    panel.dataset.autoSig = sig;
     panel.innerHTML =
       `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">` +
       `<strong>🤖 一键自动化</strong><span class="hint" style="margin:0">跑到 ` +
       `${esc((state.steps[state.target_step - 1] || {}).label || '')} · ` +
-      `${state.suite === 'muse' ? 'Muse 套 ¥0' : 'API 套 ' + esc(state.model || '')}${elapsed}</span>` +
+      `${state.suite === 'muse' ? 'Muse 套 ¥0' : 'API 套 ' + esc(state.model || '')}` +
+      `<span id="pdAutoElapsed">${esc(elapsed)}</span></span>` +
       (running ? '<button class="btn btn-ghost btn-sm" id="pdAutoCancel" ' +
         'style="margin-left:auto;color:#ff8a8e;border-color:#ff8a8e">取消自动化</button>' : '') +
       (!running && state.status !== 'done'
         ? '<button class="btn btn-primary btn-sm" id="pdAutoContinue" style="margin-left:auto">继续自动化</button>' : '') +
       `</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${chips}</div>` +
-      `<div class="hint" style="margin-top:8px">${esc(state.detail || '')}` +
+      `<div class="hint" style="margin-top:8px"><span id="pdAutoDetail">${esc(state.detail || '')}</span>` +
       `${state.error ? '<br><span style="color:#ff8a8e">' + esc(state.error) + '</span>' : ''}` +
       `${state.splice ? '<br>成片：' + esc(state.splice.path) : ''}</div>`;
     const cancelBtn = panel.querySelector('#pdAutoCancel');
@@ -9843,7 +9975,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const content = document.getElementById('content');
     if (content) {
       let timer = null;
-      new MutationObserver(() => {
+      new MutationObserver((records) => {
+        // 进度文字/按钮状态的增量更新不触发整页 enhance，
+        // 否则 enhance 重置生成按钮与进度更新互相打架造成闪烁
+        const progressOnly = records.every(r => {
+          const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+          return el && el.closest(
+            '#genBtn,#genLive,#genCancelBtn,#pdContinueStage,' +
+            '#runLockBar,#runLockCancel,#pdAutoPanel,[data-asset-progress]');
+        });
+        if (progressOnly) return;
         clearTimeout(timer); timer = setTimeout(enhance, 80);
       }).observe(content, { childList: true, subtree: true });
     }
