@@ -9,8 +9,9 @@
   不计入、单列计数并提示可能已扣未记录，不编造。
 - 文本费用按实际 token 估算：火山方舟 DeepSeek-V4.1-Flash 官方价
   高峰（工作日 9–12/14–18 北京时间）输入¥2/输出¥8 每百万 tokens，
-  空闲输入¥1/输出¥4；经济版为其 80%。缓存命中价未采集，按未命中
-  估算（偏高），面板明示「估算」。其它通道单价未登记：只记
+  空闲输入¥1/输出¥4；经济版为其 80%。缓存命中按命中价估算
+  （高峰¥0.04/空闲¥0.02 每百万，usage.cached 采集），未命中
+  部分按全价，面板分开明示命中/未命中 token。其它通道单价未登记：只记
   次数/token，总价不计并明示。
 - mock/pytest 记录隔离：record_text 在 pytest 下默认不落真实库；
   聚合只算真实项目 pid（调用方过滤），假 pid 不进任何总价。
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS text_costs (
   provider TEXT, model TEXT,
   prompt_tokens INTEGER NOT NULL DEFAULT 0,
   completion_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER NOT NULL DEFAULT 0,
   cost REAL,               -- NULL = 单价未登记，只记 token 不计总价
   status TEXT NOT NULL DEFAULT 'succeeded',
   created_at REAL NOT NULL
@@ -39,6 +41,8 @@ CREATE TABLE IF NOT EXISTS text_costs (
 
 # 方舟 DeepSeek-V4.1-Flash 元/百万 tokens：(高峰输入, 高峰输出, 空闲输入, 空闲输出)
 _ARK_DS_FLASH = (2.0, 8.0, 1.0, 4.0)
+# 隐式前缀缓存命中输入价（元/百万）：高峰0.04/空闲0.02，未命中的2%/2%
+_ARK_DS_FLASH_CACHED = (0.04, 0.02)  # (高峰, 空闲)
 _BEIJING = timezone(timedelta(hours=8))
 
 _IMAGE_NODE_TYPES = {"asset", "anchor", "keyframe", "create_image", "image"}
@@ -46,21 +50,31 @@ _AUDIO_NODE_TYPES = {"audio", "dialogue", "voice", "speech"}
 
 
 def estimate_text_cost(provider: str, model: str, prompt_tokens: int,
-                       completion_tokens: int, ts: float | None = None) -> float | None:
-    """文本单次调用估算价（元）。单价未登记的通道返回 None。"""
+                       completion_tokens: int, ts: float | None = None,
+                       cached_tokens: int = 0) -> float | None:
+    """文本单次调用估算价（元）。单价未登记的通道返回 None。
+
+    prompt_tokens 含缓存命中部分：命中按命中价、其余按未命中价，
+    不再把缓存部分按全价估（旧口径偏高，山珍海味②账本¥1.34
+    即全价估算，含缓存实际更低，平台流水为准）。"""
     if (provider or "").lower() != "ark":
         return None
     m = (model or "").lower()
     if "deepseek-v4-1-flash" not in m and "deepseek-v4.1-flash" not in m:
         return None
     peak_in, peak_out, off_in, off_out = _ARK_DS_FLASH
+    peak_cached, off_cached = _ARK_DS_FLASH_CACHED
     if "economy" in m or "经济" in (model or ""):
         peak_in, peak_out, off_in, off_out = (peak_in * 0.8, peak_out * 0.8,
                                               off_in * 0.8, off_out * 0.8)
+        peak_cached, off_cached = peak_cached * 0.8, off_cached * 0.8
     dt = datetime.fromtimestamp(ts or time.time(), tz=_BEIJING)
     peak = dt.weekday() < 5 and (9 <= dt.hour < 12 or 14 <= dt.hour < 18)
     pin, pout = (peak_in, peak_out) if peak else (off_in, off_out)
-    return round((prompt_tokens or 0) * pin / 1e6
+    pcached = peak_cached if peak else off_cached
+    cached = max(0, min(int(cached_tokens or 0), int(prompt_tokens or 0)))
+    return round((max(0, (prompt_tokens or 0) - cached)) * pin / 1e6
+                 + cached * pcached / 1e6
                  + (completion_tokens or 0) * pout / 1e6, 6)
 
 
@@ -84,8 +98,10 @@ def record_text(pid: str, ep: str, stage: str, provider: str, model: str,
     usage = usage or {}
     pt = int(usage.get("prompt") or 0)
     ct = int(usage.get("completion") or 0)
+    cached = max(0, min(int(usage.get("cached") or 0), pt))
     now = time.time()
-    cost = estimate_text_cost(provider, model, pt, ct, now)
+    cost = estimate_text_cost(provider, model, pt, ct, now,
+                              cached_tokens=cached)
     try:
         conn, lock = _connect(db_path)
         if lock is not None:
@@ -93,12 +109,14 @@ def record_text(pid: str, ep: str, stage: str, provider: str, model: str,
         try:
             with conn:
                 conn.execute(_TEXT_DDL)
+                _ensure_cached_column(conn)
                 conn.execute(
                     "INSERT INTO text_costs (id,pid,ep,stage,provider,model,"
-                    "prompt_tokens,completion_tokens,cost,status,created_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    "prompt_tokens,completion_tokens,cached_tokens,cost,"
+                    "status,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (uuid.uuid4().hex, pid, ep, stage, provider, model,
-                     pt, ct, cost, "succeeded", now))
+                     pt, ct, cached, cost, "succeeded", now))
         finally:
             if lock is not None:
                 lock.release()
@@ -106,6 +124,15 @@ def record_text(pid: str, ep: str, stage: str, provider: str, model: str,
         return True
     except Exception:  # noqa: BLE001 账本失败绝不阻塞生成
         return False
+
+
+def _ensure_cached_column(conn) -> None:
+    """存量库 text_costs 无 cached_tokens 列时补列（旧行=0，
+    即旧口径全价估算，不回填编造命中量）。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(text_costs)")}
+    if cols and "cached_tokens" not in cols:
+        conn.execute("ALTER TABLE text_costs ADD COLUMN "
+                     "cached_tokens INTEGER NOT NULL DEFAULT 0")
 
 
 def classify_media(row: dict) -> str:
@@ -136,7 +163,8 @@ def _empty_cat() -> dict:
 def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
     """纯聚合（可测）：分类数量×单价/总价 + pending/失败已扣/退款单列。"""
     cats = {k: _empty_cat() for k in ("text", "image", "video", "audio", "muse")}
-    cats["text"].update(prompt_tokens=0, completion_tokens=0, unknown_price_calls=0)
+    cats["text"].update(prompt_tokens=0, completion_tokens=0, cached_tokens=0,
+                        unknown_price_calls=0)
     pending = {"count": 0, "estimated": 0.0}
     failed_charged = {"count": 0, "total": 0.0}
     failed_uncounted = {"count": 0}
@@ -201,6 +229,7 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
         c["count"] += 1
         c["prompt_tokens"] += int(r.get("prompt_tokens") or 0)
         c["completion_tokens"] += int(r.get("completion_tokens") or 0)
+        c["cached_tokens"] += int(r.get("cached_tokens") or 0)
         if r.get("cost") is None:
             c["unknown_price_calls"] += 1
         else:
@@ -242,6 +271,7 @@ def project_costs(pids: set[str], *, days: int | None = None,
         lock.acquire()
     try:
         conn.execute(_TEXT_DDL)
+        _ensure_cached_column(conn)
         conn.commit()
         ph = ",".join("?" * len(pids))
         args: list = sorted(pids)

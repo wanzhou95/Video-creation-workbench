@@ -215,3 +215,193 @@ def test_frontend_incomplete_wiring():
     assert "prompt_incomplete" in adapter
     assert "allow_incomplete" in adapter
     assert "提示词不完整" in adapter
+
+
+PROMPTS_PROP_ACTION = (
+    "## 段 12｜场 6｜岳家老屋 · 小罐\n\n"
+    "**上传素材**：图 1 = `01_岳小满.jpg`（岳小满）、"
+    "图 2 = `小罐.jpg`（关键道具）\n\n"
+    "```text\n"
+    "岳家老屋院子，黄昏。负向：不要字幕、水印、logo。\n"
+    "分镜1（0-4s）：岳小满把小罐举到胸前，又看了一眼小罐。\n"
+    "分镜2（4-8s）：岳小满拿干布把小罐外壁擦了一遍。\n"
+    "负向：不要字幕、水印。\n"
+    "```\n")
+
+
+def test_prop_action_sentences_incomplete_blocked(tmp_path, monkeypatch):
+    """小罐实测：只有人物动作句=提示词不完整，批量跳过不扣费，
+    不拿动作句/泛称关键道具凑提示词生成。"""
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        PROMPTS_PROP_ACTION, encoding="utf-8")
+    by = {a["file"]: a for a in
+          product_drama.assets_status(p, "EP001")["assets"]}
+    a = by["小罐.jpg"]
+    assert a["prompt_incomplete"] and "提示词不完整" in a["prompt_note"]
+    assert "本体描述" in a["prompt_note"]
+    for bad in ("关键道具", "举到胸前", "看了一眼", "擦了一遍",
+                "岳小满", "不要字幕"):
+        assert bad not in a["prompt_raw"], (bad, a["prompt_raw"])
+    assert "小罐" in a["prompt_raw"]
+    calls = []
+    monkeypatch.setattr(media, "run_image",
+                        lambda *x, **k: calls.append(1))
+    out = product_drama.generate_assets(
+        p, "EP001", suite="api", confirm=True, files=["小罐.jpg"])
+    assert out["results"][0]["status"] == "skipped_incomplete_prompt"
+    assert calls == []
+
+
+def test_prop_body_description_extracted(tmp_path, monkeypatch):
+    """有材质/状态本体描述时正常合成，动作句与负向不串位。"""
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        PROMPTS_PROP_ACTION.replace(
+            "分镜2（4-8s）：岳小满拿干布把小罐外壁擦了一遍。",
+            "分镜2（4-8s）：一只旧陶罐，罐口沾着细粉，外壁斑驳。"),
+        encoding="utf-8")
+    by = {a["file"]: a for a in
+          product_drama.assets_status(p, "EP001")["assets"]}
+    a = by["小罐.jpg"]
+    assert not a["prompt_incomplete"], a
+    for token in ("小罐", "旧陶罐", "罐口沾着细粉"):
+        assert token in a["prompt_raw"], (token, a["prompt_raw"])
+    for bad in ("举到胸前", "看了一眼", "不要字幕", "关键道具"):
+        assert bad not in a["prompt_raw"], (bad, a["prompt_raw"])
+
+
+def test_transfer_agreement_no_body_incomplete(tmp_path, monkeypatch):
+    """转让协议同类：段里只写纸/推回去，无本体描述不套文件模板。"""
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        "## 段 15｜场 7｜院子 · 逼签\n\n"
+        "**上传素材**：图 1 = `转让协议.jpg`（关键道具）\n\n"
+        "```text\n分镜1（0-5s）：他把纸推回去。\n```\n",
+        encoding="utf-8")
+    a = product_drama.assets_status(p, "EP001")["assets"][0]
+    assert a["prompt_incomplete"] and "提示词不完整" in a["prompt_note"]
+    for bad in ("关键道具", "推回去", "印刷标题", "红色印章"):
+        assert bad not in a["prompt_raw"], (bad, a["prompt_raw"])
+
+def test_price_pitch_scenes_merged_product_ref(tmp_path, monkeypatch):
+    """s9价格话术场景两张合并为一张环境空镜，广告段挂产品原图，
+    批量不再生成价格场景图。"""
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        "## 段 23｜场 9｜岳家老屋院子 · 山珍海味9.9六包\n\n"
+        "**上传素材**：图 1 = `s9_山珍海味_9.9六包.jpg`（场景首帧）、"
+        "图 2 = `01_岳小满.jpg`（岳小满）\n\n"
+        "```text\n岳家老屋院子，石桌和货堆，黄昏。\n"
+        "分镜1（0-6s）：岳小满说九块九六包，院子石桌旁。\n```\n\n"
+        "## 段 24｜场 9｜岳家老屋院子 · 山珍海味9.9包\n\n"
+        "**上传素材**：图 1 = `s9_山珍海味_9.9包.jpg`（场景首帧）\n\n"
+        "```text\n岳家老屋院子，石桌。\n"
+        "分镜1（0-6s）：院子货堆旁，九块九一包。\n```\n",
+        encoding="utf-8")
+    parsed = product_drama.load_segments(p.root, "EP001")
+    for s in parsed["segments"]:
+        files = [u["file"] for u in s["uploads"]]
+        assert "s9_场景首帧.jpg" in files, files
+        assert "_ref_product.png" in files, files
+        assert not any("9.9" in f for f in files), files
+    by = {a["file"]: a for a in
+          product_drama.assets_status(p, "EP001")["assets"]}
+    assert "s9_山珍海味_9.9六包.jpg" not in by
+    assert "s9_山珍海味_9.9包.jpg" not in by
+    scene = by["s9_场景首帧.jpg"]
+    assert scene["kind"] == "scene"
+    assert scene["segments"] == [23, 24] or len(scene["segments"]) == 2
+    for bad in ("9.9", "六包", "九块九"):
+        assert bad not in scene["prompt_raw"], (bad, scene["prompt_raw"])
+    assert "_ref_product.png" in by
+    assert by["_ref_product.png"]["kind"] == "product"
+
+def test_jiaofei_and_scene_no_description_incomplete(tmp_path, monkeypatch):
+    """缴费单/场景无本体描述统一不完整：批量跳过不扣费，
+    与网络失败分开（先查提示词合格再谈重试）。"""
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        "## 段 5｜场 3｜某地 · 缴费\n\n"
+        "**上传素材**：图 1 = `s3_某地.jpg`（场景首帧）、"
+        "图 2 = `缴费单.jpg`（关键道具）\n\n"
+        "```text\n分镜1（0-5s）：他拿着缴费单走过去。\n```\n",
+        encoding="utf-8")
+    by = {a["file"]: a for a in
+          product_drama.assets_status(p, "EP001")["assets"]}
+    assert by["缴费单.jpg"]["prompt_incomplete"]
+    assert "本体描述" in by["缴费单.jpg"]["prompt_note"]
+    assert by["s3_某地.jpg"]["prompt_incomplete"]
+    calls = []
+    monkeypatch.setattr(media, "run_image",
+                        lambda *x, **k: calls.append(1))
+    out = product_drama.generate_assets(
+        p, "EP001", suite="api", confirm=True)
+    statuses = {x["file"]: x["status"] for x in out["results"]}
+    assert statuses["缴费单.jpg"] == "skipped_incomplete_prompt"
+    assert statuses["s3_某地.jpg"] == "skipped_incomplete_prompt"
+    assert calls == []
+
+
+def test_prop_missing_degrades_character_scene_block(tmp_path, monkeypatch):
+    """缴费单式道具缺图默认降级文字不阻断⑤；人物/场景缺图仍阻断。"""
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        "## 段 5｜场 3｜卫生院 · 缴费\n\n"
+        "**上传素材**：图 1 = `s3_卫生院.jpg`（场景首帧）、"
+        "图 2 = `01_岳小满.jpg`（岳小满）、图 3 = `缴费单.jpg`（关键道具）\n\n"
+        "```text\n分镜1（0-5s）：参考图1，岳小满参考图2拿着图3缴费单。\n```\n",
+        encoding="utf-8")
+    seg = product_drama.segments_status(p, "EP001")["segments"][0]
+    assert seg["missing"] == ["s3_卫生院.jpg", "01_岳小满.jpg"]
+    assert [x["file"] for x in seg["missing_optional"]] == ["缴费单.jpg"]
+    assert seg["missing_optional"][0]["reason"] == "prop_missing"
+    assert "图3" not in seg["prompt_submit"]
+    assert "缴费单" in seg["prompt_submit"]
+    assert [r["file"] for r in seg["refs"]] == [
+        "s3_卫生院.jpg", "01_岳小满.jpg"]
+
+
+def test_manual_remove_and_restore_mount(tmp_path, monkeypatch):
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        "## 段 5｜场 3｜卫生院 · 缴费\n\n"
+        "**上传素材**：图 1 = `s3_卫生院.jpg`（场景首帧）\n\n"
+        "```text\n分镜1（0-5s）：参考图1卫生院走廊。\n```\n",
+        encoding="utf-8")
+    assert product_drama.segments_status(p, "EP001")["segments"][0]["missing"]
+    _idx = product_drama.segments_status(p, "EP001")["segments"][0]["index"]
+    product_drama.set_segment_mount_optional(p, "EP001", _idx, "s3_卫生院.jpg", True)
+    seg = product_drama.segments_status(p, "EP001")["segments"][0]
+    assert seg["missing"] == [] and seg["missing_optional"]
+    product_drama.set_segment_mount_optional(p, "EP001", _idx, "s3_卫生院.jpg", False)
+    assert product_drama.segments_status(p, "EP001")["segments"][0]["missing"]
+
+
+def test_asset_skip_batch_and_segment_degrade(tmp_path, monkeypatch):
+    """④不生成：批量跳过不扣费、⑤降级、可恢复；前端按钮收纳接线。"""
+    p = _proj(tmp_path, monkeypatch)
+    (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
+        "## 段 5｜场 3｜卫生院 · 缴费\n\n"
+        "**上传素材**：图 1 = `s3_卫生院.jpg`（场景首帧）\n\n"
+        "```text\n分镜1（0-5s）：参考图1卫生院走廊，缴费窗口排队。\n```\n",
+        encoding="utf-8")
+    product_drama.set_asset_skip(p, "EP001", "s3_卫生院.jpg", True)
+    st = product_drama.assets_status(p, "EP001")
+    assert st["missing"] == [] and st["skipped_missing"]
+    assert st["assets"][0]["skip_generate"]
+    calls = []
+    monkeypatch.setattr(media, "run_image",
+                        lambda *a, **k: calls.append(1))
+    out = product_drama.generate_assets(p, "EP001", suite="api", confirm=True)
+    assert calls == []
+    assert out["results"][0]["status"] == "skipped_not_generate"
+    seg = product_drama.segments_status(p, "EP001")["segments"][0]
+    assert seg["missing"] == []
+    assert seg["missing_optional"][0]["reason"] == "skip_generate"
+    product_drama.set_asset_skip(p, "EP001", "s3_卫生院.jpg", False)
+    assert product_drama.assets_status(p, "EP001")["missing"]
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
+          ).read_text(encoding="utf-8")
+    assert "pdAssetMoreHtml" in js and "data-pd-asset-skip" in js
+    assert "更多 ▾" in js and "恢复挂载" in js and "移除挂载" in js

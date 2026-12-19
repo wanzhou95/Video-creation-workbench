@@ -532,6 +532,43 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) +
       '" title="图片已生成并扣费，只是下载失败；重新下载不重新生成、不重复扣费（URL约24小时内有效）">⬇ 重新下载（不扣费）</button>'
     : '';
+  /* ④卡片按钮收纳：主操作只留生成/重新生成 + 不生成开关，
+     上传替换/提示词双框/素材库/下载/重新下载收进「更多」，
+     邻居按钮不消失、移动端不溢出（details 原生展开）。 */
+  const pdAssetSkipBtn = a => a.kind === 'product' ? ''
+    : '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px' +
+      (a.skip_generate ? ';border-color:#e8c476;color:#e8c476' : '') +
+      '" data-pd-asset-skip="' + esc(a.file) + '|' + (a.skip_generate ? '0' : '1') +
+      '" title="' + (a.skip_generate
+        ? '已标记不生成：批量跳过不扣费，⑤降级文字描述；点恢复生成回到清单'
+        : '标记不生成：批量生成跳过不扣费，⑤引用段降级文字描述由视频模型自行生成，可恢复') +
+      '">' + (a.skip_generate ? '恢复生成' : '不生成') + '</button>';
+  const pdAssetMoreHtml = (a, uploadHtml) =>
+    pdAssetSkipBtn(a) +
+    '<details data-asset-more style="flex:1 1 100%"><summary class="btn btn-ghost btn-sm" ' +
+    'style="display:block;text-align:center;cursor:pointer;list-style:none" ' +
+    'title="上传替换、提示词双框、素材库、下载都在这里">更多 ▾</summary>' +
+    '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">' +
+    uploadHtml + pdAssetPromptBtns(a) + pdRedownloadBtn(a) +
+    pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></details>';
+  const bindPdAssetSkip = (scope, ep, refresh) => {
+    if (!scope) return;
+    scope.querySelectorAll('[data-pd-asset-skip]').forEach(btn => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.onclick = async () => {
+        const [file, skip] = btn.dataset.pdAssetSkip.split('|');
+        btn.disabled = true;
+        try {
+          const r = await api('/api/projects/' + encodeURIComponent(PID) +
+            '/product-drama/assets/skip?ep=' + encodeURIComponent(ep),
+            { method: 'PUT', body: JSON.stringify({ file, skip: skip === '1' }) });
+          notify(r.note || file);
+          if (refresh) await refresh();
+        } catch (e) { notify('操作失败：' + e.message); btn.disabled = false; }
+      };
+    });
+  };
   const bindPdRedownload = (scope, ep, refresh) => {
     if (!scope) return;
     scope.querySelectorAll('[data-pd-asset-redownload]').forEach(btn => {
@@ -1240,7 +1277,13 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const cpAuto = (d && d.character_prompts) || {};
     const hasChar = ((d && d.assets) || []).some(
       a => a.kind === 'character' && !a.prompt_manual_locked);
-    if (d && hasChar && cpAuto.status && cpAuto.status !== 'fresh') {
+    /* 取消口径：本会话同项目不再弹（sessionStorage，刷新不重弹；
+       不按源哈希，剧本小修也不重弹）。确认过一次后端记长期
+       授权，之后自动刷新直接生成不再弹确认。 */
+    const cpCancelKey = 'cpAutoCancelled|' + PID + '|' + ep;
+    let cpCancelled = false;
+    try { cpCancelled = sessionStorage.getItem(cpCancelKey) === '1'; } catch (e) {}
+    if (d && hasChar && cpAuto.status && cpAuto.status !== 'fresh' && !cpCancelled) {
       window.__cpAutoTried = window.__cpAutoTried || {};
       const key = PID + '|' + ep + '|' + (cpAuto.source_hash || cpAuto.status);
       if (!window.__cpAutoTried[key]) {
@@ -1251,7 +1294,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               '/product-drama/character-prompts/generate?ep=' + encodeURIComponent(ep);
             const pv = await api(base, { method: 'POST',
               body: JSON.stringify({ preview: true }) });
-            if (pv.suite !== 'muse') {
+            if (pv.suite !== 'muse' && !pv.auto_approved) {
               if (pv.paid_allowed === false) {
                 return notify('差异化提示词自动生成：该账号未开通付费功能，人物图暂回落固定模板；切 Muse 套可 ¥0 自动生成');
               }
@@ -1261,7 +1304,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                   { label: '费用', value: (pv.cost_note || '') + '；缓存后不再收', tone: 'cost' },
                   { label: '覆盖人物图', value: (pv.characters || []).join('、') },
                   { label: '说明', value: '默认自动：全剧风格+人物差异+剧情状态，避免同风格同脸；已有图不自动重生。取消则回落固定模板，可点「重试生成」' }] });
-              if (!ok) return notify('已取消自动生成差异化提示词，人物图回落固定模板（已标注），可点「重试生成」');
+              if (!ok) {
+                try { sessionStorage.setItem(cpCancelKey, '1'); } catch (e) {}
+                return notify('已取消自动生成差异化提示词，本会话不再提示，人物图回落固定模板（已标注），可点「重试生成」');
+              }
             }
             const r = await api(base, { method: 'POST',
               body: JSON.stringify({ confirm: pv.suite !== 'muse' }) });
@@ -1300,6 +1346,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           btn.textContent = pv.suite === 'muse' ? '建任务中…' : '生成中…';
           const r = await api(base, { method: 'POST',
             body: JSON.stringify({ confirm: pv.suite !== 'muse' }) });
+          try { sessionStorage.removeItem('cpAutoCancelled|' + PID + '|' + ep); } catch (e) {}
           notify(r.status === 'muse_task'
             ? '已建 Muse 差异化提示词任务 ' + r.task_id + '，巡检回写后刷新④'
             : '差异化提示词已生成，刷新④后人物图提示词按三层组装，可小批重生验证');
@@ -1495,6 +1542,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         ? ['⚠首套已更新', '⚠ 首套造型图已更新，本套需按新首套重新生成保同一张脸']
         : a.character_table_stale
           ? ['⚠人物表过期', '⚠ 人物表已更新·人物图过期，重新生成走新表'] : null,
+      a.skip_generate ? ['🚫不生成', '已标记不生成：批量跳过不扣费，⑤降级文字描述，可恢复生成'] : null,
       a.prompt_note ? [(a.prompt_incomplete ? '⛔' : '⚠') + '提示词',
         (a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note] : null,
       (!a.exists && a.library_match === 'ambiguous')
@@ -2203,10 +2251,24 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const warn = mountWarn + overWarn + (s.ref_warnings || []).map(w =>
       '<div style="font-size:12px;color:#e8c476" title="' + esc(w) + '">⚠ ' +
       esc(w.length > 60 ? w.slice(0, 60) + '…' : w) + '</div>').join('');
-    if (!(s.missing && s.missing.length)) return warn;
+    const optHtml = (s.missing_optional || []).length
+      ? '<div style="font-size:12px;color:#e8c476">已降级文字描述（不阻断生成）：' +
+        (s.missing_optional || []).map(x =>
+          esc(x.name || x.file) + ' <button class="btn btn-ghost btn-sm" ' +
+          'data-seg-mount-optional="' + s.index + '|' + esc(x.file) + '|0" ' +
+          'title="恢复挂载：本段重新引用这张设定图（缺图时恢复后会重新阻断）">恢复挂载</button>'
+        ).join('、') + '</div>' : '';
+    if (!(s.missing && s.missing.length)) return optHtml + warn;
+    const removeBtns = (s.refs || []).filter(x => !x.exists).map(x =>
+      '<button class="btn btn-ghost btn-sm" data-seg-mount-optional="' +
+      s.index + '|' + esc(x.file) + '|1" data-seg-mount-kind="' + esc(x.kind) +
+      '" title="移除挂载：本段不再等这张图，文字描述由视频模型自行生成，可恢复">移除挂载 ' +
+      esc(x.name || x.file) + '</button>').join('');
     return '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px" title="' +
       esc('缺设定图：' + s.missing.join('、')) + '"><span style="color:#ff8a8e">缺 ' +
-      s.missing.length + ' 张设定图，先到④补齐</span>' + (btnHtml || '') + '</div>' + warn;
+      s.missing.length + ' 张设定图，先到④补齐</span>' +
+      '<span style="color:#e8c476">（或移除挂载降级文字）</span>' +
+      removeBtns + (btnHtml || '') + '</div>' + optHtml + warn;
   };
   const segToolbarHtml = (segments, actionsHtml) => {
     ensureSegGridStyle();
@@ -2277,6 +2339,29 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       scope.addEventListener('click', async ev => {
         const findSeg = idx => (scope._segments || [])
           .find(x => x.index === idx);
+        const optBtn = ev.target.closest &&
+          ev.target.closest('[data-seg-mount-optional]');
+        if (optBtn) {
+          const [idx, file, opt] = optBtn.dataset.segMountOptional.split('|');
+          const kind = optBtn.dataset.segMountKind || '';
+          if (opt === '1' && (kind === 'character' || kind === 'scene') &&
+              !(await appConfirm({ icon: '⚠', title: '移除挂载风险确认',
+                okText: '确认移除',
+                message: '这是' + (kind === 'character' ? '人物' : '场景') +
+                  '图，移除后本段靠文字描述生成，' +
+                  (kind === 'character' ? '脸/造型可能不一致' : '场景可能不一致') +
+                  '。确认移除挂载吗？可恢复。' }))) return;
+          optBtn.disabled = true;
+          try {
+            const r = await api('/api/projects/' + encodeURIComponent(PID) +
+              '/product-drama/segments/' + idx + '/mount-optional?ep=' +
+              encodeURIComponent(scope._segEp || 'EP001'),
+              { method: 'PUT', body: JSON.stringify({ file, optional: opt === '1' }) });
+            notify(r.note || file);
+            if (scope._segRefresh) await scope._segRefresh();
+          } catch (e) { notify('操作失败：' + e.message); optBtn.disabled = false; }
+          return;
+        }
         const selBtn = ev.target.closest &&
           ev.target.closest('.pdSelVer, [data-node-seg-sel]');
         if (selBtn) {
@@ -5125,7 +5210,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             pdAssetsDownloadZipBtn(d, ep) + ' ' + pdMaterialsBrowserBtn() + '</p>' +
             assetProgressHtml(d) +
             '<div data-asset-grid style="display:flex;flex-wrap:wrap;gap:12px">' + d.assets.map(a =>
-              '<div data-asset-card="' + esc(a.file) + '" data-asset-kind-text="' + esc((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : '') + (a.custom ? ' · 自定义' : '')) + '" style="width:150px;display:flex;flex-direction:column;gap:4px"><div data-asset-thumb>' + (a.exists
+              '<div data-asset-card="' + esc(a.file) + '" data-asset-kind-text="' + esc((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : '') + (a.custom ? ' · 自定义' : '')) + '" style="width:150px;display:flex;flex-direction:column;gap:4px' + (a.skip_generate ? ';opacity:.55;filter:grayscale(.6)' : '') + '"><div data-asset-thumb>' + (a.exists
                 ? '<a href="/api/projects/' + encodeURIComponent(PID) + '/nodes/asset/file?path=' +
                   encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) + '" target="_blank" title="' + esc(a.file) + '"><img src="/api/projects/' +
                   encodeURIComponent(PID) + '/nodes/asset/file?path=' + encodeURIComponent(a.path) + '&v=' + (a.mtime || 0) + '-' + (a.size || 0) +
@@ -5145,13 +5230,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                   '|' + esc(a.name) + '" data-asset-gen-ready="改提示词重生" data-asset-gen-missing="传提示词生成"' + (assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交"' : '') + '>' +
                   (assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…')
                     : (a.job && a.job.status === 'error' && !assetDownloadFailed(a) ? '重试生成' : (a.exists ? '改提示词重生' : '传提示词生成'))) + '</button>') +
-              '<label class="btn btn-ghost btn-sm" title="' + esc('上传任意图片，自动按资产名对应：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
+              pdAssetMoreHtml(a, '<label class="btn btn-ghost btn-sm" title="' + esc('上传任意图片，自动按资产名对应：' + a.file) + '" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">' +
               (a.exists ? '上传替换' : '上传图片') + '<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" ' +
-              'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' + (a.exists ? '1' : '') + '"></label>' +
-              pdAssetPromptBtns(a) +
-              pdRedownloadBtn(a) + pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>').join('') + '</div>' +
+              'data-pd-asset-upload="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' + (a.exists ? '1' : '') + '"></label>') + '</div></div>').join('') + '</div>' +
             pdUnreferencedHtml(d);
-          bindPdRedownload(pdBox, ep, async () => openNodeWorkbench());
+          bindPdRedownload(pdBox, ep, async () => openNodeWorkbench()); bindPdAssetSkip(pdBox, ep, async () => openNodeWorkbench());
           bindPdLibraryPick(pdBox, ep, async () => openNodeWorkbench());
           bindPdMaterialsBrowser(pdBox, async () => openNodeWorkbench());
           bindCharTableGen(pdBox, ep, async () => openNodeWorkbench()); bindCharPrompts(pdBox, ep, async () => openNodeWorkbench(), d);
@@ -6933,7 +7016,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     } else {
       lines.push('模型：' + ((META && META.llm_model) || '原配置文本模型') +
         '（原配置文本 API；顶部选的视频模型不写剧本）');
-      lines.push('费用：按文本 token 计费，无法精确预估（不是视频费用）；生成中可取消，取消后结果不回写');
+      lines.push('费用：按文本 token 计费（不是视频费用）；②③直调批生成、固定前缀吃隐式缓存命中价，生成中可取消，取消后结果不回写');
     }
     // 商品短剧三阶段：输入来源/目标时长/目标视频模型
     if (['script-source', 'product-implant', 'segment-prompts'].includes(stage) &&
@@ -6950,6 +7033,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             inspiration: (document.querySelector('#pdInspiration') || {}).value || '' });
         }
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
+        const _de = (!isMuse && d.direct_estimates) ? d.direct_estimates[stage] : null;
+        if (_de) lines.push('预计调用：直调批生成约 ' + _de.calls + ' 次（' + _de.units + '），输入约 ' + _de.prompt_tokens + ' tokens、输出约 ' + _de.completion_tokens + ' tokens，费用约 ¥' + _de.cost_min_yuan + '–¥' + _de.cost_max_yuan + '（' + _de.note + '）');
         const cfg = d.settings || {};
         if (stage === 'script-source') {
           const ref = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-video`)
@@ -8742,7 +8827,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             const img = a.exists
               ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" target="_blank" title="${esc(a.file)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>`
               : missingAssetBox(a);
-            return `<div data-asset-card="${esc(a.file)}" data-asset-kind-text="${esc((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : ''))}" style="width:150px;display:flex;flex-direction:column;gap:4px"><div data-asset-thumb>${img}</div>` +
+            return `<div data-asset-card="${esc(a.file)}" data-asset-kind-text="${esc((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : ''))}" style="width:150px;display:flex;flex-direction:column;gap:4px' + (a.skip_generate ? ';opacity:.55;filter:grayscale(.6)' : '') + '"><div data-asset-thumb>${img}</div>` +
               '<div data-asset-meta class="hint" style="line-height:1.4">' +
               assetCardMeta(a, (kindLabel[a.kind] || a.kind) + ' · ' +
                 (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : '')) +
@@ -8752,18 +8837,16 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               (a.kind === 'product'
                 ? '<button class="btn btn-ghost btn-sm" style="flex:1;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
                 : `<button class="btn btn-primary btn-sm" style="flex:1;padding-left:4px;padding-right:4px" data-pd-studio-gen="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}" data-asset-gen-ready="重新生成" data-asset-gen-missing="生成图片"${assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交以免重复扣费"' : ''}>${assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…') : (a.job && a.job.status === 'error' && !assetDownloadFailed(a) ? '重试生成' : (a.exists ? '重新生成' : '生成图片'))}</button>`) +
-              `<label class="btn btn-ghost btn-sm" title="${esc('上传任意图片，自动按资产名对应：' + a.file)}" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">` +
+              pdAssetMoreHtml(a, `<label class="btn btn-ghost btn-sm" title="${esc('上传任意图片，自动按资产名对应：' + a.file)}" style="flex:1;padding-left:4px;padding-right:4px;text-align:center">` +
               `${a.exists ? '上传替换' : '上传图片'}` +
-              `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}|${a.exists ? '1' : ''}"></label>` +
-              pdAssetPromptBtns(a) +
-              pdRedownloadBtn(a) + pdLibraryBtn(a) + pdAssetDownloadBtn(a) + '</div></div>';
+              `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}|${a.exists ? '1' : ''}"></label>`) + '</div></div>';
           }).join('') + '</div>' +
           (d.missing.length
             ? '<div class="btn-row"><button class="btn btn-primary btn-sm pdGenAssetsBtn">批量生成缺图（' + d.missing.length + ' 张）</button>' +
               '<span class="hint" style="margin:0">确认模型/总价后后台逐张生成，进度面板看 x/N 与当前张，可取消未开始的；产品图直接复制上传原图</span></div>'
             : '<div class="hint" style="margin-top:8px">设定图已齐，去⑤生成视频。</div>') +
           pdUnreferencedHtml(d);
-        bindPdRedownload(box, ep, reload);
+        bindPdRedownload(box, ep, reload); bindPdAssetSkip(box, ep, reload);
         bindPdLibraryPick(box, ep, reload);
         bindPdMaterialsBrowser(box, reload);
         bindCharTableGen(box, ep, reload); bindCharPrompts(box, ep, reload, d);
@@ -10011,7 +10094,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           au = cats.audio || {}, mu = cats.muse || {};
     let html = '';
     html += row('文本（①②③等）',
-      `${t.count || 0} 次调用 · 输入 ${t.prompt_tokens || 0} / 输出 ${t.completion_tokens || 0} tokens（估算）`
+      `${t.count || 0} 次调用 · 输入 ${t.prompt_tokens || 0}（缓存命中 ${t.cached_tokens || 0} / 未命中 ${Math.max(0,(t.prompt_tokens||0)-(t.cached_tokens||0))}）/ 输出 ${t.completion_tokens || 0} tokens（估算）`
       + (t.unknown_price_calls ? ` · ${t.unknown_price_calls} 次单价未登记未计价` : ''), t.total);
     html += row('设定图', `${im.count || 0} 张` + (breakdown(im) ? ' · ' + breakdown(im) : ''), im.total);
     html += row('视频', `${v.count || 0} 段 · ${Math.round(v.seconds || 0)}s`

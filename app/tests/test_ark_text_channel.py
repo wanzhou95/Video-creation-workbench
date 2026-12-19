@@ -78,7 +78,7 @@ def test_chat_primary_request_shape(monkeypatch):
     calls = _fake_openai(monkeypatch)
     client = LLMClient.from_settings(_settings())
     reply = client.chat([{"role": "user", "content": "只回复两个字：你好"}], [])
-    assert reply.text == "你好" and reply.usage == {"prompt": 10, "completion": 2}
+    assert reply.text == "你好" and reply.usage == {"prompt": 10, "completion": 2, "cached": 0}
     assert len(calls) == 1
     c = calls[0]
     assert c["base_url"] == "https://ark.cn-beijing.volces.com/api/v3"

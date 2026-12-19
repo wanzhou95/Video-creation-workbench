@@ -125,6 +125,10 @@ class Settings:
     admin_password: str = _env("ADMIN_PASSWORD")
     max_turns_per_stage: int = int(_env("MAX_TURNS_PER_STAGE", "30"))
     max_stage_seconds: int = int(_env("MAX_STAGE_SECONDS", "600"))   # 单阶段墙钟上限，超时早停
+    # ②③直调批并行数（保守防限流；批间无依赖，顺序落盘）
+    direct_batch_concurrency: int = max(1, int(_env("DIRECT_BATCH_CONCURRENCY", "3")))
+    # 单阶段文本费用熔断阈值（元，估算口径含缓存命中价）
+    stage_cost_fuse_yuan: float = float(_env("STAGE_COST_FUSE_YUAN", "5"))
 
     # 单镜时长规则（视频模型只收整数秒；H3 支持 4–15s，2K/1080p 上限 15s）
     video_duration_min: int = int(_env("VIDEO_DURATION_MIN", "4"))
