@@ -85,6 +85,6 @@ def test_compact_asset_card_no_ready_row():
     for token in ("⚠旧画风", "⚠人物表过期", "a.consistency_note || ''",
                   "上传任意图片，自动按此名对应：' + a.file"):
         assert token in ADAPTER, token
-    # 按钮两行：素材库/下载不再整行 flex:1 1 100%，与生成/上传并排
+    # 按钮三行等宽：flex:1 1 0+min-width:0 防内容撑出卡片（方案二）
     assert "🗂 素材库</button>" in ADAPTER
-    assert ADAPTER.count("flex:1 1 0;padding-left:4px") == 3
+    assert ADAPTER.count("flex:1 1 0;min-width:0") >= 10
