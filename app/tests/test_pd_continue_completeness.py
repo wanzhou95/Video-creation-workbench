@@ -115,7 +115,10 @@ def test_read_loop_early_stop_not_burn_30_turns(tmp_path):
                                                encoding="utf-8")
     mock = _ReadLoop()
     res = run_stage(p, "EP001", "product-implant", "mock", client=mock)
-    assert not res.ok and mock.calls <= 8, mock.calls
+    # 无进展先自动续跑重下发任务卡2次，仍无进展才停（不烧满
+    # 放大轮次，也不直接停半成品等手动续写）
+    assert not res.ok and mock.calls <= 24, mock.calls
+    assert any("自动续跑" in x for x in res.log), res.log
     assert "无进展" in res.incomplete_reason
     assert "续写补齐" in res.incomplete_reason
 
@@ -180,7 +183,10 @@ def test_history_args_no_omitted_marker_to_imitate():
                   arguments={"path": "剧本.md", "mode": "append",
                              "content": "正文" * 500})
     args = _history_args(tc)
-    assert args == {"path": "剧本.md", "mode": "append"}
+    # 带 content 占位字段防照抄空调用（旧形状只剩 path/mode
+    # 正是山珍海味②③连发缺 content 空调用的根因）
+    assert args["path"] == "剧本.md" and args["mode"] == "append"
+    assert "系统占位" in args["content"]
 
 
 def test_auto_step_done_rejects_truncated_script(tmp_path):
