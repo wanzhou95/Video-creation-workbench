@@ -295,3 +295,32 @@ def test_toolkit_rejects_batch_missing_planned_dialogue(tmp_path: Path):
     assert out.startswith("[拒绝]") and "规划" in out
     assert not kit.target.is_file() or \
         "完全改掉" not in kit.target.read_text(encoding="utf-8")
+
+
+def test_plan_uploads_and_cumulative_timecodes_system_generated():
+    plan = pd.plan_segment_dialogues(_script11(), 660)
+    cursor = 0.0
+    for seg in plan["segments"]:
+        # 累计起止系统生成、连续无占位
+        assert seg["start_seconds"] == cursor
+        assert seg["end_seconds"] == cursor + seg["budget_seconds"]
+        cursor = seg["end_seconds"]
+        # 上传清单系统定：图1场景首帧、说话人各一张、文件名不重复
+        files = [u["file"] for u in seg["uploads"]]
+        assert len(files) == len(set(files))
+        assert seg["uploads"][0]["name"] == "场景首帧"
+        assert [u["name"] for u in seg["uploads"][1:]] == seg["speakers"]
+    brief = pd.segment_plan_brief(plan)
+    assert "上传清单（系统定，逐字抄）" in brief
+    assert "起止0:00–" in brief
+    assert "禁止写 11:xx" in brief
+    assert "同一文件只挂一次" in brief
+
+
+def test_batch_unparsed_heading_rejected():
+    plan = pd.plan_segment_dialogues(_script11(), 660)
+    card = plan["segments"][0]
+    bad = (f"## 段{card['index']}备注没有分隔符场{card['scene']}\n"
+           "```\n分镜1（0-3s）：小满说：\"x\"\n```\n")
+    errs = pd.validate_segment_batch_plan(bad, plan)
+    assert any("未被解析识别" in e for e in errs), errs

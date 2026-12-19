@@ -228,3 +228,69 @@ def test_repair_preview_confirm_backup_registry(tmp_path):
     assert [s["duration"] for s in segs] == [20.0, 22.0, 10.0]
     assert list((proj / "历史").glob("*")) or list(ep_dir.glob("历史/*")) \
         or out["backup"]
+
+
+def test_parenthetical_head_and_xx_placeholder_repaired():
+    # 山珍海味段31/32真实形态：段号后括号备注 + 11:xx占位起止。
+    # 旧解析整行不认、段并入上一段；现认标题、占位进格式问题、
+    # 存量修复按累计时长回填确切时间码。
+    seg31 = (
+        "## 段 31（补写场11结尾·替牛/她傻不傻）｜场 11｜"
+        "岳家老屋院里（夕阳更暖、院角小牛）·牵牛绳交到小满手上｜"
+        "11:xx–11:xx｜22s｜2分镜\n\n"
+        "上传素材：图片1=s11_岳家老屋院里.jpg（场景首帧）、"
+        "图片2=01_小满.jpg（小满）\n\n```text\n院里。\n"
+        "分镜1（0-11s）：小满：「她傻不傻」\n"
+        "分镜2（11-22s）：小满：「替牛」\n"
+        "负向：不要字幕\n```\n\n")
+    seg32 = seg31.replace("段 31（补写场11结尾·替牛/她傻不傻）",
+                          "段 32（补号场11收尾定格·产品与院落全貌）") \
+        .replace("22s｜2分镜", "5s｜1分镜") \
+        .replace("分镜1（0-11s）：小满：「她傻不傻」\n"
+                 "分镜2（11-22s）：小满：「替牛」",
+                 "分镜1（0-5s）：院落定格（无台词）")
+    doc = _doc(_seg(30, 11, [(10, "先处处看")], start=640), seg31, seg32)
+    parsed = pd.parse_segment_prompts(doc)
+    assert [x["declared_index"] for x in parsed["segments"]] == [30, 31, 32]
+    assert parsed["unparsed_headings"] == []
+    assert parsed["segments"][1]["header_placeholder"] is True
+    fmt = pd.segment_format_issues(parsed)
+    assert len(fmt["placeholder_timecodes"]) == 2
+    comp = pd.segment_completeness(parsed, 660, "seedance-2.5")
+    assert comp["complete"] is False
+    fixed, plan = pd.repair_segment_format_text(doc, renumber=True)
+    assert "xx" not in fixed
+    segs = pd.parse_segment_prompts(fixed)["segments"]
+    # 累计连续无占位（语速修复可缩拖延镜，秒数以修复后为准）
+    assert segs[0]["header_start"] == 640.0
+    for a, b in zip(segs, segs[1:]):
+        assert a["header_end"] == b["header_start"]
+    for x in segs:
+        assert x["header_end"] - x["header_start"] == x["duration"]
+    assert pd.segment_format_issues(
+        pd.parse_segment_prompts(fixed))["placeholder_timecodes"] == []
+    assert plan["remaining_issues"] == []
+
+
+def test_existing_duplicate_uploads_deduped_in_append_repair():
+    # 段21村婶甲/乙各重复：续写 append 只修本批时已有段重复
+    # 上传也要清（旧口径整段跳过，横幅一直留）
+    up = ("图片1=S01_院子.jpg（场景首帧）、图片2=01_村婶乙.jpg（村婶乙）、"
+          "图片3=01_村婶甲.jpg（村婶甲）、图片4=01_村婶乙.jpg（村婶乙）、"
+          "图片5=01_村婶甲.jpg（村婶甲）")
+    doc = _doc(_seg(21, 8, [(10, "一勺粉")], uploads=up),
+               _seg(22, 8, [(10, "来处")], start=10))
+    fixed, plan = pd.repair_segment_format_text(
+        doc, renumber=False, only_labels={"段22"})
+    assert fixed.count("01_村婶乙.jpg") == 1
+    assert fixed.count("01_村婶甲.jpg") == 1
+    assert plan["deduped_uploads"][0]["label"] == "段21"
+    assert sorted(plan["deduped_uploads"][0]["files"]) == [
+        "01_村婶乙.jpg", "01_村婶甲.jpg"]
+
+
+def test_normal_title_no_placeholder_false_positive():
+    doc = _doc(_seg(1, 1, [(10, "好")]))
+    parsed = pd.parse_segment_prompts(doc)
+    assert parsed["segments"][0]["header_placeholder"] is False
+    assert pd.segment_format_issues(parsed)["placeholder_timecodes"] == []

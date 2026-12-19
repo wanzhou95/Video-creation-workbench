@@ -246,8 +246,13 @@ def segment_price(model: str, duration: float,
 # 无反引号「上传素材：图 1 = S01、图 2 = C01」，正文无代码块，
 # 带网页复制残留的 TEXT/复制 标记行。井号与分隔符都可选，
 # 但段号后必须跟分隔符+标题，避免误认正文里的「段 18、26…」。
+# 段号后可带括号备注（续写模型常写「段31（补写场11结尾·…）｜
+# 场11｜…｜11:xx–11:xx｜22s」）：旧正则要求段号后紧跟分隔符，
+# 整行不认、段被静默并入上一段，横幅只报未解析标题
+# （2026-12-19 山珍海味段31/32）。括号备注可选，组号不变。
 _SEG_HEAD = re.compile(
-    r"^(?:#{2,3}\s*)?段\s*(\d+)\s*(上|下)?\s*[｜|:：]\s*"
+    r"^(?:#{2,3}\s*)?段\s*(\d+)\s*(上|下)?"
+    r"(?:\s*[（(][^）)]*[）)])?\s*[｜|:：]\s*"
     r"(?:场\s*(\d+)\s*[｜|:：]\s*)?(.+?)\s*$", re.M)
 _PD_SCENE_HEAD = re.compile(
     r"^(?:##\s*)?场\s*(\d+)\s*[｜|:：]\s*(.+?)\s*$", re.M)
@@ -337,6 +342,9 @@ def _upload_name_from_prompt(prompt: str, n: int) -> str:
 DURATION_MISMATCH_TOLERANCE = 0.5
 _HEADER_RANGE_TOKEN = re.compile(
     r"(\d+):(\d{1,2}(?:\.\d+)?)\s*[-–~]\s*(\d+):(\d{1,2}(?:\.\d+)?)")
+_HEADER_PLACEHOLDER_RANGE = re.compile(
+    r"(?:\d+|[xX]+):(?:\d{1,2}(?:\.\d+)?|[xX]+)\s*[-–~]\s*"
+    r"(?:\d+|[xX]+):(?:\d{1,2}(?:\.\d+)?|[xX]+)")
 _HEADER_DUR_TOKEN = re.compile(r"(?:约\s*)?(\d+(?:\.\d+)?)\s*s")
 
 
@@ -659,6 +667,11 @@ def parse_segment_prompts(text: str) -> dict:
             "head_kind": kind, "shot_max_end": shot_max_end,
             "header_duration": header_duration,
             "header_start": header_start, "header_end": header_end,
+            # 11:xx–11:xx 类占位起止：模型不知道全片累计秒数时
+            # 自创占位，系统修复按累计时长回填（见 repair）
+            "header_placeholder": bool(
+                _HEADER_PLACEHOLDER_RANGE.search(raw_title or "")
+                and re.search(r"[xX]", raw_title or "")),
             "header_span": (round(header_end - header_start, 1)
                             if header_start is not None
                             and header_end is not None else None),
@@ -1385,6 +1398,45 @@ def _line_speech_seconds(line: dict) -> float:
         line.get("emotion") or "平静叙事"] + 0.3
 
 
+def _plan_segment_uploads(scene, speakers, scene_name: str = "") -> list:
+    """规划段上传清单（系统确定性生成，模型只逐字抄+引用图N）。
+
+    旧口径清单由模型手写：同一人物在分镜里多次出场就重复挂
+    （山珍海味段21 村婶甲/乙各重复一次）。系统按规划出镜
+    说话人去重生成：图1=场景首帧，其后说话人各一张。反应
+    人物/道具模型确需新增时接续图号，文件名不得与清单重复，
+    落盘重复自动去重同步引用（repair_segment_format_text）。
+    """
+    uploads = []
+    seen = set()
+    scene_file = (f"s{scene}_{scene_name}.jpg" if scene and scene_name
+                  else f"s{scene}_场景首帧.jpg" if scene
+                  else "s0_场景首帧.jpg")
+    uploads.append({"n": 1, "file": scene_file, "name": "场景首帧"})
+    seen.add(scene_file)
+    for name in speakers or []:
+        f = f"01_{name}.jpg"
+        if f in seen:
+            continue
+        seen.add(f)
+        uploads.append({"n": len(uploads) + 1, "file": f, "name": name})
+    return uploads
+
+
+def _scene_name_from_block(block: dict) -> str:
+    title = str((block or {}).get("title") or "")
+    title = re.sub(r"\d+:\d{1,2}\s*[-–~]\s*\d+:\d{1,2}", "", title)
+    parts = [x.strip(" #") for x in re.split(r"[｜|]", title) if x.strip()]
+    for part in reversed(parts):
+        if re.fullmatch(r"(?:第?\s*\d+\s*场|场\s*\d+)", part):
+            continue
+        name = re.split(r"[·・]", part)[-1].strip()
+        name = re.sub(r"[\s/\\:：*?\"<>|]+", "", name)
+        if name:
+            return name[:20]
+    return ""
+
+
 def plan_segment_dialogues(script_text: str,
                            target_seconds: float = 0,
                            *, start_index: int = 1,
@@ -1429,7 +1481,10 @@ def plan_segment_dialogues(script_text: str,
                 "action_seconds": round(max(0.0, budget - speech), 1),
                 "lines": blines,
                 "speakers": list(dict.fromkeys(
-                    x["speaker"] for x in blines))})
+                    x["speaker"] for x in blines)),
+                "uploads": _plan_segment_uploads(
+                    blines[0].get("scene"),
+                    list(dict.fromkeys(x["speaker"] for x in blines)))})
         return {"segments": segments, "segment_count": len(segments),
                 "total_budget_seconds": round(
                     sum(s["budget_seconds"] for s in segments), 1),
@@ -1478,7 +1533,11 @@ def plan_segment_dialogues(script_text: str,
                     max(0.0, budget_each - speech), 1),
                 "lines": blines,
                 "speakers": list(dict.fromkeys(
-                    x["speaker"] for x in blines))})
+                    x["speaker"] for x in blines)),
+                "uploads": _plan_segment_uploads(
+                    scene,
+                    list(dict.fromkeys(x["speaker"] for x in blines)),
+                    _scene_name_from_block(block))})
             idx += 1
     # 无场号台词（纯对白稿）兜底装箱，不静默丢句
     orphan = by_scene.get(None) or []
@@ -1487,6 +1546,13 @@ def plan_segment_dialogues(script_text: str,
                                      start_index=idx,
                                      only_lines=orphan)
         segments += sub["segments"]
+    # 累计起止由系统按预算确定性生成，任务卡明示确切时间码，
+    # 模型不自算全片累计（自算必写 11:xx 占位）
+    _cursor = 0.0
+    for _seg in segments:
+        _seg["start_seconds"] = round(_cursor, 1)
+        _cursor += float(_seg["budget_seconds"])
+        _seg["end_seconds"] = round(_cursor, 1)
     return {"segments": segments, "segment_count": len(segments),
             "total_budget_seconds": round(
                 sum(s["budget_seconds"] for s in segments), 1),
@@ -1520,8 +1586,12 @@ def segment_plan_brief(plan: dict, *, max_segments: int = 60) -> str:
           "（人物说：\"原文\"），台词镜时长=字数÷情绪语速+0.3s停顿"
           "（任务卡已逐句算好），预算剩余秒数用无台词动作/反应/"
           "空镜补，禁止拉长台词镜凑预算、禁止均分镜时长；段头"
-          "秒数=分镜最大结束秒（起止时间码系统落盘自动累计同步，"
-          "写 0:00–0:00 占位也可）；每段负向行系统落盘自动补齐"
+          "秒数=分镜最大结束秒，段头起止照任务卡累计时间码写"
+          "（续写段写 0:00–0:00 由系统按已有累计回填）；"
+          "禁止写 11:xx–11:xx 类占位时间码，禁止段号后加括号"
+          "备注；上传素材清单照任务卡系统清单逐字抄、只引用图N，"
+          "同一文件只挂一次，反应人物/道具确需新增时接续图号且"
+          "文件名不得与清单重复；每段负向行系统落盘自动补齐"
           "通用负向，模型可只写本段时代/画风补充负向或不写；"
           "出镜人物按任务卡说话人+画面反应人物逐个挂设定图"
           "（场景首帧图1必挂）。每批最多6段，落盘前系统按规划"
@@ -1538,11 +1608,19 @@ def segment_plan_brief(plan: dict, *, max_segments: int = 60) -> str:
             f"（{len(ln['normalized'])}字/{ln['emotion']}"
             f"≈{_line_speech_seconds(ln):.1f}s）"
             for j, ln in enumerate(s["lines"])) or "（无台词动作段）"
+        _up = "、".join(
+            f"图片{u['n']}={u['file']}（{u['name']}）"
+            for u in s.get("uploads") or [])
+        _range = ""
+        if s.get("start_seconds") is not None:
+            _range = (f"｜起止{_fmt_header_clock(s['start_seconds'])}"
+                      f"–{_fmt_header_clock(s['end_seconds'])}")
         rows.append(
             f"- 段{s['index']}｜场{s['scene']}｜预算"
             f"{s['budget_seconds']:g}s（台词镜约{s['speech_seconds']:g}s"
-            f"+动作/反应约{s['action_seconds']:g}s）｜出镜说话人："
-            f"{'、'.join(s['speakers']) or '无'}｜台词：{lines_txt}")
+            f"+动作/反应约{s['action_seconds']:g}s）{_range}"
+            f"｜出镜说话人：{'、'.join(s['speakers']) or '无'}"
+            f"｜上传清单（系统定，逐字抄）：{_up}｜台词：{lines_txt}")
     if len(segs) > max_segments:
         rows.append(f"- ……其余 {len(segs) - max_segments} 段规划"
                     "同口径，续写时系统逐批下发任务卡")
@@ -1562,6 +1640,12 @@ def validate_segment_batch_plan(batch_text: str, plan: dict) -> list[str]:
     by_index = {s["index"]: s for s in segs}
     parsed = parse_segment_prompts(batch_text or "")
     errs: list[str] = []
+    for _u in parsed.get("unparsed_headings") or []:
+        errs.append(
+            f"第{_u['line']}行段标题未被解析识别、未落盘："
+            f"「{_u['text']}」请按「## 段N｜场M｜标题｜起止｜Xs｜"
+            "N分镜」重写本批标题（段号后不要加括号备注、起止照"
+            "任务卡累计时间码、禁止 xx 占位）")
     for seg in parsed.get("segments") or []:
         declared = seg.get("declared_index") or seg["index"]
         card = by_index.get(declared)
@@ -1960,7 +2044,8 @@ def segment_completeness(parsed: dict, target_seconds: float,
                 and not unparsed_headings
                 and not _fmt["out_of_range"]
                 and not _fmt["order_errors"]
-                and not _fmt["duplicate_uploads"])
+                and not _fmt["duplicate_uploads"]
+                and not _fmt.get("placeholder_timecodes"))
     mount = segment_mount_report(uniq, characters, model)
     target_count = actual + len(missing_segments) if actual else plan["count"]
     duration_warning = ""
@@ -2432,6 +2517,7 @@ def segment_format_issues(parsed: dict, model: str = "seedance-2.5") -> dict:
                     s.get("part") or "")] = i
     ordered = [segs[i] for i in sorted(latest_pos.values())]
     out_of_range, order_errors, duplicate_uploads = [], [], []
+    placeholder_timecodes = []
     prev_declared, prev_part = None, ""
     for s in ordered:
         label = s.get("label") or f"段{s['index']}"
@@ -2465,6 +2551,12 @@ def segment_format_issues(parsed: dict, model: str = "seedance-2.5") -> dict:
                            f"{lo:g}–{hi:g}s 范围（台词{dchars}字/"
                            f"{len(s.get('shots') or [])}分镜），"
                            "须在分镜边界拆分，禁止截断/压缩台词"})
+        if s.get("header_placeholder"):
+            placeholder_timecodes.append({
+                "index": s["index"], "label": label,
+                "message": f"{label}: 段头起止是 xx 占位时间码，"
+                           "点「拆分超限段/重排段号」系统按累计"
+                           "时长回填，或照任务卡累计时间码改写"})
         files = [u["file"] for u in s.get("uploads") or []]
         dupf = sorted({x for x in files if files.count(x) > 1})
         if dupf:
@@ -2487,10 +2579,12 @@ def segment_format_issues(parsed: dict, model: str = "seedance-2.5") -> dict:
     messages = ([x["message"] for x in duplicate_declared]
                 + [x["message"] for x in out_of_range]
                 + [x["message"] for x in order_errors]
-                + [x["message"] for x in duplicate_uploads])
+                + [x["message"] for x in duplicate_uploads]
+                + [x["message"] for x in placeholder_timecodes])
     return {"out_of_range": out_of_range, "order_errors": order_errors,
             "duplicate_declared": duplicate_declared,
             "duplicate_uploads": duplicate_uploads,
+            "placeholder_timecodes": placeholder_timecodes,
             "issue_count": len(messages), "messages": messages,
             "duration_min": lo, "duration_max": hi}
 
@@ -2603,7 +2697,8 @@ def _rewrite_head_tokens(head: str, *, declared: int, part: str,
             toks[0], count=1)
     for i, tok in enumerate(toks):
         t = tok.strip()
-        if _HEADER_RANGE_TOKEN.fullmatch(t):
+        if (_HEADER_RANGE_TOKEN.fullmatch(t)
+                or _HEADER_PLACEHOLDER_RANGE.fullmatch(t)):
             toks[i] = (f"{_fmt_header_clock(start)}–"
                        f"{_fmt_header_clock(start + dur)}")
         elif re.fullmatch(r"(?:约\s*)?\d+(?:\.\d+)?\s*s(?:——.*)?", t):
@@ -2680,13 +2775,19 @@ def repair_segment_format_text(text: str, model: str = "seedance-2.5",
             continue
         seg, block = it["seg"], it["block"]
         if only_labels is not None and seg["label"] not in only_labels:
-            # append 批次只修本批段，已有段逐字保留（续写不扰动
-            # 已落盘内容）；时长仍计入累计供本批段头同步
+            # append 批次已有段正文逐字保留，但确定性格式垃圾
+            # （重复上传文件名/xx 占位段头）仍修：旧口径整段跳过，
+            # 段21重复挂载、段31/32占位标题在续写后一直留横幅
+            block, _removed_old = _dedupe_uploads_in_block(block)
+            if _removed_old:
+                plan["deduped_uploads"].append(
+                    {"label": seg["label"], "files": _removed_old})
             _dur = float(seg.get("shot_max_end") or 0) or \
                 float(seg.get("duration") or 0)
             expanded.append({**it, "block": block, "dur": _dur,
                              "shots": len(seg.get("shots") or []),
-                             "keep_head": True})
+                             "keep_head": not seg.get(
+                                 "header_placeholder")})
             continue
         block, removed = _dedupe_uploads_in_block(block)
         # 兜底确定性修复（规划式生成后只处理残余）：缺负向系统
