@@ -6933,7 +6933,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     } else {
       lines.push('模型：' + ((META && META.llm_model) || '原配置文本模型') +
         '（原配置文本 API；顶部选的视频模型不写剧本）');
-      lines.push('费用：按文本 token 计费，无法精确预估（不是视频费用）；生成中可取消，取消后结果不回写');
+      lines.push('费用：按文本 token 计费（不是视频费用）；②③直调批生成、固定前缀吃隐式缓存命中价，生成中可取消，取消后结果不回写');
     }
     // 商品短剧三阶段：输入来源/目标时长/目标视频模型
     if (['script-source', 'product-implant', 'segment-prompts'].includes(stage) &&
@@ -6950,6 +6950,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             inspiration: (document.querySelector('#pdInspiration') || {}).value || '' });
         }
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/settings`);
+        const _de = (!isMuse && d.direct_estimates) ? d.direct_estimates[stage] : null;
+        if (_de) lines.push('预计调用：直调批生成约 ' + _de.calls + ' 次（' + _de.units + '），输入约 ' + _de.prompt_tokens + ' tokens、输出约 ' + _de.completion_tokens + ' tokens，费用约 ¥' + _de.cost_min_yuan + '–¥' + _de.cost_max_yuan + '（' + _de.note + '）');
         const cfg = d.settings || {};
         if (stage === 'script-source') {
           const ref = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/reference-video`)
@@ -10011,7 +10013,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           au = cats.audio || {}, mu = cats.muse || {};
     let html = '';
     html += row('文本（①②③等）',
-      `${t.count || 0} 次调用 · 输入 ${t.prompt_tokens || 0} / 输出 ${t.completion_tokens || 0} tokens（估算）`
+      `${t.count || 0} 次调用 · 输入 ${t.prompt_tokens || 0}（缓存命中 ${t.cached_tokens || 0} / 未命中 ${Math.max(0,(t.prompt_tokens||0)-(t.cached_tokens||0))}）/ 输出 ${t.completion_tokens || 0} tokens（估算）`
       + (t.unknown_price_calls ? ` · ${t.unknown_price_calls} 次单价未登记未计价` : ''), t.total);
     html += row('设定图', `${im.count || 0} 张` + (breakdown(im) ? ' · ' + breakdown(im) : ''), im.total);
     html += row('视频', `${v.count || 0} 段 · ${Math.round(v.seconds || 0)}s`

@@ -115,11 +115,10 @@ def test_read_loop_early_stop_not_burn_30_turns(tmp_path):
                                                encoding="utf-8")
     mock = _ReadLoop()
     res = run_stage(p, "EP001", "product-implant", "mock", client=mock)
-    # 无进展先自动续跑重下发任务卡2次，仍无进展才停（不烧满
-    # 放大轮次，也不直接停半成品等手动续写）
-    assert not res.ok and mock.calls <= 24, mock.calls
-    assert any("自动续跑" in x for x in res.log), res.log
-    assert "无进展" in res.incomplete_reason
+    # 直调批生成无 read_file 探路：空正文只重跑该批3次即停明示，
+    # 不烧满放大轮次
+    assert not res.ok and mock.calls <= 3, mock.calls
+    assert any("直调批生成" in x for x in res.log), res.log
     assert "续写补齐" in res.incomplete_reason
 
 

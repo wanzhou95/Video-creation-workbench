@@ -889,6 +889,386 @@ def _scaled_turns(project: Project, ep: str, stage_id: str,
     return max(base, min(150, batches * 4 + 18))
 
 
+# ------------------------------------------------------------ ②③直调批生成
+# 旧工具循环每轮重发全历史（系统提示+简报+读文件结果+工具往返），
+# 山珍海味②46轮 prompt 约122万 token、③25轮——大头是历史重发与
+# 读文件探路，不是写正文本身。直调：系统规划后固定前缀（系统指令
+# +全局约束简报+源剧本全文）在前、批任务卡变量在后，每批一次调用
+# 返回本批正文，系统落盘校验；固定前缀逐批逐字相同，吃方舟隐式
+# 前缀缓存（命中输入高峰¥0.04/空闲¥0.02 每百万，未命中2/1）。
+# 质量闸门全保留：规划分配、批校验打回只重跑该批、完整性/语速/
+# 时长预算口径与工具循环一致（复用 _Toolkit.write_file 落盘校验
+# 与 _stage_completeness 收尾）。Muse 套不走此路（任务清单不变）。
+
+def _direct_batches(stage_id: str, segment_plan, implant_plan,
+                    continue_mode: bool, existing_scenes: set,
+                    existing_segments: set) -> list[dict]:
+    """把规划切成直调批：③每批≤6段，②文件头批+每批1场。
+
+    续写只含缺失场/段；重新生成含全部。返回 [{kind, items, label}]，
+    items 为规划卡 dict 列表（文件头批 items 空）。"""
+    from . import product_drama as _pd
+    batches: list[dict] = []
+    if stage_id == "segment-prompts" and segment_plan:
+        segs = [s for s in segment_plan.get("segments") or []
+                if not continue_mode
+                or s["index"] not in existing_segments]
+        for i in range(0, len(segs), 6):
+            chunk = segs[i:i + 6]
+            batches.append({
+                "kind": "segments", "items": chunk,
+                "label": f"段{chunk[0]['index']}–{chunk[-1]['index']}",
+                "card": _pd.segment_plan_brief(
+                    {**segment_plan, "segments": chunk})})
+    elif stage_id == "product-implant" and implant_plan:
+        scenes = [s for s in implant_plan.get("scenes") or []
+                  if not continue_mode
+                  or s["scene"] not in existing_scenes]
+        if not continue_mode:
+            batches.append({"kind": "header", "items": [],
+                            "label": "文件头/人物表/植入说明",
+                            "card": ""})
+        for s in scenes:
+            batches.append({
+                "kind": "scene", "items": [s],
+                "label": f"场{s['scene']}",
+                "card": _pd.implant_plan_brief(
+                    {**implant_plan, "scenes": [s]})})
+    return batches
+
+
+def estimate_direct_stage(project: Project, ep: str,
+                          stage_id: str) -> dict | None:
+    """确认框预计调用次数/token（测算口径，非账单）。
+
+    按规划批数×固定前缀估算 token；缓存命中不确定，费用给
+    全未命中上限与前缀全命中下限两档明示。无规划返回 None。"""
+    from . import product_drama as _pd
+    cfg = project.product_drama() or {}
+    if not cfg or stage_id not in ("product-implant",
+                                   "segment-prompts"):
+        return None
+    try:
+        if stage_id == "segment-prompts":
+            script = _pd.load_script_text(project.root, ep)
+            target = float(_pd.effective_target_seconds(
+                cfg, script)["seconds"])
+            plan = _pd.plan_segment_dialogues(script, target)
+            batches = _direct_batches(stage_id, plan, None,
+                                      False, set(), set())
+            source = script
+            units = f"{plan['segment_count']}段"
+        else:
+            orig_f = project.ep_dir(ep) / "原剧本.md"
+            if not orig_f.is_file():
+                return None
+            orig = orig_f.read_text(encoding="utf-8", errors="replace")
+            target = float(_pd.effective_target_seconds(
+                cfg, orig)["seconds"])
+            plan = _pd.implant_scene_plan(cfg, orig, target)
+            batches = _direct_batches(stage_id, None, plan,
+                                      False, set(), set())
+            source = orig
+            units = f"{len(plan.get('scenes') or [])}场"
+        brief = _pd.product_brief(
+            cfg, stage_id,
+            _pd.load_script_text(project.root, ep),
+            orig_text=source if stage_id == "product-implant"
+            else None)
+        prefix_tokens = estimate_tokens(
+            [{"role": "user", "content": brief + source}]) + 1500
+        calls = len(batches)
+        prompt_tokens = calls * (prefix_tokens + 600)
+        # 输出粗估：②约源剧本字数×压缩比，③每段约900字
+        completion = (int(len(source) * 0.8)
+                      if stage_id == "product-implant"
+                      else calls * 6 * 900)
+        # 费用两档（空闲价）：全未命中上限 / 前缀全命中下限
+        cost_max = prompt_tokens / 1e6 + completion * 4 / 1e6
+        cost_min = (calls * 600 / 1e6
+                    + calls * prefix_tokens * 0.02 / 1e6
+                    + completion * 4 / 1e6)
+        return {"calls": calls, "units": units,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion,
+                "cost_min_yuan": round(cost_min, 2),
+                "cost_max_yuan": round(cost_max, 2),
+                "note": "直调批生成测算：固定前缀吃隐式缓存命中"
+                        "（空闲¥0.02/百万）时接近下限，全未命中"
+                        "接近上限；批校验打回重跑另计，平台流水为准"}
+    except Exception:  # noqa: BLE001 估算失败不阻塞确认框
+        return None
+
+
+def _run_direct_batches(project: Project, ep: str, stage_id: str,
+                        brief: str, client, kit: _Toolkit,
+                        segment_plan, implant_plan,
+                        continue_mode: bool, enforce_plan: bool,
+                        user_instruction: str, on_turn,
+                        cancel_event, deadline: float,
+                        res: StageResult) -> StageResult | None:
+    """②③直调批生成主路。返回 StageResult=已处理（含失败明示），
+    None=不适用直调（无规划/无源剧本），调用方回落工具循环。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from . import product_drama as _pd
+    stage = STAGES[stage_id]
+    # 源剧本全文注入固定前缀，模型不再 read_file 探路
+    if stage_id == "product-implant":
+        src_f = project.ep_dir(ep) / "原剧本.md"
+        if not src_f.is_file() or not implant_plan:
+            return None
+        source = src_f.read_text(encoding="utf-8", errors="replace")
+        source_label = "①原剧本全文"
+    else:
+        if not segment_plan:
+            return None
+        source = _pd.load_script_text(project.root, ep)
+        if not source.strip():
+            return None
+        source_label = "②植入版剧本全文"
+    existing_scenes: set = set()
+    existing_segments: set = set()
+    if continue_mode and kit.target.is_file():
+        _old = kit.target.read_text(encoding="utf-8", errors="replace")
+        existing_scenes = set(_pd.script_scene_numbers(_old))
+        existing_segments = {
+            (s.get("declared_index") or s["index"])
+            for s in _pd.parse_segment_prompts(_old)["segments"]}
+    batches = _direct_batches(stage_id, segment_plan, implant_plan,
+                              continue_mode, existing_scenes,
+                              existing_segments)
+    if not batches:
+        return None
+    # 固定前缀：系统指令 + 全局约束简报 + 阶段任务 + 源剧本。
+    # 逐批逐字相同（变量只在最后一条批任务卡），最大化前缀缓存。
+    from .checker import instruction_hard_block
+    fixed_user = (
+        instruction_hard_block(user_instruction
+                               if not continue_mode else "")
+        + f"# 业务简报（全局约束）\n{brief.strip()}\n\n"
+        + f"# 本阶段任务\n{_STAGE_TASKS[stage_id]}\n\n"
+        + "# 直调批生成硬约束\n"
+          "系统已规划分批，你每次只写本批任务卡指定的场/段正文，"
+          "直接输出 Markdown 正文，不要调用任何工具、不要解释、"
+          "不要输出其它场/段、不要重复文件头（文件头批除外）。"
+          "源剧本已在下方全文给出，不要要求读文件。\n\n"
+        + f"# {source_label}（固定前缀，逐批相同）\n{source}\n")
+    prefix_messages = [
+        {"role": "system", "content": stage.skill.system_prompt()},
+        {"role": "user", "content": fixed_user}]
+    _prefix_est = estimate_tokens(prefix_messages)
+    if _prefix_est > 200_000:
+        res.incomplete_reason = (
+            f"费用熔断暂停：单批输入预估{_prefix_est} tokens 超20万"
+            "上限，未发送付费请求；请缩短剧本或分集生成")
+        res.log.append(res.incomplete_reason)
+        return res
+    concurrency = max(1, int(getattr(
+        settings, "direct_batch_concurrency", 3) or 3))
+    fuse_yuan = float(getattr(settings, "stage_cost_fuse_yuan", 5)
+                      or 5)
+    res.log.append(
+        f"直调批生成：共{len(batches)}批（并行{concurrency}），"
+        f"固定前缀约{_prefix_est} tokens/批（吃隐式前缀缓存），"
+        "无工具循环、无读文件轮次")
+    _call_lock = __import__("threading").Lock()
+    _calls = [0]
+
+    def _est_cost() -> float:
+        # 含缓存命中价估算（空闲口径）：命中0.02/未命中1/输出4
+        prompt = res.usage.get("prompt", 0)
+        cached = min(res.usage.get("cached", 0), prompt)
+        return ((prompt - cached) / 1e6 + cached * 0.02 / 1e6
+                + res.usage.get("completion", 0) * 4 / 1e6)
+
+    def _one_batch(batch: dict) -> tuple[dict, str, str]:
+        """单批调用+批校验，失败只重跑本批（最多3次）。
+        返回 (batch, 正文, 错误)。"""
+        card = batch["card"]
+        if batch["kind"] == "header":
+            card = ("# 本批任务卡：只写文件头\n"
+                    "写剧名标题、目标时长行、五列人物表（逐人保留"
+                    "①名册五列，植入涉及人物同步更新）、场景表、"
+                    "梗概、植入说明（广告位置/铺垫点/卖点落点/"
+                    "修改意见落实/关键剧情点逐条去向）。"
+                    "不要写任何场次正文。")
+        elif batch["kind"] == "scene":
+            card += ("\n# 本批只写这一场正文（场标题带起止时间码、"
+                     "**场景**/**人物**两行、段落标【段落N｜Xs｜"
+                     "景别】、对白逐句），不要写文件头/其它场。")
+        else:
+            card += ("\n# 本批只写以上段（段头/上传素材清单/代码块"
+                     "六分镜/音效/风格/负向行），不要写文件头/"
+                     "其它段。")
+        last_err = ""
+        for attempt in range(3):
+            if cancel_event is not None and cancel_event.is_set():
+                return batch, "", "用户取消"
+            if time.monotonic() > deadline:
+                return batch, "", "超过单阶段时限"
+            with _call_lock:
+                if _est_cost() > fuse_yuan:
+                    return batch, "", (
+                        f"费用熔断暂停：估算已花¥{_est_cost():.2f}"
+                        f"（阈值¥{fuse_yuan:.0f}，含缓存命中估算，"
+                        "平台流水为准），已落盘批次保留，确认继续"
+                        "请点续写补齐只补缺失")
+                _calls[0] += 1
+                call_no = _calls[0]
+            msgs = prefix_messages + [{
+                "role": "user",
+                "content": card + (f"\n\n# 上次本批不合格原因（只改"
+                                   f"本批）：{last_err}"
+                                   if last_err else "")}]
+            try:
+                reply = client.chat(msgs, [])
+            except Exception as e:  # noqa: BLE001 单批失败不拖垮全批
+                last_err = f"调用失败：{type(e).__name__}: {e}"
+                continue
+            with _call_lock:
+                for k in ("prompt", "completion", "cached"):
+                    res.usage[k] = res.usage.get(k, 0) + int(
+                        (reply.usage or {}).get(k) or 0)
+                res.turns = _calls[0]
+            if on_turn:
+                try:
+                    on_turn(call_no, "batch",
+                            f"直调{batch['label']}第{attempt + 1}次"
+                            f" · prompt={res.usage.get('prompt', 0)}"
+                            f"（缓存命中{res.usage.get('cached', 0)}）"
+                            f" · completion="
+                            f"{res.usage.get('completion', 0)}",
+                            dict(res.usage))
+                except Exception:  # noqa: BLE001
+                    pass
+            text = (reply.text or "").strip()
+            # 输出截断/空正文/工具调用冒充正文：只续本批
+            if getattr(reply, "finish_reason", "") == "length":
+                last_err = "输出被截断（finish_reason=length），请压缩本批描写密度完整写完本批"
+                continue
+            if not text:
+                last_err = "返回空正文，请直接输出本批 Markdown 正文全文"
+                continue
+            text = re.sub(r"^```(?:markdown|md)?\s*\n|\n```\s*$", "",
+                          text)
+            # 批校验（与工具循环落盘前同口径）
+            errs: list[str] = []
+            if enforce_plan and batch["kind"] == "segments":
+                errs = _pd.validate_segment_batch_plan(
+                    text, segment_plan)
+                declared = {(s.get("declared_index") or s["index"])
+                            for s in _pd.parse_segment_prompts(
+                                text)["segments"]}
+                want = {s["index"] for s in batch["items"]}
+                if declared != want:
+                    errs.append(
+                        f"本批段号应为{sorted(want)}，收到"
+                        f"{sorted(declared)}，只写本批段号")
+            elif enforce_plan and batch["kind"] == "scene":
+                errs = _pd.validate_implant_batch_plan(
+                    text, implant_plan)
+                have = set(_pd.script_scene_numbers(text))
+                want = {batch["items"][0]["scene"]}
+                if have != want:
+                    errs.append(
+                        f"本批只写场{sorted(want)}，收到场"
+                        f"{sorted(have)}，不要写其它场")
+            elif batch["kind"] == "header":
+                if _pd.script_scene_numbers(text):
+                    errs.append("文件头批不要写场次正文")
+                if "人物表" not in text:
+                    errs.append("文件头缺五列人物表")
+            if errs:
+                last_err = "；".join(errs[:6])
+                continue
+            return batch, text, ""
+        return batch, "", last_err or "本批3次未合格"
+
+    # 并行调用、顺序组装落盘（失败批不落盘，其余批保留）
+    results: dict[int, tuple[str, str]] = {}
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futs = {pool.submit(_one_batch, b): i
+                for i, b in enumerate(batches)}
+        for fut, i in futs.items():
+            _b, text, err = fut.result()
+            results[i] = (text, err)
+    if cancel_event is not None and cancel_event.is_set():
+        res.cancelled = True
+        res.log.append("用户取消：直调批次结果不回写")
+        return res
+    failed = [(batches[i]["label"], results[i][1])
+              for i in range(len(batches)) if results[i][1]]
+    ok_texts = [results[i][0] for i in range(len(batches))
+                if not results[i][1]]
+    if ok_texts:
+        if continue_mode:
+            # 续写 append 缺失批（_Toolkit 校验重复/段号连续）
+            for i, b in enumerate(batches):
+                if results[i][1]:
+                    continue
+                out = kit.write_file(stage.target, results[i][0],
+                                     mode="append")
+                res.log.append(f"直调{b['label']}落盘：{out[:120]}")
+                if out.startswith("[拒绝]"):
+                    failed.append((b["label"], out))
+        else:
+            body = "\n\n".join(t.strip() for t in ok_texts) + "\n"
+            if stage_id == "segment-prompts":
+                # 文件头系统拼（通用负向），模型不默写
+                head = (f"# 视频提示词（Seedance 2.5 / Ciyuan）\n\n"
+                        "## 通用负向词（每段都带）\n```\n"
+                        f"{_pd.UNIVERSAL_NEGATIVE}\n```\n\n")
+                body = head + body
+            out = kit.write_file(stage.target, body, mode="overwrite")
+            res.log.append(f"直调组装落盘：{out[:160]}")
+            if out.startswith("[拒绝]"):
+                # 组装被拒（如确定性修复 blocked）：逐批 append
+                # 落盘合格批，失败批明示，不整篇丢失
+                kit.wrote_overwrite = False
+                for i, b in enumerate(batches):
+                    if results[i][1]:
+                        continue
+                    mode = "overwrite" if not kit.wrote else "append"
+                    o2 = kit.write_file(stage.target, results[i][0],
+                                        mode=mode)
+                    if o2.startswith("[拒绝]"):
+                        failed.append((b["label"], o2))
+    res.turns = _calls[0]
+    if failed:
+        res.incomplete_reason = (
+            "未完成：直调批失败 "
+            + "；".join(f"{lb}：{e[:160]}" for lb, e in failed[:4])
+            + f"；已落盘批次保留，本阶段调用{_calls[0]}次，"
+              f"估算已花¥{_est_cost():.2f}（含缓存命中估算，"
+              "平台流水为准），点续写补齐只补缺失批")
+        res.log.append(res.incomplete_reason)
+        return res
+    # 收尾完整性与工具循环同口径
+    comp_errs = _stage_completeness(
+        project, ep, stage_id, strict_duration=not continue_mode)
+    if comp_errs:
+        res.check_output = "\n".join(comp_errs)
+        res.incomplete_reason = (
+            "未完成：直调批全部落盘但完整性未通过："
+            + "；".join(comp_errs[:3])
+            + f"；调用{_calls[0]}次，估算已花¥{_est_cost():.2f}"
+              "（含缓存命中估算，平台流水为准），点续写补齐")
+        res.log.append(res.incomplete_reason)
+        return res
+    from .checker import instruction_errors as _instr_errs
+    _ie = _instr_errs(stage_id, project.ep_dir(ep), user_instruction)
+    if _ie:
+        res.check_output = "\n".join(_ie)
+        res.incomplete_reason = ("未完成：用户指令未落实："
+                                 + "；".join(_ie[:3]))
+        return res
+    res.ok = True
+    res.final_text = (f"直调批生成完成：{len(batches)}批/"
+                      f"{_calls[0]}次调用")
+    res.log.append(res.final_text)
+    return res
+
+
 def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMClient | None = None,
               *, marketing: bool = False, max_turns: int | None = None, max_fix_rounds: int = 2,
               duration_range: tuple[int, int] | None = None,
@@ -1027,6 +1407,18 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         turns = _scaled_turns(project, ep, stage_id, turns)
     budget = float(max_seconds or settings.max_stage_seconds)
     deadline = time.monotonic() + budget
+    # ②③直调批生成主路（质量闸门不变，轮次/token 大幅减少）；
+    # 不适用（无规划/无源剧本）回落下方工具循环。max_turns 显式
+    # 传入的测试/调用方仍走工具循环口径。
+    if (_cfg and stage_id in ("product-implant", "segment-prompts")
+            and max_turns is None and not marketing):
+        _direct = _run_direct_batches(
+            project, ep, stage_id, brief, client, kit,
+            _segment_plan, _implant_plan, _continue_mode,
+            _enforce_plan, user_instruction, on_turn,
+            cancel_event, deadline, res)
+        if _direct is not None:
+            return _direct
     fix_rounds = 0
     last_error_sig: str | None = None
     same_error_hits = 0
@@ -1054,7 +1446,9 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
             40, len(_implant_plan.get("scenes") or []) * 2 + 12))
 
     def _est_cost_yuan() -> float:
-        return (res.usage.get("prompt", 0) / 1e6
+        _p = res.usage.get("prompt", 0)
+        _c = min(res.usage.get("cached", 0), _p)
+        return ((_p - _c) / 1e6 + _c * 0.02 / 1e6
                 + res.usage.get("completion", 0) * 4 / 1e6)
 
     def _progress_snapshot():
@@ -1168,8 +1562,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         # 暂停明示，已落盘保留，用户确认后点续写只补缺失（估算口径，
         # 输入约¥1/百万、输出约¥4/百万闲时价，平台流水为准）
         _fuse_yuan = float(getattr(settings, "stage_cost_fuse_yuan", 5) or 5)
-        _est_cost = (res.usage.get("prompt", 0) / 1e6
-                     + res.usage.get("completion", 0) * 4 / 1e6)
+        _est_cost = _est_cost_yuan()
         if _est > 200_000 or _est_cost > _fuse_yuan:
             res.incomplete_reason = (
                 f"费用熔断暂停：已调用{turn - 1}轮，累计输入"
@@ -1184,8 +1577,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         if _cancelled():
             # 当前模型调用无法强杀（该轮 token 已产生），但其工具调用/写文件一律不执行
             res.cancelled = True
-            res.usage["prompt"] = res.usage.get("prompt", 0) + reply.usage.get("prompt", 0)
-            res.usage["completion"] = res.usage.get("completion", 0) + reply.usage.get("completion", 0)
+            for _k in ("prompt", "completion", "cached"):
+                res.usage[_k] = res.usage.get(_k, 0) + reply.usage.get(_k, 0)
             res.log.append("用户取消：当前模型调用已结束，其结果不回写")
             return res
         if getattr(client, "used_degraded_vision", False) \
@@ -1195,8 +1588,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         print(f"[{stage_id}] 第 {turn} 轮：工具调用 {len(reply.tool_calls)} 个"
               f"{'（已切换到兜底模型）' if getattr(client, 'used_fallback', False) else ''} "
               f"tokens={reply.usage.get('prompt', 0)}/{reply.usage.get('completion', 0)}", flush=True)
-        res.usage["prompt"] = res.usage.get("prompt", 0) + reply.usage.get("prompt", 0)
-        res.usage["completion"] = res.usage.get("completion", 0) + reply.usage.get("completion", 0)
+        for _k in ("prompt", "completion", "cached"):
+            res.usage[_k] = res.usage.get(_k, 0) + reply.usage.get(_k, 0)
         # 本轮 assistant 消息进历史：正文 + 工具调用（写文件参数替换成指针，控制上下文膨胀）
         msgs: list[dict] = [{"role": "assistant", "content": reply.text or None}]
         if reply.tool_calls:

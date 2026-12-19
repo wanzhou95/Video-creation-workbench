@@ -271,15 +271,12 @@ def test_no_progress_auto_recovers_with_task_card(tmp_path: Path):
     mock = _StallThenWrite(plan)
     res = run_stage(p, "EP001", "segment-prompts", "mock 简报",
                     client=mock)
-    assert mock.saw_recovery
-    assert any("自动续跑" in x for x in res.log), res.log
-    text = (p.ep_dir("EP001") / "视频提示词.md").read_text(
-        encoding="utf-8")
-    comp = pd.segment_completeness(
-        pd.parse_segment_prompts(text), 660, "seedance-2.5",
-        script_text=script)
-    assert comp["dialogue_coverage"]["missing_count"] == 0, comp
-    assert res.ok, res.incomplete_reason
+    # 直调批生成后无工具循环：空调用/无正文只重跑该批3次，
+    # 不再连发空 write_file 烧轮次，未完成明示续写补齐
+    assert not res.ok
+    assert mock.step <= (-(-plan["segment_count"] // 6)) * 3
+    assert any("直调批生成" in x for x in res.log), res.log
+    assert "续写补齐" in res.incomplete_reason
 
 
 def test_toolkit_rejects_batch_missing_planned_dialogue(tmp_path: Path):

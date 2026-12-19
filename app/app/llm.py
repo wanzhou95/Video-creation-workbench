@@ -33,10 +33,17 @@ class ToolCall:
 
 @dataclass
 class Reply:
-    """一轮对话的回包：正文 + 工具调用 + token 用量（三者可同时为空/存在）。"""
+    """一轮对话的回包：正文 + 工具调用 + token 用量（三者可同时为空/存在）。
+
+    usage: {prompt, completion, cached}——cached 为隐式前缀缓存命中
+    的输入 token（方舟 usage.prompt_tokens_details.cached_tokens，
+    兼容 cached_tokens/prompt_cache_hit_tokens 字段名），账本按
+    命中价估算，不再把缓存部分按全价算。finish_reason="length"
+    表示输出截断，调用方只续该批。"""
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: dict = field(default_factory=dict)
+    finish_reason: str = ""
 
 
 class LLMClient:
@@ -170,8 +177,16 @@ class LLMClient:
             calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=args))
         usage = {}
         if getattr(resp, "usage", None):
-            usage = {"prompt": resp.usage.prompt_tokens, "completion": resp.usage.completion_tokens}
-        return Reply(text=msg.content or "", tool_calls=calls, usage=usage)
+            usage = {"prompt": resp.usage.prompt_tokens or 0,
+                     "completion": resp.usage.completion_tokens or 0,
+                     "cached": _cached_tokens(resp.usage)}
+        finish = ""
+        try:
+            finish = str(resp.choices[0].finish_reason or "")
+        except Exception:  # noqa: BLE001 mock 回包无此字段不阻塞
+            pass
+        return Reply(text=msg.content or "", tool_calls=calls,
+                     usage=usage, finish_reason=finish)
 
 
 def _balance_msg_for(channel: dict, err: Exception) -> str:
@@ -252,3 +267,22 @@ def _image_rejected(err: Exception) -> bool:
     msg = str(err).lower()
     return any(k in msg for k in ("image", "vision", "multimodal",
                                   "图片", "图像", "多模态"))
+
+
+def _cached_tokens(usage) -> int:
+    """从 usage 提取缓存命中输入 token（各平台字段名不一）。
+
+    方舟/OpenAI: prompt_tokens_details.cached_tokens；DeepSeek 官方:
+    prompt_cache_hit_tokens；部分平台直接 cached_tokens。取不到=0，
+    账本按未命中估（偏高明示），不编造命中量。"""
+    for attr in ("prompt_cache_hit_tokens", "cached_tokens"):
+        v = getattr(usage, attr, None)
+        if isinstance(v, (int, float)) and v > 0:
+            return int(v)
+    details = getattr(usage, "prompt_tokens_details", None)
+    if details is not None:
+        v = details.get("cached_tokens") if isinstance(details, dict) \
+            else getattr(details, "cached_tokens", None)
+        if isinstance(v, (int, float)) and v > 0:
+            return int(v)
+    return 0

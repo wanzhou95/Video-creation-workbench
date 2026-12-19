@@ -1312,7 +1312,7 @@ def cost_dashboard(request: Request, pid: str | None = None,
                  "label": "全部项目成本合计"}
     agg = cost_ledger.project_costs(pids, days=days)
     notes = ["按项目累计（不滚动）；pending 不计入总价；"
-             "文本按实际 token 估算（方舟 DeepSeek 高峰/空闲价，缓存未计）"]
+             "文本按实际 token 估算（方舟 DeepSeek 高峰/空闲价，缓存命中按命中价、与未命中分开计）"]
     if agg["categories"]["text"]["count"] == 0:
         notes.append("历史文本未入账（文本入账上线前的①②③费用无记录，不编造）")
     if agg["categories"]["text"]["unknown_price_calls"]:
@@ -2242,6 +2242,15 @@ class ProductDramaIn(BaseModel):
     text_provider: str | None = None  # ark|siliconflow|zhipu|muse（①②③文本模型）
 
 
+def _direct_estimate(p, stage: str):
+    """②③直调批预计调用次数/token（确认框测算口径）。"""
+    try:
+        from .engine import estimate_direct_stage
+        return estimate_direct_stage(p, "EP001", stage)
+    except Exception:  # noqa: BLE001 估算失败不阻塞设置页
+        return None
+
+
 @app.get("/api/projects/{pid}/product-drama/settings")
 def product_drama_settings(pid: str):
     p = _project(pid)
@@ -2273,6 +2282,9 @@ def product_drama_settings(pid: str):
             "resolution": resolution,
             "duration_source": _dur,
             "implant_duration_plan": _implant_plan,
+            "direct_estimates": {
+                st: _direct_estimate(p, st)
+                for st in ("product-implant", "segment-prompts")},
             "plan": product_drama.plan_segments(target, model),
             "completeness": product_drama.segment_completeness(
                 product_drama.load_segments(p.root, "EP001"), target, model,
