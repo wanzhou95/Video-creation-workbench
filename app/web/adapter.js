@@ -6882,6 +6882,27 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           const prod = cfg.product || {};
           lines.push('输入来源：原剧本 + 商品植入（' + (prod.name || '未填产品名') +
             (prod.price ? ' · ' + prod.price : '') + '）');
+          // 时长预算明示：原时长/目标/压缩比例，>30%质量风险需确认；
+          // 现有②正文实测与页眉自报不一致时明示（页眉非系统校验）
+          const ip = d.implant_duration_plan || {};
+          if (ip.original_seconds) {
+            lines.push('时长预算：①原剧本约' + Math.round(ip.original_seconds) +
+              '秒 → ②目标' + Math.round(ip.target_seconds) + '秒' +
+              (ip.compression_ratio > 0
+                ? '，需在②改写压缩约' + Math.round(ip.compression_ratio * 100) +
+                  '%（合并场次/精简台词，不加速语速）'
+                : '，正文实测对齐目标'));
+            if (ip.needs_confirm) lines.push(
+              '⚠ 压缩超过30%：剧情密度与台词质量有风险，确认生成即确认按此目标压缩改写；' +
+              '如不想压这么多，先回①改大目标时长');
+            const cur = ip.current || {};
+            if (cur.estimated_seconds && !cur.complete) lines.push(
+              '现有②正文实测约' + cur.estimated_seconds + '秒' +
+              (cur.header_claimed_seconds
+                ? '（页眉自报' + cur.header_claimed_seconds +
+                  '秒，页眉是模型自报不是系统校验）' : '') +
+              '，未达预算；重新生成后系统按正文实测校验，偏差>10%只打回超支场');
+          }
         } else {
           lines.push('输入来源：植入版剧本 → 按目标模型硬格式拆段提示词');
         }

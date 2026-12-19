@@ -106,11 +106,19 @@ def step_done(p, ep: str, step: int) -> bool:
         cfg = p.product_drama() or {}
         if not cfg:
             return True
+        orig_f = p.ep_dir(ep) / "原剧本.md"
+        orig = (orig_f.read_text(encoding="utf-8", errors="replace")
+                if step == 2 and orig_f.is_file() else None)
         target = float(pd.effective_target_seconds(
-            cfg, pd.load_script_text(p.root, ep))["seconds"])
+            cfg, orig or pd.load_script_text(p.root, ep))["seconds"])
         text = (p.ep_dir(ep) / doc).read_text(
             encoding="utf-8", errors="replace")
-        return not pd.script_structure_errors(text, target)
+        # ②时长实测闸门与付费/Muse同口径：888s正文页眉自报660
+        # 不算完成，自动化预览会明示将重跑②（确认后才跑，不静默
+        # 改写旧项目）
+        return not pd.script_structure_errors(
+            text, target, orig_text=orig,
+            enforce_duration=(step == 2))
     if step == 3:
         parsed = pd.load_segments(p.root, ep)
         if not parsed["segments"]:
@@ -284,6 +292,27 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
         prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
         if not (prod.get("name") or "").strip():
             blockers.append("②还没有产品名：先在②填产品名/卖点/价格")
+        _orig_f = p.ep_dir(ep) / "原剧本.md"
+        _script_f = p.ep_dir(ep) / "剧本.md"
+        _dur_plan = pd.implant_duration_plan(
+            cfg,
+            _orig_f.read_text(encoding="utf-8", errors="replace")
+            if _orig_f.is_file() else "",
+            _script_f.read_text(encoding="utf-8", errors="replace")
+            if _script_f.is_file() else "")
+        _cur = _dur_plan.get("current") or {}
+        notes.append(
+            f"②时长预算：①原剧本约{_dur_plan['original_seconds']:.0f}s → "
+            f"目标{_dur_plan['target_seconds']:.0f}s"
+            f"（{_dur_plan['duration_source']['label']}）"
+            + (f"，压缩改写约{_dur_plan['compression_ratio']:.0%}"
+               + ("（>30%，质量风险，确认启动即确认压缩）"
+                  if _dur_plan["needs_confirm"] else "")
+               if _dur_plan["compression_ratio"] > 0 else "")
+            + (f"；现有②正文实测约{_cur['estimated_seconds']:g}s"
+               f"（页眉自报{_cur['header_claimed_seconds']:g}s），"
+               "未达预算将重新生成②并只打回超支场"
+               if _cur and not _cur["complete"] else ""))
     if suite == "api":
         if any(s in will_steps for s in (1, 2, 3)):
             notes.append(f"①②③文本走 {settings.text_model_label()} API，按 token 计费"

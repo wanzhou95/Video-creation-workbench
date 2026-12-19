@@ -2253,7 +2253,13 @@ def product_drama_settings(pid: str):
         _sf_notice = "原选硅基流动已下线，已回落火山方舟 DeepSeek"
     cfg = {**cfg, "target_model": PD_MODEL, "resolution": PD_RESOLUTION}
     _script = product_drama.load_script_text(p.root, "EP001")
-    _dur = product_drama.effective_target_seconds(cfg, _script)
+    _orig_f = p.ep_dir("EP001") / "原剧本.md"
+    _orig = (_orig_f.read_text(encoding="utf-8", errors="replace")
+             if _orig_f.is_file() else "")
+    # 时长来源对照①原剧本（975s），不拿②页眉自报当实际时长
+    _dur = product_drama.effective_target_seconds(cfg, _orig or _script)
+    _implant_plan = product_drama.implant_duration_plan(
+        cfg, _orig, _script)
     target = _dur["seconds"]
     full = json.loads(p.config_path.read_text(encoding="utf-8"))
     try:
@@ -2266,6 +2272,7 @@ def product_drama_settings(pid: str):
             "running_stage": (_holder or {}).get("stage") or "",
             "resolution": resolution,
             "duration_source": _dur,
+            "implant_duration_plan": _implant_plan,
             "plan": product_drama.plan_segments(target, model),
             "completeness": product_drama.segment_completeness(
                 product_drama.load_segments(p.root, "EP001"), target, model,

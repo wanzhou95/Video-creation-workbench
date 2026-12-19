@@ -2116,7 +2116,11 @@ def _product_drama_brief(p: Project, stage: str) -> str:
         cfg = p.product_drama() or {}
     except Exception:  # noqa: BLE001 配置异常不阻断建任务
         cfg = {}
-    return pd.product_brief(cfg, stage, pd.load_script_text(p.root, "EP001"))
+    orig_f = p.ep_dir("EP001") / "原剧本.md"
+    return pd.product_brief(
+        cfg, stage, pd.load_script_text(p.root, "EP001"),
+        orig_text=(orig_f.read_text(encoding="utf-8", errors="replace")
+                   if orig_f.is_file() else None))
 
 
 def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
@@ -2264,15 +2268,31 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
     if (t.get("checker") or {}).get("no_check_stage"):
         errs = instruction_errors(stage, p.ep_dir(ep), instr)
         if stage in ("script-source", "product-implant"):
-            # Muse 回写确认同口径完整性闸门：正文场次/段落覆盖不足
-            # 不得确认标完成（梗概时间码不算覆盖，见 script_body_stats）
+            # Muse 回写确认同口径完整性闸门：正文覆盖不足、②时长
+            # 实测偏差>10%/页眉自报不一致/关键剧情点缺失不得确认
+            # 标完成（付费套引擎同口径，山珍海味888s页眉自报660）
             from . import product_drama as _pd2
             _cfg2 = p.product_drama() or {}
             if _cfg2:
+                _orig_f = p.ep_dir(ep) / "原剧本.md"
+                _orig = (_orig_f.read_text(encoding="utf-8",
+                                           errors="replace")
+                         if stage == "product-implant"
+                         and _orig_f.is_file() else None)
                 _tgt = float(_pd2.effective_target_seconds(
-                    _cfg2, _pd2.load_script_text(p.root, ep))["seconds"])
-                errs = errs + _pd2.script_structure_errors(
-                    f.read_text(encoding="utf-8", errors="replace"), _tgt)
+                    _cfg2, _orig or _pd2.load_script_text(
+                        p.root, ep))["seconds"])
+                _text2 = f.read_text(encoding="utf-8", errors="replace")
+                _errs2 = _pd2.script_structure_errors(
+                    _text2, _tgt, orig_text=_orig,
+                    enforce_duration=(stage == "product-implant"))
+                errs = errs + _errs2
+                if stage == "product-implant" and not _errs2 and not errs:
+                    # 达标后页眉由系统实测生成再确认
+                    _new2, _rep2 = _pd2.apply_system_duration_header(
+                        _text2, _tgt, _orig)
+                    if _new2 != _text2:
+                        f.write_text(_new2, encoding="utf-8")
         if stage == "segment-prompts":
             from . import product_drama as _pd
             _model = "seedance-2.5"  # 商品短剧固定，旧 target 回退

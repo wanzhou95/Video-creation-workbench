@@ -1168,6 +1168,10 @@ _DIALOGUE_SKIP_SPEAKERS = {
     "场景", "人物", "画面", "台词", "音效", "风格", "负向", "时间",
     "地点", "镜头", "分镜", "旁白说明", "备注", "说明", "目标",
     "产品", "卖点", "价格", "人物表", "场景表", "梗概", "植入说明",
+    # 页眉字段行不是台词（山珍海味②页眉目标时长/画风/③拆段口径
+    # 曾被误提716字台词，污染覆盖与时长估算）
+    "剧名", "目标时长", "画风", "③拆段口径", "拆段口径",
+    "原产品整体替换", "广告植入段所在场次与时间点",
 }
 
 
@@ -1241,7 +1245,16 @@ def extract_script_dialogues(script_text: str) -> list[dict]:
         speaker = m.group(1).strip()
         if speaker in _DIALOGUE_SKIP_SPEAKERS:
             continue
-        text = _clean_dialogue_line(m.group(3))
+        tone = (m.group(2) or "").strip()
+        raw_text = m.group(3)
+        if not tone:
+            # ②标准格式「**人物**：（语气/动作）台词」语气在冒号后：
+            # 不剥离则语气混进台词归一化（覆盖对账错位）且情绪语速
+            # 恒按平静档（悲伤/急促台词估算偏短）
+            tm = re.match(r"^[（(]([^）)]{1,30})[）)]\s*(.+)$", raw_text)
+            if tm:
+                tone, raw_text = tm.group(1).strip(), tm.group(2)
+        text = _clean_dialogue_line(raw_text)
         # 纯省略号/舞台指示不是台词（如「周永福：……」）
         if len(normalize_dialogue(text)) < 2:
             continue
@@ -1249,9 +1262,8 @@ def extract_script_dialogues(script_text: str) -> list[dict]:
             continue
         out.append({"scene": scene_no, "speaker": speaker,
                     "text": text, "normalized": normalize_dialogue(text),
-                    "emotion": dialogue_emotion(
-                        f"{m.group(2) or ''} {speaker}"),
-                    "tone": (m.group(2) or "").strip()})
+                    "emotion": dialogue_emotion(f"{tone} {speaker}"),
+                    "tone": tone})
     return out
 
 
@@ -2936,10 +2948,13 @@ def effective_target_seconds(cfg: dict, script_text: str | None = None) -> dict:
             "configured": 0, "warning": ""}
 
 def product_brief(cfg: dict, stage: str,
-                  script_text: str | None = None) -> str:
+                  script_text: str | None = None,
+                  orig_text: str | None = None) -> str:
     """商品短剧阶段简报：项目设置（时长/模型/产品/意见）注入两套生成。
 
-    非新流程阶段返回空串，不影响民宿/漫剧/旧商品链。
+    非新流程阶段返回空串，不影响民宿/漫剧/旧商品链。②必须传
+    orig_text（①原剧本）：时长来源对照与每场预算按①实测分配，
+    不能拿②旧稿自报时长当原时长（山珍海味975s被页眉660掩盖）。
     """
     if stage not in ("script-source", "product-implant", "segment-prompts"):
         return ""
@@ -2948,7 +2963,9 @@ def product_brief(cfg: dict, stage: str,
     model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
 
     prod = cfg.get("product") if isinstance(cfg.get("product"), dict) else {}
-    _dur = effective_target_seconds(cfg, script_text)
+    _dur = effective_target_seconds(
+        cfg, orig_text if stage == "product-implant" and orig_text
+        else script_text)
     target = _dur["seconds"]
     lines = ["# 商品短剧设置（项目配置，硬约束）",
              f"- 目标时长：{target:.0f} 秒（约 {target / 60:.1f} 分钟；"
@@ -2981,6 +2998,55 @@ def product_brief(cfg: dict, stage: str,
         lines.append("- " + CHARACTER_TABLE_RULE
                      + ("②植入不得删除/删减人物表，涉及人物同步更新。"
                         if stage == "product-implant" else ""))
+    if stage == "product-implant":
+        # 时长预算硬约束：目标不是页眉宣称，是正文实测预算。旧指令
+        # 只有「目标时长660秒」一行+修改意见原话，无原时长对照、
+        # 无每场预算、无压缩改写要求，模型遂保留888s正文只在页眉
+        # 自报660（2026-12-19 山珍海味）。现逐场分配写死。
+        plan = implant_duration_plan(cfg, orig_text or "",
+                                     script_text or "")
+        orig_s = plan["original_seconds"]
+        ratio = plan["compression_ratio"]
+        lines.append(
+            f"- 【时长预算·硬约束】①原剧本时长约{orig_s:.0f}秒，"
+            f"②目标时长{target:.0f}秒（{_dur['label']}）"
+            + (f"，需压缩改写约{ratio:.0%}：在②这一步就把剧本改写"
+               "到目标时长，不是保留原时长正文再靠页眉/比例宣称达标"
+               if ratio > 0 else "：正文实测须对齐目标时长")
+            + "。保留剧情骨架/人物关系/关键台词质量，合并场次、"
+              "精简重复台词、砍支线与空镜；改写台词仍自然完整，"
+              "禁止加速语速凑时长（语速按情绪：平静5.6/喜悦6.2/"
+              "急促6.0/口播6.0/悲伤4.6/迟疑4.8字每秒），禁止"
+              "「成片按同比例压缩交付」式说法。③台词对账以改写后"
+              "的②为准，不要求逐字覆盖①原台词；①关键剧情点"
+              "（见下清单）逐条保留或合并，植入说明逐条标注去向。")
+        budget = plan["budget"]
+        if budget["scenes"]:
+            rows = "；".join(
+                f"场{s['scene']}「{s['title']}」原{s['original_seconds']:g}s"
+                f"→预算{s['budget_seconds']:g}s"
+                f"（{s['budget_start']:g}–{s['budget_end']:g}s）"
+                for s in budget["scenes"])
+            lines.append(
+                f"- 每场时长预算（合计{budget['total_budget']:g}s="
+                f"目标{target:.0f}s，场标题时间码与段落秒数按预算写，"
+                f"单场超预算10%即打回只改该场）：{rows}。"
+                f"广告植入场为场{budget['ad_scene']}，须落在全片"
+                f"60%–70%（{budget['ad_window_seconds'][0]:g}–"
+                f"{budget['ad_window_seconds'][1]:g}s）位置，前面至少"
+                "2处铺垫【铺垫】，广告段标【广告植入】。")
+        if plan["key_plot_points"]:
+            pts = "；".join(
+                f"原场{pt['scene']}「{pt['title']}」"
+                for pt in plan["key_plot_points"])
+            lines.append(f"- ①关键剧情点清单（逐条覆盖，合并场次在"
+                         f"植入说明标注「原场N合并到场M」）：{pts}")
+        lines.append(
+            "- 页眉目标时长行不要自报合计：系统按正文实测（场标题"
+            "跨度/段落秒数/台词字数÷情绪语速+动作反应）校验，"
+            "估算与目标偏差>10%或页眉与实测不一致不标完成、打回"
+            "只改超支场（write_file mode=replace_scene 逐场替换，"
+            "达标场保留）；达标后页眉由系统实测生成。")
     if stage == "product-implant" and str(cfg.get("instruction") or "").strip():
         lines.append("- 剧本修改意见（最高优先级硬约束，改名全局一致）："
                      f"{str(cfg['instruction']).strip()}")
@@ -3449,11 +3515,346 @@ def script_body_stats(text: str) -> dict:
             "last_paragraph": int(paras[-1][0]) if paras else 0}
 
 
-def script_structure_errors(text: str, target_seconds: float = 0) -> list[str]:
+
+# -------------------------------------------------- ②时长预算（2026-12-19）
+# 山珍海味事故：①原剧本11场标注975s、手动目标660s，②页眉模型自写
+# 「目标660/全片0:00至11:00/合计660s」，正文场标题却到14:48、段落
+# 合计888s，植入说明自认「成片按同比例压缩至11:00交付」。旧校验只查
+# 覆盖不足（<80%目标），不查超支、不读页眉、不算台词估算，888s照样
+# 标完成进③（③再膨胀到920s）。修复口径：②生成前按①各场权重分配
+# 每场预算（合计=目标、广告场落60%–70%），指令明示改写压缩；产出
+# 按正文实测（场标题跨度/段落秒数/台词字数÷情绪语速+动作反应）校验，
+# 偏差>10%不标完成、只打回超支场 replace_scene；页眉由系统按实测
+# 生成，模型自报与实测不一致明示打回。③台词对账基准是改写后的②，
+# 不要求逐字覆盖①原台词；①完整性改查关键剧情点清单覆盖。
+SCRIPT_DURATION_TOLERANCE = 0.10
+COMPRESSION_CONFIRM_RATIO = 0.30
+_SCENE_HEAD_FULL = re.compile(
+    r"(?m)^#{1,4}\s*(?:第\s*(\d+)\s*场|场\s*(\d+))\b[^\n]*")
+_CLOCK_RANGE = re.compile(
+    r"(\d+)[:：](\d{2}(?:\.\d+)?)\s*[–—-]\s*(\d+)[:：](\d{2}(?:\.\d+)?)")
+
+
+def _clock_seconds(minutes: str, seconds: str) -> float:
+    return int(minutes) * 60 + float(seconds)
+
+
+def script_scene_blocks(text: str) -> list[dict]:
+    """正文逐场实测：标题/起止跨度/段落秒数/台词字数与语速估算。
+
+    只认场标题之后的正文块——页眉/梗概/植入说明里的自报时长与
+    规划时间码不进实测（模型自报不能冒充系统校验结果）。
+    估算时长/场 = max(段落秒数合计, 场标题跨度,
+    台词说话时长×1.2动作反应)；无段落无跨度时台词×1.35。
+    台词说话时长 = Σ(字数/情绪语速 + 句末停顿0.3s)。
+    """
+    text = text or ""
+    heads = list(_SCENE_HEAD_FULL.finditer(text))
+    out = []
+    for i, m in enumerate(heads):
+        block = text[m.start():(heads[i + 1].start()
+                                if i + 1 < len(heads) else len(text))]
+        title = m.group(0).strip().lstrip("#").strip()
+        rng = _CLOCK_RANGE.search(title)
+        start = _clock_seconds(rng.group(1), rng.group(2)) if rng else None
+        end = _clock_seconds(rng.group(3), rng.group(4)) if rng else None
+        span = round(end - start, 1) if start is not None \
+            and end is not None and end > start else 0.0
+        paras = re.findall(r"【段落\s*\d+\s*[｜|]\s*([\d.]+)\s*s", block)
+        paras += re.findall(r"【段落\s*([\d.]+)\s*s", block)
+        para_s = round(sum(float(x) for x in paras), 1)
+        dialogues = extract_script_dialogues(block)
+        chars = sum(len(d["normalized"]) for d in dialogues)
+        speak = round(sum(len(d["normalized"])
+                          / SPEECH_RATES[d["emotion"]] + 0.3
+                          for d in dialogues), 1)
+        if para_s or span:
+            est = max(para_s, span, round(speak * 1.2, 1))
+        else:
+            est = round(speak * 1.35, 1)
+        out.append({
+            "scene": int(m.group(1) or m.group(2)), "title": title,
+            "start": start, "end": end, "span_seconds": span,
+            "paragraph_count": len(paras), "paragraph_seconds": para_s,
+            "dialogue_lines": len(dialogues), "dialogue_chars": chars,
+            "speak_seconds": speak,
+            "action_seconds": round(max(0.0, est - speak), 1),
+            "estimated_seconds": round(est, 1),
+            "has_ad": "【广告植入】" in block,
+            "has_setup": "【铺垫】" in block,
+        })
+    return out
+
+
+def script_header_claimed_seconds(text: str) -> float:
+    """页眉模型自报时长（目标时长行/全片合计），无自报返回0。
+
+    只用于与正文实测对照打回，永不作为完成判定依据。
+    """
+    head = (text or "")[:4000]
+    for line in head.splitlines():
+        if "目标时长" not in line:
+            continue
+        m = re.search(r"全场合计\s*(\d+(?:\.\d+)?)\s*s", line) or \
+            re.search(r"目标时长\**\s*[：:]\s*(\d+(?:\.\d+)?)\s*秒", line)
+        if m:
+            return float(m.group(1))
+        rng = _CLOCK_RANGE.search(line)
+        if rng:
+            return _clock_seconds(rng.group(3), rng.group(4)) - \
+                _clock_seconds(rng.group(1), rng.group(2))
+    return 0.0
+
+
+def original_script_seconds(orig_text: str) -> float:
+    """①原剧本时长：标注 > 场标题末时间码 > 正文估算。"""
+    annotated = _script_annotated_seconds(orig_text or "")
+    if annotated:
+        return float(annotated)
+    blocks = script_scene_blocks(orig_text or "")
+    ends = [b["end"] for b in blocks if b["end"]]
+    if ends:
+        return float(max(ends))
+    return round(sum(b["estimated_seconds"] for b in blocks), 1)
+
+
+def allocate_scene_budgets(orig_text: str, target_seconds: float) -> dict:
+    """按①各场时长权重把目标时长分配到每场，合计严格=目标。
+
+    广告场：①含【广告植入】的场优先；没有则取预算时间轴上跨过
+    65%位置的场为广告场（指令要求广告落60%–70%）。权重取①场跨度
+    （无跨度取估算），等比缩放保持相对位置；取整余数落末场。
+    """
+    target = float(target_seconds or 0)
+    blocks = script_scene_blocks(orig_text or "")
+    window = [round(target * AD_WINDOW[0], 1),
+              round(target * AD_WINDOW[1], 1)]
+    if not blocks or target <= 0:
+        return {"target_seconds": target, "scenes": [],
+                "total_budget": 0.0, "ad_scene": None,
+                "ad_window_seconds": window}
+    weights = [b["span_seconds"] or b["estimated_seconds"] or 1.0
+               for b in blocks]
+    total_w = sum(weights) or 1.0
+    budgets = [round(target * w / total_w) for w in weights]
+    budgets[-1] += int(round(target)) - sum(budgets)
+    scenes, cursor = [], 0.0
+    for b, budget in zip(blocks, budgets):
+        clean = _CLOCK_RANGE.sub("", re.sub(
+            r"^(?:第\s*\d+\s*场|场\s*\d+)\s*[｜|:：]?\s*", "",
+            b["title"])).strip(" ｜|")
+        scenes.append({
+            "scene": b["scene"], "title": clean,
+            "original_seconds": round(
+                b["span_seconds"] or b["estimated_seconds"], 1),
+            "budget_seconds": float(budget),
+            "budget_start": round(cursor, 1),
+            "budget_end": round(cursor + budget, 1),
+            "has_ad": b["has_ad"]})
+        cursor += budget
+    ad_scene = next((s["scene"] for s in scenes if s["has_ad"]), None)
+    if ad_scene is None:
+        # 广告场取预算起点最接近65%且落在55%–70%的场（长场跨过
+        # 65%点不算广告场起点，如山珍海味场8跨点但广告在场9，
+        # 预算起点432s=65%正落60%–70%窗口）
+        cand = [s for s in scenes
+                if 0.55 <= s["budget_start"] / target <= 0.70]
+        if cand:
+            ad_scene = min(cand, key=lambda s: abs(
+                s["budget_start"] / target - 0.65))["scene"]
+        else:
+            mid = target * 0.65
+            ad_scene = next((s["scene"] for s in scenes
+                             if s["budget_start"] <= mid < s["budget_end"]),
+                            scenes[-1]["scene"])
+    return {"target_seconds": target, "scenes": scenes,
+            "total_budget": float(sum(budgets)), "ad_scene": ad_scene,
+            "ad_window_seconds": window}
+
+
+def key_plot_points(orig_text: str) -> list[dict]:
+    """①关键剧情点清单（确定性提取，不新增付费调用）：逐场标题要点。
+
+    ②改写压缩后以此清单查覆盖，替代逐句覆盖①原台词——台词可以
+    改写精简，剧情骨架/关键转折不能丢。
+    """
+    points = []
+    for b in script_scene_blocks(orig_text or ""):
+        raw = re.sub(r"^(?:第\s*\d+\s*场|场\s*\d+)\s*[｜|:：]?\s*", "",
+                     b["title"])
+        raw = _CLOCK_RANGE.sub("", raw).strip(" ｜|")
+        keywords = [k.strip() for k in re.split(r"[·・/、，,；;：:｜|]", raw)
+                    if len(k.strip()) >= 2]
+        points.append({"scene": b["scene"], "title": raw,
+                       "keywords": keywords})
+    return points
+
+
+def key_plot_coverage(orig_text: str, script_text: str) -> dict:
+    """关键剧情点覆盖：要点关键词出现在②正文，或植入说明清单逐条
+    标注该场保留/合并去向，即算覆盖（合并场次不误报）。"""
+    points = key_plot_points(orig_text)
+    body = normalize_dialogue(script_text or "")
+    missing = []
+    for pt in points:
+        hit = any(normalize_dialogue(k) in body for k in pt["keywords"])
+        listed = bool(re.search(
+            r"(?:原)?场\s*" + str(pt["scene"]) + r"\b[^；;\n]{0,20}"
+            r"(?:保留|合并|→|->)", script_text or ""))
+        if not hit and not listed:
+            missing.append(pt)
+    return {"total": len(points), "covered": len(points) - len(missing),
+            "missing": missing, "points": points}
+
+
+def script_duration_report(text: str, target_seconds: float = 0,
+                           orig_text: str | None = None) -> dict:
+    """②正文实测报告：逐场预算vs实际、总估算、页眉自报对照。
+
+    complete 只认实测：估算与目标偏差≤10%且页眉自报与实测偏差
+    ≤10%（无页眉自报不拦，系统生成页眉时补实测行）。
+    """
+    blocks = script_scene_blocks(text or "")
+    target = float(target_seconds or 0)
+    est_total = round(sum(b["estimated_seconds"] for b in blocks), 1)
+    para_total = round(sum(b["paragraph_seconds"] for b in blocks), 1)
+    span_total = round(sum(b["span_seconds"] for b in blocks), 1)
+    claimed = script_header_claimed_seconds(text or "")
+    budget = allocate_scene_budgets(orig_text or "", target) \
+        if orig_text else {"scenes": [], "ad_scene": None,
+                           "total_budget": 0.0,
+                           "ad_window_seconds": [
+                               round(target * AD_WINDOW[0], 1),
+                               round(target * AD_WINDOW[1], 1)]}
+    budget_by_scene = {s["scene"]: s for s in budget["scenes"]}
+    rows, over = [], []
+    for b in blocks:
+        bud = budget_by_scene.get(b["scene"], {})
+        row = {**b, "budget_seconds": bud.get("budget_seconds"),
+               "budget_start": bud.get("budget_start"),
+               "budget_end": bud.get("budget_end")}
+        if bud.get("budget_seconds") and \
+                b["estimated_seconds"] > bud["budget_seconds"] * 1.10:
+            row["over_seconds"] = round(
+                b["estimated_seconds"] - bud["budget_seconds"], 1)
+            over.append(row)
+        rows.append(row)
+    deviation = round(est_total - target, 1) if target else 0.0
+    within = bool(target and blocks and
+                  abs(deviation) <= target * SCRIPT_DURATION_TOLERANCE)
+    header_mismatch = bool(claimed and est_total and
+                           abs(claimed - est_total)
+                           > max(est_total, claimed)
+                           * SCRIPT_DURATION_TOLERANCE)
+    ad_start = None
+    if est_total:
+        cursor = 0.0
+        for r in rows:
+            if r["has_ad"]:
+                ad_start = round(cursor / est_total, 3)
+                break
+            cursor += r["estimated_seconds"]
+    return {
+        "target_seconds": target, "estimated_seconds": est_total,
+        "paragraph_seconds": para_total, "span_seconds": span_total,
+        "dialogue_lines": sum(b["dialogue_lines"] for b in blocks),
+        "dialogue_chars": sum(b["dialogue_chars"] for b in blocks),
+        "speak_seconds": round(sum(b["speak_seconds"] for b in blocks), 1),
+        "header_claimed_seconds": claimed,
+        "header_mismatch": header_mismatch,
+        "deviation_seconds": deviation,
+        "deviation_ratio": round(deviation / target, 4) if target else None,
+        "within_tolerance": within,
+        "complete": bool(within and not header_mismatch),
+        "scenes": rows, "over_scenes": over,
+        "budget": budget, "ad_start_ratio": ad_start,
+        "tolerance": SCRIPT_DURATION_TOLERANCE,
+    }
+
+
+def implant_duration_plan(cfg: dict, orig_text: str = "",
+                          script_text: str = "") -> dict:
+    """②确认框/简报同源计划：原时长、目标+来源、压缩比例、每场预算、
+    现有②实测。压缩>30% needs_confirm=True（质量风险需用户确认）。"""
+    cfg = cfg or {}
+    dur = effective_target_seconds(cfg, orig_text or script_text or None)
+    target = float(dur["seconds"])
+    orig_seconds = original_script_seconds(orig_text) if orig_text else 0.0
+    ratio = round(1 - target / orig_seconds, 4) \
+        if orig_seconds and target < orig_seconds else 0.0
+    plan = {
+        "original_seconds": orig_seconds, "target_seconds": target,
+        "duration_source": dur, "compression_ratio": ratio,
+        "needs_confirm": ratio > COMPRESSION_CONFIRM_RATIO,
+        "budget": allocate_scene_budgets(orig_text, target),
+        "key_plot_points": key_plot_points(orig_text),
+    }
+    if script_text:
+        plan["current"] = script_duration_report(
+            script_text, target, orig_text or None)
+    return plan
+
+
+def system_duration_header(report: dict) -> str:
+    """系统按正文实测生成的页眉时长行（替代模型自报）。"""
+    return (f"**目标时长**：{report['target_seconds']:.0f} 秒"
+            f"｜系统实测：正文估算 {report['estimated_seconds']:g}s"
+            f"（场标题跨度合计 {report['span_seconds']:g}s、"
+            f"段落秒数合计 {report['paragraph_seconds']:g}s、"
+            f"台词 {report['dialogue_chars']} 字说话约 "
+            f"{report['speak_seconds']:g}s+动作反应；"
+            f"与目标偏差 {report['deviation_seconds']:+g}s，"
+            "系统校验生成，非模型自报）")
+
+
+def apply_system_duration_header(text: str, target_seconds: float,
+                                 orig_text: str | None = None
+                                 ) -> tuple[str, dict]:
+    """把页眉目标时长行换成系统实测行；无该行则插到标题后。
+
+    只在实测达标时由调用方落盘；不达标走打回，不用系统页眉
+    掩盖超支正文。
+    """
+    report = script_duration_report(text or "", target_seconds, orig_text)
+    line = system_duration_header(report)
+    if re.search(r"(?m)^\*\*目标时长\*\*[^\n]*$", text or ""):
+        new = re.sub(r"(?m)^\*\*目标时长\*\*[^\n]*$", line, text, count=1)
+    else:
+        lines = (text or "").splitlines()
+        idx = 1 if lines and lines[0].startswith("#") else 0
+        lines.insert(idx, line)
+        new = "\n".join(lines) + "\n"
+    return new, report
+
+
+def replace_script_scene(text: str, new_block: str) -> tuple[str, int]:
+    """只替换指定场：new_block 含一个场标题，替换正文同号场整块，
+    其余场/页眉原样保留。返回 (新文本, 场号)；场号不存在抛错。"""
+    heads = list(_SCENE_HEAD_FULL.finditer(new_block or ""))
+    if len(heads) != 1:
+        raise ValueError("replace_scene 内容必须恰好含一个场标题"
+                         "（一次只改一场，超支多场分批替换）")
+    scene_no = int(heads[0].group(1) or heads[0].group(2))
+    old_heads = list(_SCENE_HEAD_FULL.finditer(text or ""))
+    for i, m in enumerate(old_heads):
+        if int(m.group(1) or m.group(2)) == scene_no:
+            end = old_heads[i + 1].start() if i + 1 < len(old_heads) \
+                else len(text)
+            block = new_block.strip() + "\n\n"
+            return text[:m.start()] + block + text[end:], scene_no
+    raise ValueError(f"正文没有场{scene_no}，replace_scene 无可替换场次；"
+                     "缺失场次用 append 续写")
+
+
+def script_structure_errors(text: str, target_seconds: float = 0,
+                            orig_text: str | None = None,
+                            enforce_duration: bool = False) -> list[str]:
     """①②剧本③可识别结构校验：场次/场景人物行/人物表/时长总和。
 
-    返回错误列表（空=合格），生成后打回模型修正（overwrite 补结构，
-    正文保留），不合格不静默放行到③。"""
+    返回错误列表（空=合格），生成后打回模型修正，不合格不静默放行
+    到③。enforce_duration=True（仅②植入版）：正文实测估算与目标
+    偏差>10%、页眉自报与实测不一致、关键剧情点缺失一律判未完成；
+    ①原剧本不启用（还原原片时长，压缩改写是②的职责）。"""
     text = text or ""
     errs: list[str] = []
     scene_heads = list(re.finditer(
@@ -3515,6 +3916,67 @@ def script_structure_errors(text: str, target_seconds: float = 0) -> list[str]:
         errs.append("③可识别格式不合格：场标题无起止时间码，"
                     "无法校验时长总和；请 overwrite 给每场补时间码"
                     "（如 0:00–1:10，全片连续对齐目标时长）")
+    if enforce_duration and target_seconds:
+        report = script_duration_report(text, target_seconds, orig_text)
+        if report["header_mismatch"]:
+            errs.append(
+                f"页眉时长与正文实测不一致：页眉自报 "
+                f"{report['header_claimed_seconds']:g}s，正文实测估算 "
+                f"{report['estimated_seconds']:g}s（场标题跨度合计 "
+                f"{report['span_seconds']:g}s、段落秒数合计 "
+                f"{report['paragraph_seconds']:g}s、台词"
+                f"{report['dialogue_chars']}字说话约"
+                f"{report['speak_seconds']:g}s+动作反应）；页眉是模型"
+                "自报不是系统校验结果，禁止用页眉宣称已达目标、禁止"
+                "「成片按同比例压缩交付」式说法，必须改写正文到目标"
+                "时长，达标后页眉由系统按实测生成")
+        if not report["within_tolerance"] and report["scenes"]:
+            per_scene = "；".join(
+                f"场{r['scene']}预算{r['budget_seconds']:g}s/实际"
+                f"{r['estimated_seconds']:g}s"
+                if r.get("budget_seconds") else
+                f"场{r['scene']}实际{r['estimated_seconds']:g}s"
+                for r in report["scenes"])
+            if report["deviation_seconds"] > 0:
+                over = report["over_scenes"] or sorted(
+                    report["scenes"],
+                    key=lambda r: -r["estimated_seconds"])[:3]
+                over_txt = "、".join(f"场{r['scene']}" for r in over)
+                errs.append(
+                    f"时长预算超支：②正文实测估算 "
+                    f"{report['estimated_seconds']:g}s，目标 "
+                    f"{target_seconds:.0f}s，超 "
+                    f"{report['deviation_seconds']:g}s"
+                    f"（{report['deviation_ratio']:+.0%}，偏差闸门±10%），"
+                    f"不标完成。每场预算vs实际：{per_scene}。只改超支场"
+                    f"（{over_txt}）：用 write_file mode=replace_scene "
+                    "逐场替换超支场（合并场次/精简重复台词/砍支线空镜，"
+                    "保留剧情骨架与关键台词质量，禁止加速语速凑时长、"
+                    "禁止整篇重写、达标场原样保留），替换后场标题时间码"
+                    "与段落秒数按新预算重排；轮次与费用熔断口径不变"
+                    "（单阶段估算超¥5或单次输入超20万token暂停明示）")
+            elif not any("覆盖不足" in e for e in errs):
+                errs.append(
+                    f"时长预算不足：②正文实测估算 "
+                    f"{report['estimated_seconds']:g}s，目标 "
+                    f"{target_seconds:.0f}s，差 "
+                    f"{-report['deviation_seconds']:g}s"
+                    f"（{report['deviation_ratio']:+.0%}，偏差闸门±10%），"
+                    f"不标完成。每场预算vs实际：{per_scene}。只补不足场"
+                    "（replace_scene 扩写该场或 append 缺失场次），"
+                    "禁止拖慢语速/拉长空镜凑时长、禁止整篇重写")
+        if orig_text:
+            cov = key_plot_coverage(orig_text, text)
+            if cov["missing"]:
+                miss = "；".join(
+                    f"原场{m['scene']}「{m['title']}」"
+                    for m in cov["missing"])
+                errs.append(
+                    f"关键剧情点缺失：①共{cov['total']}个剧情点，②覆盖"
+                    f"{cov['covered']}个，缺 {miss}。②可改写精简台词、"
+                    "合并场次，但剧情骨架/关键转折不能丢；补回缺失剧情"
+                    "点，或在植入说明关键剧情点清单逐条标注"
+                    "「原场N保留/合并到场M」去向")
     return errs
 
 
@@ -7594,6 +8056,32 @@ def _doc_upload_summary(p, ep: str, stage: str, text: str, filename: str,
     save_as, label = _doc_upload_spec(stage)
     f = p.root / "剧集" / ep / save_as
     body = text.strip()
+    duration = {}
+    if stage == "product-implant":
+        # 上传②同口径明示实测（不拦截用户自带文档导入，但页眉
+        # 自报与正文不一致/超预算在预览里说清，不冒充已达标）
+        cfg = p.product_drama() or {}
+        orig_f = p.root / "剧集" / ep / "原剧本.md"
+        orig = (orig_f.read_text(encoding="utf-8", errors="replace")
+                if orig_f.is_file() else "")
+        plan = implant_duration_plan(cfg, orig, text)
+        cur = plan.get("current") or {}
+        duration = {
+            "original_seconds": plan["original_seconds"],
+            "target_seconds": plan["target_seconds"],
+            "compression_ratio": plan["compression_ratio"],
+            "estimated_seconds": cur.get("estimated_seconds"),
+            "header_claimed_seconds": cur.get("header_claimed_seconds"),
+            "header_mismatch": cur.get("header_mismatch"),
+            "complete": cur.get("complete"),
+            "warning": ("" if cur.get("complete") else
+                        f"②正文实测约{cur.get('estimated_seconds')}s/"
+                        f"目标{plan['target_seconds']:.0f}s，未达时长预算"
+                        + (f"，页眉自报{cur.get('header_claimed_seconds')}s"
+                           "与正文不一致（页眉非系统校验）"
+                           if cur.get("header_mismatch") else "")
+                        + "；导入后重新生成②或手动改到预算内再进③"),
+        }
     return {
         "stage": stage,
         "label": label,
@@ -7607,6 +8095,7 @@ def _doc_upload_summary(p, ep: str, stage: str, text: str, filename: str,
         "can_import": bool(body),
         "existing": f.is_file(),
         "existing_mtime": int(f.stat().st_mtime) if f.is_file() else 0,
+        "duration": duration,
     }
 
 
