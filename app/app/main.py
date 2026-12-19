@@ -3306,6 +3306,13 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
                      f"上限 {seg.get('ref_limits')}（图片≤10/视频≤5/"
                      "音频≤5），提交已拦截不扣费：回③拆段或减挂"
                      "（优先主出镜人物+场景+产品，反应/小道具先取舍）")
+        if seg.get("duration_out_of_range") and (
+                body.prompt_override is None
+                or body.prompt_override.strip()
+                == (seg.get("prompt") or "").strip()):
+            raise HTTPException(400, seg.get("duration_range_reason")
+                                or f"段{index} 段时长不在单段5–28s范围，"
+                                "提交已拦截不扣费，回③拆分超限段")
         _mm = seg.get("duration_mismatch") or {}
         if _mm.get("blocking") and (body.prompt_override is None
                                     or body.prompt_override.strip()
@@ -3372,6 +3379,7 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
             and not x.get("ref_over_limit")
             and not x.get("duplicate_body")
             and not x.get("duplicate_dialogue")
+            and not x.get("duration_out_of_range")
             and not (x.get("duration_mismatch") or {}).get("blocking")
             and (not body.only_missing or not x["versions"])]
     skipped = [{"index": x["index"], "missing": x["missing"]}
@@ -3399,6 +3407,13 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                  "reason": (x.get("duration_mismatch") or {})["message"]}
                 for x in status["segments"]
                 if (x.get("duration_mismatch") or {}).get("blocking")]
+    skipped += [{"index": x["index"], "missing": [],
+                 "duration_out_of_range": True,
+                 "reason": x.get("duration_range_reason") or
+                 f"段{x['index']} 段时长不在单段5–28s范围，"
+                 "已拦截不提交不扣费，回③拆分超限段"}
+                for x in status["segments"]
+                if x.get("duration_out_of_range")]
     # 生成时校验前置：无段/全缺图先拦并指明去哪步补，不建任务不计费
     if not status["segments"]:
         raise HTTPException(400, "还缺③段提示词：先去③生成段提示词，再生成段视频")
@@ -3413,6 +3428,11 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                      "后再一键生成")
         mm_segs = [x for x in skipped if x.get("duration_mismatch")]
         miss = sorted({m for x in skipped for m in x["missing"]})
+        oor_segs = [x for x in skipped if x.get("duration_out_of_range")]
+        if oor_segs and not miss and not dup and not mm_segs:
+            raise HTTPException(
+                400, "；".join(x["reason"] for x in oor_segs[:5])
+                + "。先回③点「拆分超限段/重排段号」后再一键生成")
         if mm_segs and not miss and not dup:
             raise HTTPException(
                 400, "；".join(x["reason"] for x in mm_segs[:5])
@@ -3905,6 +3925,30 @@ def product_drama_segment_prompts_sync_durations(
     try:
         return product_drama.sync_segment_durations(
             _project(pid), ep, confirm=body.confirm, index=body.index,
+            expected_mtime=body.expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class RepairSegmentFormatIn(BaseModel):
+    confirm: bool = False
+    expected_mtime: int | None = None
+
+
+@app.post("/api/projects/{pid}/product-drama/segment-prompts/repair-format")
+def product_drama_segment_prompts_repair_format(
+        pid: str, body: RepairSegmentFormatIn, ep: str = "EP001"):
+    """③拆分超限段/重排段号/上传去重：confirm=False 只预览
+    （拆后段数/每段秒数/台词字数不变/总时长/段号映射/受影响
+    选定版/仍拦截项，不写盘不计费）；confirm=True 备份旧③+
+    旧段版本.json 后写回并迁移登记。生成中拒绝防并发写文档。"""
+    if body.confirm and _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再修复段格式")
+    if body.confirm and _active_segment_job(pid, ep):
+        raise HTTPException(409, "有段视频正在生成中，先等生成结束或取消批次后再修复段格式")
+    try:
+        return product_drama.repair_segment_format(
+            _project(pid), ep, confirm=body.confirm,
             expected_mtime=body.expected_mtime)
     except ValueError as e:
         raise HTTPException(400, str(e))

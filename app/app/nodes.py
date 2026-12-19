@@ -2276,12 +2276,25 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
         if stage == "segment-prompts":
             from . import product_drama as _pd
             _model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
-            _parsed = _pd.parse_segment_prompts(f.read_text(encoding="utf-8", errors="replace"))
+            # Muse 回写确认前同生成闭环：超限拆分/乱序排序/上传
+            # 去重确定性修复后才校验（台词不变才写回，旧版备份）；
+            # 单段5–28s恒严格，续写也不放行29/30s段
+            _text = f.read_text(encoding="utf-8", errors="replace")
+            _fixed, _plan = _pd.repair_segment_format_text(
+                _text, renumber=False)
+            if _plan["changed"] and not _plan["blocked"] and (
+                    _plan["splits"] or _plan["order_sorted"]
+                    or _plan["deduped_uploads"] or _plan["renumbered"]):
+                _pd._backup_doc_version(p, f)
+                f.write_text(_fixed, encoding="utf-8")
+                _text = _fixed
+            _parsed = _pd.parse_segment_prompts(_text)
             _chars = _pd.load_character_table(p.root, ep)["characters"]
             _strict = not (instr or "").lstrip().startswith("续写补齐")
             errs = errs + _pd.validate_segments(
                 _parsed, _model, require_mounts=_strict,
-                require_segment_negative=_strict, characters=_chars,
+                require_segment_negative=_strict,
+                strict_duration_range=True, characters=_chars,
                 script_text=_pd.load_script_text(p.root, ep))
         if errs:
             raise NodeError("checker 软门禁未通过，修正回写后再确认：" + "；".join(errs))

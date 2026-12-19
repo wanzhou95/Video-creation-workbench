@@ -339,6 +339,74 @@ class _Toolkit:
         dup_err = self._duplicate_append_error(content or "", mode)
         if dup_err:
             return dup_err
+        num_err = self._segment_numbering_error(content or "", mode)
+        if num_err:
+            return num_err
+        # ③生成落盘前确定性修复（不靠模型自检）：超28s段按分镜
+        # 边界拆上/下、乱序按段号排序、上传同名去重；拆不了的
+        # 本批段（单镜>28s/整段<5s）拒绝落盘打回模型拆镜重写，
+        # 禁止静默接受超限段（2026-12-19 山珍海味42s/32s段）
+        repair_note = ""
+        if self.stage.id == "segment-prompts":
+            from . import product_drama as _pd_fix
+            existing = self.target.read_text(
+                encoding="utf-8", errors="replace") \
+                if mode == "append" and self.target.is_file() else ""
+            candidate = existing + (content if content.endswith("\n")
+                                    else content + "\n") \
+                if existing else content
+            if candidate.count("```") % 2 == 1:
+                # 半段未写完（代码块未闭合，后续 append 补齐）：
+                # 不做确定性修复/时长拦截，收尾完整性恒 strict 兜底
+                fixed, plan = candidate, {"blocked": [], "changed": False,
+                                          "splits": [], "order_sorted": False,
+                                          "deduped_uploads": [],
+                                          "renumbered": False}
+            else:
+                fixed, plan = _pd_fix.repair_segment_format_text(
+                    candidate, renumber=False)
+            batch_labels = {
+                s.get("label") for s in
+                _pd_fix.parse_segment_prompts(content)["segments"]}
+            blocked_batch = [b for b in plan["blocked"]
+                             if any(lbl and b.startswith(lbl)
+                                    for lbl in batch_labels)]
+            if blocked_batch:
+                return ("[拒绝] 本批段格式不合格、未落盘："
+                        + "；".join(blocked_batch)
+                        + "。请只重写本批这些段（单段5–28s、"
+                        "台词逐字保留、段号不变）后重新 write_file")
+            if plan["changed"] and (plan["splits"]
+                                    or plan["order_sorted"]
+                                    or plan["deduped_uploads"]
+                                    or plan["renumbered"]):
+                content = fixed
+                mode = "overwrite"
+                bits = []
+                for sp in plan["splits"]:
+                    bits.append(
+                        f"{sp['label']} {sp['from_seconds']:g}s 已按"
+                        f"分镜边界拆为"
+                        + "+".join(f"{x:g}s" for x in sp["to_seconds"])
+                        + "（台词逐字保留）")
+                if plan["order_sorted"]:
+                    bits.append("段块已按段号排序")
+                if plan["deduped_uploads"]:
+                    bits.append("上传素材重复文件名已去重："
+                                + "、".join(
+                                    x["label"] for x in
+                                    plan["deduped_uploads"]))
+                if plan["renumbered"]:
+                    bits.append("段号已顺序重排："
+                                + "、".join(
+                                    f"{x['from']}→{x['to']}"
+                                    for x in plan["declared_mapping"][:8]))
+                _parsed = _pd_fix.parse_segment_prompts(fixed)
+                _declared = [s.get("declared_index") or s["index"]
+                             for s in _parsed["segments"]]
+                _next = (max(_declared) + 1) if _declared else 1
+                repair_note = ("；系统确定性修复：" + "；".join(bits)
+                               + f"。下一批段号从段{_next}连续写")
         self.target.parent.mkdir(parents=True, exist_ok=True)
         if mode == "append" and self.target.exists():
             with self.target.open("a", encoding="utf-8") as f:
@@ -349,7 +417,7 @@ class _Toolkit:
         if mode != "append":
             self.wrote_overwrite = True
         note = f"，已自动剔除占位行 {_stripped} 行" if _stripped else ""
-        return f"[已写入 {mode}] {self.target.name}，当前 {self.target.stat().st_size} 字节，{len(self.target.read_text(encoding='utf-8').splitlines())} 行{note}"
+        return f"[已写入 {mode}] {self.target.name}，当前 {self.target.stat().st_size} 字节，{len(self.target.read_text(encoding='utf-8').splitlines())} 行{note}{repair_note}"
 
     def _overwrite_shrink_error(self, content: str, mode: str) -> str:
         """overwrite 后段数比现有文档少 → 拦截不落盘（旧版原样保留，
@@ -382,6 +450,56 @@ class _Toolkit:
             return (f"[拒绝] 本次 overwrite 只有 {new_n} 段，少于现有 "
                     f"{old_n} 段，已拦截不落盘、旧版原样保留。"
                     "续写只 append 缺失段号，不要整篇重写")
+        return ""
+
+    def _segment_numbering_error(self, content: str, mode: str) -> str:
+        """③段号由系统分配校验：批内连续、append 紧接已有最大段号
+        或先补最小缺口，跳号/乱序批次拒绝落盘并明示应写段号。
+        防模型先写段37–42再补段30–36 造成乱序+重复尾段膨胀
+        （2026-12-19 山珍海味：43段920s、台词重复段37=34）。"""
+        if self.stage.id != "segment-prompts":
+            return ""
+        from . import product_drama as _pd
+        segs = _pd.parse_segment_prompts(content)["segments"]
+        if not segs:
+            return ""
+        keys = [(s.get("declared_index") or s["index"],
+                 s.get("part") or "") for s in segs]
+        for (a, pa), (b, pb) in zip(keys, keys[1:]):
+            if b == a and pa == "上" and pb == "下":
+                continue
+            if b != a + 1:
+                return (f"[拒绝] 本批段号不连续：段{a}{pa}之后是"
+                        f"段{b}{pb}，应写段{a + 1}。段号由系统校验"
+                        "唯一连续，请按顺序重写本批（每批最多6段）")
+        if mode == "append" and self.target.is_file():
+            existing = {(s.get("declared_index") or s["index"],
+                         s.get("part") or "")
+                        for s in _pd.parse_segment_prompts(
+                            self.target.read_text(
+                                encoding="utf-8",
+                                errors="replace"))["segments"]}
+            if existing:
+                declared = {n for n, _ in existing}
+                gaps = [n for n in range(1, max(declared) + 1)
+                        if n not in declared]
+                first = keys[0][0]
+                if gaps and first not in gaps and first > gaps[0]:
+                    return (f"[拒绝] 文档还缺段{gaps[0]}"
+                            + (f"–{gaps[-1]}" if len(gaps) > 1 else "")
+                            + f"，本批从段{first}写会造成乱序、未落盘。"
+                            f"请先 append 缺失的段{gaps[0]}起连续批次，"
+                            "不要先写后面的段")
+                if not gaps and first != max(declared) + 1 \
+                        and (first, keys[0][1]) not in existing:
+                    return (f"[拒绝] 本批段号应从段{max(declared) + 1}"
+                            f"连续写，收到段{first}，跳号会造成段号"
+                            "缺口/乱序、未落盘。请改段号后重新 "
+                            "write_file 本批")
+        if mode != "append" and self.require_overwrite_first \
+                and not self.wrote_overwrite and keys[0][0] != 1:
+            return (f"[拒绝] 重新生成第一批段号应从段1连续写，"
+                    f"收到段{keys[0][0]}，未落盘。请改段号后重试")
         return ""
 
     def _duplicate_append_error(self, content: str, mode: str) -> str:
@@ -557,10 +675,25 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
                                                 script_text=_script)
             except ValueError:
                 pass
-        # 新生成（非续写）出镜漏挂/错造型严格打回修正；续写旧文档
-        # 漏挂只进完整性横幅提示不阻断，超限恒报错（⑤提交拦截）
+        # 落盘文档先确定性修复再校验（存量乱序/超限/重复上传名
+        # 在生成收尾闭环，不等⑤才报）；修复后台词不变才写回
+        _f = ep_dir / "视频提示词.md"
+        if _f.is_file():
+            _text = _f.read_text(encoding="utf-8", errors="replace")
+            _fixed, _plan = _pd.repair_segment_format_text(
+                _text, renumber=False)
+            if _plan["changed"] and not _plan["blocked"]:
+                _pd._backup_doc_version(project, _f)
+                _f.write_text(_fixed, encoding="utf-8")
+                parsed = _pd.load_segments(project.root, ep)
+                comp = _pd.segment_completeness(
+                    parsed, target, model, characters=_chars,
+                    script_text=_script)
+        # 单段5–28s恒严格（含续写：旧口径续写关strict只查API
+        # 4–30，29/30s段被接受）；漏挂/负向仍只新生成严格打回，
+        # 续写旧文档只进横幅提示不阻断
         errs = _pd.validate_segments(
-            parsed, model, strict_duration_range=strict_duration,
+            parsed, model, strict_duration_range=True,
             require_segment_negative=strict_duration,
             require_mounts=strict_duration, characters=_chars,
             script_text=_script)
@@ -960,12 +1093,20 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                     fix_rounds += 1
                     _mount_fix = ("漏挂" in res.check_output
                                   or "超上限" in res.check_output
-                                  or "③可识别格式" in res.check_output)
+                                  or "③可识别格式" in res.check_output
+                                  or "段时长" in res.check_output
+                                  or "段号不连续" in res.check_output
+                                  or "段号重复" in res.check_output
+                                  or "上传素材文件名重复"
+                                  in res.check_output)
                     messages.append({"role": "user", "content":
                                      ("校验未通过：已有段的问题不要 overwrite "
                                       "整篇（续写模式系统会拒绝），本轮只 append "
-                                      "缺失段号；漏挂可用页面一键补挂、超限段"
-                                      "回③手动拆段。错误如下：\n"
+                                      "缺失段号；漏挂可用页面一键补挂、超限/"
+                                      "乱序/重复文件名段回③点「拆分超限段/"
+                                      "重排段号」确定性修复（系统已自动修复"
+                                      "可拆段，仍报错的是单镜超限等需重写段）。"
+                                      "错误如下：\n"
                                       if _mount_fix and _continue_mode else
                                       "校验未通过：按下面错误修正"
                                       "（漏挂/超限改上传素材清单与引用；"
