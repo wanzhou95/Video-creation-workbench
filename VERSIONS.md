@@ -67,6 +67,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.20-8` | 2026-12-20 | 合并提交（内容 `6cd9eb9`+`861ec48`+`355cfa3`） | 拆分第3b步 adapter 抽 projects/creation + 单独入口↗/minsu + 冒烟测试底座 |
 | `v2026.12.20-9` | 2026-12-20 | 合并提交（内容 `4164e76`+`534bf25`） | 拆分第3c步 adapter 抽 cost/video + 项目弹窗点击修复 |
 | `v2026.12.20-10` | 2026-12-20 | 合并提交（内容 `03f8002`+`dfb7f20`+`9174c3f`） | 拆分第3d步 adapter 抽 pd-segcards + 冒烟点击审计两项 |
+| `v2026.12.20-11` | 2026-12-20 | 合并提交（内容 `be4b52b`） | 拆分第3e步 adapter 抽 pd-assets 设定图 |
 
 ---
 
@@ -557,6 +558,20 @@ online 合并后增量 2 个前端测试文件 12 passed。
 online 合并后增量 2 个前端测试文件 13 passed。
 发布前备份：`app/data/backup-release-v2026.12.20-10/`。
 回滚点：合并前 main `900bf3e`（v2026.12.20-9）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.20-11` · 2026-12-20 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `be4b52b` refactor(web)：架构拆分第3e步 adapter 抽 pd-assets 设定图
+
+验证：发布前更新快照（2026-12-20 23:47 robocopy，线上无新增），8001 健康 200；
+冒烟 PASS 45/FAIL 0/SKIP 1，点击审计两项通过。
+快速发布口径——dev 全量 pytest 822 passed，
+online 合并后增量 2 个④测试文件 15 passed。
+发布前备份：`app/data/backup-release-v2026.12.20-11/`。
+回滚点：合并前 main `7a572d4`（v2026.12.20-10）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 
