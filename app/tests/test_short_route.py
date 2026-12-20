@@ -35,9 +35,9 @@ def test_short_route_serves_same_shell_as_home(client):
     assert short.text == home.text          # 同一 index.html，不复制页面
     assert client.get("/short/").status_code == 200
     # 相对路径引 adapter.js：/short 下解析为 /adapter.js，仍可达
-    assert 'src="adapter.js?v=' in short.text
+    assert 'src="adapter-init.js?v=' in short.text
     assert 'src="adapter-core.js?v=' in short.text
-    assert client.get("/adapter.js").status_code == 200
+    assert client.get("/adapter-init.js").status_code == 200
 
 
 def test_short_unauthenticated_shell_but_api_401(client):
@@ -63,7 +63,7 @@ def test_short_mode_markers_and_guard():
     # 落地：drama10 项目直进五步，否则项目列表；登录成功重新落地
     assert "async function shortLanding()" in ADAPTER
     assert "else if (SHORT_MODE) shortLanding(); else if (MINSU_MODE) minsuLanding(); else reload();" in ADAPTER
-    assert "else if (SHORT_MODE) shortLanding();\n  else if (MINSU_MODE) minsuLanding();\n})();" in ADAPTER
+    assert "else if (SHORT_MODE) shortLanding();\nelse if (MINSU_MODE) minsuLanding();\n" in ADAPTER
 
 
 def test_short_projects_only_drama10_and_new_locked():

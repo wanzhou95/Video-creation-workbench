@@ -67,14 +67,13 @@ def static_checks():
     else:
         report("FAIL", "静态:script 标签", "index.html 未找到外链 script")
     # adapter 分段必须在 adapter.js 残余之前加载（拆分第3步约定）
+    adapters = [s for s in scripts if s.startswith("adapter")]
     if "adapter.js" in scripts:
-        i = scripts.index("adapter.js")
-        late = [s for s in scripts[i + 1:] if s.startswith("adapter-")]
-        if late:
-            report("FAIL", "静态:adapter 加载顺序", f"{late} 排在 adapter.js 之后，跨段引用会报 is not defined")
-        else:
-            report("PASS", "静态:adapter 加载顺序", "分段在 adapter.js 之前")
-
+        report("FAIL", "adapter residual", "adapter.js should be deleted after 3i")
+    elif adapters and adapters[-1] == "adapter-init.js" and scripts[-1] == "canvas3.js":
+        report("PASS", "adapter load order", "adapter-init last, canvas3 after")
+    else:
+        report("FAIL", "adapter load order", f"scripts={scripts}")
     for name in scripts:
         p = WEB / name
         if p.exists() and p.stat().st_size > 0:

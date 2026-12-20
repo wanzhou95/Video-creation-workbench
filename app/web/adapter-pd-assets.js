@@ -1,5 +1,5 @@
 /* pd-assets：④设定图卡片/双框/差异化/素材库前端（架构拆分3e自adapter.js逐字搬出，去一层缩进）。
-   classic script顺序加载，裸名引用不变；pickFiles/reload仍在adapter.js残余IIFE，由残余导出window供本段裸名调用。*/
+   classic script顺序加载，裸名引用不变；pickFiles/reload仍在adapter-init.js残余IIFE，由残余导出window供本段裸名调用。*/
 const confirmUploadName = async (picked, expected, exists) => !exists ||
   await appConfirm({ icon: '⬆️', title: '覆盖已有设定图', okText: '覆盖上传',
     cancelText: '取消',

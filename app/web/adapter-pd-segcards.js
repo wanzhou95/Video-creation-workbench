@@ -1,5 +1,5 @@
 /* pd-segcards：⑤段卡渲染/选版/轮询/工具栏/批量下载（架构拆分3d自adapter.js逐字搬出，去一层缩进）。
-   classic script顺序加载，裸名引用不变；pdSyncDurations仍在adapter.js残余IIFE，由残余导出window供本段裸名调用。*/
+   classic script顺序加载，裸名引用不变；pdSyncDurations仍在adapter-init.js残余IIFE，由残余导出window供本段裸名调用。*/
 /* ⑤段卡片紧凑网格（工作室⑤/节点③⑤共用）：68 段不再一字竖排整行高卡，
    宽屏多列、窄屏减列；顶部 sticky 工具条做状态统计/筛选/段号跳转。
    筛选与跳转纯前端显隐，不改数据；生成/选版/下载等接线不变。 */

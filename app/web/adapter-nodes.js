@@ -1,5 +1,5 @@
-/* nodes：节点工作台（项目文本/人物保存区/图片创作/分镜创作/视频创作/素材库/音频/草稿箱视图与绑定，架构拆分3f第二刀自adapter.js逐字搬出，去一层缩进）。
-   classic script顺序加载，裸名引用不变；NODE状态仍在adapter.js残余enhanceHome内声明并每次进入重置，由残余导出window.NODE供本段与muse-queue段裸名引用；_nodeTextEdit编辑态随本段声明为全局let，残余守卫裸名读写同一变量。ensureNodePage等立即执行调用点仍在残余enhanceHome内，时机不变。 */
+/* nodes：节点工作台（项目文本/人物保存区/图片创作/分镜创作/视频创作/素材库/音频/草稿箱视图与绑定，架构拆分3f第二刀自adapter-parse-load.js逐字搬出，去一层缩进）。
+   classic script顺序加载，裸名引用不变；NODE状态仍在adapter-parse-load.js残余enhanceHome内声明并每次进入重置，由残余导出window.NODE供本段与muse-queue段裸名引用；_nodeTextEdit编辑态随本段声明为全局let，残余守卫裸名读写同一变量。ensureNodePage等立即执行调用点仍在残余enhanceHome内，时机不变。 */
 // 节点文本编辑态与守卫：编辑态声明在本段全局let，残余fetchAll/切项目/beforeunload裸名读写同一变量；
 // 声明在enhanceHome内会ReferenceError挂后端未连接红条（2026-12-20 8001实测）。
 let _nodeTextEdit = null;  // 节点文本编辑态 {pid, ep, doc, original, current, dirty, save}

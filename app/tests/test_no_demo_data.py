@@ -38,4 +38,4 @@ def test_stage_pages_have_empty_states():
 def test_motions_parsed_from_real_doc():
     js = adapter_source()
     assert "blocksOf(docs['视频提示词.md'])" in js
-    assert "\n      motions,\n" in js  # adapt 透传真实解析结果，非写死空数组
+    assert "\n    motions,\n" in js  # adapt 透传真实解析结果，非写死空数组

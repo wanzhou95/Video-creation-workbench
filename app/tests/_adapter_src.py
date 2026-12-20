@@ -1,5 +1,5 @@
 """adapter分段文件拼接（架构拆分第3步）：按index.html中script加载顺序拼接
-全部adapter-*.js分段 + adapter.js残余，返回与浏览器实际加载等价的全文，
+全部adapter-*.js分段 + adapter-init.js残余，返回与浏览器实际加载等价的全文，
 供字符串断言类测试使用。此后每抽一段，只需保证index.html顺序正确，
 本helper自动跟随，无需改测试。"""
 import re

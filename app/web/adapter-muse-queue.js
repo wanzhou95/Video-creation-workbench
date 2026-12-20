@@ -1,5 +1,5 @@
-/* muse-queue：Muse队列视图/轮询+Muse自动运行页+节点入口外壳（架构拆分3f第一刀自adapter.js逐字搬出，去一层缩进）。
-   classic script顺序加载，裸名引用不变；NODE状态与标签仍在adapter.js残余enhanceHome内声明（每次进入重置语义不变），由残余导出window供本段裸名引用；bindNodeView/openNodeWorkbench同理由残余导出。ensureNodePage立即执行调用点仍在残余enhanceHome内，时机不变。 */
+/* muse-queue：Muse队列视图/轮询+Muse自动运行页+节点入口外壳（架构拆分3f第一刀自adapter-parse-load.js逐字搬出，去一层缩进）。
+   classic script顺序加载，裸名引用不变；NODE状态与标签仍在adapter-parse-load.js残余enhanceHome内声明（每次进入重置语义不变），由残余导出window供本段裸名引用；bindNodeView/openNodeWorkbench同理由残余导出。ensureNodePage立即执行调用点仍在残余enhanceHome内，时机不变。 */
 /* Muse 队列单项：队列视图与视频页共用。自动运行开时不给手动认领，避免和巡检抢任务。 */
 function museTaskHtml(t) {
   const kind = MUSE_KIND_LABEL[t.kind] || t.kind || '任务';

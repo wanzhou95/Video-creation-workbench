@@ -35,16 +35,16 @@ def test_minsu_route_serves_same_shell_as_home(client):
     assert minsu.text == home.text          # 同一 index.html，不复制页面
     assert client.get("/minsu/").status_code == 200
     # 3b 分段 script 相对路径在 /minsu 下仍可达，canvas3 最后
-    assert 'src="adapter-projects.js?v=20261221-3h2"' in minsu.text
-    assert 'src="adapter-creation.js?v=20261221-3h2"' in minsu.text
+    assert 'src="adapter-projects.js?v=20261221-3i"' in minsu.text
+    assert 'src="adapter-creation.js?v=20261221-3i"' in minsu.text
     assert adapter_files() == ["adapter-core.js", "adapter-confirm.js",
                                "adapter-account.js", "adapter-projects.js",
                                "adapter-creation.js", "adapter-cost.js",
                                "adapter-video.js", "adapter-pd-segcards.js",
                                "adapter-pd-assets.js", "adapter-muse-queue.js",
                                "adapter-nodes.js", "adapter-studio-common.js",
-                               "adapter-pd-steps.js",
-                               "adapter.js"]
+                               "adapter-pd-steps.js", "adapter-parse-load.js",
+                               "adapter-scenes-boot.js", "adapter-init.js"]
     assert client.get("/adapter-projects.js").status_code == 200
     assert client.get("/adapter-creation.js").status_code == 200
 

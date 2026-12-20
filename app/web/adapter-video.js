@@ -1,5 +1,5 @@
 /* video：/video独立页（架构拆分3c自adapter.js逐字搬出，去一层缩进）。
-   classic script顺序加载，裸名引用不变；videoLanding供adapter.js残余尾部调用，须排在其前。 */
+   classic script顺序加载，裸名引用不变；videoLanding供adapter-init.js残余尾部调用，须排在其前。 */
 /* /video 项目化视频生成页：同壳/同登录，只留项目列表+图片管理+逐段生成。
    提示词写「图1=C01」或图片名/编码，生成时自动挂项目图片作参考图。 */
 const VP = { projects: [], pid: null, detail: null, models: {},

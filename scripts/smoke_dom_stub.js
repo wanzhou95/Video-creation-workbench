@@ -130,34 +130,22 @@ for (const item of scripts) {
 // adapter-*.js 里裸名调用的函数，若只定义在 adapter.js 残余 IIFE 内、又没
 // window 导出，加载期不报错、点击时才 ReferenceError 无反应。逐段核对。
 {
-  const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const names = (src, re) => new Set([...src.matchAll(re)].map(m => m[1]));
-  const residualPath = path.join(web, 'adapter.js');
-  const residual = fs.existsSync(residualPath) ? fs.readFileSync(residualPath, 'utf8') : '';
-  const residualFns = names(residual, /^ {2}(?:async function|function)\s+([A-Za-z_$][\w$]*)/gm);
-  const exported = names(residual, /window\.([A-Za-z_$][\w$]*)\s*=/g);
-  const indexFns = names(html, /(?:function|let|const|var)\s+([A-Za-z_$][\w$]*)/g);
+  const names = (src, re) => [...src.matchAll(re)].map(m => m[1]);
   const extracted = scripts.filter(i => i.file && /^adapter-.+\.js$/.test(i.file));
-  const defined = new Set();
+  const seen = new Map(); const dups = [];
   for (const item of extracted) {
     const src = fs.readFileSync(path.join(web, item.file), 'utf8');
-    for (const n of names(src, /^(?:async function|function|const|let|var)\s+([A-Za-z_$][\w$]*)/gm)) defined.add(n);
-  }
-  const unresolved = [];
-  for (const item of extracted) {
-    const src = fs.readFileSync(path.join(web, item.file), 'utf8');
-    for (const name of [...residualFns].sort()) {
-      if (defined.has(name) || indexFns.has(name) || exported.has(name)) continue;
-      if (new RegExp(`(?<![\\w$.])${escRe(name)}\\s*\\(`).test(src)) {
-        unresolved.push(`${item.file}→${name}`);
-      }
+    for (const n of names(src, /^(?:async function|function|const|let|var)\s+([A-Za-z_$][\w$]*)/gm)) {
+      if (seen.has(n)) dups.push(`${n}: ${seen.get(n)} + ${item.file}`);
+      else seen.set(n, item.file);
     }
   }
-  if (unresolved.length) {
+  if (fs.existsSync(path.join(web, 'adapter.js'))) dups.push('adapter.js residual still exists');
+  if (dups.length) {
     failed++;
-    console.log(`FAIL 抽出段裸名调用残余IIFE未导出函数（点击会无反应）: ${unresolved.join(', ')}`);
+    console.log(`FAIL duplicate top-level declarations: ${dups.join(', ')}`);
   } else {
-    console.log(`PASS 抽出段裸名调用审计 ${extracted.length} 段无未导出残余函数`);
+    console.log(`PASS no duplicate top-level declarations across ${extracted.length} adapter segments`);
   }
 }
 

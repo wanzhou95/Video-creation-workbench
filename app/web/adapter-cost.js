@@ -1,5 +1,5 @@
-/* cost-produce：顶栏成本/单价同步/第7步生产面板/拼接（架构拆分3c自adapter.js逐字搬出，去一层缩进）。
-   classic script顺序加载，裸名引用不变；renderProducePanel供adapter.js残余启动段调用，须排在其前。 */
+/* cost-produce：顶栏成本/单价同步/第7步生产面板/拼接（架构拆分3c自adapter-scenes-boot.js逐字搬出，去一层缩进）。
+   classic script顺序加载，裸名引用不变；renderProducePanel供adapter-scenes-boot.js残余启动段调用，须排在其前。 */
 /* ---------------- 顶栏成本：本项目累计（后端账本为唯一来源） ---------------- */
 /** 顶栏「本项目成本（项目名）」= 该项目累计（不滚动窗口）；无当前项目
     显示全部可见项目合计并明示。点击展开文本/设定图/视频数量×单价明细。 */
