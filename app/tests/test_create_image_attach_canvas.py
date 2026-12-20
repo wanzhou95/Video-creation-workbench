@@ -147,7 +147,7 @@ def test_attach_options_include_title_and_frontend_label(home, monkeypatch):
     assert "options: projects.map(p => ({ value: p.id, label: projLabel3(p) }))" \
         in canvas_js
     assert "esc3(projLabel3(p))" in canvas_js
-    assert "t && t !== id ? t + '（' + id + '）' : (t || id)" in canvas_js
+    assert "t && id && t !== id ? t + '（' + id + '）' : (t || id)" in canvas_js
     # 节点下拉/空状态、/video 项目按钮同口径
     assert "esc(studioTag(p) + projLabel(p))" in adapter_js
     assert "esc(projLabel(p)) + '</button>'" in adapter_js

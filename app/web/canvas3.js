@@ -18,7 +18,7 @@
   // 项目显示名：名称（ID）；名称为空/与 ID 相同只显示一个，选中值仍是 ID
   const projLabel3 = p => {
     const t = String((p && p.title) || '').trim(), id = String((p && p.id) || '');
-    return t && t !== id ? t + '（' + id + '）' : (t || id);
+    return t && id && t !== id ? t + '（' + id + '）' : (t || id);
   };
   const KIND_LABEL = { text: '文本', image: '图片', video: '视频', audio: '音频',
     character: '角色', scene: '场景', storyboard: '分镜组' };

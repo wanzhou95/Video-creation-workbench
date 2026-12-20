@@ -17,7 +17,7 @@
   // 项目显示名：名称（ID）；名称为空/与 ID 相同只显示一个，选中值仍是 ID
   const projLabel = p => {
     const t = String((p && p.title) || '').trim(), id = String((p && p.id) || '');
-    return t && t !== id ? t + '（' + id + '）' : (t || id);
+    return t && id && t !== id ? t + '（' + id + '）' : (t || id);
   };
   let PID = null, META = null, LIVE = false, ASSETS = [];
   let LAST_PREVIEW = null;   // 最近一次 /produce/preview（单价与预估的唯一来源）
@@ -3043,7 +3043,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     }
     const isManju = applied === 'manju';
     const isProduct = applied === 'product';
-    const title = (isManju || isProduct) ? (meta.title + ' · EP001') : meta.title;
+    // 页头标题带项目 ID：同名项目（如两个团2）靠 ID 区分；名称为空/与 ID 相同只显示一个，ID 缺失回落原名称
+    const label = projLabel(meta) || String(meta.title || '');
+    const title = label ? ((isManju || isProduct) ? label + ' · EP001' : label) : String(meta.title || '');
     const genre = isProduct
       ? (docs['卖点'] ? '商品短剧 · ' + docs['卖点'].split('\n')[0] : '商品短剧')
       : isManju
@@ -3052,7 +3054,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const productBrief = docs['项目开发/product-brief.md'] || '';
     return Object.assign({}, base, {
       key: applied,
-      meta: { title, name: title, aspect: meta.aspect, dur: Math.round(meta.seconds || 22), genre },
+      meta: { title, name: label || title, id: meta.id || '', rawTitle: meta.title || '',
+        aspect: meta.aspect, dur: Math.round(meta.seconds || 22), genre },
       brief: isManju ? (docs['原著'] || base.brief || '')
         : (productBrief || docs['卖点'] || docs['项目开发/creative-brief.md'] || base.brief || ''),
       refs: refs.length ? refs : [],
@@ -3068,7 +3071,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   /** 空项目结构：原型 paintAssets / paintHistory 等会直接访问 PROJ[k].chars/refs/shots，
    *  未选项目时必须给齐全数组字段，否则 concat 崩溃。 */
   const emptyProj = () => ({
-    meta: { title: '', name: '', aspect: '9:16', dur: 20, genre: '' },
+    meta: { title: '', name: '', id: '', rawTitle: '', aspect: '9:16', dur: 20, genre: '' },
     brief: '', refs: [], shots: [], motions: [],
     chars: [], props: [], locks: [],
     script: { title: 'EP001', scenes: [] },
@@ -7496,14 +7499,22 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     // 1. 项目名 → PATCH title
     const nameInput = findInput('项目名');
     if (nameInput) {
-      // 回填真实值（原型 onchange 用的是 p.meta.name，但没持久化）
-      nameInput.value = pMeta.name || pMeta.title || meta.title || nameInput.value;
+      // 回填原始项目名（显示用 name/title 带「（ID）· EP001」，不能回填进可编辑框，
+      // 否则改名保存会把 ID 后缀写进项目标题）
+      nameInput.value = meta.title || pMeta.rawTitle || nameInput.value;
       nameInput.addEventListener('change', async () => {
         try {
           await api(`/api/projects/${encodeURIComponent(PID)}`, {
             method: 'PATCH', body: JSON.stringify({ title: nameInput.value })
           });
-          if (p.meta) p.meta.name = p.meta.title = nameInput.value;
+          const label = projLabel({ title: nameInput.value, id: meta.id || PID });
+          if (p.meta) {
+            p.meta.rawTitle = nameInput.value;
+            p.meta.name = label;
+            p.meta.title = (state.page === 'manju' || state.page === 'product')
+              ? label + ' · EP001' : label;
+          }
+          if (META) META.title = nameInput.value;
           notify('项目名已保存');
         } catch (e) { notify('保存失败：' + e.message); }
       });
@@ -9516,7 +9527,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       }).join('\n') + '</div>';
     }
     box.innerHTML = '<div class="box"><h3>🛡 门禁 · creator_markdown_check.py</h3>' +
-      '<div class="sub">项目：' + esc(META.title) + ' · ' + errs.length + ' ERROR · 真实校验输出</div>' +
+      '<div class="sub">项目：' + esc(META ? (projLabel(META) || META.title || '') : '') + ' · ' + errs.length + ' ERROR · 真实校验输出</div>' +
       body +
       '<div class="btn-row"><button class="btn btn-primary btn-sm" onclick="closeGate()">知道了（' + errs.length + ' 个 ERROR）</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="copyGate()">复制</button></div></div>';
