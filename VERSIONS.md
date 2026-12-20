@@ -66,6 +66,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.20-7` | 2026-12-20 | 合并提交（内容 `07195af`） | pre-commit 合并提交豁免文件数上限、普通上限 50→200 |
 | `v2026.12.20-8` | 2026-12-20 | 合并提交（内容 `6cd9eb9`+`861ec48`+`355cfa3`） | 拆分第3b步 adapter 抽 projects/creation + 单独入口↗/minsu + 冒烟测试底座 |
 | `v2026.12.20-9` | 2026-12-20 | 合并提交（内容 `4164e76`+`534bf25`） | 拆分第3c步 adapter 抽 cost/video + 项目弹窗点击修复 |
+| `v2026.12.20-10` | 2026-12-20 | 合并提交（内容 `03f8002`+`dfb7f20`+`9174c3f`） | 拆分第3d步 adapter 抽 pd-segcards + 冒烟点击审计两项 |
 
 ---
 
@@ -540,6 +541,22 @@ online 合并后增量 2 个路由测试文件 12 passed。
 online 合并后增量 2 个前端测试文件 12 passed。
 发布前备份：`app/data/backup-release-v2026.12.20-9/`。
 回滚点：合并前 main `cf3cf90`（v2026.12.20-8）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.20-10` · 2026-12-20 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `03f8002` test(smoke)：DOM桩加内联 on* 处理函数全局审计，防点击无反应漏接
+- `dfb7f20` refactor(web)：架构拆分第3d步 adapter 抽 pd-segcards 段卡
+- `9174c3f` test(smoke)：DOM桩加抽出段裸名调用审计，守项目弹窗点击漏接形态
+
+验证：发布前更新快照（2026-12-20 22:41 robocopy，线上无新增），8001 健康 200；
+冒烟 PASS 42/FAIL 0/SKIP 1。
+快速发布口径——dev 全量 pytest 822 passed，
+online 合并后增量 2 个前端测试文件 13 passed。
+发布前备份：`app/data/backup-release-v2026.12.20-10/`。
+回滚点：合并前 main `900bf3e`（v2026.12.20-9）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 

@@ -105,6 +105,62 @@ for (const item of scripts) {
     console.log(`FAIL 加载 ${name}: ${e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : e}`);
   }
 }
+// 内联 onclick 处理函数审计：页面里 onclick="fn(...)" 在浏览器按 window 全局
+// 解析，fn 若只存在于 adapter.js 残余 IIFE 闭包里没导出，点击就报错无反应。
+// 注意这只查处理函数本身；2026-12-20 项目弹窗点不进去是 el.onclick 绑定的
+// _pickProject 本身在全局、但它裸名调用的残余闭包函数没导出，由下面第二项查。
+{
+  const handlers = new Set();
+  const sources = [html, ...scripts.filter(i => i.file).map(i => fs.readFileSync(path.join(web, i.file), 'utf8'))];
+  for (const src of sources) {
+    for (const m of src.matchAll(/\bon(?:click|change|input|submit|keydown|keyup|blur|focus)\s*=\s*\\?["']\s*(?:return\s+)?([A-Za-z_$][\w$]*)\s*\(/g)) {
+      if (!['event', 'this', 'if'].includes(m[1])) handlers.add(m[1]);
+    }
+  }
+  const missing = [...handlers].filter(h => typeof sandbox[h] !== 'function');
+  if (missing.length) {
+    failed++;
+    console.log(`FAIL 内联onclick处理函数未导出到全局（点击会无反应）: ${missing.join(', ')}`);
+  } else {
+    console.log(`PASS 内联onclick处理函数 ${handlers.size} 个全部在全局`);
+  }
+}
+
+// 抽出段裸名调用审计（与 app/tests/test_adapter_segment_globals.py 同口径）：
+// adapter-*.js 里裸名调用的函数，若只定义在 adapter.js 残余 IIFE 内、又没
+// window 导出，加载期不报错、点击时才 ReferenceError 无反应。逐段核对。
+{
+  const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const names = (src, re) => new Set([...src.matchAll(re)].map(m => m[1]));
+  const residualPath = path.join(web, 'adapter.js');
+  const residual = fs.existsSync(residualPath) ? fs.readFileSync(residualPath, 'utf8') : '';
+  const residualFns = names(residual, /^ {2}(?:async function|function)\s+([A-Za-z_$][\w$]*)/gm);
+  const exported = names(residual, /window\.([A-Za-z_$][\w$]*)\s*=/g);
+  const indexFns = names(html, /(?:function|let|const|var)\s+([A-Za-z_$][\w$]*)/g);
+  const extracted = scripts.filter(i => i.file && /^adapter-.+\.js$/.test(i.file));
+  const defined = new Set();
+  for (const item of extracted) {
+    const src = fs.readFileSync(path.join(web, item.file), 'utf8');
+    for (const n of names(src, /^(?:async function|function|const|let|var)\s+([A-Za-z_$][\w$]*)/gm)) defined.add(n);
+  }
+  const unresolved = [];
+  for (const item of extracted) {
+    const src = fs.readFileSync(path.join(web, item.file), 'utf8');
+    for (const name of [...residualFns].sort()) {
+      if (defined.has(name) || indexFns.has(name) || exported.has(name)) continue;
+      if (new RegExp(`(?<![\\w$.])${escRe(name)}\\s*\\(`).test(src)) {
+        unresolved.push(`${item.file}→${name}`);
+      }
+    }
+  }
+  if (unresolved.length) {
+    failed++;
+    console.log(`FAIL 抽出段裸名调用残余IIFE未导出函数（点击会无反应）: ${unresolved.join(', ')}`);
+  } else {
+    console.log(`PASS 抽出段裸名调用审计 ${extracted.length} 段无未导出残余函数`);
+  }
+}
+
 // 等微任务（fetch 桩的 then 链）跑完，抓异步初始化异常
 setTimeout(() => {
   const real = errors.filter(e => !/401/.test(e));
