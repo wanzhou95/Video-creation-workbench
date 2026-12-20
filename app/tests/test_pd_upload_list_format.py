@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import media, product_drama, styles
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
@@ -158,7 +159,7 @@ def test_product_name_maps_prop_asset_to_product(tmp_path, monkeypatch):
 
 
 def test_frontend_warning_and_empty_state_wiring():
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     # 上传预览硬警告 + 确认按钮明示后果
     assert "素材清单未识别，④将为空" in js
     assert "仍要导入（④将为空）" in js

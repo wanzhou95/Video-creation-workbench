@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import product_drama as pd
 from app import pd_looks
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 SCRIPT = """### 场 1｜街道｜0:00–1:00
 **场景**｜外景·街道·清晨
@@ -202,8 +203,7 @@ def test_rewrite_preview_paid_requires_confirm_and_muse_task(tmp_path):
 
 
 def test_frontend_wiring():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-          ).read_text(encoding="utf-8")
+    js = adapter_source()
     for s in ("重写指定段", "pdRewriteSegs", "台词覆盖", "语速异常",
               "syncTopbarCost", "正文完全重复", "不锚定12s"):
         assert s in js, s
@@ -537,8 +537,7 @@ def test_delete_segments_conflict_and_guards(tmp_path):
 
 
 def test_frontend_delete_and_dialogue_dup_wiring():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-          ).read_text(encoding="utf-8")
+    js = adapter_source()
     for s in ("删除指定段", "pdDeleteSegs", "delete-preview",
               "台词完全重复", "duplicate_dialogue", "台词高度相似"):
         assert s in js, s

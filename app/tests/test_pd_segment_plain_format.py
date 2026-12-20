@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import product_drama as pd
+from app.tests._adapter_src import adapter_source
 
 PLAIN = """示例剧 · 分镜提示词
 每段 11.8 秒、六个分镜。注意：段 9、10 台词偏密，生成时语速会偏快。
@@ -82,8 +83,7 @@ def test_zero_segments_diagnosis_points_at_nearest_marker():
 
 
 def test_frontend_save_and_upload_show_diagnosis():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-          ).read_text(encoding="utf-8")
+    js = adapter_source()
     assert "pv.diagnosis" in js and "解析不到段落" in js
 
 
@@ -172,6 +172,5 @@ def test_xiaojie_heads_from_32_mirror_shots_and_ref_line():
         "C01_阿青_店里.jpg", "C02_阿蓝.jpg"}
     errs = pd.validate_segments(pd.parse_segment_prompts("# 无段\n"), "wan3")
     assert "小节N（约Xs）" in errs[0]
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-          ).read_text(encoding="utf-8")
+    js = adapter_source()
     assert "小节N（约Xs）" in js

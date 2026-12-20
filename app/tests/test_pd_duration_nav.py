@@ -1,10 +1,11 @@
 """商品短剧①时长选择/加载挂死/切套按钮消失/五步导航回归。"""
 import sys
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 WEB = Path(__file__).resolve().parent.parent / "web"
 HTML = (WEB / "index.html").read_text(encoding="utf-8")
-JS = (WEB / "adapter.js").read_text(encoding="utf-8")
+JS = adapter_source()
 
 
 def test_inspiration_area_has_duration_picker():

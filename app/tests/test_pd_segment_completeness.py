@@ -6,6 +6,7 @@ from app import product_drama as pd
 from app.engine import _Toolkit, _stage_completeness
 from app.project import Project
 from app.skills import STAGES
+from app.tests._adapter_src import adapter_source
 
 SEG = """## 段 {n}｜场 1｜街道 · 段{n}
 
@@ -85,8 +86,7 @@ def test_stage_completeness_segment_and_script(tmp_path):
 
 
 def test_frontend_completeness_wiring():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    js = adapter_source()
     assert "pdCompletenessHtml" in js and "pdContinueSegs" in js
     assert "续写补齐台词" in js and "台词覆盖" in js
 
@@ -158,8 +158,7 @@ def test_continue_append_only_missing_segments(tmp_path):
 
 
 def test_frontend_banner_states_wiring():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    js = adapter_source()
     for s in ("唯一段号已有", "段数超额", "清理重复并续写补齐台词",
               "pdCleanupSegs", "cleanup-duplicates", "running_stage",
               "段提示词生成中"):

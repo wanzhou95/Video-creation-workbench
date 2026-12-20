@@ -3,6 +3,7 @@ from pathlib import Path
 
 from app import checker, nodes
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 
 def _proj(tmp_path):
@@ -54,6 +55,6 @@ def test_checker_allows_empty_shots_and_narration(tmp_path):
 
 
 def test_frontend_passes_instruction():
-    js = (Path(__file__).resolve().parents[1] / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "runStage('write', '剧本', btn, { instruction: t, skipConfirm: true })" in js
     assert "instruction=" in js

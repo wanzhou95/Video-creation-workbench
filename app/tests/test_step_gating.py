@@ -10,12 +10,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 INDEX = WEB / "index.html"
-ADAPTER = WEB / "adapter.js"
-
-
+ADAPTER = adapter_source()
 # ---------- 前端：步骤无门禁 ----------
 
 def test_no_step_gating_in_index():
@@ -35,14 +34,14 @@ def test_no_step_gating_in_index():
 
 
 def test_pd_step_nav_next_direct_jump():
-    js = ADAPTER.read_text(encoding="utf-8")
+    js = ADAPTER
     assert "当前步还没完成" not in js
     assert "next.onclick = () => jump('product', step + 1);" in js
     assert "prev.onclick = () => jump('product', step - 1);" in js
 
 
 def test_frontend_prereq_dialog_wiring():
-    js = ADAPTER.read_text(encoding="utf-8")
+    js = ADAPTER
     # 生成入口先校验前置，缺失弹提示并可一键跳对应步骤
     assert "async function checkStagePrereq(stage)" in js
     assert "const pre = await checkStagePrereq(stage);" in js
@@ -64,7 +63,7 @@ def test_frontend_prereq_dialog_wiring():
 
 
 def test_left_nav_order_product_before_nodes_and_muse():
-    adapter = ADAPTER.read_text(encoding="utf-8")
+    adapter = ADAPTER
     assert "document.querySelector('.nav-item[data-nav=\"product\"]')\n        || document.querySelector('.nav-item[data-nav=\"manju\"]')" in adapter
     assert "['nodes', 'muse-auto'].forEach(nav => {" in adapter
 

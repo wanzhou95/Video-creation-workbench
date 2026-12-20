@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import media, pd_looks, product_drama as pd, styles
 from app.config import settings
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 SHOTS = (
     "分镜1（0-2s）：中景，小梅站在门口。\n"
@@ -169,7 +170,6 @@ def test_old_format_still_parses_and_hint_lists_both():
 
 
 def test_frontend_hint_and_label_wiring():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-          ).read_text(encoding="utf-8")
+    js = adapter_source()
     assert "pv.diagnosis" in js and "段 N｜标题" in js
     assert "sg.label" in js and "s.label" in js

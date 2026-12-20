@@ -17,6 +17,7 @@ from app.engine import _Toolkit, _history_args, _scaled_turns, run_stage  # noqa
 from app.llm import Reply, ToolCall  # noqa: E402
 from app.project import Project  # noqa: E402
 from app.skills import STAGES  # noqa: E402
+from app.tests._adapter_src import adapter_source
 
 TABLE = ("## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
          "|---|---|---|---|---|\n| 小满 | 30 | 店主 | 米白大衣，低马尾 | 坚定；主角 |\n\n")
@@ -201,7 +202,7 @@ def test_auto_step_done_rejects_truncated_script(tmp_path):
 
 def test_frontend_continue_entry_and_header_seconds():
     root = Path(__file__).resolve().parent.parent
-    adapter = (root / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "pdContinueStage" in adapter
     assert "续写补齐缺失场次（不重写已有）" in adapter
     assert "manual_seconds" in adapter

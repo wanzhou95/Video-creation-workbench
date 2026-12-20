@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from app.checker import stage_relevant_errors
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parents[2]
 ERRS = [
@@ -35,5 +36,5 @@ def test_nodes_confirm_uses_stage_scope():
 def test_error_banner_summarized():
     html = (ROOT / "app" / "web" / "index.html").read_text(encoding="utf-8")
     assert "展开详情" in html and "items.slice(0, 3)" in html
-    js = (ROOT / "app" / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "展开详情" in js

@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import media, product_drama
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 
 def _proj(tmp_path, monkeypatch, suite="api"):
@@ -144,8 +145,7 @@ def test_endpoints_paid_gated_and_pass_channel():
 
 
 def test_frontend_channel_select_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js") \
-        .read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("pdImageChannel", "生图模型", "生图模型（整批统一）",
                   "pdChannelOptions", "pdDefaultChannel", "pdRememberChannel",
                   "localStorage", "未配置 key", "未开通付费功能",
@@ -161,8 +161,7 @@ def test_studio_channels_only_seedream_and_muse():
     assert "minimax" in providers and "siliconflow" in providers
     studio = [p for p in providers if p in ("volcengine", "muse")]
     assert studio == ["volcengine", "muse"]
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js") \
-        .read_text(encoding="utf-8")
+    adapter = adapter_source()
     # 工作室单张+批量两处走过滤清单，节点入口仍走全量
     assert adapter.count("const channels = pdStudioChannels(d);") == 2
     assert "pdImageChannels(d)" in adapter

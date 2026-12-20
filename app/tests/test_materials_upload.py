@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from app import nodes
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 
 def _proj(tmp_path):
@@ -95,8 +96,7 @@ def test_upload_api_and_isolation(client, tmp_path):
 
 
 def test_frontend_upload_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web"
-               / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("uploadMaterialsBatch", "matUploadBtnHtml('pdMatUpload')",
                   "matUploadBtnHtml('pdLibUpload')",
                   "matUploadBtnHtml('nodeMatUpload')",

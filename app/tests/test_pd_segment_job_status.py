@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
 from tests.test_product_drama_segments import DOC
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 BASE = "/api/projects/seg_job/product-drama"
@@ -149,7 +150,7 @@ def test_batch_child_jobs_and_progress(env, monkeypatch):
 
 
 def test_frontend_segment_status_wiring():
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "segPollIfRunning" in js and "segJobActive" in js
     assert "已扣费生成中" in js and "恢复轮询中" in js and "已扣费状态不明" in js and "不要重复点生成" in js
     assert "生成失败：" in js and "批量生成中" in js
@@ -487,7 +488,7 @@ def test_recover_provider_download(env, monkeypatch):
 
 
 def test_frontend_recover_cancel_wiring():
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "按平台任务号恢复下载" in js and "recover-provider" in js
     assert "取消批次" in js and "generate-all/cancel" in js
     assert "排队中（未提交未扣费，等待提交）" in js

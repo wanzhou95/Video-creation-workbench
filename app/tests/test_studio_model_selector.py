@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
@@ -76,7 +77,7 @@ def test_seedance_segment_price_estimated_and_h3_spec():
 
 def test_frontend_selector_and_text_model_note():
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "studioModelSelect" in html and "studioModelOptions" in html
     assert "['muse','seedance-2.5']" in html
     assert "Seedance 2.5 · 480P ¥0.18/s" in html

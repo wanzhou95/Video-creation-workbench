@@ -2,9 +2,10 @@
 from pathlib import Path
 import pytest
 from app import create_video
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parents[2]
-ADAPTER = (ROOT / "app/web/adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 INDEX = (ROOT / "app/web/index.html").read_text(encoding="utf-8")
 
 def test_no_project_still_inits_creation_controls():

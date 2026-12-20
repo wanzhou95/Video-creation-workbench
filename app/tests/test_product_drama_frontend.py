@@ -1,6 +1,7 @@
 """商品短剧重构⑥：前端五步面板与接线存在性（防串旧流程）。"""
 import sys
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 WEB = Path(__file__).resolve().parent.parent / "web"
 
@@ -15,7 +16,7 @@ def test_index_drama10_panels():
 
 
 def test_adapter_drama10_wiring():
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "bindProductDrama" in js
     assert "'script-source', '原剧本.md'" in js
     assert "'product-implant', '剧本.md'" in js
@@ -28,7 +29,7 @@ def test_adapter_drama10_wiring():
 
 def test_stage_run_button_no_flicker():
     """生成中按钮稳定禁用态：enhance 不得重置，进度只增量更新。"""
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     # 运行态单一来源 + addGenButton 只读渲染
     assert "_stageRunState" in js and "applyStageRunState" in js
     assert "btn.id = 'genBtn'; btn.disabled = false;" not in js

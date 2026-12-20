@@ -12,6 +12,7 @@ from app import create_video as cv
 from app import product_drama as pd
 from app.config import settings
 from tests.test_product_drama_produce import _proj
+from app.tests._adapter_src import adapter_source
 
 
 def _ready_proj(tmp_path, monkeypatch):
@@ -117,7 +118,7 @@ def test_creation_regenerate_clones_and_keeps_old(tmp_path, monkeypatch):
 
 
 def test_frontend_regen_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("segRegenForm", "prompt_override", "data-cv-regen",
                   "/regenerate", "挂载素材不变", "修改意见（可选，最高优先级）",
                   "提示词历史"):

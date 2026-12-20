@@ -5,9 +5,10 @@
 已有视频小播放器、生成/选版/下载/一键全部/拼接接线保留、旧整行高卡写法不回来。
 """
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parents[2]
-ADAPTER = (ROOT / "app/web/adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 
 
 def test_seg_grid_css_compact_multicolumn():

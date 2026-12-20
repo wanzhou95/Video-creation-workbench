@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import product_drama as pd
 from tests.test_product_drama_produce import _proj
+from app.tests._adapter_src import adapter_source
 
 
 def _register(p, indices):
@@ -84,8 +85,7 @@ def test_doc_save_normal_backs_up_old(tmp_path, monkeypatch):
 def test_orphan_cards_inject_grid_style():
     """③为0段时工具条不渲染，保留卡片渲染前必须注入网格样式，
     否则 seg-grid/seg-card/video 无 CSS，卡片通栏、视频撑满整屏。"""
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-          ).read_text(encoding="utf-8")
+    js = adapter_source()
     i = js.index("const orphanHtml")
     assert "ensureSegGridStyle();" in js[max(0, i - 400):i]
     assert "'<div class=\"seg-grid\">' + d.orphan_segments.map" in js
@@ -121,8 +121,7 @@ def test_orphan_select_version_when_doc_zero_segments(tmp_path):
 
 
 def test_orphan_select_buttons_bound():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-          ).read_text(encoding="utf-8")
+    js = adapter_source()
     assert "scope._orphanSegments" in js
     assert "box._orphanSegments = d.orphan_segments" in js
     i = js.index("if (!d.segments.length && orphanHtml)")

@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 BASE = "/api/projects/asset_prog/product-drama"
@@ -290,7 +291,7 @@ def test_batch_duplicate_todo_generated_once(env, monkeypatch):
 
 
 def test_frontend_progress_wiring():
-    adapter = (WEB / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("批量生成缺图（", "assetProgressHtml", "data-asset-progress",
                   "data-asset-status", "assetPollIfRunning", "bindAssetCancel",
                   "取消批量生成", "当前：", "已用时", "重试生成",

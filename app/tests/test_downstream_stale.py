@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.checker import stage_relevant_errors
+from app.tests._adapter_src import adapter_source
 
 SC007 = ("ERROR: 分镜.md: 场景 EP001-SC007 没有对应镜头；"
          "要拍就写进某一镜的来源，不拍就写进未拍场次并给理由")
@@ -77,7 +78,7 @@ def test_stale_map_and_confirm_choices(env):
 
 def test_frontend_stale_and_choice_ui():
     root = Path(__file__).resolve().parents[2]
-    js = (root / "app" / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "一键重生下游" in js and "只确认不重生" in js and "regen_downstream=" in js
     assert "下游已过期需重生" in js
     html = (root / "app" / "web" / "index.html").read_text(encoding="utf-8")

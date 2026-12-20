@@ -7,9 +7,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parents[2]
-ADAPTER = (ROOT / "app/web/adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 INDEX = (ROOT / "app/web/index.html").read_text(encoding="utf-8")
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32

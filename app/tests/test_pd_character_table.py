@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import engine, media, product_drama, styles
 from app.config import settings
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 PROMPTS = (
     "## 段 1｜场 1｜工厂 · 开场\n\n"
@@ -232,8 +233,7 @@ def test_generate_character_table_muse_task(tmp_path, monkeypatch):
 
 
 def test_frontend_character_table_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    adapter = adapter_source()
     assert "补生成人物表" in adapter
     assert "character-table/generate" in adapter
     assert "缺人物表" in adapter
@@ -329,8 +329,7 @@ def test_character_table_unparseable_raw_visible(tmp_path, monkeypatch):
 
 
 def test_frontend_character_table_view_edit_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    adapter = adapter_source()
     for token in ("👥 人物表", "查看 / 编辑人物表", "openCharacterTable",
                   "data-char-table-open", "＋ 增加人物", "原文编辑",
                   "保存冲突", "人物表已更新·人物图过期",
@@ -626,8 +625,7 @@ def test_supplement_still_incomplete_warns_and_muse_dedupes(
 
 
 def test_frontend_supplement_button_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web"
-               / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     # ④横幅与人物表弹窗都按缺年龄/造型显示补生成按钮
     assert "incomplete_characters" in adapter
     assert "missing_look_entries" in adapter

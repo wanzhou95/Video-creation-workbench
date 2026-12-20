@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import media, product_drama
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 
 def _proj(tmp_path, monkeypatch):
@@ -66,7 +67,7 @@ def test_single_gen_endpoint_paid_gated():
 
 
 def test_frontend_single_gen_button_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("data-pd-studio-gen", "生成图片", "重新生成", "产品图用原图",
                   "产品图用上传原图，不 AI 重画", "修改意见（可选，最高优先级）",
                   "确认计费生成", "建 Muse 任务", "预计 ¥", "旧图备份到设定图/历史/",

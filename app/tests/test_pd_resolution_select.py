@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
 from tests.test_product_drama_segments import DOC
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 BASE = "/api/projects/res_drama/product-drama"
@@ -117,7 +118,7 @@ def test_generate_passes_resolution(env, monkeypatch):
 
 
 def test_frontend_resolution_selector_wiring():
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert 'id="pdResolution"' in js and 'id="nodeSegResolution"' in js
     assert "pdResolutionOptions" in js
     assert "pdSaveSettings({ resolution:" in js

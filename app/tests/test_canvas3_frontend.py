@@ -1,8 +1,9 @@
 """3.0 前端接线：创作图片切换/挂项目按钮/无限画布/我的创作页。"""
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-ADAPTER = (ROOT / "app" / "web" / "adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 INDEX = (ROOT / "app" / "web" / "index.html").read_text(encoding="utf-8")
 CANVAS = (ROOT / "app" / "web" / "canvas3.js").read_text(encoding="utf-8")
 

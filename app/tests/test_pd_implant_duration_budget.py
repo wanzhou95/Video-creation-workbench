@@ -19,6 +19,7 @@ from app import pd_auto, product_drama as pd  # noqa: E402
 from app.engine import _STAGE_TASKS, _Toolkit  # noqa: E402
 from app.project import Project  # noqa: E402
 from app.skills import STAGES  # noqa: E402
+from app.tests._adapter_src import adapter_source
 
 TABLE = ("## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
          "|---|---|---|---|---|\n| 小满 | 30 | 店主 | 米白大衣，低马尾 | 坚定；主角 |\n\n")
@@ -212,7 +213,7 @@ def test_auto_step_done_and_preview_same_gate(tmp_path):
 
 def test_frontend_confirm_shows_compression_risk():
     root = Path(__file__).resolve().parent.parent
-    adapter = (root / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "implant_duration_plan" in adapter
     assert "压缩超过30%" in adapter
     assert "页眉是模型自报不是系统校验" in adapter

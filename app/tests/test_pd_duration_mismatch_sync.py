@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import product_drama as pd
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
@@ -256,7 +257,7 @@ def test_batch_skips_mismatch_no_charge(env, monkeypatch):
 
 
 def test_frontend_wiring():
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "pdSyncDurations" in js and "一键同步段头" in js
     assert "同步段头到分镜秒数" in js          # ⑤确认框恢复入口
     assert "duration_mismatch" in js

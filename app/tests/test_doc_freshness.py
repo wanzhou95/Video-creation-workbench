@@ -6,12 +6,11 @@
 节点保存同步共享快照。两处共用同一 /docs 数据源。
 """
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
-ADAPTER = Path(__file__).resolve().parents[1] / "web" / "adapter.js"
-
-
+ADAPTER = adapter_source()
 def _src():
-    return ADAPTER.read_text(encoding="utf-8")
+    return ADAPTER
 
 
 def test_fetchall_captures_doc_mtimes():

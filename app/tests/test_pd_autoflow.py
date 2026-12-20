@@ -9,6 +9,7 @@ from app import pd_auto
 from app import product_drama as pd
 from app.project import Project
 from tests.test_product_drama_segments import DOC
+from app.tests._adapter_src import adapter_source
 
 pd_auto.POLL_SEC = 0.01
 
@@ -284,7 +285,7 @@ def test_product_image_blocker_and_upload_recognized(tmp_path):
 
 def test_frontend_wiring():
     web = Path(__file__).resolve().parent.parent / "web"
-    js = (web / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     for token in ("pdAutoBtn", "pdAutoPanel", "pdAutoOpenDialog", "一键自动化",
                   "/product-drama/auto/preview", "/product-drama/auto/start",
                   "/product-drama/auto/cancel", "取消自动化", "继续自动化",

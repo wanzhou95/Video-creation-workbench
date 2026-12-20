@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 
 @pytest.fixture()
@@ -148,8 +149,7 @@ def test_password_change_invalidates_sessions(client):
 
 
 def test_account_admin_frontend_buttons():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-          ).read_text(encoding="utf-8")
+    js = adapter_source()
     for label in ("改密码", "升为管理员", "降为普通", "删除", "新增账号",
                   "不能把自己降级", "不能删除最后一个管理员",
                   "项目数据不会随账号删除", "用户名不能改名"):

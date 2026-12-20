@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import media, nodes
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 IMG_DOC = """# 图片提示词
 ## IMG-CHAR-01-QIXU-SHEET · 戚许三视图设定图
@@ -114,7 +115,7 @@ def test_api_suite_requires_confirm_and_registers(proj, monkeypatch):
 
 
 def test_frontend_anchor_copy_and_error_detail():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "一键建 Muse 出图任务（全部未登记）" in js
     assert "调 MiniMax image 出 9:16" not in js
     assert "produce/anchors" in js
@@ -152,7 +153,7 @@ def test_material_reference_inference_preview_and_suspect(proj):
 
 
 def test_frontend_material_reference_confirm_dialog():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "引用到场景节点" not in js
     assert "引用登记确认" in js and "materials/reference/preview" in js
     assert "REF 编号预览" in js and "引用后出现于" in js
@@ -223,7 +224,7 @@ def test_asset_regenerate_and_api_confirm_gate(proj, monkeypatch):
 
 
 def test_frontend_regenerate_entry_copy():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "一键建 Muse 出图任务（全部未登记）" in js
     assert "anchorRegenBtn" in js and "data-asset-regen" in js
     assert "重新生成锚点图" in js and "重新生成参考图" in js

@@ -4,6 +4,7 @@
 测试 fixture（mock_llm 等）不在扫描范围。
 """
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parents[2]
 KEYWORDS = ["林晚", "陆沉", "敲门", "她没有点外卖", "街道（雨夜）", "旧手机（裂屏）",
@@ -12,7 +13,7 @@ KEYWORDS = ["林晚", "陆沉", "敲门", "她没有点外卖", "街道（雨夜
 
 
 def _runtime_sources():
-    files = [ROOT / "app/web/index.html", ROOT / "app/web/adapter.js"]
+    files = [ROOT / "app/web/index.html"] + sorted((ROOT / "app/web").glob("adapter*.js"))
     files += sorted((ROOT / "app/app").glob("*.py"))
     return files
 
@@ -35,6 +36,6 @@ def test_stage_pages_have_empty_states():
 
 
 def test_motions_parsed_from_real_doc():
-    js = (ROOT / "app/web/adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "blocksOf(docs['视频提示词.md'])" in js
     assert "\n      motions,\n" in js  # adapt 透传真实解析结果，非写死空数组

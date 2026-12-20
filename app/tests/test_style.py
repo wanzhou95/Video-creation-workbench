@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 
 @pytest.fixture()
@@ -129,7 +130,7 @@ def test_style_injection_stage_and_media(env):
 
 
 def test_frontend_style_entry():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "addStyleButton" in js and "openStylePicker" in js
     assert "🎨 画风" in js and "画风未定版" in js and "上传参考图识别画风" in js
     assert "/style/detect" in js and "可关弹窗，生成不取消" in js

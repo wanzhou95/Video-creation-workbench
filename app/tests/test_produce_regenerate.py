@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import media, nodes
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 
 @pytest.fixture()
@@ -87,8 +88,7 @@ def test_confirm_regenerate_registers_new_version_selected(proj):
 
 
 def test_frontend_always_has_produce_buttons():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    js = adapter_source()
     assert "重新生成全部" in js and "重新生成本镜" in js
     assert "realBatchBtn" in js and "only_missing=${regen ? 'false' : 'true'}" in js
     assert "prompt_newer_count" in js and "新版本不覆盖旧片" in js

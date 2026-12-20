@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 
 @pytest.fixture()
@@ -50,7 +51,7 @@ def test_top_switch_with_ep_changes_effective_suite(client):
 
 
 def test_frontend_suite_switch_wiring():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "ep: d.episode" in js                      # 顶部切换带当前集
     assert "生成套切换失败" in js                      # 失败有反馈，不静默
     assert "原配置套：直接调用 API 生成" in js         # 切原配置文案随套变化

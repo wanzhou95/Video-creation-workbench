@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import video_concurrency as vc
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
@@ -129,7 +130,7 @@ def test_success_resets_transient_count():
 
 
 def test_frontend_batch_concurrency_wiring():
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "批量生成中（并发" in js
     assert "生成中段" in js and "排队" in js
     assert "批次取消中（在途段完成后停）" in js

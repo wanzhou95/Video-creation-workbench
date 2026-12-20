@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import media, nodes
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 
 def _proj(tmp_path, monkeypatch, form, extra=None):
@@ -70,7 +71,7 @@ def test_minsu_docs(tmp_path, monkeypatch):
 
 
 def test_frontend_flow_align_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "flow.studio_label" in adapter and "flow.flow_label" in adapter
     assert "data-goto-studio" in adapter and "nodeSegBox" in adapter
     assert "③⑤ 段卡片" in adapter and "第④步「设定图」" in adapter

@@ -4,9 +4,10 @@
 还要自己找项目。根因：_openProjectForm 成功后写死 showPage('projects')。
 """
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
-ADAPTER = (WEB / "adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 
 
 def _form_handler() -> str:

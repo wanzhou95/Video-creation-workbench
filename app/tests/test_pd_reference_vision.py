@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import llm as llm_mod
 from app import product_drama as pd
 from app.llm import LLMClient, Reply
+from app.tests._adapter_src import adapter_source
 
 # 最小合法 JPEG（1x1），PIL 能打开
 _JPEG = bytes.fromhex(
@@ -161,8 +162,7 @@ def test_primary_image_rejected_raises(monkeypatch):
 
 
 def test_confirm_dialog_mentions_frames():
-    js = (Path(__file__).resolve().parent.parent
-          / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "将发送全部关键帧" in js
     assert "无可用关键帧，本次纯文本生成" in js
     assert "查看/编辑转写台词" in js

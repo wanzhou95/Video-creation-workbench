@@ -8,6 +8,7 @@ import pytest
 from app import create_video as cv
 from app import product_drama as pd
 from app.config import settings
+from app.tests._adapter_src import adapter_source
 
 
 def test_registry_and_price():
@@ -37,8 +38,7 @@ def test_ciyuan_platform_seconds_ceil_billed_exact():
     assert p2["platform_seconds"] == 15 and p2["cost"] == 2.7
     p3 = pd.segment_price("seedance-2.5", 10, "480P")
     assert p3["platform_seconds"] == 10 and p3["duration_note"] == ""
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-          ).read_text(encoding="utf-8")
+    js = adapter_source()
     assert "segDurationText" in js and "平台生成约" in js
     assert "duration_note" in js and "成片实际" in js
 
@@ -163,8 +163,9 @@ def test_create_video_ciyuan_ready_and_validate(monkeypatch):
 
 def test_frontend_labels_ciyuan():
     web = Path(__file__).resolve().parent.parent / "web"
-    for name in ("adapter.js", "canvas3.js", "index.html"):
+    for name in ("adapter-core.js", "adapter-confirm.js", "adapter-account.js",
+                 "adapter.js", "canvas3.js", "index.html"):
         text = (web / name).read_text(encoding="utf-8")
         assert "Seedance 2.5（火山方舟）" not in text, name
-    assert "Seedance 2.5（Ciyuan）" in (web / "adapter.js").read_text(encoding="utf-8")
+    assert "Seedance 2.5（Ciyuan）" in adapter_source()
     assert "Seedance 2.5（Ciyuan）" in (web / "index.html").read_text(encoding="utf-8")

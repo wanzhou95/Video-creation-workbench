@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 
 @pytest.fixture()
@@ -57,7 +58,7 @@ def test_api_suite_prompts_switch_and_missing_photo(env):
 
 
 def test_frontend_autofill_button():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "根据照片自动填写" in js and "scenes/autofill" in js and "extraAction" in js
     # appForm 必须真正渲染 extraAction 按钮（曾只有点击处理、底部漏渲染导致看不见）
     form = js.split("function _appFormOnce", 1)[1].split("window.appForm", 1)[0]
@@ -66,7 +67,7 @@ def test_frontend_autofill_button():
 
 
 def test_frontend_autofill_immediate_feedback():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     # 点击立刻反馈：按钮变生成中+禁用、顶部横幅、状态框 sticky 可见、轮询报已等秒数
     assert "⏳ 生成中…" in js and "正在根据照片生成地点/描述/锚点" in js
     assert "#appForm .cf-err{display:none;position:sticky" in js
@@ -108,7 +109,7 @@ def test_autofill_writeback_done_no_confirm_and_stable_order(env):
 
 
 def test_frontend_queue_confirm_ux():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "max-height:360px" in js and "打开视频" in js  # 视频预览限高可打开/下载
     assert "scene_autofill" in js  # 自动填写不显示确认按钮
     assert "已自动建下一阶段任务" in js  # 确认后横幅说明

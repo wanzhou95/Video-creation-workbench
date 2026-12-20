@@ -19,6 +19,7 @@ import pytest
 
 from app import create_video as cv
 from app.config import settings
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parent.parent
 ALICE = {"username": "alice", "role": "user"}
@@ -58,7 +59,7 @@ def test_record_keeps_chosen_channel(home):
 
 
 def test_frontend_choice_persisted_and_confirm_not_price_based():
-    adapter = (ROOT / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     # 手动选择按类型持久化，切类型先记后切，重填优先恢复手动选择
     assert "localStorage.getItem('cvModelChoice')" in adapter
     assert "localStorage.setItem('cvModelChoice'" in adapter

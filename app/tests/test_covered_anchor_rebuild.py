@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import media, nodes
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 IMG_DOC = """# 图片提示词
 ## IMG-CHAR-01-QIXU-SHEET · 戚许三视图设定图
@@ -162,7 +163,7 @@ def test_preview_counts_current_shots_only(proj, tmp_path, monkeypatch):
 
 def test_frontend_covered_and_rebuild_copy():
     root = Path(__file__).resolve().parents[2]
-    js = (root / "app" / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "已有实景图·无需出图" in js
     assert "按新提示词重新生成" in js and "needs_build" in js
     assert "produced_count" in js

@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
@@ -145,7 +146,7 @@ def test_paid_disabled_user_can_edit_save(env):
 
 def test_frontend_click_edit_wiring():
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     # ①②③共用可点击编辑面板：编辑按钮/空状态粘贴区/编辑器/保存取消
     assert "function pdDocPanel" in html
     assert "data-pd-doc-panel" in html and "data-pd-doc-edit" in html
@@ -175,3 +176,56 @@ def test_frontend_click_edit_wiring():
     assert "white-space:pre-wrap;overflow-wrap:anywhere" in html
     assert "white-space:pre-wrap;overflow-wrap:anywhere" in js
     assert "white-space:pre\">" not in html
+
+
+def test_frontend_edit_state_bound_to_project():
+    """编辑态跨项目残留回归（2026-12-20 团2③编辑中切项目仍显示旧项目）：
+    ①②③编辑态绑定 pid/ep/doc，同名文档跨项目不恢复、保存只认绑定项目；
+    切项目/切步骤/删项目/登出有未保存改动三选（保存/放弃/取消）；
+    人物表/提示词双框弹窗捕获打开时项目；节点文本同口径。"""
+    js = adapter_source()
+    # 编辑态绑定与匹配判定
+    assert "_pdDocEdit = { pid: pidAtOpen, ep, doc" in js
+    assert "_pdDocEditFor = (doc, ep)" in js
+    assert "_pdDocEdit.pid === PID" in js
+    # 跨项目残留清掉、不恢复旧内容
+    assert "跨项目残留编辑态直接清" in js
+    assert "切到新项目/剧集/文档后旧编辑态不恢复" in js
+    assert "同项目重渲染后恢复编辑态；跨项目不恢复" in js
+    # 保存目标只认绑定项目，绝不保存到新项目
+    assert "const editPid = _pdDocEdit.pid" in js
+    assert "项目已切换，未保存到新项目" in js
+    # 切换守卫三选 + 各切换入口接线
+    assert "_confirmLeavePdDocEdit" in js
+    assert "extraAction: { label: '放弃改动' + act }" in js
+    assert "保存并' + act" in js and "取消' + act" in js
+    assert "_confirmLeavePdDocEdit(pid)" in js          # 项目选择器/项目列表
+    assert "_confirmLeavePdDocEdit(urlPid)" in js       # showPage URL 项目
+    assert "_confirmLeavePdDocEdit(rememberedPid)" in js  # showPage 记忆项目
+    assert "_confirmLeavePdDocEdit(null, '切换步骤')" in js
+    assert "_confirmLeavePdDocEdit(null, '删除项目')" in js
+    assert "__confirmLeavePdDocEdit(null, '退出登录')" in js
+    # 人物表/双框弹窗捕获打开时项目
+    assert "const pidAtOpen = PID" in js
+    assert "人物表未保存到新项目" in js
+    assert "const pidAtBind = PID" in js
+    assert "差异框未保存到新项目" in js
+    # 节点文本同口径：绑定 pid/ep/doc + 切换守卫
+    assert "_nodeTextEdit = { pid: PID, ep: d.episode, doc: doc.name" in js
+    assert "_confirmLeaveNodeText" in js
+    assert "放弃改动切换" in js and "保存并切换" in js and "取消切换" in js
+
+
+def test_node_text_edit_declared_at_iife_top_level():
+    # 2026-12-20 8001 红条回归：_nodeTextEdit/_confirmLeaveNodeText 曾声明在
+    # enhanceHome() 内部，fetchAll/切项目/beforeunload 在函数外引用，
+    # 页面加载即 ReferenceError「_nodeTextEdit is not defined」挂后端未连接。
+    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    assert js.count("let _nodeTextEdit") == 1
+    assert js.count("async function _confirmLeaveNodeText") == 1
+    decl = js.index("let _nodeTextEdit")
+    guard = js.index("async function _confirmLeaveNodeText")
+    home = js.index("async function enhanceHome")
+    assert decl < home and guard < home
+    # 与 _pdDocEdit 同处顶层编辑态区，fetchAll 引用时已初始化
+    assert js.index("let _pdDocEdit") < decl

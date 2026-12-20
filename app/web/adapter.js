@@ -5,115 +5,6 @@
    3) 跑：第 3/4/5 步的生成按钮接真实引擎
    4) 没接线的按钮统一灰掉并标「未接入」 */
 (function () {
-  const q = new URLSearchParams(location.search);
-  /* /short 独立路由：与主页面同一壳/同一代码，只保留商品短剧工作室。
-     前端按 pathname 判模式（后端 /short 返回同一 index.html），不复制页面。 */
-  const SHORT_MODE = /^\/short\/?$/.test(location.pathname);
-  window.__SHORT_MODE__ = SHORT_MODE;
-  /* /video 独立路由：同壳/同代码，只保留项目列表+图片管理+逐段视频生成。 */
-  const VIDEO_MODE = /^\/video\/?$/.test(location.pathname);
-  window.__VIDEO_MODE__ = VIDEO_MODE;
-  const isDrama10Project = p => !!(p && p.product_drama && p.product_drama.flow === 'drama10');
-  // 项目显示名：名称（ID）；名称为空/与 ID 相同只显示一个，选中值仍是 ID
-  const projLabel = p => {
-    const t = String((p && p.title) || '').trim(), id = String((p && p.id) || '');
-    return t && id && t !== id ? t + '（' + id + '）' : (t || id);
-  };
-  let PID = null, META = null, LIVE = false, ASSETS = [];
-  let LAST_PREVIEW = null;   // 最近一次 /produce/preview（单价与预估的唯一来源）
-  let LAST_ANCHORS = null;   // 最近一次 /produce/anchors（套件/画幅/锚点状态）
-  let LAST_ERROR = '';       // 最近一次后端错误（连不上时展示，不再假装有数据）
-  let NEED_LOGIN = false;    // 401 未登录（与后端真断连区分：未登录不挂红色横幅，登录卡已说明）
-  let PAID_ENABLED = true;   // 当前账号付费功能权限（/api/session 下发；false 时付费选项置灰）
-  let PAID_STATE_LOADED = false;
-  const PAID_DENIED_MSG = '该账号未开通付费功能，请联系管理员开通（Muse ¥0 通道仍可用）';
-  function setPaidEnabled(v) {
-    PAID_ENABLED = v !== false;
-    window.__PAID_ENABLED = PAID_ENABLED;  // index.html 顶部模型选择器据此置灰
-  }
-  async function refreshPaidState() {
-    try {
-      const s = await api('/api/session');
-      if (s.authed) { setPaidEnabled(s.paid_enabled); PAID_STATE_LOADED = true; }
-    } catch (e) {}
-    return PAID_ENABLED;
-  }
-  let _PROJECTS_CACHE = [];   // /api/projects 缓存：用于同步判断某项目归属哪个工作室
-
-  /* ---------------- 基础 ---------------- */
-  /** 统一 fetch 封装：非 2xx 时把后端 detail 抽出来当错误消息抛出。 */
-  async function api(path, opts) {
-    // 文档/任务状态防缓存：回写后页面必须拿到最新内容，不吃浏览器缓存的旧文档
-    const res = await fetch(path, Object.assign(
-      { headers: { 'Content-Type': 'application/json' }, cache: 'no-store' }, opts));
-    if (!res.ok) {
-      if (res.status === 401 && !/\/api\/(session|login|health)/.test(path)) { NEED_LOGIN = true; showLoginGate(); }
-      let msg = res.status + ' ' + res.statusText;
-      try { const j = await res.json(); if (j.detail) msg = j.detail; } catch (e) {}
-      const err = new Error(msg); err.status = res.status; throw err;
-    }
-    return res.status === 204 ? null : res.json();
-  }
-  /** 从「- 键：值」行里抽字段值。真实文档里键名常带 Markdown 加粗（`- **时长**：4s`），
-   *  四种包裹（**键** / *键* / __键__ / _键_）都要能吃，否则整份文档解析出来全是默认值。
-   *  blocksOf 把 md 按 ## 切块。 */
-  const field = (block, key) => {
-    const k = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const m = block.match(new RegExp('^-\\s*(?:\\*\\*|\\*|__|_)?\\s*' + k + '\\s*(?:\\*\\*|\\*|__|_)?\\s*[：:]\\s*(.*)$', 'm'));
-    return m ? m[1].trim() : '';
-  };
-  const blocksOf = md => String(md || '').split(/^## /m).slice(1);
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
-  /** 原型里若定义了 toast 就复用，否则退化为 console.log。 */
-  const notify = m => (typeof toast === 'function' ? toast(m) : console.log(m));
-/* 余额/欠费错误充值前重试无效，不标「可重试」 */
-const isBalanceErr = m => /余额不足|已欠费|欠费|积分不足|overdue balance|insufficient/i.test(String(m || ''));
-const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
-  /* 长列表收纳显示：卡面上只给摘要（前几个 + 总数），完整列表进 title 悬停。
-     缺图卡曾把「段17,18,19,…」整串铺在占位区横向溢出跨卡重叠，统一走这里。 */
-  const listSummaryText = (items, unit) => {
-    const list = (items || []).map(String);
-    if (!list.length) return '';
-    if (list.length <= 3) return list.join('、');
-    return list.slice(0, 3).join('、') + ' 等 ' + list.length + (unit || '项');
-  };
-  const segRefText = segments => {
-    const list = (segments || []).map(String);
-    if (!list.length) return '';
-    if (list.length <= 3) return '段 ' + list.join('、');
-    return '段 ' + list.slice(0, 3).join('、') + ' 等 ' + list.length + ' 段引用';
-  };
-  const segRefTitle = segments => {
-    const list = (segments || []).map(String);
-    return list.length ? '被段 ' + list.join(',') + ' 引用（共 ' + list.length + ' 段）' : '';
-  };
-  /* 缺图占位（设定图卡 150px）：居中标识 + 引用摘要，文字收在卡内不溢出；
-     红色只用在「缺图」标识，摘要用次级灰。完整段号悬停 title 看。 */
-  const missingAssetBox = a =>
-    '<div title="' + esc(segRefTitle(a.segments) || '缺图') + '" ' +
-    'style="width:150px;max-width:100%;aspect-ratio:4/3;box-sizing:border-box;overflow:hidden;' +
-    'display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:8px;' +
-    'background:rgba(255,80,80,.07);border:1px dashed rgba(255,120,120,.35);border-radius:8px;text-align:center">' +
-    '<div style="font-size:20px;line-height:1;opacity:.55">🖼</div>' +
-    '<div style="color:#ff8a8e;font-size:13px;font-weight:600;line-height:1.3">缺图</div>' +
-    (a.segments && a.segments.length
-      ? '<div style="color:var(--txt2);font-size:11px;line-height:1.4;max-width:100%;overflow:hidden;' +
-        'text-overflow:ellipsis;white-space:nowrap">' + esc(segRefText(a.segments)) + '</div>' : '') +
-    (a.segments_note
-      ? '<div style="color:var(--txt2);font-size:10px;line-height:1.4;max-width:100%;overflow:hidden;' +
-        'text-overflow:ellipsis;white-space:nowrap">' + esc(a.segments_note) + '</div>' : '') +
-    '</div>';
-  /* 段卡片小缩略缺图（54px 紧凑网格）：只标图号，文件名进 title */
-  const missingThumbBox = u =>
-    '<div title="' + esc('图' + u.n + ' 缺图：' + (u.file || u.name || '')) + '" ' +
-    'style="width:54px;aspect-ratio:4/3;box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column;' +
-    'align-items:center;justify-content:center;gap:2px;background:rgba(255,80,80,.07);' +
-    'border:1px dashed rgba(255,120,120,.35);border-radius:6px;text-align:center">' +
-    '<span style="color:#ff8a8e;font-size:11px;font-weight:600;line-height:1.3">缺图</span>' +
-    '<span style="color:var(--txt2);font-size:10px;line-height:1.3">图' + u.n + '</span></div>';
-  /* 设定图上传自动对应：选任意文件名的图片，系统按③提示词资产名
-     落盘（扩展名按实际图片），不要求先改同名。只有覆盖已有图时
-     才弹确认（旧图备份历史/）。 */
   const confirmUploadName = async (picked, expected, exists) => !exists ||
     await appConfirm({ icon: '⬆️', title: '覆盖已有设定图', okText: '覆盖上传',
       cancelText: '取消',
@@ -1136,9 +1027,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     return head + warn + cpRow;
   };
   const openCharacterTable = async (ep, onDone) => {
+    const pidAtOpen = PID;  // 弹窗打开即绑定项目：切换项目后绝不把本表保存到新项目
     let view;
     try {
-      view = await api('/api/projects/' + encodeURIComponent(PID) +
+      view = await api('/api/projects/' + encodeURIComponent(pidAtOpen) +
         '/product-drama/character-table?ep=' + encodeURIComponent(ep));
     } catch (e) { return notify('人物表加载失败：' + e.message + '（可重试）'); }
     const cols = [['name', '人物', 90], ['age', '年龄', 56],
@@ -1247,9 +1139,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               !(await appConfirm({ icon: '⚠️', title: '造型为空', okText: '仍要保存',
                 message: '有人的造型是空的（发型/服装），人物图可能随机长相。仍要保存吗？' })))
             return;
+          if (PID !== pidAtOpen) return err('项目已切换，人物表未保存到新项目；请回原项目重新打开再编辑');
           b.disabled = true; b.textContent = '保存中…';
           try {
-            const r = await api('/api/projects/' + encodeURIComponent(PID) +
+            const r = await api('/api/projects/' + encodeURIComponent(pidAtOpen) +
               '/product-drama/character-table?ep=' + encodeURIComponent(ep),
               { method: 'PUT', body: JSON.stringify({ ...payload,
                 source: view.source || null,
@@ -1276,6 +1169,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     paint();
   };
   const bindCharTableGen = (root, ep, onDone) => {
+    const pidAtBind = PID;
     root.querySelectorAll('[data-char-table-open]').forEach(btn => {
       if (btn.dataset.ctOpenBound) return;
       btn.dataset.ctOpenBound = '1';
@@ -1288,7 +1182,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const label0 = btn.textContent;
         btn.disabled = true; btn.textContent = '预览中…';
         try {
-          const base = '/api/projects/' + encodeURIComponent(PID) +
+          if (PID !== pidAtBind) return notify('项目已切换，人物表补生成已取消，未对新项目操作');
+        const base = '/api/projects/' + encodeURIComponent(pidAtBind) +
             '/product-drama/character-table/generate?ep=' + encodeURIComponent(ep);
           const pv = await api(base, { method: 'POST',
             body: JSON.stringify({ preview: true }) });
@@ -1496,7 +1391,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         '恢复系统汇总">恢复汇总（差异框已手动修改）</button>' : '';
   const bindAssetPromptCards = (root, ep, onDone) => {
     if (!root) return;
-    const base = '/api/projects/' + encodeURIComponent(PID) +
+    const pidAtBind = PID;  // 双框绑定打开时项目：切换后绝不把差异框保存到新项目
+    const base = '/api/projects/' + encodeURIComponent(pidAtBind) +
       '/product-drama/assets/prompt-manual';
     const qs = '?ep=' + encodeURIComponent(ep);
     root.querySelectorAll('[data-pd-asset-prompt-restore]').forEach(btn => {
@@ -1504,6 +1400,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       btn.dataset.pdPromptBound = '1';
       btn.onclick = async () => {
         const file = btn.dataset.pdAssetPromptRestore;
+        if (PID !== pidAtBind) return notify('项目已切换，恢复汇总已取消，未对新项目操作');
         if (!(await appConfirm({ icon: '↩', title: '恢复系统汇总',
             msg: file + ' 的差异框将清除手动锁定，恢复当前系统汇总提示词。继续吗？',
             okText: '恢复汇总' }))) return;
@@ -1525,7 +1422,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         const file = btn.dataset.pdAssetPrompt;
         btn.disabled = true;
         try {
-          const d = await api('/api/projects/' + encodeURIComponent(PID) +
+          const d = await api('/api/projects/' + encodeURIComponent(pidAtBind) +
             '/product-drama/assets?ep=' + encodeURIComponent(ep));
           const a = (d.assets || []).find(x => x.file === file);
           if (!a) return notify('清单里没有 ' + file + '，刷新后再试');
@@ -1549,6 +1446,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               } } : undefined,
           });
           if (!v || v.restored) return;
+          if (PID !== pidAtBind) return notify('项目已切换，差异框未保存到新项目；请回原项目重新打开再编辑');
           const variable = (v.prompt_variable || '').trim();
           if (!variable) return notify('差异框不能为空，未保存');
           if (variable === String(parts.system_variable || '').trim()) {
@@ -2525,404 +2423,6 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '/product-drama/segments/download-zip?ep=' + encodeURIComponent(ep);
   };
 
-  /* =========================================================
-     统一确认框：替掉浏览器原生确认弹窗（那玩意儿是浏览器 chrome，
-     跟这套深色 UI 完全不搭，也无法换按钮文案）
-     ========================================================= */
-  let _cfStyleDone = false;
-  function _ensureConfirmStyle() {
-    if (_cfStyleDone) return;
-    _cfStyleDone = true;
-    const s = document.createElement('style');
-    s.textContent = `
-      #appConfirm .box,#appForm .box{padding:22px 22px 18px}
-      #appConfirm .box{width:min(500px,100%)}
-      #appConfirm h3,#appForm h3{font-size:16px;font-weight:650;margin-bottom:4px}
-      #appConfirm .sub,#appForm .sub{font-size:12px;color:var(--txt2);margin-bottom:14px;
-        line-height:1.65;padding:8px 11px;border-radius:9px;
-        background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
-      #appConfirm .cf-msg{font-size:13px;line-height:1.7;color:var(--txt);white-space:pre-wrap}
-      .cf-rows{display:flex;flex-direction:column;gap:2px;margin:4px 0 2px;
-        background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);
-        border-radius:12px;padding:8px 12px}
-      .cf-row{display:grid;grid-template-columns:88px minmax(0,1fr);gap:12px;
-        padding:6px 0;font-size:13px;line-height:1.6;align-items:start}
-      .cf-row+.cf-row{border-top:1px solid rgba(255,255,255,.05)}
-      .cf-row .cf-k{color:var(--txt2);font-size:12px;padding-top:1px;white-space:nowrap}
-      .cf-row .cf-v{color:var(--txt);word-break:break-word;min-width:0}
-      .cf-row .cf-v.cf-trunc{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      .cf-row.cf-cost .cf-v{color:#ffd08a;font-weight:600}
-      .cf-note{margin-top:10px;padding:9px 12px;border-radius:10px;font-size:12.5px;
-        line-height:1.65;color:var(--txt2);background:rgba(120,160,255,.08);
-        border:1px solid rgba(120,160,255,.22);white-space:pre-wrap;word-break:break-word}
-      .cf-note.cf-warn{color:#f5c98a;background:rgba(245,179,1,.08);
-        border-color:rgba(245,179,1,.30)}
-      .cf-note.cf-danger-note{color:#f0b6b0;background:rgba(226,105,95,.10);
-        border-color:rgba(226,105,95,.35)}
-      @media (max-width:560px){
-        #appConfirm .box,#appForm .box{padding:18px 16px 14px}
-        .cf-row{grid-template-columns:72px minmax(0,1fr);gap:9px}
-        .cf-actions{flex-wrap:wrap}
-        .cf-actions .btn{flex:1 1 auto}
-      }
-      #appConfirm .cf-detail{margin-top:10px;padding:9px 11px;border-radius:9px;font-size:11.5px;line-height:1.6;
-        background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);color:var(--txt2);
-        max-height:132px;overflow:auto;word-break:break-word}
-      /* .cf-actions 两套弹窗共用，不能只挂在 #appConfirm 上，否则表单弹窗的按钮会跑到左边 */
-      .cf-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
-      .cf-actions .btn{min-height:44px;padding:10px 22px;font-size:14px;font-weight:600;border-radius:10px}
-      #appConfirm .cf-danger{background:linear-gradient(135deg,#e5484d,#c93b40);color:#fff}
-      #appConfirm .cf-danger:hover{filter:brightness(1.08)}
-      #appConfirm .btn:focus-visible,#appForm .btn:focus-visible{
-        outline:2px solid rgba(140,175,255,.35);outline-offset:2px}
-      #appConfirm .cf-danger:focus-visible{outline-color:rgba(229,72,77,.45)}
-    `;
-    document.head.appendChild(s);
-  }
-
-  /* 确认框结构化信息行：rows=[{label,value,tone:'cost'|''}] 渲染标签-值两列；
-     长值（路径/文件名）单行截断、悬停 title 看全。message 里「标签：值」行
-     自动结构化（旧调用不用改），⚠/⛔ 行进警告色块，其余行进说明色块。 */
-  function _cfRowHtml(r) {
-    const v = String(r.value == null ? '' : r.value);
-    const trunc = r.trunc || v.length > 52;
-    return '<div class="cf-row' + (r.tone === 'cost' ? ' cf-cost' : '') + '">' +
-      '<span class="cf-k">' + esc(r.label) + '</span>' +
-      '<span class="cf-v' + (trunc ? ' cf-trunc' : '') + '"' +
-      (trunc ? ' title="' + esc(v) + '"' : '') + '>' + esc(v) + '</span></div>';
-  }
-  function _cfRowsHtml(rows) {
-    const list = (rows || []).filter(r => r && r.label && String(r.value == null ? '' : r.value) !== '');
-    return list.length ? '<div class="cf-rows">' + list.map(_cfRowHtml).join('') + '</div>' : '';
-  }
-  function _cfMessageHtml(message) {
-    const lines = String(message || '').split('\n').map(x => x.trim()).filter(Boolean);
-    if (!lines.length) return '';
-    let html = '', rows = [];
-    const flush = () => { html += _cfRowsHtml(rows); rows = []; };
-    lines.forEach(ln => {
-      const m = ln.match(/^([^\s：:，。；、⚠⛔]{2,14}(?:（[^）]{1,10}）)?)[：:]\s*(.+)$/);
-      if (/^[⚠⛔]/.test(ln)) {
-        flush();
-        html += '<div class="cf-note ' + (ln.startsWith('⛔') ? 'cf-danger-note' : 'cf-warn') +
-          '">' + esc(ln) + '</div>';
-      } else if (m) {
-        rows.push({ label: m[1], value: m[2],
-          tone: /费用|总价|价格|预计|预估/.test(m[1]) ? 'cost' : '' });
-      } else {
-        flush();
-        html += '<div class="cf-note">' + esc(ln) + '</div>';
-      }
-    });
-    flush();
-    return html;
-  }
-
-  /**
-   * 应用内确认框。用法：const ok = await appConfirm({title, message, okText, danger});
-   * 支持 rows 结构化信息行、note 说明色块；Enter 确认 / Esc 取消 / 点遮罩取消。
-   */
-  function _appConfirmOnce(opts) {
-    const o = Object.assign({
-      title: '确认操作', sub: '', message: '', detail: '',
-      okText: '确定', cancelText: '取消', danger: false, icon: '⚠️'
-    }, opts || {});
-    _ensureConfirmStyle();
-    return new Promise(resolve => {
-      const prevFocus = document.activeElement;
-      const el = document.createElement('div');
-      el.className = 'modal on';
-      el.id = 'appConfirm';
-      el.innerHTML = '<div class="box">' +
-        '<h3>' + o.icon + ' ' + esc(o.title) + '</h3>' +
-        (o.sub ? '<div class="sub">' + esc(o.sub) + '</div>' : '') +
-        _cfRowsHtml(o.rows) +
-        (o.message ? _cfMessageHtml(o.message) : '') +
-        (o.note ? '<div class="cf-note' + (o.danger ? ' cf-warn' : '') + '">' +
-          esc(o.note) + '</div>' : '') +
-        (o.detail ? '<div class="cf-detail">' + esc(o.detail) + '</div>' : '') +
-        '<div class="cf-actions">' +
-          (o.extraAction ? '<button class="btn btn-ghost" data-cf="extra" style="margin-right:auto">' +
-            esc(o.extraAction.label) + '</button>' : '') +
-          (o.hideCancel ? '' : '<button class="btn btn-ghost" data-cf="0">' + esc(o.cancelText) + '</button>') +
-          '<button class="btn ' + (o.danger ? 'cf-danger' : 'btn-primary') + '" data-cf="1">' + esc(o.okText) + '</button>' +
-        '</div></div>';
-      document.body.appendChild(el);
-
-      const okBtn = el.querySelector('[data-cf="1"]');
-      let settled = false;
-      const finish = (v) => {
-        if (settled) return;
-        settled = true;
-        document.removeEventListener('keydown', onKey, true);
-        el.remove();
-        if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch (e) {} }
-        resolve(v);
-      };
-      const onKey = (e) => {
-        if (e.key === 'Escape') { e.preventDefault(); finish(false); }
-        else if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-      };
-      el.querySelectorAll('[data-cf]').forEach(b => {
-        b.onclick = () => finish(b.dataset.cf === 'extra' ? 'extra' : b.dataset.cf === '1');
-      });
-      el.onclick = (e) => { if (e.target === el) finish(false); };
-      document.addEventListener('keydown', onKey, true);
-      setTimeout(() => { try { okBtn.focus(); } catch (e) {} }, 30);
-    });
-  }
-
-
-  /**
-   * 应用内表单弹窗：替掉原生 prompt 链（新建项目原来要连点 4 次 prompt）。
-   * const v = await appForm({title, fields:[{key,label,type,value,placeholder,hint,options}], validate});
-   * 返回字段对象；取消返回 null。
-   */
-  function _appFormOnce(opts) {
-    const o = Object.assign({ title: '填写信息', icon: '✏️', sub: '', okText: '确定', cancelText: '取消', fields: [] }, opts || {});
-    _ensureConfirmStyle();
-    if (!document.getElementById('appFormStyle')) {
-      const s = document.createElement('style');
-      s.id = 'appFormStyle';
-      s.textContent = `
-        #appForm .box{width:min(520px,100%)}
-        #appForm .cf-field{margin-top:12px}
-        #appForm .cf-field label{display:block;font-size:11.5px;color:var(--txt2);margin-bottom:5px}
-        #appForm .cf-field .input,#appForm .cf-field select{width:100%;box-sizing:border-box;
-          background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:9px 11px;
-          color:var(--txt);font-size:13px;font-family:inherit;outline:none}
-        #appForm .cf-field .input::placeholder{color:rgba(255,255,255,.22)}
-        #appForm .cf-field .input:focus,#appForm .cf-field select:focus{border-color:rgba(140,175,255,.55)}
-        #appForm .cf-hint{font-size:11px;color:var(--txt3);margin-top:4px}
-        #appForm .cf-imgs{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-        #appForm .cf-img{position:relative;aspect-ratio:4/3;border-radius:8px;overflow:hidden;
-          border:2px solid transparent;background:#0f1216;cursor:pointer}
-        #appForm .cf-img img{width:100%;height:100%;object-fit:contain;display:block}
-        #appForm .cf-img.on{border-color:rgba(140,175,255,.9)}
-        #appForm .cf-img span{position:absolute;left:0;right:0;bottom:0;font-size:10px;padding:2px 4px;
-          background:rgba(0,0,0,.66);color:#cfd6e0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-        #appForm .cf-img .tick{position:absolute;top:4px;right:4px;width:16px;height:16px;border-radius:50%;
-          background:#4a7dff;color:#fff;font-size:11px;display:none;place-items:center}
-        #appForm .cf-img.on .tick{display:grid}
-        #appForm .cf-err{display:none;position:sticky;bottom:56px;z-index:3;margin-top:12px;padding:8px 11px;border-radius:8px;font-size:12px;
-          background:rgba(226,105,95,.10);border:1px solid rgba(226,105,95,.35);color:#f0b6b0}
-        #appForm .cf-actions{position:sticky;bottom:-18px;background:#12151a;padding:12px 0 2px;
-          margin-top:16px;z-index:2}
-      `;
-      document.head.appendChild(s);
-    }
-    return new Promise(resolve => {
-      const prevFocus = document.activeElement;
-      const el = document.createElement('div');
-      el.className = 'modal on';
-      el.id = 'appForm';
-      const body = o.fields.map(f => {
-        const id = 'cf_' + f.key;
-        let ctrl;
-        if (f.type === 'images') {
-          // 缩略图单选：登记实景时直接从已上传的图里挑，比让人手打文件名靠谱
-          ctrl = '<div class="cf-imgs" id="' + id + '" data-value="' + esc(f.value || '') + '">' +
-            (f.options || []).map(op =>
-              '<div class="cf-img' + (op.value === f.value ? ' on' : '') + '" data-v="' + esc(op.value) + '">' +
-                '<img src="' + esc(op.url || '') + '" alt="" loading="lazy">' +
-                '<div class="tick">✓</div>' +
-                '<span>' + esc(op.label || op.value) + '</span>' +
-              '</div>').join('') + '</div>';
-        } else if (f.type === 'textarea') {
-          const pv = f.previewOf
-            ? ' data-pv-fixed="cf_' + esc(f.previewOf.fixed || '') +
-              '" data-pv-variable="cf_' + esc(f.previewOf.variable || '') +
-              '" data-pv-instruction="cf_' +
-              esc(f.previewOf.instruction || '') + '"' : '';
-          ctrl = '<textarea class="input" id="' + id + '" rows="' +
-            (f.rows || 5) + '"' + (f.readonly ? ' readonly' : '') + pv +
-            ' placeholder="' + esc(f.placeholder || '') + '">' +
-            esc(f.value || '') + '</textarea>';
-          if (f.collapsed) {
-            ctrl = '<details' + (f.open ? ' open' : '') +
-              '><summary style="cursor:pointer;font-size:12px;' +
-              'color:var(--txt2)">' + esc(f.summary || '展开查看') +
-              '</summary>' + ctrl + '</details>';
-          }
-        } else if (f.type === 'select') {
-          ctrl = '<select id="' + id + '">' + (f.options || []).map(op =>
-            '<option value="' + esc(op.value) + '"' + (op.value === f.value ? ' selected' : '') +
-            (op.disabled ? ' disabled' : '') + '>' + esc(op.label) + '</option>'
-          ).join('') + '</select>';
-        } else {
-          ctrl = '<input class="input" id="' + id + '" type="' + (f.type || 'text') + '" value="' + esc(f.value || '') +
-            '" placeholder="' + esc(f.placeholder || '') + '"' + (f.type === 'number' ? ' min="1" max="300"' : '') + '>';
-        }
-        return '<div class="cf-field"><label for="' + id + '">' + esc(f.label) + '</label>' + ctrl +
-          (f.hint ? '<div class="cf-hint">' + esc(f.hint) + '</div>' : '') + '</div>';
-      }).join('');
-      el.innerHTML = '<div class="box">' +
-        '<h3>' + o.icon + ' ' + esc(o.title) + '</h3>' +
-        (o.sub ? '<div class="sub">' + esc(o.sub) + '</div>' : '') +
-        '<div class="cf-rows-slot">' + _cfRowsHtml(o.rows) + '</div>' +
-        body +
-        '<div class="cf-err" id="cfErr"></div>' +
-        '<div class="cf-actions">' +
-          (o.extraAction ? '<button class="btn btn-ghost" data-cf="extra" style="margin-right:auto">' +
-            esc(o.extraAction.label) + '</button>' : '') +
-          '<button class="btn btn-ghost" data-cf="0">' + esc(o.cancelText) + '</button>' +
-          '<button class="btn btn-primary" data-cf="1">' + esc(o.okText) + '</button>' +
-        '</div></div>';
-      document.body.appendChild(el);
-
-      const errBox = el.querySelector('#cfErr');
-      const collect = () => {
-        const v = {};
-        o.fields.forEach(f => {
-          const n = el.querySelector('#cf_' + f.key);
-          if (f.type === 'images') v[f.key] = ((n && n.dataset.value) || '').trim();
-          else v[f.key] = n ? n.value.trim() : '';
-        });
-        return v;
-      };
-      // 缩略图点选
-      el.querySelectorAll('.cf-imgs').forEach(box => {
-        box.addEventListener('click', ev2 => {
-          const cell = ev2.target.closest('.cf-img');
-          if (!cell) return;
-          box.querySelectorAll('.cf-img').forEach(c => c.classList.remove('on'));
-          cell.classList.add('on');
-          box.dataset.value = cell.dataset.v;
-        });
-      });
-      let settled = false;
-      const finish = (val) => {
-        if (settled) return;
-        settled = true;
-        document.removeEventListener('keydown', onKey, true);
-        el.remove();
-        if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch (e) {} }
-        resolve(val);
-      };
-      const submit = () => {
-        const v = collect();
-        const msg = typeof o.validate === 'function' ? o.validate(v) : '';
-        if (msg) {
-          errBox.style.display = 'block';
-          errBox.textContent = msg;
-          return;
-        }
-        finish(v);
-      };
-      const onKey = (e) => {
-        if (e.key === 'Escape') { e.preventDefault(); finish(null); }
-        else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
-      };
-      const helpers = {
-        el,
-        collect,
-        setSub: (t) => { const n = el.querySelector('.sub'); if (n) n.textContent = t; },
-        setRows: (rows) => { const n = el.querySelector('.cf-rows-slot');
-          if (n) n.innerHTML = _cfRowsHtml(rows); },
-        setOkText: (t) => { const n = el.querySelector('[data-cf="1"]'); if (n) n.textContent = t; },
-        set: (k, val) => { const n = el.querySelector('#cf_' + k); if (n && 'value' in n) n.value = val; },
-        note: (msg, isErr) => { errBox.style.display = msg ? 'block' : 'none'; errBox.textContent = msg || '';
-          errBox.style.background = isErr ? 'rgba(226,105,95,.10)' : 'rgba(120,160,255,.10)';
-          errBox.style.borderColor = isErr ? 'rgba(226,105,95,.35)' : 'rgba(120,160,255,.35)';
-          errBox.style.color = isErr ? '#f0b6b0' : '#bcd2ff';
-          if (msg) { try { errBox.scrollIntoView({ block: 'nearest' }); } catch (e) {} } },
-        alive: () => !settled,
-        close: (val) => finish(val === undefined ? null : val)
-      };
-      /* 双框全文预览：固定框+差异框(+修改意见)实时拼接，
-         与后端 _assemble_asset_prompt 同口径，预览=提交 */
-      el.querySelectorAll('[data-pv-fixed]').forEach(pvEl => {
-        const upd = () => {
-          const g = id2 => {
-            const n = id2 && el.querySelector('#' + id2);
-            return n ? n.value.trim() : '';
-          };
-          let full = g(pvEl.dataset.pvFixed);
-          const varText = g(pvEl.dataset.pvVariable);
-          if (varText) full = full ? full + '\n' + varText : varText;
-          const instr = g(pvEl.dataset.pvInstruction);
-          if (instr) full += '\n【修改意见·最高优先级，必须遵守】' + instr;
-          pvEl.value = full;
-        };
-        [pvEl.dataset.pvFixed, pvEl.dataset.pvVariable,
-         pvEl.dataset.pvInstruction].forEach(id2 => {
-          const n = id2 && el.querySelector('#' + id2);
-          if (n) n.addEventListener('input', upd);
-        });
-        upd();
-      });
-      el.querySelectorAll('[data-cf]').forEach(b => {
-        b.onclick = async () => {
-          if (b.dataset.cf === 'extra') {
-            const label = b.textContent;
-            b.disabled = true; b.textContent = '⏳ 生成中…';
-            try { await o.extraAction.onClick(helpers); }
-            catch (e) { helpers.note('自动填写失败：' + e.message, true);
-              notify('自动填写失败：' + e.message); }
-            b.disabled = false; b.textContent = label;
-          } else if (b.dataset.cf === '1') submit();
-          else finish(null);
-        };
-      });
-      if (typeof o.onOpen === 'function') { try { o.onOpen(helpers); } catch (e) {} }
-      el.onclick = (e) => { if (e.target === el) finish(null); };
-      document.addEventListener('keydown', onKey, true);
-      setTimeout(() => {
-        const first = el.querySelector('.cf-field .input, .cf-field select');
-        if (first) { try { first.focus(); if (first.value && first.select) first.select(); } catch (e) {} }
-      }, 30);
-    });
-  }
-  /* 弹窗串行队列（2026-12-19 遮罩残留修复）：差异化自动确认与
-     批量计费确认曾叠开两个 .modal.on，关掉上层后下层遮罩残留
-     整页变暗、Enter 还会同时结算两个。现在同一时刻只开一个，
-     后到的排队；每个弹窗结算时清掉同名残留遮罩。 */
-  let _dialogChain = Promise.resolve();
-  const _queueDialog = fn => {
-    const run = () => Promise.resolve().then(fn).finally(() => {
-      document.querySelectorAll('#appConfirm,#appForm').forEach(el => el.remove());
-    });
-    const p = _dialogChain.then(run, run);
-    _dialogChain = p.catch(() => {});
-    return p;
-  };
-  function appConfirm(opts) { return _queueDialog(() => _appConfirmOnce(opts)); }
-  function appForm(opts) { return _queueDialog(() => _appFormOnce(opts)); }
-  window.appConfirm = appConfirm;
-  window.appForm = appForm;
-
-  /**
-   * 应用内输入弹窗。const v = await appPrompt({title, message, value, options, placeholder});
-   * options 给了就渲染下拉选择；取消返回 null，确认返回输入/选中字符串。
-   */
-  async function appPrompt(opts) {
-    const o = Object.assign({ title: '请输入', icon: '✏️', message: '', value: '',
-      placeholder: '', options: null, okText: '确定', cancelText: '取消', label: '' }, opts || {});
-    const r = await appForm({ title: o.title, icon: o.icon, sub: o.message,
-      okText: o.okText, cancelText: o.cancelText,
-      fields: [{ key: 'v', label: o.label || o.title,
-        type: o.options ? 'select' : 'text', value: o.value,
-        placeholder: o.placeholder, options: o.options || undefined }] });
-    return r ? r.v : null;
-  }
-  window.appPrompt = appPrompt;
-
-  /** 应用内提示弹窗（重要结果用；轻提示走 toast）。 */
-  function appAlert(opts) {
-    const o = typeof opts === 'string' ? { message: opts } : (opts || {});
-    return appConfirm(Object.assign({ icon: 'ℹ️', title: '提示', okText: '知道了',
-      hideCancel: true }, o));
-  }
-  window.appAlert = appAlert;
-
-  /** 按地点名猜封面插图类型（beach/street/balcony/room），仅用于原型占位图。 */
-  function guessKind(place) {
-    if (/沙滩|海边/.test(place)) return 'beach';
-    if (/街|巷|路/.test(place)) return 'street';
-    if (/阳台|露台|天台/.test(place)) return 'balcony';
-    return 'room';
-  }
-
   /* ---------------- 解析 ---------------- */
   /** 场景登记.md → 原型的 refs 数组（REF-SCENE-* 条目：地点/文件/锚点/衍生）。 */
   function parseRefs(md) {
@@ -3071,7 +2571,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
 
   /** 空项目结构：原型 paintAssets / paintHistory 等会直接访问 PROJ[k].chars/refs/shots，
    *  未选项目时必须给齐全数组字段，否则 concat 崩溃。 */
-  const emptyProj = () => ({
+  const _emptyProj = () => ({
     meta: { title: '', name: '', id: '', rawTitle: '', aspect: '9:16', dur: 20, genre: '' },
     brief: '', refs: [], shots: [], motions: [],
     chars: [], props: [], locks: [],
@@ -3095,6 +2595,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       PID = _q.get('p') || _q.get('pid') || null;
       // 空项目列表（新账号）是后端正常响应不是断连：走无项目状态，不挂「后端未连接」红条
       if (PID && !list.some(p => p.id === PID)) PID = null;   // URL 里的项目不属于当前账号（切账号残留）
+      // 切账号/URL 换项目后旧编辑态绝不残留到新项目（同名文档不恢复旧内容）
+      if (_pdDocEdit && _pdDocEdit.pid !== PID) _pdDocEdit = null;
+      if (_nodeTextEdit && _nodeTextEdit.pid !== PID) _nodeTextEdit = null;
       if (!PID) {
         // 没有选项目 → 返回 projects 列表，让 showPage 拦截触发选择器
         return { meta: null, docs: {}, assets: list, no_project_selected: true };
@@ -3140,7 +2643,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (data.no_project_selected) {
       // 没选项目 → 设 window.__REAL__.pid = null，showPage 会拦截
       window.__REAL__ = { pid: null, meta: null, docs: {}, assets: data.assets || [], live: LIVE };
-      PROJ.minsu = emptyProj(); PROJ.manju = emptyProj(); PROJ.product = emptyProj();
+      PROJ.minsu = _emptyProj(); PROJ.manju = _emptyProj(); PROJ.product = _emptyProj();
       enhanceHome();  // 无项目也要绑创作页控件（模型/价格/发送），不能只剩静态兜底
       if (typeof syncTopbarCost === 'function') syncTopbarCost();
       return;
@@ -3169,7 +2672,52 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
    *  进入工作室/切换步骤/窗口聚焦时先比对磁盘 mtime+内容，变了才 reload 并提示，
    *  没变不重渲染（不打扰正在输入的内容）。与节点工作台共用同一 /docs 数据源。 */
   let _docFreshChecking = false;
-  let _pdDocEdit = null;  // 商品短剧①②③文档点击编辑态 {doc, original, mtime, dirty, promptedMtime}
+  let _pdDocEdit = null;  // 商品短剧①②③文档编辑态 {pid, ep, doc, original, current, mtime, dirty, promptedMtime, save}
+  // 编辑态必须绑定打开时的项目/剧集/文档：同名文档跨项目绝不恢复旧内容，
+  // 保存目标只认绑定项目，绝不把 A 项目内容保存到 B 项目。
+  const _pdDocEditFor = (doc, ep) => !!(_pdDocEdit && _pdDocEdit.pid === PID &&
+    _pdDocEdit.ep === ep && _pdDocEdit.doc === doc);
+  /* 离开当前编辑（切项目/删项目/登出）守卫：无改动直接退出编辑态放行；
+     有未保存改动弹三选——保存并离开 / 放弃改动离开 / 取消离开。 */
+  async function _confirmLeavePdDocEdit(nextPid, actionLabel) {
+    if (!_pdDocEdit) return true;
+    if (nextPid && _pdDocEdit.pid === nextPid) return true;
+    if (!_pdDocEdit.dirty) { _pdDocEdit = null; return true; }
+    const act = actionLabel || '切换项目';
+    const choice = await appConfirm({ icon: '✏️', title: '有未保存改动',
+      message: _pdDocEdit.doc + ' 正在编辑且未保存。' + act +
+        '前先保存到当前项目，还是放弃这些改动？',
+      okText: '保存并' + act, cancelText: '取消' + act,
+      extraAction: { label: '放弃改动' + act } });
+    if (choice === 'extra') { _pdDocEdit = null; return true; }
+    if (!choice) return false;
+    const saved = _pdDocEdit.save ? await _pdDocEdit.save({ reloadAfter: false }) : false;
+    if (!saved) notify('保存未成功，已取消' + act + '，改动仍在编辑框里');
+    return saved;
+  }
+  window.__confirmLeavePdDocEdit = _confirmLeavePdDocEdit;
+  // 节点文本编辑态与守卫必须声明在 IIFE 顶层：fetchAll/切项目/beforeunload 在 enhanceHome 外引用，
+  // 声明在 enhanceHome 内会 ReferenceError 挂后端未连接红条（2026-12-20 8001 实测）。
+  let _nodeTextEdit = null;  // 节点文本编辑态 {pid, ep, doc, original, current, dirty, save}
+  const _nodeTextEditFor = (doc, ep) => !!(_nodeTextEdit && _nodeTextEdit.pid === PID &&
+    _nodeTextEdit.ep === ep && _nodeTextEdit.doc === doc);
+  async function _confirmLeaveNodeText(nextPid, nextEp, nextDoc) {
+    if (!_nodeTextEdit) return true;
+    if (nextPid && _nodeTextEdit.pid === nextPid &&
+        (!nextEp || _nodeTextEdit.ep === nextEp) &&
+        (!nextDoc || _nodeTextEdit.doc === nextDoc)) return true;
+    if (!_nodeTextEdit.dirty) { _nodeTextEdit = null; return true; }
+    const choice = await appConfirm({ icon: '✏️', title: '有未保存改动',
+      message: _nodeTextEdit.doc + ' 正在编辑且未保存。切换前先保存到当前项目，还是放弃这些改动？',
+      okText: '保存并切换', cancelText: '取消切换',
+      extraAction: { label: '放弃改动切换' } });
+    if (choice === 'extra') { _nodeTextEdit = null; return true; }
+    if (!choice) return false;
+    const saved = _nodeTextEdit.save ? await _nodeTextEdit.save() : false;
+    if (!saved) notify('保存未成功，已取消切换，改动仍在编辑框里');
+    return saved;
+  }
+  window.__confirmLeaveNodeText = _confirmLeaveNodeText;
   async function refreshDocsIfStale() {
     if (!LIVE || !PID || _docFreshChecking) return;
     const real = window.__REAL__;
@@ -3183,6 +2731,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       const stale = DOC_NAMES.some((n, i) => got[i] &&
         ((got[i].content || '') !== (real.docs[n] || '') ||
          (got[i].mtime || 0) !== ((real.doc_mtimes || {})[n] || 0)));
+      if (_pdDocEdit && _pdDocEdit.pid !== PID) _pdDocEdit = null;  // 跨项目残留编辑态直接清，不恢复不保存
       if (stale && _pdDocEdit) {
         // 正在编辑文档：自动刷新绝不冲掉编辑内容。被编辑文档被外部写回时
         // 提示用户选保留编辑（保存时覆盖新版）还是载入新版；其他文档变化先不刷。
@@ -3299,8 +2848,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
 
   /** 选了项目 → 存 state.projects[tab] → 改 URL → reload → 自动进目标工作室。 */
   async function _pickProject(pid, studioPage) {
-    closeGate();
     if (!pid || pid === 'undefined') { notify('未选择项目'); return; }
+    if (!(await _confirmLeavePdDocEdit(pid))) return;  // 取消切换：留在原项目编辑态
+    if (!(await _confirmLeaveNodeText(pid))) return;
+    closeGate();
     if (!studioPage) studioPage = _pendingStudioPage;
     // 存这个 tab 的独立记忆
     if (studioPage && state.projects) state.projects[studioPage] = pid;
@@ -3419,8 +2970,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         </div>`;
       }).join('');
 
-    wrap.querySelectorAll('[data-pid]').forEach(btn => btn.onclick = () => {
+    wrap.querySelectorAll('[data-pid]').forEach(btn => btn.onclick = async () => {
       const pid = btn.dataset.pid, studio = btn.dataset.studio;
+      if (!(await _confirmLeavePdDocEdit(pid))) return;
+      if (!(await _confirmLeaveNodeText(pid))) return;
       if (state.projects) state.projects[studio] = pid;
       const qs = new URLSearchParams(location.search); qs.set('pid', pid); qs.set('studio', studio);
       history.replaceState(null, '', location.pathname + '?' + qs.toString());
@@ -3440,6 +2993,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                    placeholder: p.id, hint: '删除后可在本页下方「项目回收站」恢复或彻底删除' }],
         validate: x => x.confirm_id === p.id ? '' : '输入的 ID 与项目 ID 不一致，未删除' });
       if (!v) return;
+      if (PID === p.id && !(await _confirmLeavePdDocEdit(null, '删除项目'))) return;
+      if (PID === p.id && !(await _confirmLeaveNodeText(null))) return;
       try {
         await api('/api/projects/' + encodeURIComponent(p.id) + '/delete',
           { method: 'POST', body: JSON.stringify({ confirm_id: v.confirm_id }) });
@@ -4568,9 +4123,18 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       '</aside><div id="nodeView">' + nodeViewHtml() + '</div></div>';
     body.innerHTML = h;
     const pidSel = document.getElementById('nodePidSel');
-    if (pidSel) pidSel.onchange = () => { PID = pidSel.value; NODE.doc = ''; NODE.view = 'texts'; NODE.ep = null; openNodeWorkbench(); };
+    if (pidSel) pidSel.onchange = async () => {
+      const nextPid = pidSel.value;
+      if (!(await _confirmLeavePdDocEdit(nextPid)) ||
+          !(await _confirmLeaveNodeText(nextPid))) { pidSel.value = PID; return; }
+      PID = nextPid; NODE.doc = ''; NODE.view = 'texts'; NODE.ep = null; openNodeWorkbench();
+    };
     const epSel = document.getElementById('nodeEpSel');
-    if (epSel) epSel.onchange = () => { NODE.ep = epSel.value; openNodeWorkbench(); };
+    if (epSel) epSel.onchange = async () => {
+      const nextEp = epSel.value;
+      if (!(await _confirmLeaveNodeText(PID, nextEp))) { epSel.value = d.episode; return; }
+      NODE.ep = nextEp; openNodeWorkbench();
+    };
     body.querySelectorAll('[data-suite]').forEach(b => b.onclick = async () => {
       if (b.dataset.suite === d.suite) return;
       b.disabled = true;
@@ -4583,7 +4147,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         openNodeWorkbench();
       } catch (e) { b.disabled = false; notify('生成套切换失败：' + e.message); }
     });
-    body.querySelectorAll('[data-nview]').forEach(b => b.onclick = () => { NODE.view = b.dataset.nview; renderNodeWorkbench(); });
+    body.querySelectorAll('[data-nview]').forEach(b => b.onclick = async () => {
+      if (b.dataset.nview !== 'texts' && !(await _confirmLeaveNodeText(null))) return;
+      NODE.view = b.dataset.nview; renderNodeWorkbench();
+    });
     bindNodeView();
     ensureMuseQueuePoll();
   }
@@ -4667,7 +4234,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
         d.texts.map(docBtn).join('') + '</div>' + otherHtml + stageGenBar + emptyHint +
         '<textarea id="nodeText" placeholder="点击这里粘贴全部内容，保存后即可进下一步" style="width:100%;box-sizing:border-box;min-height:420px;max-height:70vh;overflow-y:auto;overflow-x:hidden;font-family:ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:12px 14px">' +
-        esc(doc.content) + '</textarea>' +
+        esc(_nodeTextEditFor(doc.name, d.episode) ? _nodeTextEdit.current : doc.content) + '</textarea>' +
         '<div style="margin-top:8px"><button class="btn btn-primary btn-sm" id="nodeTextSave">保存回 ' + esc(doc.name) + '</button>' +
         '<span id="nodeMsg" style="margin-left:10px;color:var(--txt2);font-size:12px"></span></div>';
     }
@@ -4983,7 +4550,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         el.style.cssText = 'margin-left:10px;font-size:14px;font-weight:700;color:' +
         (/失败|冲突|未确认|超段/.test(t) ? '#ff7b7b' : '#7ee2b8'); }
       notify(t); };
-    body.querySelectorAll('[data-ndoc]').forEach(b => b.onclick = () => { NODE.doc = b.dataset.ndoc; renderNodeWorkbench(); });
+    body.querySelectorAll('[data-ndoc]').forEach(b => b.onclick = async () => {
+      if (!(await _confirmLeaveNodeText(PID, d.episode, b.dataset.ndoc))) return;
+      NODE.doc = b.dataset.ndoc; renderNodeWorkbench();
+    });
     body.querySelectorAll('[data-stage-gen]').forEach(b => b.onclick = () => {
       const [stage, label] = b.dataset.stageGen.split('|');
       const instr = (document.getElementById('nodeStageInstr') || {}).value || '';
@@ -5642,23 +5212,50 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       } catch (e) { msg('生成失败：' + e.message); }
     });
     const save = document.getElementById('nodeTextSave');
-    if (save) save.onclick = async () => {
-      const doc = d.texts.concat(d.other_texts || []).find(t => t.name === NODE.doc);
-      if (!document.getElementById('nodeText').value.trim()) {
-        return msg('内容为空，已拦截：不要存空文档覆盖 ' + doc.name + '，粘贴正文后再保存');
-      }
-      try {
-        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/text', { method: 'PUT',
-          body: JSON.stringify({ name: doc.name, content: document.getElementById('nodeText').value, expected_mtime: doc.mtime }) });
-        doc.mtime = r.mtime; doc.content = document.getElementById('nodeText').value;
-        // 同步共享快照：切回工作室剧本页看到的是同一份最新文档，不再是旧版
-        if (window.__REAL__ && window.__REAL__.pid === PID && window.__REAL__.docs) {
-          window.__REAL__.docs[doc.name] = doc.content;
-          if (window.__REAL__.doc_mtimes) window.__REAL__.doc_mtimes[doc.name] = r.mtime;
+    const nodeTa = document.getElementById('nodeText');
+    if (save && nodeTa) {
+      const doc = d.texts.concat(d.other_texts || []).find(t => t.name === NODE.doc) || d.texts[0];
+      if (_nodeTextEdit && !_nodeTextEditFor(doc.name, d.episode)) _nodeTextEdit = null;
+      if (!_nodeTextEdit) _nodeTextEdit = { pid: PID, ep: d.episode, doc: doc.name,
+        original: doc.content || '', current: nodeTa.value, dirty: false, save: null };
+      const syncNodeText = () => {
+        if (!_nodeTextEditFor(doc.name, d.episode)) return;
+        _nodeTextEdit.current = nodeTa.value;
+        _nodeTextEdit.dirty = nodeTa.value !== _nodeTextEdit.original;
+        msg(_nodeTextEdit.dirty ? '有未保存改动（' + nodeTa.value.length + ' 字）' : '');
+      };
+      nodeTa.addEventListener('input', syncNodeText);
+      const saveNodeText = async () => {
+        if (!_nodeTextEditFor(doc.name, d.episode)) {
+          msg('项目已切换，未保存到新项目；请回原项目重新打开再编辑'); return false;
         }
-        msg('已保存');
-      } catch (e) { msg(e.status === 409 ? '冲突：文档已被修改，请刷新后合并' : '保存失败：' + e.message); }
-    };
+        if (!nodeTa.value.trim()) {
+          msg('内容为空，已拦截：不要存空文档覆盖 ' + doc.name + '，粘贴正文后再保存');
+          return false;
+        }
+        try {
+          const editPid = _nodeTextEdit.pid;
+          const r = await api('/api/projects/' + encodeURIComponent(editPid) + '/nodes/text', { method: 'PUT',
+            body: JSON.stringify({ name: doc.name, content: nodeTa.value, expected_mtime: doc.mtime }) });
+          doc.mtime = r.mtime; doc.content = nodeTa.value;
+          _nodeTextEdit.original = doc.content; _nodeTextEdit.current = doc.content;
+          _nodeTextEdit.dirty = false;
+          // 同步共享快照：切回工作室剧本页看到的是同一份最新文档，不再是旧版
+          if (window.__REAL__ && window.__REAL__.pid === editPid && window.__REAL__.docs) {
+            window.__REAL__.docs[doc.name] = doc.content;
+            if (window.__REAL__.doc_mtimes) window.__REAL__.doc_mtimes[doc.name] = r.mtime;
+          }
+          msg('已保存');
+          return true;
+        } catch (e) {
+          msg(e.status === 409 ? '冲突：文档已被修改，请刷新后合并' : '保存失败：' + e.message);
+          return false;
+        }
+      };
+      _nodeTextEdit.save = saveNodeText;
+      save.onclick = saveNodeText;
+      syncNodeText();
+    }
     body.querySelectorAll('[data-shot-save]').forEach(b => b.onclick = async () => {
       const fields = {};
       body.querySelectorAll('[data-shot="' + b.dataset.shotSave + '"]').forEach(i => {
@@ -6026,358 +5623,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       const nb = bar.querySelector('#newProjBtn');
       if (nb) nb.onclick = newProjectDialog;
       const lb = bar.querySelector('#loginBtn'); if (lb) lb.onclick = () => loginDialog();
-      const ob = bar.querySelector('#logoutBtn'); if (ob) ob.onclick = () => logout().then(() => { const b2 = document.getElementById('adminBar'); if (b2) b2.remove(); showLoginGate(); });
+      const ob = bar.querySelector('#logoutBtn'); if (ob) ob.onclick = () => logout().then(ok => { if (!ok) return; const b2 = document.getElementById('adminBar'); if (b2) b2.remove(); showLoginGate(); });
     }
   }
 
   /** 强制登录门：未登录时背景虚化暗化、不可交互，中央深色登录卡（与系统 UI 一致）。
    *  密码错在卡片内提示不刷新；登录成功移除遮罩并 reload 数据。 */
-  function showLoginGate() {
-    NEED_LOGIN = true;
-    const bb = document.getElementById('backendBanner'); if (bb) bb.remove();
-    if (document.getElementById('loginGate')) return;
-    if (!document.getElementById('loginGateStyle')) {
-      const st = document.createElement('style');
-      st.id = 'loginGateStyle';
-      st.textContent = `
-        #loginGate{position:fixed;inset:0;z-index:2000;display:grid;place-items:center;
-          background:rgba(8,10,14,.55);backdrop-filter:blur(14px) saturate(.8);
-          -webkit-backdrop-filter:blur(14px) saturate(.8)}
-        #loginGate .lg-card{width:min(380px,calc(100vw - 40px));box-sizing:border-box;
-          background:var(--panel,#171a21);border:1px solid var(--line,rgba(255,255,255,.12));
-          border-radius:16px;padding:28px 26px 24px;color:var(--txt,#e8eaf0);
-          box-shadow:0 24px 64px rgba(0,0,0,.55)}
-        #loginGate h3{margin:0 0 4px;font-size:17px}
-        #loginGate .lg-sub{font-size:12.5px;color:var(--txt2,#9aa3b2);margin-bottom:8px}
-        #loginGate label{display:block;font-size:11.5px;color:var(--txt2,#9aa3b2);margin:12px 0 5px}
-        #loginGate .input{width:100%;box-sizing:border-box;background:var(--panel2,#0f1216);
-          border:1px solid var(--line,rgba(255,255,255,.12));border-radius:9px;padding:10px 12px;
-          color:var(--txt,#e8eaf0);font-size:13.5px;font-family:inherit;outline:none}
-        #loginGate .input:focus{border-color:rgba(140,175,255,.55)}
-        #loginGate .lg-err{display:none;margin-top:12px;padding:8px 11px;border-radius:8px;font-size:12px;
-          background:rgba(226,105,95,.10);border:1px solid rgba(226,105,95,.35);color:#f0b6b0}
-        #loginGate .lg-btn{width:100%;margin-top:18px;padding:11px;border:0;border-radius:10px;
-          font-size:14px;cursor:pointer}
-        body.login-locked{overflow:hidden}
-      `;
-      document.head.appendChild(st);
-    }
-    const el = document.createElement('div');
-    el.id = 'loginGate';
-    el.innerHTML = `<div class="lg-card">
-        <h3>🔑 登录</h3>
-        <div class="lg-sub">AI 视频与漫剧工作台 · 使用管理员分配的账号登录</div>
-        <label for="lgUser">用户名</label>
-        <input class="input" id="lgUser" placeholder="输入用户名" autocomplete="username">
-        <label for="lgPwd">密码</label>
-        <input class="input" id="lgPwd" type="password" placeholder="输入密码" autocomplete="current-password">
-        <div class="lg-err" id="lgErr"></div>
-        <button class="btn btn-primary lg-btn" id="lgBtn">登录</button>
-      </div>`;
-    document.body.appendChild(el);
-    document.body.classList.add('login-locked');
-    const err = el.querySelector('#lgErr');
-    const submit = async () => {
-      const username = el.querySelector('#lgUser').value.trim();
-      const password = el.querySelector('#lgPwd').value;
-      if (!username || !password) { err.style.display = 'block'; err.textContent = '请输入用户名和密码'; return; }
-      const btn = el.querySelector('#lgBtn');
-      btn.disabled = true; btn.textContent = '登录中…';
-      try {
-        const lr = await api('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) });
-        setPaidEnabled(lr.paid_enabled); PAID_STATE_LOADED = true;
-        NEED_LOGIN = false;
-        const bb = document.getElementById('backendBanner'); if (bb) bb.remove();
-        el.remove();
-        document.body.classList.remove('login-locked');
-        notify('登录成功 ✓');
-        const bar = document.getElementById('adminBar'); if (bar) bar.remove();
-        if (VIDEO_MODE) videoLanding(); else if (SHORT_MODE) shortLanding(); else reload();
-        cvPaintRecords();   // 切账号后按当前账号重拉创作记录，不能残留上一账号卡片
-      } catch (e) {
-        err.style.display = 'block';
-        err.textContent = '登录失败：' + e.message;
-        btn.disabled = false; btn.textContent = '登录';
-      }
-    };
-    el.querySelector('#lgBtn').onclick = submit;
-    el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
-    setTimeout(() => { try { el.querySelector('#lgUser').focus(); } catch (e) {} }, 30);
-  }
-  const loginDialog = showLoginGate;
-
-  async function logout() {
-    try { await api('/api/logout', { method: 'POST' }); } catch (e) {}
-    const box = cvEl('cvResults'); if (box) box.innerHTML = '';   // 登出即清创作卡片，防下一账号看到上一账号作品
-  }
-
-  /** 右上角「万」头像菜单：当前账号 / 账号管理（仅管理员）/ 退出登录。 */
-  async function accountMenu() {
-    let sess = { authed: false };
-    try { sess = await api('/api/session'); } catch (e) {}
-    if (!sess.authed) { loginDialog(); return; }
-    setPaidEnabled(sess.paid_enabled); PAID_STATE_LOADED = true;
-    const old = document.getElementById('accountMenu');
-    if (old) { old.remove(); return; }
-    const m = document.createElement('div');
-    m.id = 'accountMenu';
-    m.style.cssText = 'position:fixed;top:52px;right:16px;z-index:999;min-width:210px;padding:10px;' +
-      'border:1px solid rgba(255,255,255,.12);border-radius:12px;background:#171a21;color:#e8eaf0;' +
-      'box-shadow:0 12px 32px rgba(0,0,0,.45);font-size:13px';
-    m.innerHTML = `<div style="padding:4px 8px 8px;border-bottom:1px solid rgba(255,255,255,.08)">
-        <b>${esc(sess.username)}</b> <span style="color:#9aa3b2">${sess.role === 'admin' ? '管理员' : '普通账号'}</span>
-        <div style="margin-top:4px;color:${sess.paid_enabled === false ? '#ff8a8e' : '#9aa3b2'}">付费功能：${sess.role === 'admin' ? '允许（管理员永远允许）' : (sess.paid_enabled === false ? '未开通（Muse ¥0 可用）' : '已开通')}</div></div>
-      ${sess.role === 'admin' ? '<button class="btn btn-ghost btn-sm" id="acctAdminBtn" style="display:block;width:100%;text-align:left;margin-top:6px">👥 账号管理</button>' : ''}
-      <button class="btn btn-ghost btn-sm" id="acctLogoutBtn" style="display:block;width:100%;text-align:left;margin-top:6px">退出登录</button>`;
-    document.body.appendChild(m);
-    const ab = m.querySelector('#acctAdminBtn');
-    if (ab) ab.onclick = () => { m.remove(); accountAdminDialog(); };
-    m.querySelector('#acctLogoutBtn').onclick = () => { m.remove(); logout().then(() => { const b2 = document.getElementById('adminBar'); if (b2) b2.remove(); showLoginGate(); }); };
-    setTimeout(() => document.addEventListener('click', function h(ev) {
-      if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('click', h); }
-    }), 0);
-  }
-
-  /** 绑定右上角头像。必须独立于项目数据加载：未选项目/未登录时 reload() 提前返回，
-   *  若只在 enhanceHome 里绑，首页点头像会毫无反应。脚本初始化即绑，enhanceHome 兜底重绑。 */
-  function bindAccountAvatar() {
-    const av = document.getElementById('accountAvatar');
-    if (av && !av.dataset.bound) { av.dataset.bound = '1'; av.onclick = () => accountMenu(); }
-  }
-
-  /** 账号管理面板（仅管理员）：每行直接操作——付费功能开关/改密码/改级别/删除，
-   *  底部新增账号。付费切换即调 PUT /api/admin/users/{username}/paid 并刷新列表；
-   *  管理员行付费开关禁用并说明；自己/最后一个管理员的降级与删除禁用并说明。 */
-  async function accountAdminDialog() {
-    let list = [], me = '';
-    try {
-      list = await api('/api/admin/users');
-      me = (await api('/api/session')).username || '';
-    } catch (e) { notify(e.message); return; }
-    const old = document.getElementById('accountAdmin');
-    if (old) old.remove();
-    const el = document.createElement('div');
-    el.className = 'modal on';
-    el.id = 'accountAdmin';
-    el.innerHTML = '<div class="box" style="width:min(720px,100%)">' +
-      '<h3>👥 账号管理</h3>' +
-      '<div class="sub">每行可直接改密码、改级别、删除，或开关付费功能：关闭后该账号所有付费 API 生成' +
-      '（创作页/工作室/节点/画布/商品短剧）都会被服务端拦截，Muse ¥0 通道仍可用。管理员永远允许。' +
-      '用户名不能改名（项目归属以用户名为键）。</div>' +
-      '<div id="acctList"></div>' +
-      '<div class="cf-actions">' +
-      '<button class="btn btn-ghost" data-acct="add" style="margin-right:auto">➕ 新增账号</button>' +
-      '<button class="btn btn-primary" data-acct="close">关闭</button></div></div>';
-    document.body.appendChild(el);
-    const listEl = el.querySelector('#acctList');
-    const paint = () => {
-      if (!list.length) {
-        listEl.innerHTML = '<div class="hint">暂无账号</div>';
-        return;
-      }
-      listEl.innerHTML = list.map(u => {
-        const isAdmin = u.role === 'admin';
-        const allowed = u.paid_enabled !== false;
-        const tag = allowed
-          ? '<span style="background:rgba(79,241,193,.14);color:#4ff1c1;border-radius:999px;padding:2px 9px;font-size:11.5px">付费功能：允许</span>'
-          : '<span style="background:rgba(226,105,95,.16);color:#ff9d94;border-radius:999px;padding:2px 9px;font-size:11.5px">付费功能：禁止</span>';
-        const btn = isAdmin
-          ? '<button class="btn btn-ghost btn-sm" disabled title="管理员账号的付费功能永远允许，不能关闭">管理员不可关</button>'
-          : '<button class="btn ' + (allowed ? 'btn-ghost' : 'btn-primary') + ' btn-sm" data-paid-toggle="' +
-            esc(u.username) + '" data-next="' + (allowed ? '0' : '1') + '">' +
-            (allowed ? '关闭付费功能' : '开通付费功能') + '</button>';
-        const adminCount = list.filter(x => x.role === 'admin').length;
-        const isSelf = u.username === me;
-        const lastAdmin = isAdmin && adminCount <= 1;
-        const roleDis = isSelf || lastAdmin;
-        const roleTitle = isSelf ? '不能把自己降级' : (lastAdmin ? '不能降级最后一个管理员' : '');
-        const delDis = isSelf || lastAdmin;
-        const delTitle = isSelf ? '不能删除自己' : (lastAdmin ? '不能删除最后一个管理员' : '');
-        const act = (name, label, dis, title) =>
-          '<button class="btn btn-ghost btn-sm" data-acct-action="' + name +
-          '" data-username="' + esc(u.username) + '"' +
-          (dis ? ' disabled title="' + title + '"' : '') + '>' + label + '</button>';
-        const actions = act('password', '改密码', false, '') +
-          act('role', isAdmin ? '降为普通' : '升为管理员', roleDis, roleTitle) +
-          act('delete', '删除', delDis, delTitle);
-        return '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;' +
-          'padding:9px 2px;border-bottom:1px solid rgba(255,255,255,.07)">' +
-          '<b>' + esc(u.username) + (isSelf ? '（我）' : '') + '</b>' +
-          '<span style="color:#9aa3b2;font-size:12px">' + (isAdmin ? '管理员' : '普通账号') + '</span>' +
-          tag + '<span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">' +
-          btn + actions + '</span></div>';
-      }).join('');
-      listEl.querySelectorAll('[data-paid-toggle]').forEach(b => {
-        b.onclick = async () => {
-          const username = b.dataset.paidToggle;
-          const next = b.dataset.next === '1';
-          b.disabled = true;
-          b.textContent = '切换中…';
-          try {
-            await api('/api/admin/users/' + encodeURIComponent(username) + '/paid',
-              { method: 'PUT', body: JSON.stringify({ paid_enabled: next }) });
-            list = await api('/api/admin/users');
-            paint();
-            notify((next ? '已开通 ' : '已关闭 ') + username + ' 的付费功能 ✓');
-          } catch (e) {
-            paint();
-            notify('权限切换失败：' + e.message);
-          }
-        };
-      });
-      listEl.querySelectorAll('[data-acct-action]').forEach(b => {
-        b.onclick = async () => {
-          const u = list.find(x => x.username === b.dataset.username);
-          if (!u) return;
-          close();
-          let r = '';
-          if (b.dataset.acctAction === 'password') r = await accountPasswordForm(u, u.username === me);
-          else if (b.dataset.acctAction === 'role') await accountRoleForm(u);
-          else await accountDeleteForm(u);
-          if (r === 'self') { notify('自己的密码已修改，请用新密码重新登录'); location.reload(); return; }
-          accountAdminDialog();  // 操作完回列表，状态一眼可见（取消也回）
-        };
-      });
-    };
-    paint();
-    const close = () => { document.removeEventListener('keydown', onKey, true); el.remove(); };
-    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
-    document.addEventListener('keydown', onKey, true);
-    el.onclick = (e) => { if (e.target === el) close(); };
-    el.querySelector('[data-acct="close"]').onclick = close;
-    el.querySelector('[data-acct="add"]').onclick = async () => {
-      close();
-      await accountAddForm();
-      accountAdminDialog();  // 操作完回列表，状态一眼可见（取消也回）
-    };
-  }
-
-  /** 新增账号：用户名/密码/级别/付费功能初始开关，重名服务端明确报错。 */
-  async function accountAddForm() {
-    const v = await appForm({
-      icon: '➕', title: '新增账号',
-      sub: '用户名创建后不能改名（项目归属以用户名为键），请一次填对。',
-      fields: [
-        { key: 'username', label: '用户名', placeholder: '新账号用户名' },
-        { key: 'pwd', label: '密码', type: 'password', placeholder: '设置登录密码' },
-        { key: 'pwd2', label: '确认密码', type: 'password', placeholder: '再输入一次' },
-        { key: 'role', label: '级别', type: 'select', value: 'user',
-          options: [{ value: 'user', label: '普通账号' }, { value: 'admin', label: '管理员' }] },
-        { key: 'paid', label: '付费功能', type: 'select', value: '1',
-          options: [{ value: '1', label: '允许' }, { value: '0', label: '禁止（Muse ¥0 仍可用）' }] }
-      ],
-      okText: '创建账号',
-      validate: x => (!x.username.trim() ? '请输入用户名'
-        : (!x.pwd ? '请输入密码' : (x.pwd !== x.pwd2 ? '两次输入的密码不一致' : '')))
-    });
-    if (!v) return;
-    try {
-      await api('/api/admin/users', { method: 'POST', body: JSON.stringify({
-        username: v.username.trim(), password: v.pwd, role: v.role,
-        paid_enabled: v.paid === '1' }) });
-      notify('账号「' + v.username.trim() + '」已创建 ✓');
-    } catch (e) { notify('新增账号失败：' + e.message); }
-  }
-
-  /** 改密码：管理员改任意账号；改自己须验当前密码。改完旧会话失效。
-   *  返回 'self' 表示改的是自己（当前会话已失效，调用方刷新回登录）。 */
-  async function accountPasswordForm(u, isSelf) {
-    const fields = [];
-    if (isSelf) fields.push({ key: 'cur', label: '当前密码', type: 'password', placeholder: '验证身份' });
-    fields.push(
-      { key: 'pwd', label: '新密码', type: 'password', placeholder: '设置新密码' },
-      { key: 'pwd2', label: '确认新密码', type: 'password', placeholder: '再输入一次' });
-    const v = await appForm({
-      icon: '🔑', title: '改密码：' + u.username,
-      sub: '改完后该账号在所有设备上的旧登录都会失效，须用新密码重新登录。',
-      fields, okText: '保存新密码',
-      validate: x => ((isSelf && !x.cur) ? '请输入当前密码'
-        : (!x.pwd ? '请输入新密码' : (x.pwd !== x.pwd2 ? '两次输入的新密码不一致' : '')))
-    });
-    if (!v) return '';
-    try {
-      await api('/api/admin/users/' + encodeURIComponent(u.username) + '/password',
-        { method: 'POST', body: JSON.stringify({
-          password: v.pwd, current_password: isSelf ? v.cur : null }) });
-      notify('「' + u.username + '」密码已修改，旧登录已失效 ✓');
-      return isSelf ? 'self' : 'done';
-    } catch (e) { notify('改密码失败：' + e.message); return ''; }
-  }
-
-  /** 改级别：普通 ↔ 管理员，确认弹窗说明影响；护栏服务端同样拦截。 */
-  async function accountRoleForm(u) {
-    const toAdmin = u.role !== 'admin';
-    const ok = await appConfirm({
-      icon: '🎚️', title: (toAdmin ? '升为管理员：' : '降为普通账号：') + u.username,
-      message: toAdmin
-        ? '升为管理员后：可见全部项目、可管理账号、付费功能永远允许。立即生效。'
-        : '降为普通账号后：只能看自己的项目、不能管理账号，付费功能按原开关判定（当前' +
-          (u.paid_enabled === false ? '禁止' : '允许') + '）。立即生效。',
-      okText: toAdmin ? '升为管理员' : '降为普通账号'
-    });
-    if (!ok) return;
-    try {
-      await api('/api/admin/users/' + encodeURIComponent(u.username) + '/role',
-        { method: 'PUT', body: JSON.stringify({ role: toAdmin ? 'admin' : 'user' }) });
-      notify('「' + u.username + '」已' + (toAdmin ? '升为管理员' : '降为普通账号') + ' ✓');
-    } catch (e) { notify('改级别失败：' + e.message); }
-  }
-
-  /** 删除账号：二次确认点名账号；项目数据不随账号删除。 */
-  async function accountDeleteForm(u) {
-    const ok = await appConfirm({
-      icon: '🗑️', title: '删除账号：' + u.username, danger: true,
-      message: '删除后「' + u.username + '」不能再登录，已登录会话立即失效。' +
-        '其项目数据不会随账号删除，项目归属仍记在该用户名下，管理员仍可查看和管理。',
-      okText: '删除账号'
-    });
-    if (!ok) return;
-    try {
-      await api('/api/admin/users/' + encodeURIComponent(u.username), { method: 'DELETE' });
-      notify('账号「' + u.username + '」已删除 ✓');
-    } catch (e) { notify('删除账号失败：' + e.message); }
-  }
-
-  /** 新建项目对话框：一次收完 4 个字段 → POST /api/projects → 跳转。 */
-  async function newProjectDialog() {
-    const v = await appForm({
-      icon: '➕',
-      title: '新建项目',
-      sub: '项目会建在 projects/<ID>/ 下，五份 Markdown 由阶段引擎生成',
-      okText: '创建',
-      fields: [
-        { key: 'id', label: '项目 ID', placeholder: 'minsu_xm', hint: '英文小写短名，只能含字母 / 数字 / 下划线 / 短横线，创建后不可改' },
-        { key: 'title', label: '项目标题', placeholder: '厦门环岛海景民宿', hint: '显示在项目卡片和工具栏上' },
-        {
-          key: 'aspect', label: '画幅', type: 'select', value: '9:16',
-          options: [{ value: '9:16', label: '9:16 竖屏（抖音/小红书）' }, { value: '16:9', label: '16:9 横屏（B站/YouTube）' }]
-        },
-        { key: 'target', label: '单集目标时长（秒）', type: 'number', value: '22', hint: '4–15 秒/镜的整数时长，整集会按这个总时长排镜头' }
-      ],
-      validate: x => {
-        if (!x.id) return '项目 ID 不能为空';
-        if (!/^[a-z0-9_-]+$/.test(x.id)) return 'ID 只允许小写字母 / 数字 / 下划线 / 短横线';
-        if (!x.title) return '项目标题不能为空';
-        const t = parseInt(x.target, 10);
-        if (!t || t < 4 || t > 300) return '目标时长请填 4–300 之间的整数';
-        return '';
-      }
-    });
-    if (!v) return;
-    try {
-      const created = await api('/api/projects', {
-        method: 'POST',
-        body: JSON.stringify({
-          id: v.id, title: v.title,
-          aspect: v.aspect || '9:16',
-          target_seconds: parseInt(v.target, 10) || 22
-        })
-      });
-      notify(`项目 ${created.id} 已创建 ✓`);
-      location.search = '?p=' + created.id;
-    } catch (e) { notify('创建失败：' + e.message); }
-  }
-
   /* ---------------- 样式 ---------------- */
   /** 注入接线专用样式（徽标 / 未接线灰化 / 错误条），只在首次注入。 */
   function ensureStyle() {
@@ -8190,8 +7441,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const status = panel.querySelector('[data-pd-doc-status]');
     if (!view || !editor || !ta || !saveBtn || !cancelBtn) return;
     panel.dataset.pdDocBound = '1';  // 元素齐了才算绑好，缺元素不占位锁死
+    // 切到新项目/剧集/文档后旧编辑态不恢复：清掉残留，面板显示新项目原文
+    if (_pdDocEdit && !_pdDocEditFor(doc, ep)) _pdDocEdit = null;
     const syncState = () => {
-      if (!_pdDocEdit || _pdDocEdit.doc !== doc) return;
+      if (!_pdDocEditFor(doc, ep)) return;
       _pdDocEdit.current = ta.value;
       _pdDocEdit.dirty = ta.value !== _pdDocEdit.original;
       saveBtn.disabled = !_pdDocEdit.dirty;
@@ -8214,7 +7467,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       ta.focus();
     };
     const enterEdit = async () => {
-      if (_pdDocEdit && _pdDocEdit.doc === doc) {
+      if (_pdDocEditFor(doc, ep)) {
         // 重渲染后编辑器被重置为隐藏、编辑态还在：恢复显示（含未保存内容），
         // 不能只 focus 隐藏文本域让点击看起来没反应
         if (editor.style.display === 'none') {
@@ -8226,24 +7479,28 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       }
       // 先用内存快照立刻打开编辑器给可见反馈，再后台拉全文校准；
       // 接口慢/挂时点击也不能毫无反应
-      let content = (window.__REAL__ && window.__REAL__.docs || {})[doc] || '';
-      let mtime = ((window.__REAL__ && window.__REAL__.doc_mtimes) || {})[doc] || 0;
-      _pdDocEdit = { doc, original: content, current: content, mtime,
-        dirty: false, promptedMtime: null };
+      const pidAtOpen = PID;
+      let content = (window.__REAL__ && window.__REAL__.pid === pidAtOpen &&
+        window.__REAL__.docs || {})[doc] || '';
+      let mtime = ((window.__REAL__ && window.__REAL__.pid === pidAtOpen &&
+        window.__REAL__.doc_mtimes) || {})[doc] || 0;
+      _pdDocEdit = { pid: pidAtOpen, ep, doc, original: content, current: content,
+        mtime, dirty: false, promptedMtime: null, save: null };
       ta.value = content;
+      if (panel.__pdSaveEdit) _pdDocEdit.save = panel.__pdSaveEdit;
       showEditor();
       if (!content) notify('直接粘贴全部内容，保存后即可进下一步');
       try {
-        const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
+        const fresh = await api('/api/projects/' + encodeURIComponent(pidAtOpen) +
           '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
         // 拉全文期间用户已开始改：不覆盖输入，只校准 mtime 基线
-        if (_pdDocEdit && _pdDocEdit.doc === doc && !_pdDocEdit.dirty) {
+        if (_pdDocEditFor(doc, ep) && !_pdDocEdit.dirty) {
           _pdDocEdit.original = fresh.content || '';
           _pdDocEdit.current = _pdDocEdit.original;
           _pdDocEdit.mtime = fresh.mtime || 0;
           ta.value = _pdDocEdit.original;
           syncState();
-        } else if (_pdDocEdit && _pdDocEdit.doc === doc) {
+        } else if (_pdDocEditFor(doc, ep)) {
           _pdDocEdit.mtime = fresh.mtime || 0;
         }
       } catch (e) { /* 拉不到就用内存快照，保存时 mtime 冲突会拦截 */ }
@@ -8252,10 +7509,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       el.addEventListener('click', enterEdit);
     });
     panel.__pdEnterEdit = enterEdit;
-    if (_pdDocEdit && _pdDocEdit.doc === doc) enterEdit();  // 重渲染后恢复编辑态
+    if (_pdDocEditFor(doc, ep)) enterEdit();  // 同项目重渲染后恢复编辑态；跨项目不恢复
     ta.addEventListener('input', syncState);
     cancelBtn.onclick = async () => {
-      if (_pdDocEdit && _pdDocEdit.dirty) {
+      if (_pdDocEditFor(doc, ep) && _pdDocEdit.dirty) {
         const ok = await appConfirm({ icon: '✏️', title: '放弃未保存改动？',
           message: doc + ' 有未保存的改动，取消编辑会丢弃这些改动，恢复原文。',
           okText: '放弃改动', cancelText: '继续编辑', danger: true });
@@ -8263,20 +7520,25 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       }
       exitEdit();
     };
-    saveBtn.onclick = async () => {
-      if (!_pdDocEdit || _pdDocEdit.doc !== doc) return;
+    const saveEdit = async (opts) => {
+      if (!_pdDocEditFor(doc, ep)) {
+        notify('项目已切换，未保存到新项目；请回原项目重新打开再编辑');
+        return false;
+      }
+      const editPid = _pdDocEdit.pid;
       const content = ta.value;
       if (!content.trim()) {
-        return notify('内容为空，已拦截：不要存空文档覆盖 ' + doc + '，粘贴正文后再保存');
+        notify('内容为空，已拦截：不要存空文档覆盖 ' + doc + '，粘贴正文后再保存');
+        return false;
       }
-      if (content === _pdDocEdit.original) return notify('无改动，不用保存');
+      if (content === _pdDocEdit.original) { notify('无改动，不用保存'); return false; }
       saveBtn.disabled = true;
       try {
         if (doc === '视频提示词.md') {
           // 保存前轻校验：复用上传预览解析（只解析不落盘），0 段警告确认
           const fd = new FormData();
           fd.append('file', new Blob([content], { type: 'text/markdown' }), '视频提示词.md');
-          const pv = await api('/api/projects/' + encodeURIComponent(PID) +
+          const pv = await api('/api/projects/' + encodeURIComponent(editPid) +
             '/product-drama/segment-prompts/preview-upload?ep=' + encodeURIComponent(ep),
             { method: 'POST', body: fd, headers: {} });
           if (!pv.segment_count) {
@@ -8286,7 +7548,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                   '支持「段 N｜标题」「段N」「小节N（约Xs）」纯文本或「## 段 N｜场 M｜场景 · 标题」') +
                 '。保存后④设定图与⑤段卡片将无段可用。仍要保存吗？',
               okText: '仍要保存', cancelText: '返回修改', danger: true });
-            if (!go) { syncState(); return; }
+            if (!go) { syncState(); return false; }
           } else if ((pv.duration_mismatches || []).length) {
             notify('解析到 ' + pv.segment_count + ' 段，⏱ 段头/分镜时长不一致：' +
               pv.duration_mismatches.slice(0, 3).map(x => x.label + ' 段头' +
@@ -8298,11 +7560,11 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               ' 条格式问题，保存后到⑤顶部看详情');
           }
         }
-        const r = await api('/api/projects/' + encodeURIComponent(PID) +
+        const r = await api('/api/projects/' + encodeURIComponent(editPid) +
           '/nodes/text?ep=' + encodeURIComponent(ep),
           { method: 'PUT', body: JSON.stringify({ name: doc, content,
             expected_mtime: _pdDocEdit.mtime }) });
-        if (window.__REAL__ && window.__REAL__.pid === PID && window.__REAL__.docs) {
+        if (window.__REAL__ && window.__REAL__.pid === editPid && window.__REAL__.docs) {
           window.__REAL__.docs[doc] = content;
           if (window.__REAL__.doc_mtimes) window.__REAL__.doc_mtimes[doc] = r.mtime;
         }
@@ -8315,7 +7577,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 ' 段头' + x.header_seconds + 's/分镜' + x.shot_seconds + 's').join('、') +
               '），在③横幅点「一键同步段头」，⑤生成前会拦截不一致段'
             : '，下游已有产物标过期，可进下一步'));
-        await reload();
+        if (!opts || opts.reloadAfter !== false) await reload();
+        return true;
       } catch (e) {
         syncState();
         if (e.status === 409) {
@@ -8325,7 +7588,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             okText: '载入新版', cancelText: '保留编辑' });
           if (loadNew) {
             try {
-              const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
+              const fresh = await api('/api/projects/' + encodeURIComponent(editPid) +
                 '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
               _pdDocEdit.original = fresh.content || '';
               _pdDocEdit.mtime = fresh.mtime || 0;
@@ -8335,7 +7598,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
             } catch (e2) { notify('载入新版失败：' + e2.message); }
           } else {
             try {
-              const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
+              const fresh = await api('/api/projects/' + encodeURIComponent(editPid) +
                 '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
               _pdDocEdit.mtime = fresh.mtime || 0;
             } catch (e2) { /* 拿不到新 mtime 就保持原值，下次保存再冲突提示 */ }
@@ -8344,12 +7607,17 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         } else {
           notify('保存失败：' + e.message);
         }
+        return false;
       }
     };
+    panel.__pdSaveEdit = saveEdit;
+    if (_pdDocEditFor(doc, ep)) _pdDocEdit.save = saveEdit;
+    saveBtn.onclick = () => saveEdit();
     if (!window.__pdDocUnloadBound) {
       window.__pdDocUnloadBound = true;
       window.addEventListener('beforeunload', (e) => {
-        if (_pdDocEdit && _pdDocEdit.dirty) { e.preventDefault(); e.returnValue = ''; }
+        if ((_pdDocEdit && _pdDocEdit.dirty) ||
+            (_nodeTextEdit && _nodeTextEdit.dirty)) { e.preventDefault(); e.returnValue = ''; }
       });
     }
   }
@@ -10958,15 +10226,30 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           } else if (forcePick) {
             // 显式换项目按钮 — 弹选择器
             _openProjectPicker(id, rememberedOk ? rememberedPid : null); return;
+          } else if (urlPidOk && PID && urlPid !== PID) {
+            // URL 项目与当前项目不同 = 切项目：未保存改动先三选，取消则留在原项目
+            (async () => {
+              if (!(await _confirmLeavePdDocEdit(urlPid))) return;
+              if (!(await _confirmLeaveNodeText(urlPid))) return;
+              state.projects[id] = urlPid;
+              PID = urlPid; window.__REAL__ = { pid: null };
+              await reload(); showPage(id, { _skipPick: true });
+            })();
+            return;
           } else if (urlPidOk) {
             // URL 里的项目确实属于本工作室（从项目列表入口 / 带 studio 参数进来）→ 直接进
             state.projects[id] = urlPid;
           } else if (rememberedOk && rememberedPid) {
-            // 本工作室上次用的项目仍属于本工作室 — 直接用，不弹选择器
-            PID = rememberedPid; window.__REAL__ = { pid: null };
-            const qs = new URLSearchParams(location.search); qs.set('pid', rememberedPid); qs.set('studio', id);
-            history.replaceState(null, '', location.pathname + '?' + qs.toString());
-            reload().then(() => showPage(id, { _skipPick: true }));
+            // 本工作室上次用的项目仍属于本工作室 — 直接用，不弹选择器；
+            // 与当前项目不同时同样先过未保存守卫，取消切换留在原项目
+            (async () => {
+              if (!(await _confirmLeavePdDocEdit(rememberedPid))) return;
+              if (!(await _confirmLeaveNodeText(rememberedPid))) return;
+              PID = rememberedPid; window.__REAL__ = { pid: null };
+              const qs = new URLSearchParams(location.search); qs.set('pid', rememberedPid); qs.set('studio', id);
+              history.replaceState(null, '', location.pathname + '?' + qs.toString());
+              await reload(); showPage(id, { _skipPick: true });
+            })();
             return;
           } else {
             // 当前项目不属于本工作室（或没有记忆）→ 弹选择器，清掉跨工作室的记忆
@@ -11020,13 +10303,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       if (typeof window.jump === 'function' && !window.__jumpFreshPatched) {
         const _origJump = window.jump;
         window.jump = async function (k, step) {
-          if (_pdDocEdit && _pdDocEdit.dirty) {
-            const ok = await appConfirm({ icon: '✏️', title: '有未保存改动',
-              message: _pdDocEdit.doc + ' 正在编辑且未保存，切换步骤会丢弃这些改动。确定离开吗？',
-              okText: '放弃改动离开', cancelText: '留在本步保存', danger: true });
-            if (!ok) return;
-            _pdDocEdit = null;
-          }
+          const curStep = (typeof state !== 'undefined' && state.step && state.step[k]) || 1;
+          if (step !== curStep && !(await _confirmLeavePdDocEdit(null, '切换步骤'))) return;
           _origJump(k, step); refreshDocsIfStale();
         };
         window.__jumpFreshPatched = true;
@@ -11147,6 +10425,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       const pid = new URLSearchParams(location.search).get('pid');
       const proj = pid && list.find(x => x.id === pid);
       if (proj && isDrama10Project(proj)) {
+        if (PID && pid !== PID) { _pdDocEdit = null; _nodeTextEdit = null; }
         PID = pid;
         if (typeof state !== 'undefined' && state.projects) state.projects.product = pid;
         await reload();

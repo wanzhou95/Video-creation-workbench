@@ -16,6 +16,7 @@ import pytest
 from app import create_video, media, nodes, product_drama
 from app.config import settings
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -88,7 +89,7 @@ def test_creation_image_label_and_price():
 
 
 def test_frontend_dropdowns_default_seedream():
-    adapter = (ROOT / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     # 节点图片创作下拉：火山第一项（默认选中）且标注价格，MiniMax 不再打头
     assert ("'<option value=\"volcengine\">火山 Seedream-5.0-flash · ¥0.12/张</option>"
             "<option value=\"siliconflow\">硅基流动 Kolors/Kontext</option>"

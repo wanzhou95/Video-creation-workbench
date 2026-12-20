@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from app import product_drama as pd
 from app.project import Project
 from tests.test_product_drama_segments import DOC
+from app.tests._adapter_src import adapter_source
 
 READY = ["s1_街道.jpg", "01_小林.jpg"]   # DOC 清单中两张就绪
 MISSING = "_ref_product.png"             # DOC 清单中缺图
@@ -118,8 +119,7 @@ def test_assets_zip_route_and_isolation(client):
 
 
 def test_frontend_download_wiring():
-    adapter = (Path(__file__).resolve().parent.parent
-               / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     # 单张：仅已就绪渲染，dl_name=卡片显示文件名
     assert "pdAssetDownloadBtn" in adapter
     assert "a.exists && a.path" in adapter

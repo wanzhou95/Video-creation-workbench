@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import media, product_drama, styles
 from app.config import settings
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 PROMPTS = (
     "## 段 1｜场 1｜城市路口 · 路口救人\n\n"
@@ -110,8 +111,7 @@ def test_batch_and_single_use_summarized_prompt(tmp_path, monkeypatch):
 
 
 def test_frontend_prompt_note_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    adapter = adapter_source()
     assert "prompt_note" in adapter
     assert "提示词已按人物表+③段提示词总结" in adapter
     assert "已填入 ' + file + ' 的总结提示词" in adapter
@@ -210,8 +210,7 @@ def test_empty_prompt_batch_skip_and_single_block(tmp_path, monkeypatch):
 
 
 def test_frontend_incomplete_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web"
-               / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "prompt_incomplete" in adapter
     assert "allow_incomplete" in adapter
     assert "提示词不完整" in adapter
@@ -401,8 +400,7 @@ def test_asset_skip_batch_and_segment_degrade(tmp_path, monkeypatch):
     assert seg["missing_optional"][0]["reason"] == "skip_generate"
     product_drama.set_asset_skip(p, "EP001", "s3_卫生院.jpg", False)
     assert product_drama.assets_status(p, "EP001")["missing"]
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-          ).read_text(encoding="utf-8")
+    js = adapter_source()
     assert "pdAssetMoreHtml" in js and "data-pd-asset-skip" in js
     assert "data-asset-btn-row" in js and "更多 ▾" not in js
     assert "恢复挂载" in js and "移除挂载" in js
