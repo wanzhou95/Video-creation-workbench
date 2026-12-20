@@ -176,3 +176,41 @@ def test_frontend_click_edit_wiring():
     assert "white-space:pre-wrap;overflow-wrap:anywhere" in html
     assert "white-space:pre-wrap;overflow-wrap:anywhere" in js
     assert "white-space:pre\">" not in html
+
+
+def test_frontend_edit_state_bound_to_project():
+    """编辑态跨项目残留回归（2026-12-20 团2③编辑中切项目仍显示旧项目）：
+    ①②③编辑态绑定 pid/ep/doc，同名文档跨项目不恢复、保存只认绑定项目；
+    切项目/切步骤/删项目/登出有未保存改动三选（保存/放弃/取消）；
+    人物表/提示词双框弹窗捕获打开时项目；节点文本同口径。"""
+    js = adapter_source()
+    # 编辑态绑定与匹配判定
+    assert "_pdDocEdit = { pid: pidAtOpen, ep, doc" in js
+    assert "_pdDocEditFor = (doc, ep)" in js
+    assert "_pdDocEdit.pid === PID" in js
+    # 跨项目残留清掉、不恢复旧内容
+    assert "跨项目残留编辑态直接清" in js
+    assert "切到新项目/剧集/文档后旧编辑态不恢复" in js
+    assert "同项目重渲染后恢复编辑态；跨项目不恢复" in js
+    # 保存目标只认绑定项目，绝不保存到新项目
+    assert "const editPid = _pdDocEdit.pid" in js
+    assert "项目已切换，未保存到新项目" in js
+    # 切换守卫三选 + 各切换入口接线
+    assert "_confirmLeavePdDocEdit" in js
+    assert "extraAction: { label: '放弃改动' + act }" in js
+    assert "保存并' + act" in js and "取消' + act" in js
+    assert "_confirmLeavePdDocEdit(pid)" in js          # 项目选择器/项目列表
+    assert "_confirmLeavePdDocEdit(urlPid)" in js       # showPage URL 项目
+    assert "_confirmLeavePdDocEdit(rememberedPid)" in js  # showPage 记忆项目
+    assert "_confirmLeavePdDocEdit(null, '切换步骤')" in js
+    assert "_confirmLeavePdDocEdit(null, '删除项目')" in js
+    assert "__confirmLeavePdDocEdit(null, '退出登录')" in js
+    # 人物表/双框弹窗捕获打开时项目
+    assert "const pidAtOpen = PID" in js
+    assert "人物表未保存到新项目" in js
+    assert "const pidAtBind = PID" in js
+    assert "差异框未保存到新项目" in js
+    # 节点文本同口径：绑定 pid/ep/doc + 切换守卫
+    assert "_nodeTextEdit = { pid: PID, ep: d.episode, doc: doc.name" in js
+    assert "_confirmLeaveNodeText" in js
+    assert "放弃改动切换" in js and "保存并切换" in js and "取消切换" in js

@@ -1027,9 +1027,10 @@
     return head + warn + cpRow;
   };
   const openCharacterTable = async (ep, onDone) => {
+    const pidAtOpen = PID;  // 弹窗打开即绑定项目：切换项目后绝不把本表保存到新项目
     let view;
     try {
-      view = await api('/api/projects/' + encodeURIComponent(PID) +
+      view = await api('/api/projects/' + encodeURIComponent(pidAtOpen) +
         '/product-drama/character-table?ep=' + encodeURIComponent(ep));
     } catch (e) { return notify('人物表加载失败：' + e.message + '（可重试）'); }
     const cols = [['name', '人物', 90], ['age', '年龄', 56],
@@ -1138,9 +1139,10 @@
               !(await appConfirm({ icon: '⚠️', title: '造型为空', okText: '仍要保存',
                 message: '有人的造型是空的（发型/服装），人物图可能随机长相。仍要保存吗？' })))
             return;
+          if (PID !== pidAtOpen) return err('项目已切换，人物表未保存到新项目；请回原项目重新打开再编辑');
           b.disabled = true; b.textContent = '保存中…';
           try {
-            const r = await api('/api/projects/' + encodeURIComponent(PID) +
+            const r = await api('/api/projects/' + encodeURIComponent(pidAtOpen) +
               '/product-drama/character-table?ep=' + encodeURIComponent(ep),
               { method: 'PUT', body: JSON.stringify({ ...payload,
                 source: view.source || null,
@@ -1167,6 +1169,7 @@
     paint();
   };
   const bindCharTableGen = (root, ep, onDone) => {
+    const pidAtBind = PID;
     root.querySelectorAll('[data-char-table-open]').forEach(btn => {
       if (btn.dataset.ctOpenBound) return;
       btn.dataset.ctOpenBound = '1';
@@ -1179,7 +1182,8 @@
         const label0 = btn.textContent;
         btn.disabled = true; btn.textContent = '预览中…';
         try {
-          const base = '/api/projects/' + encodeURIComponent(PID) +
+          if (PID !== pidAtBind) return notify('项目已切换，人物表补生成已取消，未对新项目操作');
+        const base = '/api/projects/' + encodeURIComponent(pidAtBind) +
             '/product-drama/character-table/generate?ep=' + encodeURIComponent(ep);
           const pv = await api(base, { method: 'POST',
             body: JSON.stringify({ preview: true }) });
@@ -1387,7 +1391,8 @@
         '恢复系统汇总">恢复汇总（差异框已手动修改）</button>' : '';
   const bindAssetPromptCards = (root, ep, onDone) => {
     if (!root) return;
-    const base = '/api/projects/' + encodeURIComponent(PID) +
+    const pidAtBind = PID;  // 双框绑定打开时项目：切换后绝不把差异框保存到新项目
+    const base = '/api/projects/' + encodeURIComponent(pidAtBind) +
       '/product-drama/assets/prompt-manual';
     const qs = '?ep=' + encodeURIComponent(ep);
     root.querySelectorAll('[data-pd-asset-prompt-restore]').forEach(btn => {
@@ -1395,6 +1400,7 @@
       btn.dataset.pdPromptBound = '1';
       btn.onclick = async () => {
         const file = btn.dataset.pdAssetPromptRestore;
+        if (PID !== pidAtBind) return notify('项目已切换，恢复汇总已取消，未对新项目操作');
         if (!(await appConfirm({ icon: '↩', title: '恢复系统汇总',
             msg: file + ' 的差异框将清除手动锁定，恢复当前系统汇总提示词。继续吗？',
             okText: '恢复汇总' }))) return;
@@ -1416,7 +1422,7 @@
         const file = btn.dataset.pdAssetPrompt;
         btn.disabled = true;
         try {
-          const d = await api('/api/projects/' + encodeURIComponent(PID) +
+          const d = await api('/api/projects/' + encodeURIComponent(pidAtBind) +
             '/product-drama/assets?ep=' + encodeURIComponent(ep));
           const a = (d.assets || []).find(x => x.file === file);
           if (!a) return notify('清单里没有 ' + file + '，刷新后再试');
@@ -1440,6 +1446,7 @@
               } } : undefined,
           });
           if (!v || v.restored) return;
+          if (PID !== pidAtBind) return notify('项目已切换，差异框未保存到新项目；请回原项目重新打开再编辑');
           const variable = (v.prompt_variable || '').trim();
           if (!variable) return notify('差异框不能为空，未保存');
           if (variable === String(parts.system_variable || '').trim()) {
@@ -2588,6 +2595,9 @@
       PID = _q.get('p') || _q.get('pid') || null;
       // 空项目列表（新账号）是后端正常响应不是断连：走无项目状态，不挂「后端未连接」红条
       if (PID && !list.some(p => p.id === PID)) PID = null;   // URL 里的项目不属于当前账号（切账号残留）
+      // 切账号/URL 换项目后旧编辑态绝不残留到新项目（同名文档不恢复旧内容）
+      if (_pdDocEdit && _pdDocEdit.pid !== PID) _pdDocEdit = null;
+      if (_nodeTextEdit && _nodeTextEdit.pid !== PID) _nodeTextEdit = null;
       if (!PID) {
         // 没有选项目 → 返回 projects 列表，让 showPage 拦截触发选择器
         return { meta: null, docs: {}, assets: list, no_project_selected: true };
@@ -2662,7 +2672,30 @@
    *  进入工作室/切换步骤/窗口聚焦时先比对磁盘 mtime+内容，变了才 reload 并提示，
    *  没变不重渲染（不打扰正在输入的内容）。与节点工作台共用同一 /docs 数据源。 */
   let _docFreshChecking = false;
-  let _pdDocEdit = null;  // 商品短剧①②③文档点击编辑态 {doc, original, mtime, dirty, promptedMtime}
+  let _pdDocEdit = null;  // 商品短剧①②③文档编辑态 {pid, ep, doc, original, current, mtime, dirty, promptedMtime, save}
+  // 编辑态必须绑定打开时的项目/剧集/文档：同名文档跨项目绝不恢复旧内容，
+  // 保存目标只认绑定项目，绝不把 A 项目内容保存到 B 项目。
+  const _pdDocEditFor = (doc, ep) => !!(_pdDocEdit && _pdDocEdit.pid === PID &&
+    _pdDocEdit.ep === ep && _pdDocEdit.doc === doc);
+  /* 离开当前编辑（切项目/删项目/登出）守卫：无改动直接退出编辑态放行；
+     有未保存改动弹三选——保存并离开 / 放弃改动离开 / 取消离开。 */
+  async function _confirmLeavePdDocEdit(nextPid, actionLabel) {
+    if (!_pdDocEdit) return true;
+    if (nextPid && _pdDocEdit.pid === nextPid) return true;
+    if (!_pdDocEdit.dirty) { _pdDocEdit = null; return true; }
+    const act = actionLabel || '切换项目';
+    const choice = await appConfirm({ icon: '✏️', title: '有未保存改动',
+      message: _pdDocEdit.doc + ' 正在编辑且未保存。' + act +
+        '前先保存到当前项目，还是放弃这些改动？',
+      okText: '保存并' + act, cancelText: '取消' + act,
+      extraAction: { label: '放弃改动' + act } });
+    if (choice === 'extra') { _pdDocEdit = null; return true; }
+    if (!choice) return false;
+    const saved = _pdDocEdit.save ? await _pdDocEdit.save({ reloadAfter: false }) : false;
+    if (!saved) notify('保存未成功，已取消' + act + '，改动仍在编辑框里');
+    return saved;
+  }
+  window.__confirmLeavePdDocEdit = _confirmLeavePdDocEdit;
   async function refreshDocsIfStale() {
     if (!LIVE || !PID || _docFreshChecking) return;
     const real = window.__REAL__;
@@ -2676,6 +2709,7 @@
       const stale = DOC_NAMES.some((n, i) => got[i] &&
         ((got[i].content || '') !== (real.docs[n] || '') ||
          (got[i].mtime || 0) !== ((real.doc_mtimes || {})[n] || 0)));
+      if (_pdDocEdit && _pdDocEdit.pid !== PID) _pdDocEdit = null;  // 跨项目残留编辑态直接清，不恢复不保存
       if (stale && _pdDocEdit) {
         // 正在编辑文档：自动刷新绝不冲掉编辑内容。被编辑文档被外部写回时
         // 提示用户选保留编辑（保存时覆盖新版）还是载入新版；其他文档变化先不刷。
@@ -2792,8 +2826,10 @@
 
   /** 选了项目 → 存 state.projects[tab] → 改 URL → reload → 自动进目标工作室。 */
   async function _pickProject(pid, studioPage) {
-    closeGate();
     if (!pid || pid === 'undefined') { notify('未选择项目'); return; }
+    if (!(await _confirmLeavePdDocEdit(pid))) return;  // 取消切换：留在原项目编辑态
+    if (!(await _confirmLeaveNodeText(pid))) return;
+    closeGate();
     if (!studioPage) studioPage = _pendingStudioPage;
     // 存这个 tab 的独立记忆
     if (studioPage && state.projects) state.projects[studioPage] = pid;
@@ -2912,8 +2948,10 @@
         </div>`;
       }).join('');
 
-    wrap.querySelectorAll('[data-pid]').forEach(btn => btn.onclick = () => {
+    wrap.querySelectorAll('[data-pid]').forEach(btn => btn.onclick = async () => {
       const pid = btn.dataset.pid, studio = btn.dataset.studio;
+      if (!(await _confirmLeavePdDocEdit(pid))) return;
+      if (!(await _confirmLeaveNodeText(pid))) return;
       if (state.projects) state.projects[studio] = pid;
       const qs = new URLSearchParams(location.search); qs.set('pid', pid); qs.set('studio', studio);
       history.replaceState(null, '', location.pathname + '?' + qs.toString());
@@ -2933,6 +2971,8 @@
                    placeholder: p.id, hint: '删除后可在本页下方「项目回收站」恢复或彻底删除' }],
         validate: x => x.confirm_id === p.id ? '' : '输入的 ID 与项目 ID 不一致，未删除' });
       if (!v) return;
+      if (PID === p.id && !(await _confirmLeavePdDocEdit(null, '删除项目'))) return;
+      if (PID === p.id && !(await _confirmLeaveNodeText(null))) return;
       try {
         await api('/api/projects/' + encodeURIComponent(p.id) + '/delete',
           { method: 'POST', body: JSON.stringify({ confirm_id: v.confirm_id }) });
@@ -3622,6 +3662,26 @@
   let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [],
     qKind: 'all', qStatus: 'all', museAuto: null, queueTasks: null, queueTimer: null, queueSig: '',
     queueCardSig: {} };
+  let _nodeTextEdit = null;  // 节点文本编辑态 {pid, ep, doc, original, current, dirty, save}
+  const _nodeTextEditFor = (doc, ep) => !!(_nodeTextEdit && _nodeTextEdit.pid === PID &&
+    _nodeTextEdit.ep === ep && _nodeTextEdit.doc === doc);
+  async function _confirmLeaveNodeText(nextPid, nextEp, nextDoc) {
+    if (!_nodeTextEdit) return true;
+    if (nextPid && _nodeTextEdit.pid === nextPid &&
+        (!nextEp || _nodeTextEdit.ep === nextEp) &&
+        (!nextDoc || _nodeTextEdit.doc === nextDoc)) return true;
+    if (!_nodeTextEdit.dirty) { _nodeTextEdit = null; return true; }
+    const choice = await appConfirm({ icon: '✏️', title: '有未保存改动',
+      message: _nodeTextEdit.doc + ' 正在编辑且未保存。切换前先保存到当前项目，还是放弃这些改动？',
+      okText: '保存并切换', cancelText: '取消切换',
+      extraAction: { label: '放弃改动切换' } });
+    if (choice === 'extra') { _nodeTextEdit = null; return true; }
+    if (!choice) return false;
+    const saved = _nodeTextEdit.save ? await _nodeTextEdit.save() : false;
+    if (!saved) notify('保存未成功，已取消切换，改动仍在编辑框里');
+    return saved;
+  }
+  window.__confirmLeaveNodeText = _confirmLeaveNodeText;
   const NODE_VIEWS = [['texts', '项目文本'], ['characters', '人物保存区'], ['assets', '图片创作'], ['shots', '分镜创作'],
     ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱'], ['queue', '🤖 Muse 队列']];
   const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
@@ -4061,9 +4121,18 @@
       '</aside><div id="nodeView">' + nodeViewHtml() + '</div></div>';
     body.innerHTML = h;
     const pidSel = document.getElementById('nodePidSel');
-    if (pidSel) pidSel.onchange = () => { PID = pidSel.value; NODE.doc = ''; NODE.view = 'texts'; NODE.ep = null; openNodeWorkbench(); };
+    if (pidSel) pidSel.onchange = async () => {
+      const nextPid = pidSel.value;
+      if (!(await _confirmLeavePdDocEdit(nextPid)) ||
+          !(await _confirmLeaveNodeText(nextPid))) { pidSel.value = PID; return; }
+      PID = nextPid; NODE.doc = ''; NODE.view = 'texts'; NODE.ep = null; openNodeWorkbench();
+    };
     const epSel = document.getElementById('nodeEpSel');
-    if (epSel) epSel.onchange = () => { NODE.ep = epSel.value; openNodeWorkbench(); };
+    if (epSel) epSel.onchange = async () => {
+      const nextEp = epSel.value;
+      if (!(await _confirmLeaveNodeText(PID, nextEp))) { epSel.value = d.episode; return; }
+      NODE.ep = nextEp; openNodeWorkbench();
+    };
     body.querySelectorAll('[data-suite]').forEach(b => b.onclick = async () => {
       if (b.dataset.suite === d.suite) return;
       b.disabled = true;
@@ -4076,7 +4145,10 @@
         openNodeWorkbench();
       } catch (e) { b.disabled = false; notify('生成套切换失败：' + e.message); }
     });
-    body.querySelectorAll('[data-nview]').forEach(b => b.onclick = () => { NODE.view = b.dataset.nview; renderNodeWorkbench(); });
+    body.querySelectorAll('[data-nview]').forEach(b => b.onclick = async () => {
+      if (b.dataset.nview !== 'texts' && !(await _confirmLeaveNodeText(null))) return;
+      NODE.view = b.dataset.nview; renderNodeWorkbench();
+    });
     bindNodeView();
     ensureMuseQueuePoll();
   }
@@ -4160,7 +4232,7 @@
       return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">' +
         d.texts.map(docBtn).join('') + '</div>' + otherHtml + stageGenBar + emptyHint +
         '<textarea id="nodeText" placeholder="点击这里粘贴全部内容，保存后即可进下一步" style="width:100%;box-sizing:border-box;min-height:420px;max-height:70vh;overflow-y:auto;overflow-x:hidden;font-family:ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:12px 14px">' +
-        esc(doc.content) + '</textarea>' +
+        esc(_nodeTextEditFor(doc.name, d.episode) ? _nodeTextEdit.current : doc.content) + '</textarea>' +
         '<div style="margin-top:8px"><button class="btn btn-primary btn-sm" id="nodeTextSave">保存回 ' + esc(doc.name) + '</button>' +
         '<span id="nodeMsg" style="margin-left:10px;color:var(--txt2);font-size:12px"></span></div>';
     }
@@ -4476,7 +4548,10 @@
         el.style.cssText = 'margin-left:10px;font-size:14px;font-weight:700;color:' +
         (/失败|冲突|未确认|超段/.test(t) ? '#ff7b7b' : '#7ee2b8'); }
       notify(t); };
-    body.querySelectorAll('[data-ndoc]').forEach(b => b.onclick = () => { NODE.doc = b.dataset.ndoc; renderNodeWorkbench(); });
+    body.querySelectorAll('[data-ndoc]').forEach(b => b.onclick = async () => {
+      if (!(await _confirmLeaveNodeText(PID, d.episode, b.dataset.ndoc))) return;
+      NODE.doc = b.dataset.ndoc; renderNodeWorkbench();
+    });
     body.querySelectorAll('[data-stage-gen]').forEach(b => b.onclick = () => {
       const [stage, label] = b.dataset.stageGen.split('|');
       const instr = (document.getElementById('nodeStageInstr') || {}).value || '';
@@ -5135,23 +5210,50 @@
       } catch (e) { msg('生成失败：' + e.message); }
     });
     const save = document.getElementById('nodeTextSave');
-    if (save) save.onclick = async () => {
-      const doc = d.texts.concat(d.other_texts || []).find(t => t.name === NODE.doc);
-      if (!document.getElementById('nodeText').value.trim()) {
-        return msg('内容为空，已拦截：不要存空文档覆盖 ' + doc.name + '，粘贴正文后再保存');
-      }
-      try {
-        const r = await api('/api/projects/' + encodeURIComponent(PID) + '/nodes/text', { method: 'PUT',
-          body: JSON.stringify({ name: doc.name, content: document.getElementById('nodeText').value, expected_mtime: doc.mtime }) });
-        doc.mtime = r.mtime; doc.content = document.getElementById('nodeText').value;
-        // 同步共享快照：切回工作室剧本页看到的是同一份最新文档，不再是旧版
-        if (window.__REAL__ && window.__REAL__.pid === PID && window.__REAL__.docs) {
-          window.__REAL__.docs[doc.name] = doc.content;
-          if (window.__REAL__.doc_mtimes) window.__REAL__.doc_mtimes[doc.name] = r.mtime;
+    const nodeTa = document.getElementById('nodeText');
+    if (save && nodeTa) {
+      const doc = d.texts.concat(d.other_texts || []).find(t => t.name === NODE.doc) || d.texts[0];
+      if (_nodeTextEdit && !_nodeTextEditFor(doc.name, d.episode)) _nodeTextEdit = null;
+      if (!_nodeTextEdit) _nodeTextEdit = { pid: PID, ep: d.episode, doc: doc.name,
+        original: doc.content || '', current: nodeTa.value, dirty: false, save: null };
+      const syncNodeText = () => {
+        if (!_nodeTextEditFor(doc.name, d.episode)) return;
+        _nodeTextEdit.current = nodeTa.value;
+        _nodeTextEdit.dirty = nodeTa.value !== _nodeTextEdit.original;
+        msg(_nodeTextEdit.dirty ? '有未保存改动（' + nodeTa.value.length + ' 字）' : '');
+      };
+      nodeTa.addEventListener('input', syncNodeText);
+      const saveNodeText = async () => {
+        if (!_nodeTextEditFor(doc.name, d.episode)) {
+          msg('项目已切换，未保存到新项目；请回原项目重新打开再编辑'); return false;
         }
-        msg('已保存');
-      } catch (e) { msg(e.status === 409 ? '冲突：文档已被修改，请刷新后合并' : '保存失败：' + e.message); }
-    };
+        if (!nodeTa.value.trim()) {
+          msg('内容为空，已拦截：不要存空文档覆盖 ' + doc.name + '，粘贴正文后再保存');
+          return false;
+        }
+        try {
+          const editPid = _nodeTextEdit.pid;
+          const r = await api('/api/projects/' + encodeURIComponent(editPid) + '/nodes/text', { method: 'PUT',
+            body: JSON.stringify({ name: doc.name, content: nodeTa.value, expected_mtime: doc.mtime }) });
+          doc.mtime = r.mtime; doc.content = nodeTa.value;
+          _nodeTextEdit.original = doc.content; _nodeTextEdit.current = doc.content;
+          _nodeTextEdit.dirty = false;
+          // 同步共享快照：切回工作室剧本页看到的是同一份最新文档，不再是旧版
+          if (window.__REAL__ && window.__REAL__.pid === editPid && window.__REAL__.docs) {
+            window.__REAL__.docs[doc.name] = doc.content;
+            if (window.__REAL__.doc_mtimes) window.__REAL__.doc_mtimes[doc.name] = r.mtime;
+          }
+          msg('已保存');
+          return true;
+        } catch (e) {
+          msg(e.status === 409 ? '冲突：文档已被修改，请刷新后合并' : '保存失败：' + e.message);
+          return false;
+        }
+      };
+      _nodeTextEdit.save = saveNodeText;
+      save.onclick = saveNodeText;
+      syncNodeText();
+    }
     body.querySelectorAll('[data-shot-save]').forEach(b => b.onclick = async () => {
       const fields = {};
       body.querySelectorAll('[data-shot="' + b.dataset.shotSave + '"]').forEach(i => {
@@ -5519,7 +5621,7 @@
       const nb = bar.querySelector('#newProjBtn');
       if (nb) nb.onclick = newProjectDialog;
       const lb = bar.querySelector('#loginBtn'); if (lb) lb.onclick = () => loginDialog();
-      const ob = bar.querySelector('#logoutBtn'); if (ob) ob.onclick = () => logout().then(() => { const b2 = document.getElementById('adminBar'); if (b2) b2.remove(); showLoginGate(); });
+      const ob = bar.querySelector('#logoutBtn'); if (ob) ob.onclick = () => logout().then(ok => { if (!ok) return; const b2 = document.getElementById('adminBar'); if (b2) b2.remove(); showLoginGate(); });
     }
   }
 
@@ -7337,8 +7439,10 @@
     const status = panel.querySelector('[data-pd-doc-status]');
     if (!view || !editor || !ta || !saveBtn || !cancelBtn) return;
     panel.dataset.pdDocBound = '1';  // 元素齐了才算绑好，缺元素不占位锁死
+    // 切到新项目/剧集/文档后旧编辑态不恢复：清掉残留，面板显示新项目原文
+    if (_pdDocEdit && !_pdDocEditFor(doc, ep)) _pdDocEdit = null;
     const syncState = () => {
-      if (!_pdDocEdit || _pdDocEdit.doc !== doc) return;
+      if (!_pdDocEditFor(doc, ep)) return;
       _pdDocEdit.current = ta.value;
       _pdDocEdit.dirty = ta.value !== _pdDocEdit.original;
       saveBtn.disabled = !_pdDocEdit.dirty;
@@ -7361,7 +7465,7 @@
       ta.focus();
     };
     const enterEdit = async () => {
-      if (_pdDocEdit && _pdDocEdit.doc === doc) {
+      if (_pdDocEditFor(doc, ep)) {
         // 重渲染后编辑器被重置为隐藏、编辑态还在：恢复显示（含未保存内容），
         // 不能只 focus 隐藏文本域让点击看起来没反应
         if (editor.style.display === 'none') {
@@ -7373,24 +7477,28 @@
       }
       // 先用内存快照立刻打开编辑器给可见反馈，再后台拉全文校准；
       // 接口慢/挂时点击也不能毫无反应
-      let content = (window.__REAL__ && window.__REAL__.docs || {})[doc] || '';
-      let mtime = ((window.__REAL__ && window.__REAL__.doc_mtimes) || {})[doc] || 0;
-      _pdDocEdit = { doc, original: content, current: content, mtime,
-        dirty: false, promptedMtime: null };
+      const pidAtOpen = PID;
+      let content = (window.__REAL__ && window.__REAL__.pid === pidAtOpen &&
+        window.__REAL__.docs || {})[doc] || '';
+      let mtime = ((window.__REAL__ && window.__REAL__.pid === pidAtOpen &&
+        window.__REAL__.doc_mtimes) || {})[doc] || 0;
+      _pdDocEdit = { pid: pidAtOpen, ep, doc, original: content, current: content,
+        mtime, dirty: false, promptedMtime: null, save: null };
       ta.value = content;
+      if (panel.__pdSaveEdit) _pdDocEdit.save = panel.__pdSaveEdit;
       showEditor();
       if (!content) notify('直接粘贴全部内容，保存后即可进下一步');
       try {
-        const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
+        const fresh = await api('/api/projects/' + encodeURIComponent(pidAtOpen) +
           '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
         // 拉全文期间用户已开始改：不覆盖输入，只校准 mtime 基线
-        if (_pdDocEdit && _pdDocEdit.doc === doc && !_pdDocEdit.dirty) {
+        if (_pdDocEditFor(doc, ep) && !_pdDocEdit.dirty) {
           _pdDocEdit.original = fresh.content || '';
           _pdDocEdit.current = _pdDocEdit.original;
           _pdDocEdit.mtime = fresh.mtime || 0;
           ta.value = _pdDocEdit.original;
           syncState();
-        } else if (_pdDocEdit && _pdDocEdit.doc === doc) {
+        } else if (_pdDocEditFor(doc, ep)) {
           _pdDocEdit.mtime = fresh.mtime || 0;
         }
       } catch (e) { /* 拉不到就用内存快照，保存时 mtime 冲突会拦截 */ }
@@ -7399,10 +7507,10 @@
       el.addEventListener('click', enterEdit);
     });
     panel.__pdEnterEdit = enterEdit;
-    if (_pdDocEdit && _pdDocEdit.doc === doc) enterEdit();  // 重渲染后恢复编辑态
+    if (_pdDocEditFor(doc, ep)) enterEdit();  // 同项目重渲染后恢复编辑态；跨项目不恢复
     ta.addEventListener('input', syncState);
     cancelBtn.onclick = async () => {
-      if (_pdDocEdit && _pdDocEdit.dirty) {
+      if (_pdDocEditFor(doc, ep) && _pdDocEdit.dirty) {
         const ok = await appConfirm({ icon: '✏️', title: '放弃未保存改动？',
           message: doc + ' 有未保存的改动，取消编辑会丢弃这些改动，恢复原文。',
           okText: '放弃改动', cancelText: '继续编辑', danger: true });
@@ -7410,20 +7518,25 @@
       }
       exitEdit();
     };
-    saveBtn.onclick = async () => {
-      if (!_pdDocEdit || _pdDocEdit.doc !== doc) return;
+    const saveEdit = async (opts) => {
+      if (!_pdDocEditFor(doc, ep)) {
+        notify('项目已切换，未保存到新项目；请回原项目重新打开再编辑');
+        return false;
+      }
+      const editPid = _pdDocEdit.pid;
       const content = ta.value;
       if (!content.trim()) {
-        return notify('内容为空，已拦截：不要存空文档覆盖 ' + doc + '，粘贴正文后再保存');
+        notify('内容为空，已拦截：不要存空文档覆盖 ' + doc + '，粘贴正文后再保存');
+        return false;
       }
-      if (content === _pdDocEdit.original) return notify('无改动，不用保存');
+      if (content === _pdDocEdit.original) { notify('无改动，不用保存'); return false; }
       saveBtn.disabled = true;
       try {
         if (doc === '视频提示词.md') {
           // 保存前轻校验：复用上传预览解析（只解析不落盘），0 段警告确认
           const fd = new FormData();
           fd.append('file', new Blob([content], { type: 'text/markdown' }), '视频提示词.md');
-          const pv = await api('/api/projects/' + encodeURIComponent(PID) +
+          const pv = await api('/api/projects/' + encodeURIComponent(editPid) +
             '/product-drama/segment-prompts/preview-upload?ep=' + encodeURIComponent(ep),
             { method: 'POST', body: fd, headers: {} });
           if (!pv.segment_count) {
@@ -7433,7 +7546,7 @@
                   '支持「段 N｜标题」「段N」「小节N（约Xs）」纯文本或「## 段 N｜场 M｜场景 · 标题」') +
                 '。保存后④设定图与⑤段卡片将无段可用。仍要保存吗？',
               okText: '仍要保存', cancelText: '返回修改', danger: true });
-            if (!go) { syncState(); return; }
+            if (!go) { syncState(); return false; }
           } else if ((pv.duration_mismatches || []).length) {
             notify('解析到 ' + pv.segment_count + ' 段，⏱ 段头/分镜时长不一致：' +
               pv.duration_mismatches.slice(0, 3).map(x => x.label + ' 段头' +
@@ -7445,11 +7558,11 @@
               ' 条格式问题，保存后到⑤顶部看详情');
           }
         }
-        const r = await api('/api/projects/' + encodeURIComponent(PID) +
+        const r = await api('/api/projects/' + encodeURIComponent(editPid) +
           '/nodes/text?ep=' + encodeURIComponent(ep),
           { method: 'PUT', body: JSON.stringify({ name: doc, content,
             expected_mtime: _pdDocEdit.mtime }) });
-        if (window.__REAL__ && window.__REAL__.pid === PID && window.__REAL__.docs) {
+        if (window.__REAL__ && window.__REAL__.pid === editPid && window.__REAL__.docs) {
           window.__REAL__.docs[doc] = content;
           if (window.__REAL__.doc_mtimes) window.__REAL__.doc_mtimes[doc] = r.mtime;
         }
@@ -7462,7 +7575,8 @@
                 ' 段头' + x.header_seconds + 's/分镜' + x.shot_seconds + 's').join('、') +
               '），在③横幅点「一键同步段头」，⑤生成前会拦截不一致段'
             : '，下游已有产物标过期，可进下一步'));
-        await reload();
+        if (!opts || opts.reloadAfter !== false) await reload();
+        return true;
       } catch (e) {
         syncState();
         if (e.status === 409) {
@@ -7472,7 +7586,7 @@
             okText: '载入新版', cancelText: '保留编辑' });
           if (loadNew) {
             try {
-              const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
+              const fresh = await api('/api/projects/' + encodeURIComponent(editPid) +
                 '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
               _pdDocEdit.original = fresh.content || '';
               _pdDocEdit.mtime = fresh.mtime || 0;
@@ -7482,7 +7596,7 @@
             } catch (e2) { notify('载入新版失败：' + e2.message); }
           } else {
             try {
-              const fresh = await api('/api/projects/' + encodeURIComponent(PID) +
+              const fresh = await api('/api/projects/' + encodeURIComponent(editPid) +
                 '/docs/' + encodeURIComponent(doc) + '?ep=' + encodeURIComponent(ep));
               _pdDocEdit.mtime = fresh.mtime || 0;
             } catch (e2) { /* 拿不到新 mtime 就保持原值，下次保存再冲突提示 */ }
@@ -7491,12 +7605,17 @@
         } else {
           notify('保存失败：' + e.message);
         }
+        return false;
       }
     };
+    panel.__pdSaveEdit = saveEdit;
+    if (_pdDocEditFor(doc, ep)) _pdDocEdit.save = saveEdit;
+    saveBtn.onclick = () => saveEdit();
     if (!window.__pdDocUnloadBound) {
       window.__pdDocUnloadBound = true;
       window.addEventListener('beforeunload', (e) => {
-        if (_pdDocEdit && _pdDocEdit.dirty) { e.preventDefault(); e.returnValue = ''; }
+        if ((_pdDocEdit && _pdDocEdit.dirty) ||
+            (_nodeTextEdit && _nodeTextEdit.dirty)) { e.preventDefault(); e.returnValue = ''; }
       });
     }
   }
@@ -10105,15 +10224,30 @@
           } else if (forcePick) {
             // 显式换项目按钮 — 弹选择器
             _openProjectPicker(id, rememberedOk ? rememberedPid : null); return;
+          } else if (urlPidOk && PID && urlPid !== PID) {
+            // URL 项目与当前项目不同 = 切项目：未保存改动先三选，取消则留在原项目
+            (async () => {
+              if (!(await _confirmLeavePdDocEdit(urlPid))) return;
+              if (!(await _confirmLeaveNodeText(urlPid))) return;
+              state.projects[id] = urlPid;
+              PID = urlPid; window.__REAL__ = { pid: null };
+              await reload(); showPage(id, { _skipPick: true });
+            })();
+            return;
           } else if (urlPidOk) {
             // URL 里的项目确实属于本工作室（从项目列表入口 / 带 studio 参数进来）→ 直接进
             state.projects[id] = urlPid;
           } else if (rememberedOk && rememberedPid) {
-            // 本工作室上次用的项目仍属于本工作室 — 直接用，不弹选择器
-            PID = rememberedPid; window.__REAL__ = { pid: null };
-            const qs = new URLSearchParams(location.search); qs.set('pid', rememberedPid); qs.set('studio', id);
-            history.replaceState(null, '', location.pathname + '?' + qs.toString());
-            reload().then(() => showPage(id, { _skipPick: true }));
+            // 本工作室上次用的项目仍属于本工作室 — 直接用，不弹选择器；
+            // 与当前项目不同时同样先过未保存守卫，取消切换留在原项目
+            (async () => {
+              if (!(await _confirmLeavePdDocEdit(rememberedPid))) return;
+              if (!(await _confirmLeaveNodeText(rememberedPid))) return;
+              PID = rememberedPid; window.__REAL__ = { pid: null };
+              const qs = new URLSearchParams(location.search); qs.set('pid', rememberedPid); qs.set('studio', id);
+              history.replaceState(null, '', location.pathname + '?' + qs.toString());
+              await reload(); showPage(id, { _skipPick: true });
+            })();
             return;
           } else {
             // 当前项目不属于本工作室（或没有记忆）→ 弹选择器，清掉跨工作室的记忆
@@ -10167,13 +10301,8 @@
       if (typeof window.jump === 'function' && !window.__jumpFreshPatched) {
         const _origJump = window.jump;
         window.jump = async function (k, step) {
-          if (_pdDocEdit && _pdDocEdit.dirty) {
-            const ok = await appConfirm({ icon: '✏️', title: '有未保存改动',
-              message: _pdDocEdit.doc + ' 正在编辑且未保存，切换步骤会丢弃这些改动。确定离开吗？',
-              okText: '放弃改动离开', cancelText: '留在本步保存', danger: true });
-            if (!ok) return;
-            _pdDocEdit = null;
-          }
+          const curStep = (typeof state !== 'undefined' && state.step && state.step[k]) || 1;
+          if (step !== curStep && !(await _confirmLeavePdDocEdit(null, '切换步骤'))) return;
           _origJump(k, step); refreshDocsIfStale();
         };
         window.__jumpFreshPatched = true;
@@ -10294,6 +10423,7 @@
       const pid = new URLSearchParams(location.search).get('pid');
       const proj = pid && list.find(x => x.id === pid);
       if (proj && isDrama10Project(proj)) {
+        if (PID && pid !== PID) { _pdDocEdit = null; _nodeTextEdit = null; }
         PID = pid;
         if (typeof state !== 'undefined' && state.projects) state.projects.product = pid;
         await reload();

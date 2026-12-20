@@ -75,8 +75,14 @@ function showLoginGate() {
 const loginDialog = showLoginGate;
 
 async function logout() {
+  // 有未保存编辑先三选（保存/放弃/取消登出），绝不带旧账号编辑态进新账号
+  if (window.__confirmLeavePdDocEdit &&
+      !(await window.__confirmLeavePdDocEdit(null, '退出登录'))) return false;
+  if (window.__confirmLeaveNodeText &&
+      !(await window.__confirmLeaveNodeText(null))) return false;
   try { await api('/api/logout', { method: 'POST' }); } catch (e) {}
   const box = cvEl('cvResults'); if (box) box.innerHTML = '';   // 登出即清创作卡片，防下一账号看到上一账号作品
+  return true;
 }
 
 /** 右上角「万」头像菜单：当前账号 / 账号管理（仅管理员）/ 退出登录。 */
@@ -100,7 +106,7 @@ async function accountMenu() {
   document.body.appendChild(m);
   const ab = m.querySelector('#acctAdminBtn');
   if (ab) ab.onclick = () => { m.remove(); accountAdminDialog(); };
-  m.querySelector('#acctLogoutBtn').onclick = () => { m.remove(); logout().then(() => { const b2 = document.getElementById('adminBar'); if (b2) b2.remove(); showLoginGate(); }); };
+  m.querySelector('#acctLogoutBtn').onclick = () => { m.remove(); logout().then(ok => { if (!ok) return; const b2 = document.getElementById('adminBar'); if (b2) b2.remove(); showLoginGate(); }); };
   setTimeout(() => document.addEventListener('click', function h(ev) {
     if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('click', h); }
   }), 0);
