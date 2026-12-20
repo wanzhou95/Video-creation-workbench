@@ -64,6 +64,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.20-5` | 2026-12-20 | 合并提交（内容 `c417b1c`） | 架构拆分第2b步：pd_segments 语速/重复/完整性/修复搬出，只搬不改 |
 | `v2026.12.20-6` | 2026-12-20 | 合并提交（内容 `ef816b2`+`8c36830`+`922872e`） | 拆分第3a步 adapter 抽 core/confirm/account + 编辑态绑定项目 + 红条修复 |
 | `v2026.12.20-7` | 2026-12-20 | 合并提交（内容 `07195af`） | pre-commit 合并提交豁免文件数上限、普通上限 50→200 |
+| `v2026.12.20-8` | 2026-12-20 | 合并提交（内容 `6cd9eb9`+`861ec48`+`355cfa3`） | 拆分第3b步 adapter 抽 projects/creation + 单独入口↗/minsu + 冒烟测试底座 |
 
 ---
 
@@ -507,6 +508,22 @@ online 合并后增量 3 个前端测试文件 17 passed。
 仅钩子改动，无应用代码变更，未跑 pytest（dev 全量基线 815 passed 不变）。
 发布前备份：`app/data/backup-release-v2026.12.20-7/`。
 回滚点：合并前 main `9979252`（v2026.12.20-6）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.20-8` · 2026-12-20 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `6cd9eb9` test(smoke)：冒烟脚本+DOM桩加载检查+人工探查清单（零费用只读）
+- `861ec48` refactor(web)：架构拆分第3b步 adapter 抽 projects/creation+工作室单独入口↗与 /minsu 路由
+- `355cfa3` test(smoke)：DOM桩支持 SMOKE_PATH 测 /short 与 /minsu 模式加载
+
+验证：发布前更新快照（2026-12-20 20:53 robocopy，线上无新增），8001 /minsu 健康 200；
+测试窗口冒烟 PASS 33/FAIL 0/SKIP 1（浏览器项沙箱限制），三种模式加载无异常，用户重启 dev 后复测 /minsu 200。
+快速发布口径——dev 全量 pytest 820 passed，
+online 合并后增量 2 个路由测试文件 12 passed。
+发布前备份：`app/data/backup-release-v2026.12.20-8/`。
+回滚点：合并前 main `5bf64e9`（v2026.12.20-7）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 

@@ -40,6 +40,10 @@ input,textarea,select{font-family:inherit}
 .nav-item:hover{background:var(--panel);color:var(--txt)}
 .nav-item.active{background:var(--panel2);color:var(--txt);font-weight:600}
 .nav-item .badge{margin-left:auto;font-size:10px;color:#fff;background:var(--purple);border-radius:6px;padding:1px 6px}
+.nav-item .nav-open{margin-left:auto;color:var(--txt2);text-decoration:none;font-size:12px;line-height:1;padding:3px 5px;border-radius:6px;flex:0 0 auto}
+.nav-item .badge + .nav-open{margin-left:2px}
+.nav-item .nav-open:hover{color:#fff;background:rgba(255,255,255,.12)}
+body.short-mode .nav-open,body.minsu-mode .nav-open{display:none}
 .nav-item .badge.hot{background:var(--red)}
 .nav-sep{margin:12px 12px 5px;font-size:11px;color:var(--txt3);letter-spacing:.5px}
 .avatar{width:26px;height:26px;border-radius:50%;background:var(--grad);flex:0 0 26px;display:grid;place-items:center;font-size:12px;color:#fff}
@@ -592,7 +596,7 @@ body.video-mode input[type=file]:disabled::file-selector-button{opacity:.45;curs
     <div class="nav-item" data-nav="canvas"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg></span><span class="lbl">画布</span><span class="badge hot">Hot</span></div>
     <div class="nav-item" data-nav="assets"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2h6A2.5 2.5 0 0 1 20 9.5v7A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/></svg></span><span class="lbl">我的创作</span></div>
     <div class="nav-sep">工作室</div>
-    <div class="nav-item" data-nav="minsu"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 11l8-6.5 8 6.5v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M10 21v-6h4v6"/></svg></span><span class="lbl">民宿工作室</span></div>
+    <div class="nav-item" data-nav="minsu"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 11l8-6.5 8 6.5v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M10 21v-6h4v6"/></svg></span><span class="lbl">民宿工作室</span><a class="nav-open" href="/minsu" target="_blank" rel="noopener" title="单独打开民宿工作室（新标签页）" onclick="event.stopPropagation()">↗</a></div>
     <div class="nav-item" data-nav="manju"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="5" width="17" height="14" rx="2.2"/><path d="M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4"/></svg></span><span class="lbl">漫剧工作室</span><span class="badge new">New</span></div>
     <div class="nav-sep">对话</div>
     <div class="nav-item" data-nav="history"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="8"/><path d="M12 7.8V12l3 1.8"/></svg></span><span class="lbl">历史项目</span></div>
@@ -1901,10 +1905,12 @@ window.P = P; window.state = state; window.PROJ = PROJ; window.MODELS = MODELS;
 </script>
 
 <div class="modal" id="gateModal"></div>
-<script src="adapter-core.js?v=20261220-3a"></script>
-<script src="adapter-confirm.js?v=20261220-3a"></script>
-<script src="adapter-account.js?v=20261220-3a"></script>
-<script src="adapter.js?v=20261220-3a"></script>
-<script src="canvas3.js?v=20261220-3a"></script>
+<script src="adapter-core.js?v=20261220-3b"></script>
+<script src="adapter-confirm.js?v=20261220-3b"></script>
+<script src="adapter-account.js?v=20261220-3b"></script>
+<script src="adapter-projects.js?v=20261220-3b"></script>
+<script src="adapter-creation.js?v=20261220-3b"></script>
+<script src="adapter.js?v=20261220-3b"></script>
+<script src="canvas3.js?v=20261220-3b"></script>
 </body>
 </html>

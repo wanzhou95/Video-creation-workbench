@@ -315,7 +315,7 @@ async def basic_auth(request, call_next):
     path = request.url.path
     if path in ("/api/session", "/api/login", "/api/health") or path.startswith("/static/") \
             or path.endswith((".html", ".js", ".css", ".svg", ".ico", ".png", ".jpg")) \
-            or path in ("/", "/short", "/short/", "/video", "/video/"):
+            or path in ("/", "/short", "/short/", "/minsu", "/minsu/", "/video", "/video/"):
         return await call_next(request)
     user = _auth_user(request)
     if user:
@@ -5098,6 +5098,15 @@ if "pytest" not in sys.modules:   # /video 段重启恢复（只轮询不重提�
 def short_page():
     """商品短剧独立路由：返回与主页面同一 index.html，前端按 pathname 进
     short 模式（只保留商品短剧工作室）。登录态/账号隔离与主页面共用，
+    未登录时页面壳照常下发、API 401 弹应用内登录卡（与 / 一致）。"""
+    return FileResponse(WEB / "index.html", media_type="text/html")
+
+
+@app.get("/minsu")
+@app.get("/minsu/")
+def minsu_page():
+    """民宿独立路由：返回与主页面同一 index.html，前端按 pathname 进
+    minsu 模式（只保留民宿工作室）。登录态/账号隔离与主页面共用，
     未登录时页面壳照常下发、API 401 弹应用内登录卡（与 / 一致）。"""
     return FileResponse(WEB / "index.html", media_type="text/html")
 

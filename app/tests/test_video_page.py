@@ -59,7 +59,7 @@ def test_video_route_same_shell_and_api_401(env):
         in ADAPTER
     assert "if (VIDEO_MODE) { videoLanding(); return; }" in ADAPTER
     # /video 去掉最左应用导航列：节点/Muse 入口不建、CSS 隐藏整列
-    assert "if (SHORT_MODE || VIDEO_MODE) return;" in ADAPTER
+    assert "if (STUDIO_MODE || VIDEO_MODE) return;" in ADAPTER
     assert "body.video-mode .sidebar" in INDEX
     assert "data-video-nav" not in ADAPTER
     # 左侧项目列表 + 右侧详情（图片/生成/已生成视频），无项目空状态引导

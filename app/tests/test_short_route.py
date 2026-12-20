@@ -54,25 +54,26 @@ def test_short_mode_markers_and_guard():
     assert r"const SHORT_MODE = /^\/short\/?$/.test(location.pathname);" in ADAPTER
     assert "window.__SHORT_MODE__ = SHORT_MODE;" in ADAPTER
     # 路由守卫：非 projects/product 一律回项目列表，跳不去其他工作室
-    assert "if (SHORT_MODE && id !== 'projects' && id !== 'product') id = 'projects';" in ADAPTER
+    assert "if (STUDIO_MODE && id !== 'projects' && id !== STUDIO_MODE) id = 'projects';" in ADAPTER
     # 节点工作台/Muse 自动运行入口在 short/video 不建、直调也拦
-    assert ADAPTER.count("if (SHORT_MODE || VIDEO_MODE) return;") == 2
-    assert "/short 只有商品短剧工作室，节点工作台请回主页面" in ADAPTER
+    assert ADAPTER.count("if (STUDIO_MODE || VIDEO_MODE) return;") == 2
+    assert "本页只有单个工作室，节点工作台请回主页面" in ADAPTER
     # 左导航只留 projects/product，移动 tab 只留项目/商品短剧
     assert "if (!['projects', 'product'].includes(n.dataset.nav)) n.style.display = 'none';" in ADAPTER
     # 落地：drama10 项目直进五步，否则项目列表；登录成功重新落地
     assert "async function shortLanding()" in ADAPTER
-    assert "if (SHORT_MODE) shortLanding(); else reload();" in ADAPTER
-    assert "if (SHORT_MODE) shortLanding();\n})();" in ADAPTER
+    assert "else if (SHORT_MODE) shortLanding(); else if (MINSU_MODE) minsuLanding(); else reload();" in ADAPTER
+    assert "else if (SHORT_MODE) shortLanding();\n  else if (MINSU_MODE) minsuLanding();\n})();" in ADAPTER
 
 
 def test_short_projects_only_drama10_and_new_locked():
-    assert "if (SHORT_MODE) list = list.filter(isDrama10Project);" in ADAPTER
-    assert "(!SHORT_MODE || isDrama10Project(p))" in ADAPTER          # 换项目选择器
+    assert "if (STUDIO_MODE) list = list.filter(studioModeProject);" in ADAPTER
+    assert "if (SHORT_MODE) return isDrama10Project(p);" in ADAPTER
+    assert "studioModeProject(p)" in ADAPTER                        # 换项目选择器
     assert "items = items.filter(t => t.flow === 'drama10')" in ADAPTER  # 回收站
     assert "SHORT_MODE ? [['product', '🛒 商品短剧工作室']]" in ADAPTER
     # 新建直接商品短剧（后端据此建 drama10）且类型下拉只剩这一项
-    assert "_openProjectForm(null, SHORT_MODE ? 'product' : undefined)" in ADAPTER
+    assert "_openProjectForm(null, STUDIO_MODE || undefined)" in ADAPTER
     assert "FORM_OPTIONS.filter(o => o.form === '商品短剧')" in ADAPTER
     # 空状态（新账号无 drama10 项目）有明确文案，不误报后端断连
     assert "还没有商品短剧项目" in ADAPTER
