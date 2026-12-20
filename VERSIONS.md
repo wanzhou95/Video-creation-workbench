@@ -70,6 +70,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.20-11` | 2026-12-20 | 合并提交（内容 `be4b52b`） | 拆分第3e步 adapter 抽 pd-assets 设定图 |
 | `v2026.12.21-1` | 2026-12-21 | 合并提交（内容 `5f50500`） | 拆分第3f步第一刀 adapter 抽 muse-queue 队列 |
 | `v2026.12.21-2` | 2026-12-21 | 合并提交（内容 `ee8adec`+`bcf7e78`） | Seedance FY切RXMF+0.17 + 拆分第3f步第二刀 adapter 抽 nodes |
+| `v2026.12.21-3` | 2026-12-21 | 合并提交（内容 `6d7532f`） | 拆分第3g步 adapter 抽 studio-common 共用层 |
 
 ---
 
@@ -603,6 +604,20 @@ online 合并后增量 2 个前端测试文件 8 passed。
 online 合并后增量 2 个测试文件 13 passed。
 发布前备份：`app/data/backup-release-v2026.12.21-2/`。
 回滚点：合并前 main `16ab53b`（v2026.12.21-1）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.21-3` · 2026-12-21 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `6d7532f` refactor(web)：架构拆分第3g步 adapter 抽 studio-common 共用层
+
+验证：发布前更新快照（2026-12-21 01:08 robocopy，线上无新增），8001 健康 200；
+冒烟 PASS 54/FAIL 0。
+快速发布口径——dev 全量 pytest 822 passed，
+online 合并后增量 2 个测试文件 12 passed。
+发布前备份：`app/data/backup-release-v2026.12.21-3/`。
+回滚点：合并前 main `beee316`（v2026.12.21-2）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 
