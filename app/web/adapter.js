@@ -9144,7 +9144,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         pdBox5.dataset.pdBound = '1';
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments?ep=${ep}`);
         const box = root.querySelector('#pdSegmentsBox');
-        // ③变更后对不上段：已生成视频保留显示+手动处理提醒，不消失
+        // ③变更后对不上段：已生成视频保留显示+手动处理提醒，不消失。
+        // 网格样式原本只随 segToolbarHtml 注入，③为0段时工具条不渲染，
+        // 保留卡片会无样式通栏大图；渲染保留段前必须先注入样式。
+        ensureSegGridStyle();
         const orphanHtml = (d.orphan_segments || []).length
           ? '<div class="hint" style="color:#ffb86b;border:1px solid #ffb86b;border-radius:8px;padding:10px 12px;margin:8px 0">⚠ ' +
             esc(d.orphan_warning || '③已变更，部分已生成视频与现行③对不上，已保留显示') +

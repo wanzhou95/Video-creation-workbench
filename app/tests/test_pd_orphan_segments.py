@@ -80,3 +80,12 @@ def test_doc_save_normal_backs_up_old(tmp_path, monkeypatch):
     assert out["ok"]
     hist = list((p.root / "剧集" / "EP001" / "历史").glob("视频提示词_v*.md"))
     assert len(hist) == 1
+
+def test_orphan_cards_inject_grid_style():
+    """③为0段时工具条不渲染，保留卡片渲染前必须注入网格样式，
+    否则 seg-grid/seg-card/video 无 CSS，卡片通栏、视频撑满整屏。"""
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
+          ).read_text(encoding="utf-8")
+    i = js.index("const orphanHtml")
+    assert "ensureSegGridStyle();" in js[max(0, i - 400):i]
+    assert "'<div class=\"seg-grid\">' + d.orphan_segments.map" in js
