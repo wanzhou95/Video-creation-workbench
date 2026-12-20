@@ -224,11 +224,11 @@ def test_node_text_edit_declared_at_iife_top_level():
     # 残余之前加载，残余守卫裸名读写同一变量），守卫仍在残余顶层。
     from app.tests._adapter_src import adapter_files
     nodes = (WEB / "adapter-nodes.js").read_text(encoding="utf-8")
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = (WEB / "adapter-parse-load.js").read_text(encoding="utf-8")
     assert nodes.count("let _nodeTextEdit") == 1
     assert js.count("let _nodeTextEdit") == 0
     assert js.count("async function _confirmLeaveNodeText") == 1
-    assert adapter_files().index("adapter-nodes.js") < adapter_files().index("adapter.js")
+    assert adapter_files().index("adapter-nodes.js") < adapter_files().index("adapter-parse-load.js")
     guard = js.index("async function _confirmLeaveNodeText")
     home = js.index("async function enhanceHome")
     assert guard < home

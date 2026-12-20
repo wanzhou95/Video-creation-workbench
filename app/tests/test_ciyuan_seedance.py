@@ -168,7 +168,7 @@ def test_create_video_ciyuan_ready_and_validate(monkeypatch):
 def test_frontend_labels_ciyuan():
     web = Path(__file__).resolve().parent.parent / "web"
     for name in ("adapter-core.js", "adapter-confirm.js", "adapter-account.js",
-                 "adapter.js", "canvas3.js", "index.html"):
+                 "adapter-init.js", "canvas3.js", "index.html"):
         text = (web / name).read_text(encoding="utf-8")
         assert "Seedance 2.5（火山方舟）" not in text, name
     assert "Seedance 2.5（Ciyuan）" in adapter_source()

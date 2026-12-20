@@ -73,6 +73,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.21-3` | 2026-12-21 | 合并提交（内容 `6d7532f`） | 拆分第3g步 adapter 抽 studio-common 共用层 |
 | `v2026.12.21-4` | 2026-12-21 | 合并提交（内容 `0e236f8`） | 拆分第3h步第一刀 adapter 抽 pd-steps 设置/上传/自动化 |
 | `v2026.12.21-5` | 2026-12-21 | 合并提交（内容 `fa65292`） | 拆分第3h步第二刀 pd-steps 五步接线 |
+| `v2026.12.21-6` | 2026-12-21 | 合并提交（内容 `5b86701`） | 拆分第3i收尾 删除 adapter.js，前端拆分第3步完成 |
 
 ---
 
@@ -648,6 +649,20 @@ online 合并后增量 2 个测试文件 18 passed。
 online 合并后增量 2 个测试文件 10 passed。
 发布前备份：`app/data/backup-release-v2026.12.21-5/`。
 回滚点：合并前 main `8dcc62f`（v2026.12.21-4）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.21-6` · 2026-12-21 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `5b86701` refactor(web)：adapter 3i parse-load scenes-boot init, remove adapter.js
+
+验证：发布前更新快照（2026-12-21 02:03 robocopy，复制 2 文件），8001 健康 200；
+冒烟 PASS 63/FAIL 0。前端拆分第3步全部完成：原 adapter.js 11,848 行拆成 16 个分段文件。
+快速发布口径——dev 全量 pytest 822 passed，
+online 合并后增量 3 个测试文件 15 passed。
+发布前备份：`app/data/backup-release-v2026.12.21-6/`。
+回滚点：合并前 main `f99f7cb`（v2026.12.21-5）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 
