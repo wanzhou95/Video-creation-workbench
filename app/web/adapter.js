@@ -17,7 +17,7 @@
   // 项目显示名：名称（ID）；名称为空/与 ID 相同只显示一个，选中值仍是 ID
   const projLabel = p => {
     const t = String((p && p.title) || '').trim(), id = String((p && p.id) || '');
-    return t && t !== id ? t + '（' + id + '）' : (t || id);
+    return t && id && t !== id ? t + '（' + id + '）' : (t || id);
   };
   let PID = null, META = null, LIVE = false, ASSETS = [];
   let LAST_PREVIEW = null;   // 最近一次 /produce/preview（单价与预估的唯一来源）
@@ -1867,7 +1867,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   /* 工具栏计数/筛选按卡片标签重算（不重置当前筛选与滚动）。 */
   const segRefreshCounts = scope => {
     if (!scope) return;
-    const cards = [...scope.querySelectorAll('[data-seg-card]')];
+    const cards = [...scope.querySelectorAll('[data-seg-card]')]
+      .filter(c => !c.dataset.segOrphan);
     const has = (c, t) => (c.dataset.segTags || '').split(' ').includes(t);
     const counts = {
       all: cards.length,
@@ -2402,8 +2403,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (!scope.dataset.segActBound) {
       scope.dataset.segActBound = '1';
       scope.addEventListener('click', async ev => {
-        const findSeg = idx => (scope._segments || [])
-          .find(x => x.index === idx);
+        const findSeg = idx => [...(scope._segments || []),
+          ...(scope._orphanSegments || [])].find(x => x.index === idx);
         const optBtn = ev.target.closest &&
           ev.target.closest('[data-seg-mount-optional]');
         if (optBtn) {
@@ -3043,7 +3044,9 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     }
     const isManju = applied === 'manju';
     const isProduct = applied === 'product';
-    const title = (isManju || isProduct) ? (meta.title + ' · EP001') : meta.title;
+    // 页头标题带项目 ID：同名项目（如两个团2）靠 ID 区分；名称为空/与 ID 相同只显示一个，ID 缺失回落原名称
+    const label = projLabel(meta) || String(meta.title || '');
+    const title = label ? ((isManju || isProduct) ? label + ' · EP001' : label) : String(meta.title || '');
     const genre = isProduct
       ? (docs['卖点'] ? '商品短剧 · ' + docs['卖点'].split('\n')[0] : '商品短剧')
       : isManju
@@ -3052,7 +3055,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     const productBrief = docs['项目开发/product-brief.md'] || '';
     return Object.assign({}, base, {
       key: applied,
-      meta: { title, name: title, aspect: meta.aspect, dur: Math.round(meta.seconds || 22), genre },
+      meta: { title, name: label || title, id: meta.id || '', rawTitle: meta.title || '',
+        aspect: meta.aspect, dur: Math.round(meta.seconds || 22), genre },
       brief: isManju ? (docs['原著'] || base.brief || '')
         : (productBrief || docs['卖点'] || docs['项目开发/creative-brief.md'] || base.brief || ''),
       refs: refs.length ? refs : [],
@@ -3068,7 +3072,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   /** 空项目结构：原型 paintAssets / paintHistory 等会直接访问 PROJ[k].chars/refs/shots，
    *  未选项目时必须给齐全数组字段，否则 concat 崩溃。 */
   const emptyProj = () => ({
-    meta: { title: '', name: '', aspect: '9:16', dur: 20, genre: '' },
+    meta: { title: '', name: '', id: '', rawTitle: '', aspect: '9:16', dur: 20, genre: '' },
     brief: '', refs: [], shots: [], motions: [],
     chars: [], props: [], locks: [],
     script: { title: 'EP001', scenes: [] },
@@ -7496,14 +7500,22 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     // 1. 项目名 → PATCH title
     const nameInput = findInput('项目名');
     if (nameInput) {
-      // 回填真实值（原型 onchange 用的是 p.meta.name，但没持久化）
-      nameInput.value = pMeta.name || pMeta.title || meta.title || nameInput.value;
+      // 回填原始项目名（显示用 name/title 带「（ID）· EP001」，不能回填进可编辑框，
+      // 否则改名保存会把 ID 后缀写进项目标题）
+      nameInput.value = meta.title || pMeta.rawTitle || nameInput.value;
       nameInput.addEventListener('change', async () => {
         try {
           await api(`/api/projects/${encodeURIComponent(PID)}`, {
             method: 'PATCH', body: JSON.stringify({ title: nameInput.value })
           });
-          if (p.meta) p.meta.name = p.meta.title = nameInput.value;
+          const label = projLabel({ title: nameInput.value, id: meta.id || PID });
+          if (p.meta) {
+            p.meta.rawTitle = nameInput.value;
+            p.meta.name = label;
+            p.meta.title = (state.page === 'manju' || state.page === 'product')
+              ? label + ' · EP001' : label;
+          }
+          if (META) META.title = nameInput.value;
           notify('项目名已保存');
         } catch (e) { notify('保存失败：' + e.message); }
       });
@@ -9133,6 +9145,40 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         pdBox5.dataset.pdBound = '1';
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments?ep=${ep}`);
         const box = root.querySelector('#pdSegmentsBox');
+        // ③变更后对不上段：已生成视频保留显示+手动处理提醒，不消失。
+        // 网格样式原本只随 segToolbarHtml 注入，③为0段时工具条不渲染，
+        // 保留卡片会无样式通栏大图；渲染保留段前必须先注入样式。
+        ensureSegGridStyle();
+        const orphanHtml = (d.orphan_segments || []).length
+          ? '<div class="hint" style="color:#ffb86b;border:1px solid #ffb86b;border-radius:8px;padding:10px 12px;margin:8px 0">⚠ ' +
+            esc(d.orphan_warning || '③已变更，部分已生成视频与现行③对不上，已保留显示') +
+            ' <button class="btn btn-ghost btn-sm" id="pdOrphanGo3">去③检查</button></div>' +
+            '<div class="seg-grid">' + d.orphan_segments.map(s => {
+              const sel = s.versions.find(v => v.version === s.selected) || s.versions[s.versions.length - 1];
+              const video = sel ? `<video controls preload="metadata" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
+              const dl = sel ? `<a class="btn btn-ghost btn-sm seg-dl-btn" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}&download=1&dl_name=${encodeURIComponent(sel.download_name || '')}" download>下载</a>` : '';
+              return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" data-seg-orphan="1" style="outline:1px dashed #ffb86b">` +
+                `<div class="seg-title"><b>段${s.index}｜${esc(s.title || '已生成视频')}</b><span class="seg-meta">${s.duration ? s.duration + 's' : ''}</span></div>` +
+                `<div style="color:#ffb86b;font-size:12px">⚠ 与现行③对不上，已保留显示；核对③后手动处理</div>` +
+                video +
+                `<div class="seg-actions"><div class="seg-act-row seg-act-main"><button class="btn btn-ghost btn-sm" disabled title="与现行③对不上，禁用重新生成，避免按错误提示词扣费">重新生成已禁用</button>${dl}</div>` +
+                `<div class="seg-act-row seg-act-sub"><span class="seg-ver-chips">${segChipsHtml(s, false, ep)}</span></div></div></div>`;
+            }).join('') + '</div>'
+          : '';
+        const bindOrphan = () => {
+          const b = box.querySelector('#pdOrphanGo3');
+          if (b) b.onclick = () => jump('product', 3);
+        };
+        if (!d.segments.length && orphanHtml) {
+          box.innerHTML = orphanHtml;
+          box._segments = [];
+          box._orphanSegments = d.orphan_segments || [];
+          box._segEp = ep;
+          box._segNode = false;
+          bindOrphan();
+          bindSegToolbar(box);
+          return;
+        }
         if (!d.segments.length) {
           box.innerHTML = '<div class="hint">还没有段：段卡片来自③段提示词，生成视频还需要④设定图。' +
             '先去③生成段提示词，再去④补齐设定图，回来逐段生成。</div>' +
@@ -9192,7 +9238,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 ? `<div class="hint">提示词历史：${s.prompt_history.map(h => esc(h.created_at) + (h.instruction ? ' 修改意见「' + esc(h.instruction.slice(0, 40)) + '」' : '')).join('；')}</div>` : '') +
               '</details>' +
               `${video}<div class="seg-actions"><div class="seg-act-row seg-act-main"><button class="btn btn-primary btn-sm seg-gen-btn pdGenSeg" data-seg="${s.index}"${segJobActive(s) ? ' disabled title="本段生成中，不要重复提交以免重复扣费"' : ''}>${segJobUnknown(s) ? '⚠ 状态不明' : (segJobActive(s) ? '⏳ 生成中…' : (s.versions.length ? '重新生成本段' : '生成本段'))}</button>${dl}</div><div class="seg-act-row seg-act-sub"${sub ? '' : ' style="display:none"'}><span class="seg-ver-chips">${vers}</span>${segRecoverHtml(s, 'pdRecoverSeg', 'data-seg="' + s.index + '"')}${segResolveHtml(s, 'pdResolveUnknown', 'data-seg="' + s.index + '"')}</div></div></div>`;
-          }).join('') + '</div>';
+          }).join('') + '</div>' + orphanHtml;
+        bindOrphan();
         const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
         const pdResEl = box.querySelector('#pdResolution');
         if (pdResEl) pdResEl.onchange = async () => {
@@ -9204,6 +9251,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           } catch (e) { notify('切换分辨率失败：' + e.message); pdResEl.disabled = false; }
         };
         box._segments = d.segments;
+        box._orphanSegments = d.orphan_segments || [];
         box._segEp = ep;
         box._segNode = false;
         box._segRefresh = () => reload();
@@ -9345,6 +9393,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           } catch (e) { notify('一键生成失败：' + e.message); ev.target.disabled = false; }
         };
         box.querySelector('#pdSplice').onclick = async (ev) => {
+          if ((d.orphan_segments || []).length &&
+              !(await appConfirm({ icon: '⚠', title: '拼接不包含对不上段', okText: '照常拼接',
+                message: '段' + d.orphan_segments.map(s => s.index).join('、') +
+                  ' 已生成视频与现行③对不上，拼接只拼现行③段，不包含它们。先核对③再拼接，或确认照常拼接。' }))) return;
           const noSel = d.segments.filter(s => !s.versions.some(v => v.version === s.selected));
           if (noSel.length) {
             return showPrereqDialog({ studio: 'product', step: 5, stepLabel: '⑤视频生成',
@@ -9516,7 +9568,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
       }).join('\n') + '</div>';
     }
     box.innerHTML = '<div class="box"><h3>🛡 门禁 · creator_markdown_check.py</h3>' +
-      '<div class="sub">项目：' + esc(META.title) + ' · ' + errs.length + ' ERROR · 真实校验输出</div>' +
+      '<div class="sub">项目：' + esc(META ? (projLabel(META) || META.title || '') : '') + ' · ' + errs.length + ' ERROR · 真实校验输出</div>' +
       body +
       '<div class="btn-row"><button class="btn btn-primary btn-sm" onclick="closeGate()">知道了（' + errs.length + ' 个 ERROR）</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="copyGate()">复制</button></div></div>';

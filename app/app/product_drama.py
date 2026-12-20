@@ -9065,8 +9065,14 @@ def _select_segment_version_locked(p, ep: str, index: int,
                                    version: int) -> dict:
     reg = _load_seg_registry(p.root, ep)
     entry = reg.get(str(index))
-    if not entry or not any(v["version"] == version for v in entry["versions"]):
+    # 选版只认版本登记，不要求现行③里还有此段——③变更后保留段
+    # 仍可手动选版；但版本文件必须真实存在，防止选到空登记。
+    ver = next((v for v in (entry or {}).get("versions") or []
+                if v.get("version") == version), None)
+    if not entry or ver is None:
         raise ValueError(f"段{index} 没有版本 v{version}")
+    if not ver.get("path") or not (p.root / str(ver["path"])).is_file():
+        raise ValueError(f"段{index} 版本 v{version} 文件不存在，不能选定")
     entry["selected"] = version
     _save_seg_registry(p.root, ep, reg)
     return entry
@@ -9306,6 +9312,41 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                          "prompt_history": entry.get("prompt_history") or [],
                          "selected": entry["selected"],
                          "muse_task": task_by_seg.get(s["index"])})
+    # ③变更/损坏后登记里有视频但现行③解析不到的段：保留显示，不消失。
+    # 单独放 orphan_segments，不混入 segments——生成全部/拼接/批量下载
+    # 只认现行③段，对不上段不会被静默提交或拼进成片。
+    _parsed_idx = {s["index"] for s in parsed["segments"]}
+    orphan_segments = []
+    for _k in sorted(reg, key=lambda x: int(x) if str(x).isdigit() else 9999):
+        if not str(_k).isdigit() or int(_k) in _parsed_idx:
+            continue
+        _entry = reg.get(_k) or {}
+        _vers = [v for v in (_entry.get("versions") or [])
+                 if v.get("path") and (p.root / str(v["path"])).is_file()]
+        if not _vers:
+            continue
+        _idx = int(_k)
+        _sel = next((v for v in _vers
+                     if v.get("version") == _entry.get("selected")), _vers[-1])
+        _fake = {"index": _idx, "title": _entry.get("title") or "已生成视频（③中已无此段）"}
+        _versions = [{**v, "download_name": segment_download_name(
+            ep, _fake, v.get("version") or 1,
+            Path(str(v.get("path") or "")).suffix or ".mp4",
+            total=max(len(parsed["segments"]), _idx)),
+            "actual_seconds": _actual_seconds(p.root / str(v["path"]))}
+            for v in _vers]
+        orphan_segments.append({
+            "index": _idx, "label": f"段{_idx}", "title": _fake["title"],
+            "duration": (_sel.get("duration")
+                         or next((v["actual_seconds"] for v in _versions
+                                  if v.get("version") == _sel.get("version")),
+                                 None) or 0),
+            "uploads": [], "missing": [], "refs": [], "prompt": "",
+            "prompt_history": _entry.get("prompt_history") or [],
+            "versions": _versions, "selected": _entry.get("selected"),
+            "orphan": True,
+            "orphan_reason": "③已变更，现行③中解析不到此段，已生成视频保留显示",
+            "price": {"cost": 0}, "muse_task": task_by_seg.get(_idx)})
     splice_file = (p.ep_dir(ep) / "制作成果" / "成片"
                    / f"{p.root.name}_{ep}_成片.mp4")
     return {"model": model, "model_label": spec["label"], "resolution": resolution,
@@ -9327,6 +9368,13 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
             "splice": ({"path": splice_file.relative_to(p.root).as_posix(),
                         "download_name": splice_download_name(p, ep)}
                        if splice_file.is_file() else None),
+            "orphan_segments": orphan_segments,
+            "orphan_warning": (
+                f"③已变更：{len(orphan_segments)} 段已生成视频"
+                f"（段{'、'.join(str(s['index']) for s in orphan_segments)}）"
+                "与现行③对不上，已保留显示不会消失；请核对③或手动处理，"
+                "对不上段已禁用重新生成、拼接不包含它们"
+                if orphan_segments else ""),
             "download": {"selected": dl_selected, "missing": dl_missing}}
 
 
