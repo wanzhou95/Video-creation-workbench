@@ -220,12 +220,15 @@ def test_node_text_edit_declared_at_iife_top_level():
     # 2026-12-20 8001 红条回归：_nodeTextEdit/_confirmLeaveNodeText 曾声明在
     # enhanceHome() 内部，fetchAll/切项目/beforeunload 在函数外引用，
     # 页面加载即 ReferenceError「_nodeTextEdit is not defined」挂后端未连接。
+    # 3f第二刀后编辑态声明随nodes段为全局let（adapter-nodes.js排在adapter.js
+    # 残余之前加载，残余守卫裸名读写同一变量），守卫仍在残余顶层。
+    from app.tests._adapter_src import adapter_files
+    nodes = (WEB / "adapter-nodes.js").read_text(encoding="utf-8")
     js = (WEB / "adapter.js").read_text(encoding="utf-8")
-    assert js.count("let _nodeTextEdit") == 1
+    assert nodes.count("let _nodeTextEdit") == 1
+    assert js.count("let _nodeTextEdit") == 0
     assert js.count("async function _confirmLeaveNodeText") == 1
-    decl = js.index("let _nodeTextEdit")
+    assert adapter_files().index("adapter-nodes.js") < adapter_files().index("adapter.js")
     guard = js.index("async function _confirmLeaveNodeText")
     home = js.index("async function enhanceHome")
-    assert decl < home and guard < home
-    # 与 _pdDocEdit 同处顶层编辑态区，fetchAll 引用时已初始化
-    assert js.index("let _pdDocEdit") < decl
+    assert guard < home
