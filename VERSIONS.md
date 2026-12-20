@@ -68,6 +68,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.20-9` | 2026-12-20 | 合并提交（内容 `4164e76`+`534bf25`） | 拆分第3c步 adapter 抽 cost/video + 项目弹窗点击修复 |
 | `v2026.12.20-10` | 2026-12-20 | 合并提交（内容 `03f8002`+`dfb7f20`+`9174c3f`） | 拆分第3d步 adapter 抽 pd-segcards + 冒烟点击审计两项 |
 | `v2026.12.20-11` | 2026-12-20 | 合并提交（内容 `be4b52b`） | 拆分第3e步 adapter 抽 pd-assets 设定图 |
+| `v2026.12.21-1` | 2026-12-21 | 合并提交（内容 `5f50500`） | 拆分第3f步第一刀 adapter 抽 muse-queue 队列 |
 
 ---
 
@@ -572,6 +573,20 @@ online 合并后增量 2 个前端测试文件 13 passed。
 online 合并后增量 2 个④测试文件 15 passed。
 发布前备份：`app/data/backup-release-v2026.12.20-11/`。
 回滚点：合并前 main `7a572d4`（v2026.12.20-10）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.21-1` · 2026-12-21 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `5f50500` refactor(web)：架构拆分第3f步第一刀 adapter 抽 muse-queue 队列
+
+验证：发布前更新快照（2026-12-21 00:27 robocopy，复制 1 文件），8001 健康 200；
+冒烟 PASS 48。RXMF 配置改动未提交、不含本版。
+快速发布口径——dev 全量 pytest 822 passed，
+online 合并后增量 2 个前端测试文件 8 passed。
+发布前备份：`app/data/backup-release-v2026.12.21-1/`。
+回滚点：合并前 main `2e21bc9`（v2026.12.20-11）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 

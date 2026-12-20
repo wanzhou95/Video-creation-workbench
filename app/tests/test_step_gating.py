@@ -64,7 +64,7 @@ def test_frontend_prereq_dialog_wiring():
 
 def test_left_nav_order_product_before_nodes_and_muse():
     adapter = ADAPTER
-    assert "document.querySelector('.nav-item[data-nav=\"product\"]')\n        || document.querySelector('.nav-item[data-nav=\"manju\"]')" in adapter
+    assert "document.querySelector('.nav-item[data-nav=\"product\"]')\n      || document.querySelector('.nav-item[data-nav=\"manju\"]')" in adapter
     assert "['nodes', 'muse-auto'].forEach(nav => {" in adapter
 
 

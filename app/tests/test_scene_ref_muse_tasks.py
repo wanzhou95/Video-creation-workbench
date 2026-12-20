@@ -119,5 +119,5 @@ def test_queue_card_shows_reference_thumbnail():
     assert "首帧来源：" in js and "尾帧接力（上一段选定版尾帧）" in js
     assert "场景登记图" in js and "未涉及登记场景且非连贯" in js
     assert "refFirst" in js and "object-fit:contain" in js
-    assert "/nodes/asset/file?path=' +\n        encodeURIComponent(refFirst.path)" in js
+    assert "/nodes/asset/file?path=' +\n      encodeURIComponent(refFirst.path)" in js
     assert "点击打开参考图原图" in js
