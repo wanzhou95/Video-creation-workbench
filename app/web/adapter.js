@@ -2767,914 +2767,6 @@
     finally { _docFreshChecking = false; }
   }
   window.__refreshDocsIfStale = refreshDocsIfStale;
-  /* ---------------- 项目选择器（工作室 tab 前置） ---------------- */
-  let _pendingStudioPage = null;
-
-  /** 打开项目选择模态框 — 用原型已有的 #gateModal + .modal/.box/.panel-box 样式。
-   *  @param studioPage  目标工作室 tab（minsu/manju/product）
-   *  @param rememberedPid 上次在这个 tab 选的项目 PID（可选，标记为「上次」）
-   */
-  async function _openProjectPicker(studioPage, rememberedPid) {
-    _pendingStudioPage = studioPage;
-    const modal = document.getElementById('gateModal');
-    if (!modal) { console.error('gateModal not found'); return; }
-    const studioName = { minsu: '民宿工作室', manju: '漫剧工作室', product: '商品短剧工作室' }[studioPage] || '工作室';
-
-    modal.innerHTML = `<div class="box" style="text-align:center;padding:40px 20px">
-      <div style="color:#6ef0c2;font-weight:600;font-size:16px">📁 选择项目 → ${studioName}</div>
-      <div class="muted" style="margin-top:8px">正在加载项目列表…</div></div>`;
-    modal.classList.add('on');
-
-    try {
-      const all = (await api('/api/projects')) || [];
-      // 一个项目对应一个工作室：只列属于当前工作室的项目
-      const list = all.filter(p => studioOfForm(p.form) === studioPage &&
-        (!SHORT_MODE || isDrama10Project(p)));
-      const cards = list.length
-        ? list.map(p => _projectCardHTML(p, p.id === rememberedPid)).join('')
-        : `<div class="panel-box" style="text-align:center;color:#888">这个工作室还没有项目 — 点下面「＋ 新建项目」<br>
-             <span class="muted" style="font-size:11.5px">（已属于其它工作室的项目不在此列出）</span></div>`;
-      const lastOk = rememberedPid && list.some(p => p.id === rememberedPid);
-      const lastBtn = lastOk
-        ? `<button class="btn btn-primary btn-sm" id="pickerLastBtn">⚡ 直接进入上次的 ${esc(rememberedPid)}</button>`
-        : '';
-
-      modal.innerHTML = `<div class="box">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
-          <span style="font-size:20px">📁</span>
-          <div>
-            <div style="font-weight:600;font-size:16px">选择项目 → <span style="color:#6ef0c2">${studioName}</span></div>
-            <div class="muted" style="font-size:12px">只显示属于该工作室的项目（${list.length} 个）</div>
-          </div>
-        </div>
-        <div id="pickerList">${cards}</div>
-        <div class="btn-row" style="margin-top:10px">
-          ${lastBtn}
-          <button class="btn btn-ghost btn-sm" id="pickerToggleNew">＋ 新建项目</button>
-          <button class="btn btn-ghost btn-sm" onclick="closeGate()">关闭</button>
-        </div></div>`;
-
-      modal.querySelectorAll('[data-pick]').forEach(el => el.onclick = () => _pickProject(el.dataset.pick, studioPage));
-
-      const lastBtnEl = modal.querySelector('#pickerLastBtn');
-      if (lastBtnEl) lastBtnEl.onclick = () => _pickProject(rememberedPid, studioPage);
-
-      // 「＋ 新建项目」→ 打开统一项目表单（预填当前工作室类型）
-      modal.querySelector('#pickerToggleNew').onclick = () => {
-        _openProjectForm(null, studioPage);
-      };
-    } catch (e) {
-      modal.innerHTML = `<div class="box"><h3>📁 加载失败</h3><div class="muted" style="margin-top:6px">${esc(e.message)}</div>
-        <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="closeGate()">关闭</button></div></div>`;
-    }
-  }
-
-  /** 单张项目卡片 HTML（用原型 .panel-box 样式）。 */
-  function _projectCardHTML(p, isLast) {
-    const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
-    const lastTag = isLast ? `<span style="background:rgba(255,208,138,.12);color:#ffd08a;padding:2px 8px;border-radius:4px;font-size:11px">上次</span>` : '';
-    const border = isLast ? 'border:1px solid rgba(110,240,194,.35)' : 'border:1px solid rgba(255,255,255,.05)';
-    return `<div class="panel-box" data-pick="${esc(p.id)}" style="cursor:pointer;transition:.15s;${border}">
-      <div style="display:flex;align-items:center;gap:10px">
-        <div style="width:36px;height:36px;background:rgba(110,240,194,.12);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:16px">📽️</div>
-        <div style="flex:1;min-width:0">
-          <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${lastTag}</div>
-          <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · ${esc(p.episode || 'EP001')}</div>
-          ${p.note ? `<div class="muted" style="font-size:11px;margin-top:3px;opacity:.85">📝 ${esc(p.note)}</div>` : ''}
-        </div>
-        <div style="color:#6ef0c2;font-size:12px;opacity:.6">→</div>
-      </div></div>`;
-  }
-
-  /** 选了项目 → 存 state.projects[tab] → 改 URL → reload → 自动进目标工作室。 */
-  async function _pickProject(pid, studioPage) {
-    if (!pid || pid === 'undefined') { notify('未选择项目'); return; }
-    if (!(await _confirmLeavePdDocEdit(pid))) return;  // 取消切换：留在原项目编辑态
-    if (!(await _confirmLeaveNodeText(pid))) return;
-    closeGate();
-    if (!studioPage) studioPage = _pendingStudioPage;
-    // 存这个 tab 的独立记忆
-    if (studioPage && state.projects) state.projects[studioPage] = pid;
-    const q = new URLSearchParams(location.search);
-    q.set('pid', pid); q.set('studio', studioPage || '');
-    history.replaceState(null, '', location.pathname + '?' + q.toString());
-    PID = pid;
-    window.__REAL__ = { pid: null };
-    await reload();
-    if (_pendingStudioPage) { const page = _pendingStudioPage; _pendingStudioPage = null; showPage(page, { _skipPick: true }); }
-  }
-
-  /* ---------------- 项目 ↔ 工作室 映射 ---------------- */
-  /** form → 工作室 tab。未设置 form 默认民宿（实拍）。 */
-  function studioOfForm(form) {
-    const f = String(form || '');
-    if (/商品短剧|商品广告|电商短剧|ad_short|product_drama/.test(f)) return 'product';
-    if (/二维动态漫|国漫二次元|Q版|Q 版|动态漫|motion_comic|2d_dynamic_comic|guoman|comic|anime/.test(f)) return 'manju';
-    return 'minsu';
-  }
-  const STUDIO_LABEL = { minsu: '🏠 民宿工作室', manju: '🎭 漫剧工作室', product: '🛒 商品短剧工作室' };
-  window.__studioOfForm__ = studioOfForm;
-
-  /** 首页输入框 → 保存卖点到 输入/卖点.md（真实落盘，不再是内存里的假项目）。 */
-  window.__saveBrief = async function (text) {
-    if (!LIVE || !PID) return false;
-    try {
-      await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('卖点')}`, {
-        method: 'PUT', body: JSON.stringify({ content: String(text) })
-      });
-      if (PROJ.minsu) PROJ.minsu.brief = text;
-      if (PROJ.manju) PROJ.manju.brief = text;
-      if (PROJ.product) PROJ.product.brief = text;
-      return true;
-    } catch (e) { notify('保存卖点失败：' + e.message); return false; }
-  };
-
-  /** 从历史列表 / 项目卡片打开一个项目：切 PID → 重载 → 进它所属的工作室。 */
-  window.__openProject = async function (pid, form) {
-    if (!pid) return;
-    _pendingStudioPage = studioOfForm(form || '');
-    await _pickProject(pid, _pendingStudioPage);
-  };
-  /** 工作室类型下拉选项（三档，值写进项目 form）。 */
-  const FORM_OPTIONS = [
-    { label: '🏠 民宿 / 实拍宣传片', form: '实拍' },
-    { label: '🎭 漫剧（二维动态漫）', form: '二维动态漫' },
-    { label: '🛒 商品短剧', form: '商品短剧' },
-  ];
-  /** 统一输入框样式。 */
-  const FIELD_CSS = 'background:#0d0f12;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px;color:#eee;font-size:13px;outline:none;width:100%;box-sizing:border-box';
-
-  /* ---------------- 项目列表页 ---------------- */
-  /** 独立项目列表页（#projectsBody）：真实 /api/projects + 每个项目三工作室入口。 */
-  async function _paintProjects() {
-    const root = document.getElementById('projectsBody');
-    if (!root) return;
-    root.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
-        <h2 style="font-size:18px;font-weight:700">${SHORT_MODE ? '商品短剧项目' : '项目列表'}</h2>
-        <div class="muted" style="font-size:12px">${SHORT_MODE ? '只显示商品短剧（五步）项目' : '一个项目对应一个工作室'}</div>
-        <div style="flex:1"></div>
-        <button class="btn btn-ghost btn-sm" id="trashBtn">🗑️ 回收站</button>
-        <button class="btn btn-primary btn-sm" id="newProjBtn">＋ 新建项目</button>
-      </div>
-      <div id="projectsList"><div class="muted" style="font-size:13px">加载中…</div></div>
-      <div id="projectTrash"></div>`;
-    root.querySelector('#newProjBtn').onclick = () => _openProjectForm(null, SHORT_MODE ? 'product' : undefined);
-    root.querySelector('#trashBtn').onclick = () => {
-      const t = document.getElementById('projectTrash');
-      if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    };
-
-    const wrap = root.querySelector('#projectsList');
-    let list = [];
-    try { list = (await api('/api/projects')) || []; }
-    catch (e) { wrap.innerHTML = `<div class="muted" style="font-size:13px">加载失败：${esc(e.message)}</div>`; return; }
-    if (SHORT_MODE) list = list.filter(isDrama10Project);
-
-    if (!list.length) {
-      wrap.innerHTML = `<div class="panel-box muted" style="text-align:center;padding:30px">${SHORT_MODE ? '还没有商品短剧项目 — 点右上角「＋ 新建项目」，新建后直接进入①剧本来源' : '还没有任何项目 — 点右上角「＋ 新建项目」'}</div>`;
-      _paintProjectTrash();
-      return;
-    }
-    const _cardHtml = p => {
-      const studio = studioOfForm(p.form);
-      const formTag = p.form ? `<span style="background:rgba(110,240,194,.1);color:#6ef0c2;padding:2px 8px;border-radius:4px;font-size:11px">${esc(p.form)}</span>` : '';
-      const ownerTag = `<span style="background:rgba(255,255,255,.06);color:#9fb3c8;padding:2px 8px;border-radius:4px;font-size:11px">👤 ${esc(p.owner || '管理员')}</span>`;
-      const noteHtml = p.note ? `<div class="muted" style="font-size:11.5px;margin-top:5px;padding:6px 8px;background:rgba(255,255,255,.03);border-left:2px solid rgba(110,240,194,.3);border-radius:4px;white-space:pre-wrap">📝 ${esc(p.note)}</div>` : '';
-      return `<div class="panel-box" style="margin-bottom:10px">
-        <div style="display:flex;align-items:center;gap:12px">
-          <div style="width:40px;height:40px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px">📽️</div>
-          <div style="flex:1;min-width:0">
-            <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${ownerTag}</div>
-            <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · ${esc(p.episode || 'EP001')} · ${p.shot_count || 0} 镜</div>
-          </div>
-        </div>
-        ${noteHtml}
-        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-primary btn-sm" data-pid="${esc(p.id)}" data-studio="${studio}">进入 ${STUDIO_LABEL[studio]}</button>
-          <button class="btn btn-ghost btn-sm" data-edit="${esc(p.id)}">✎ 编辑信息</button>
-          <button class="btn btn-ghost btn-sm" data-del="${esc(p.id)}" style="color:#ff9d94;border-color:rgba(226,105,95,.5)">🗑️ 删除</button>
-        </div></div>`;
-    };
-    // 按工作室分区：民宿 / 漫剧 / 商品短剧，分组标题 + 数量，组内卡片
-    wrap.innerHTML = (SHORT_MODE ? [['product', '🛒 商品短剧工作室']]
-      : [['minsu', '🏠 民宿工作室'], ['manju', '🎭 漫剧工作室'], ['product', '🛒 商品短剧工作室']])
-      .map(([key, label]) => {
-        const group = list.filter(p => studioOfForm(p.form) === key);
-        return `<div data-studio-group="${key}" style="margin-bottom:18px">
-          <div style="display:flex;align-items:center;gap:8px;margin:6px 0 10px">
-            <h3 style="font-size:15px;font-weight:700">${label}</h3>
-            <span class="muted" style="font-size:12px">${group.length} 个项目</span>
-          </div>
-          ${group.length ? group.map(_cardHtml).join('')
-            : '<div class="panel-box muted" style="text-align:center;padding:16px;font-size:12.5px">这个工作室还没有项目</div>'}
-        </div>`;
-      }).join('');
-
-    wrap.querySelectorAll('[data-pid]').forEach(btn => btn.onclick = async () => {
-      const pid = btn.dataset.pid, studio = btn.dataset.studio;
-      if (!(await _confirmLeavePdDocEdit(pid))) return;
-      if (!(await _confirmLeaveNodeText(pid))) return;
-      if (state.projects) state.projects[studio] = pid;
-      const qs = new URLSearchParams(location.search); qs.set('pid', pid); qs.set('studio', studio);
-      history.replaceState(null, '', location.pathname + '?' + qs.toString());
-      PID = pid; window.__REAL__ = { pid: null };
-      reload().then(() => showPage(studio, { _skipPick: true }));
-    });
-    wrap.querySelectorAll('[data-edit]').forEach(btn => btn.onclick = () => {
-      const p = list.find(x => x.id === btn.dataset.edit);
-      if (p) _openProjectForm(p);
-    });
-    wrap.querySelectorAll('[data-del]').forEach(btn => btn.onclick = async () => {
-      const p = list.find(x => x.id === btn.dataset.del);
-      if (!p) return;
-      const v = await appForm({ title: '删除项目', icon: '🗑️', okText: '移入回收站',
-        sub: `${p.title || p.id}（${p.id}）— 软删除进回收站，可恢复，不会直接删文件`,
-        fields: [{ key: 'confirm_id', label: `输入项目 ID「${p.id}」确认删除`,
-                   placeholder: p.id, hint: '删除后可在本页下方「项目回收站」恢复或彻底删除' }],
-        validate: x => x.confirm_id === p.id ? '' : '输入的 ID 与项目 ID 不一致，未删除' });
-      if (!v) return;
-      if (PID === p.id && !(await _confirmLeavePdDocEdit(null, '删除项目'))) return;
-      if (PID === p.id && !(await _confirmLeaveNodeText(null))) return;
-      try {
-        await api('/api/projects/' + encodeURIComponent(p.id) + '/delete',
-          { method: 'POST', body: JSON.stringify({ confirm_id: v.confirm_id }) });
-        notify(`✅ 已把「${p.title || p.id}」移入回收站，可在下方恢复`);
-        if (PID === p.id || (typeof state !== 'undefined' && state.projects &&
-            Object.values(state.projects).includes(p.id))) {
-          // 当前项目被删：切到剩余第一个项目，没有则清空选择
-          const rest = ((await api('/api/projects')) || [])
-            .filter(x => !SHORT_MODE || isDrama10Project(x));
-          const next = rest[0] || null;
-          const qs = new URLSearchParams(location.search);
-          if (next) { qs.set('pid', next.id); qs.set('studio', studioOfForm(next.form)); }
-          else { qs.delete('pid'); qs.delete('p'); }
-          history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs.toString() : ''));
-          PID = next ? next.id : null;
-          if (typeof state !== 'undefined' && state.projects) {
-            Object.keys(state.projects).forEach(k => {
-              if (state.projects[k] === p.id) state.projects[k] = next ? next.id : null;
-            });
-          }
-          reload().then(() => _paintProjects());
-        }
-        _paintProjects();
-      } catch (e) { notify('删除失败：' + e.message); }
-    });
-    _paintProjectTrash();
-  }
-
-  /** 项目回收站（软删除）：恢复 / 彻底删除（再次输入 ID 确认）。 */
-  async function _paintProjectTrash() {
-    const box = document.getElementById('projectTrash');
-    if (!box) return;
-    let items = [];
-    try { items = ((await api('/api/project-trash')) || {}).items || []; }
-    catch (e) { box.innerHTML = `<div class="muted" style="font-size:12px">回收站加载失败：${esc(e.message)}</div>`; return; }
-    if (SHORT_MODE) items = items.filter(t => t.flow === 'drama10');
-    box.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin:22px 0 10px">
-        <h3 style="font-size:15px;font-weight:700">🗑️ 项目回收站</h3>
-        <span class="muted" style="font-size:12px">已删除项目 ${items.length} 个 · 软删除可恢复，彻底删除不可恢复</span>
-      </div>` + (items.length ? items.map(t => `<div class="panel-box" style="margin-bottom:10px;opacity:.92">
-        <div style="font-weight:600;font-size:14px">${esc(t.title || t.id)}
-          <span style="background:rgba(255,255,255,.06);color:#9fb3c8;padding:2px 8px;border-radius:4px;font-size:11px">👤 ${esc(t.owner || '管理员')}</span></div>
-        <div class="muted" style="font-size:11px;margin-top:2px">${esc(t.id)} · 删除于 ${esc(t.deleted_at || '未知')}${t.deleted_by ? ' · ' + esc(t.deleted_by) : ''}</div>
-        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-primary btn-sm" data-restore="${esc(t.trash_id)}">↩ 恢复项目</button>
-          <button class="btn btn-ghost btn-sm" data-purge="${esc(t.trash_id)}" style="color:#ff9d94;border-color:rgba(226,105,95,.5)">彻底删除</button>
-        </div></div>`).join('')
-      : `<div class="panel-box muted" style="text-align:center;padding:18px;font-size:12.5px">回收站是空的 — 删除的项目会先到这里，可恢复</div>`);
-    box.querySelectorAll('[data-restore]').forEach(btn => btn.onclick = async () => {
-      const t = items.find(x => x.trash_id === btn.dataset.restore);
-      if (!t) return;
-      const ok = await appConfirm({ title: '恢复项目', icon: '↩',
-        message: `把「${t.title || t.id}」（${t.id}）从回收站恢复到项目列表？`, okText: '恢复' });
-      if (!ok) return;
-      try {
-        await api('/api/project-trash/' + encodeURIComponent(t.trash_id) + '/restore', { method: 'POST', body: '{}' });
-        notify(`✅ 已恢复项目「${t.title || t.id}」`);
-        _paintProjects();
-      } catch (e) { notify('恢复失败：' + e.message); }
-    });
-    box.querySelectorAll('[data-purge]').forEach(btn => btn.onclick = async () => {
-      const t = items.find(x => x.trash_id === btn.dataset.purge);
-      if (!t) return;
-      const v = await appForm({ title: '彻底删除项目', icon: '⚠️', okText: '彻底删除',
-        sub: `${t.title || t.id}（${t.id}）— 彻底删除后不可恢复！`,
-        fields: [{ key: 'confirm_id', label: `输入项目 ID「${t.id}」确认彻底删除`,
-                   placeholder: t.id, hint: '这一步会真正删掉项目文件，无法找回' }],
-        validate: x => x.confirm_id === t.id ? '' : '输入的 ID 与项目 ID 不一致，未删除' });
-      if (!v) return;
-      try {
-        await api('/api/project-trash/' + encodeURIComponent(t.trash_id) + '/purge',
-          { method: 'POST', body: JSON.stringify({ confirm_id: v.confirm_id }) });
-        notify(`已彻底删除项目「${t.title || t.id}」`);
-        _paintProjects();
-      } catch (e) { notify('彻底删除失败：' + e.message); }
-    });
-  }
-
-
-
-  /** 新建 / 编辑项目弹窗（复用原型 #gateModal + .panel-box 样式）。
-   *  @param proj  null=新建，否则=编辑该项目
-   *  @param presetStudio 新建时预选的工作室 tab（minsu/manju/product） */
-  function _openProjectForm(proj, presetStudio) {
-    const modal = document.getElementById('gateModal');
-    if (!modal) return;
-    modal.classList.add('on');
-    const isEdit = !!proj;
-    const presetForm = SHORT_MODE ? '商品短剧'
-      : presetStudio === 'product' ? '商品短剧' : presetStudio === 'manju' ? '二维动态漫' : '实拍';
-    const curForm = proj && proj.form ? proj.form : presetForm;
-    const formSel = (SHORT_MODE ? FORM_OPTIONS.filter(o => o.form === '商品短剧') : FORM_OPTIONS).map(o =>
-      `<option value="${esc(o.form)}"${o.form === curForm ? ' selected' : ''}>${esc(o.label)}</option>`).join('');
-    const aspectOpts = ['9:16', '16:9', '1:1', '4:3', '3:4'].map(a =>
-      `<option value="${a}"${a === (proj && proj.aspect || '9:16') ? ' selected' : ''}>${a}</option>`).join('');
-
-    modal.innerHTML = `<div class="box">
-      <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
-        <span style="font-size:20px">${isEdit ? '✎' : '＋'}</span>
-        <div style="font-weight:600;font-size:16px">${isEdit ? '编辑项目信息' : '新建项目'}</div>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:9px">
-        ${isEdit ? `<div class="muted" style="font-size:11.5px">项目 ID：<b style="color:#9fe8d2">${esc(proj.id)}</b>（不可改）</div>`
-                 : `<div><div class="muted" style="font-size:11.5px;margin-bottom:4px">项目 ID（已自动生成，可修改；英文/数字/下划线/短横线）</div>
-                    <input id="pfPid" placeholder="项目 ID（英文+下划线，如 minsu_test_2）" style="${FIELD_CSS}"></div>`}
-        <input id="pfTitle" placeholder="项目标题" value="${esc(proj ? proj.title || '' : '')}" style="${FIELD_CSS}">
-        <div>
-          <div class="muted" style="font-size:11.5px;margin-bottom:4px">工作室类型（决定进入哪个工作室与阶段管线）</div>
-          <select id="pfForm" style="${FIELD_CSS}">${formSel}</select>
-        </div>
-        <div style="display:flex;gap:8px">
-          <div style="flex:1">
-            <div class="muted" style="font-size:11.5px;margin-bottom:4px">画幅</div>
-            <select id="pfAspect" style="${FIELD_CSS}">${aspectOpts}</select>
-          </div>
-          <div style="flex:1">
-            <div class="muted" style="font-size:11.5px;margin-bottom:4px">${curForm === '商品短剧' ? '目标时长（秒，可选；留空按上传剧本/视频实际，灵感原创留空默认约10分钟）' : '目标时长（秒）'}</div>
-            <input id="pfSeconds" type="number" min="5" max="${curForm === '商品短剧' ? 3600 : 300}" placeholder="${curForm === '商品短剧' ? '留空=实际时长' : ''}" value="${proj && (curForm === '商品短剧' ? (proj.manual_seconds || '') : (proj.seconds || proj.target_seconds)) || (curForm === '商品短剧' ? '' : 22)}" style="${FIELD_CSS}">
-          </div>
-        </div>
-        <div>
-          <div class="muted" style="font-size:11.5px;margin-bottom:4px">备注</div>
-          <textarea id="pfNote" rows="3" placeholder="项目背景、客户要求、注意事项…" style="${FIELD_CSS};resize:vertical">${esc(proj ? proj.note || '' : '')}</textarea>
-        </div>
-        <div id="pfErr" style="display:none;padding:10px 12px;border-radius:9px;font-size:13px;font-weight:600;background:rgba(226,105,95,.16);border:1px solid rgba(226,105,95,.55);color:#ffb4ab"></div>
-        <div class="btn-row" style="margin-top:4px">
-          <button class="btn btn-primary btn-sm" id="pfOk">${isEdit ? '保存' : '创建'}</button>
-          <button class="btn btn-ghost btn-sm" onclick="closeGate()">取消</button>
-        </div>
-      </div></div>`;
-
-    const q = id => modal.querySelector('#' + id);
-    const pfErr = msg => { const e = q('pfErr'); e.textContent = msg || ''; e.style.display = msg ? 'block' : 'none'; if (msg) notify(msg); };
-    if (!isEdit) {
-      // 默认 ID：先按本地规则即时预填，再向后端要避重建议（查全部目录，隔离下也不撞他人项目）；
-      // 用户手动改过（dataset.auto 清除）后不再覆盖，切换工作室类型时未改过则重新生成。
-      const pidInput = q('pfPid');
-      const localId = () => {
-        const pre = studioOfForm(q('pfForm').value);
-        const d = new Date(), ymd = '' + d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
-        const taken = new Set((_PROJECTS_CACHE || []).map(x => x.id));
-        let n = 1; while (taken.has(`${pre}_${ymd}_${n}`)) n++;
-        return `${pre}_${ymd}_${n}`;
-      };
-      const fillId = async () => {
-        pidInput.value = localId(); pidInput.dataset.auto = '1';
-        try {
-          const r = await api('/api/projects/suggest-id?form=' + encodeURIComponent(q('pfForm').value));
-          if (r && r.id && pidInput.dataset.auto) pidInput.value = r.id;
-        } catch (e) { /* 后端建议失败保留本地预填，提交时后端仍校验防重 */ }
-      };
-      pidInput.addEventListener('input', () => { delete pidInput.dataset.auto; pfErr(''); });
-      q('pfForm').addEventListener('change', () => { if (pidInput.dataset.auto) fillId(); });
-      fillId();
-    }
-    (isEdit ? q('pfTitle') : q('pfTitle')).focus();
-    q('pfOk').onclick = async () => {
-      const body = {
-        title: q('pfTitle').value.trim(),
-        aspect: q('pfAspect').value,
-        target_seconds: q('pfForm').value === '商品短剧'
-          ? (parseInt(q('pfSeconds').value, 10) || null)
-          : (parseInt(q('pfSeconds').value, 10) || 22),
-        form: q('pfForm').value,
-        note: q('pfNote').value.trim(),
-      };
-      let createdPid = '';
-      try {
-        if (isEdit) {
-          await api('/api/projects/' + encodeURIComponent(proj.id), { method: 'PATCH', body: JSON.stringify(body) });
-        } else {
-          const pid = q('pfPid').value.trim();
-          if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(pid)) { pfErr('⚠️ 项目 ID 只能用英文/数字/下划线/短横线，且不能以符号开头'); q('pfPid').focus(); return; }
-          if ((_PROJECTS_CACHE || []).some(x => x.id === pid)) { pfErr('⚠️ 项目 ID「' + pid + '」已存在，换一个'); q('pfPid').focus(); return; }
-          if (!body.title) body.title = pid;
-          await api('/api/projects', { method: 'POST', body: JSON.stringify(Object.assign({ id: pid }, body)) });
-          createdPid = pid;
-        }
-        closeGate();
-        if (createdPid) {
-          // 新建完成直接进入对应工作室的该项目第 1 步，不回项目列表让用户再找
-          const studio = studioOfForm(body.form);
-          if (typeof state !== 'undefined' && state.step) state.step[studio] = 1;
-          await window.__openProject(createdPid, body.form);
-          notify('项目已创建，已进入' + (STUDIO_LABEL[studio] || '工作室'));
-        } else {
-          showPage('projects');
-        }
-      } catch (e) { pfErr('⚠️ ' + (isEdit ? '保存失败：' : '创建失败：') + e.message); }
-    };
-  }
-
-  /* 上游确认联动：已有下游产物时让用户选一键重生下游 / 只确认不重生。
-     返回 true=重生，false=只确认，null=取消确认。无下游直接 true（旧 auto_next）。
-     必须定义在 enhanceHome 外的共用作用域：队列确认（enhanceHome 内）、
-     设定确认/定稿与确认回写（enhanceHome 外）都要调用，定义在里面外面报
-     askRegenDownstream is not defined。STAGE_LABEL_JS 同理（过期横幅在外面用）。 */
-  const STAGE_CHAIN_JS = ['novel-analyze', 'product-analyze', 'develop', 'write', 'assets',
-    'storyboard', 'image-prompts', 'video-prompts'];
-  const STAGE_DOC_JS = { write: '剧本.md', assets: '视觉设定.md', storyboard: '分镜.md',
-    'image-prompts': '图片提示词.md', 'video-prompts': '视频提示词.md' };
-  const STAGE_LABEL_JS = { write: '剧本', assets: '视觉设定', storyboard: '分镜',
-    'image-prompts': '图片提示词', 'video-prompts': '视频提示词', develop: '分集大纲' };
-  function downstreamExisting(stage) {
-    const i = STAGE_CHAIN_JS.indexOf(stage);
-    if (i < 0 || !META || !Array.isArray(META.docs)) return [];
-    return STAGE_CHAIN_JS.slice(i + 1).filter(st => {
-      const doc = STAGE_DOC_JS[st];
-      return doc && META.docs.some(d => d.name === doc && d.exists && d.size > 0);
-    });
-  }
-  async function askRegenDownstream(stage) {
-    const down = downstreamExisting(stage);
-    if (!down.length) return true;
-    const names = down.map(st => STAGE_LABEL_JS[st] || st).join(' → ');
-    const r = await appConfirm({ title: '确认后下游需重生', icon: '⚠️',
-      message: '上游已变更，下游「' + names + '」是旧版本，已标记过期。\n' +
-        '一键重生下游：按顺序建任务链（逐个确认推进）；只确认不重生：下游保留旧版并显示过期。',
-      okText: '一键重生下游', cancelText: '取消',
-      extraAction: { label: '只确认不重生' } });
-    return r === true ? true : (r === 'extra' ? false : null);
-  }
-
-  /** 首页扩展：登录条 + 新建项目 + 项目卡片 ---------------- */
-  /* =========================================================
-     创作页独立视频生成：Muse ¥0 / 付费模型，预览价格→确认计费→生成
-     ========================================================= */
-  let CV = { models: null, imageModels: null, kind: 'video', files: [], timer: null, bound: false,
-    duration: 10, modelsLoaded: false, imageModelsLoaded: false, loadError: '',
-    // 手动选过的通道按图片/视频分别记（localStorage 持久化）：切类型/刷新/模型列表重填都不许覆盖
-    chosen: (() => { try { return JSON.parse(localStorage.getItem('cvModelChoice') || '{}') || {}; } catch (e) { return {}; } })(),
-    // 手动选过的分辨率按模型记：Seedance 2.5 无记录默认 480P，手动 720P 保留
-    resChosen: (() => { try { return JSON.parse(localStorage.getItem('cvResolutionChoice') || '{}') || {}; } catch (e) { return {}; } })() };
-  function cvRememberResolution() {
-    const sel = cvEl('cvModel'), res = cvEl('cvResolution');
-    if (!sel || !res || CV.kind !== 'video') return;
-    CV.resChosen[sel.value] = res.value;
-    try { localStorage.setItem('cvResolutionChoice', JSON.stringify(CV.resChosen)); } catch (e) {}
-  }
-  function cvRememberModel() {
-    const sel = cvEl('cvModel');
-    if (!sel || !sel.value) return;
-    CV.chosen[CV.kind] = sel.value;
-    try { localStorage.setItem('cvModelChoice', JSON.stringify(CV.chosen)); } catch (e) {}
-  }
-  // 接口未返回/失败时的完整兜底注册表：付费模型不能消失；ready/hint 以后端返回为准覆盖。
-  const CV_FALLBACK_MODELS = {
-    muse: { label: 'Muse · ¥0 半自动', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 15, resolutions: ['720P'], ready: true, hint: '建队列任务，巡检自动生成回写（约 10 秒/条）' },
-    wan3: { label: 'Wan3.0（万相）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 2, duration_max: 30, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
-    happywan: { label: 'HappyWan', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 2, duration_max: 45, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
-    seedance: { label: 'Seedance 2.0（火山方舟）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 15, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' },
-    'seedance-2.5': { label: 'Seedance 2.5（Ciyuan）', modes: ['text_to_video','first_frame','first_last_frame','reference_image'], duration_min: 4, duration_max: 30, resolutions: ['480P','720P'], default_resolution: '480P', ready: false, hint: '模型状态加载中…' },
-    'minimax-h3': { label: 'MiniMax H3', modes: ['text_to_video','first_frame'], duration_min: 4, duration_max: 15, resolutions: ['480P','720P','1080P'], ready: false, hint: '模型状态加载中…' } };
-  const CV_FALLBACK_IMAGE_MODELS = {
-    muse: { label: 'Muse · ¥0 半自动', modes: ['text_to_image','reference_image'], ready: true, hint: '建队列任务，巡检自动生成回写' },
-    volcengine: { label: '火山 Seedream-5.0-flash · ¥0.12/张', modes: ['text_to_image','reference_image'], price: 0.12, ready: false, hint: '模型状态加载中…' },
-    siliconflow: { label: '硅基流动 Kolors', modes: ['text_to_image'], ready: false, hint: '模型状态加载中…' },
-    'siliconflow-kontext': { label: '硅基流动 FLUX.1-Kontext-dev', modes: ['text_to_image','reference_image'], ready: false, hint: '模型状态加载中…' },
-    minimax: { label: 'MiniMax Image', modes: ['text_to_image'], ready: false, hint: '模型状态加载中…' } };
-  const CV_MODE_LABEL = { text_to_video: '文生视频', first_frame: '首帧生视频',
-    first_last_frame: '首尾帧生视频', reference_image: '参考图生视频' };
-  const CV_STATUS_LABEL = { pending_confirm: '待确认计费', generating: '生成中',
-    succeeded: '已完成', failed: '失败可重试' };
-
-  function cvEl(id) { return document.getElementById(id); }
-  function cvSpec() { const m = CV.kind === 'image' ? CV.imageModels : CV.models; return (m || {})[cvEl('cvModel').value] || {}; }
-
-  const CV_DURATION_PRESETS = [5, 10, 15, 20, 30, 45];
-  function cvDurationRange() {
-    const spec = cvSpec();
-    return [spec.duration_min || 4, spec.duration_max || 15];
-  }
-  function cvSetDuration(v) {
-    const [lo, hi] = cvDurationRange();
-    CV.duration = Math.max(lo, Math.min(hi, parseInt(v, 10) || 10));
-    const val = cvEl('cvDurationVal');
-    if (val) { val.value = CV.duration; val.min = lo; val.max = hi;
-      val.title = `可直接输入秒数（${lo}–${hi} 秒），回车或失焦生效`; }
-    const box = cvEl('cvDuration');
-    if (box) {
-      box.querySelectorAll('[data-cdur-preset]').forEach(b =>
-        b.classList.toggle('on', parseInt(b.dataset.cdurPreset, 10) === CV.duration));
-      box.querySelectorAll('[data-cdur-step]').forEach(b => {
-        const step = parseInt(b.dataset.cdurStep, 10);
-        b.disabled = step < 0 ? CV.duration <= lo : CV.duration >= hi;
-      });
-    }
-  }
-  function cvPaintDuration() {
-    const [lo, hi] = cvDurationRange();
-    const presets = CV_DURATION_PRESETS.filter(d => d >= lo && d <= hi);
-    if (!presets.includes(hi)) presets.push(hi);
-    const box = cvEl('cvDurationPresets');
-    if (box) box.innerHTML = presets.map(d =>
-      `<button type="button" class="cdur-chip" data-cdur-preset="${d}">${d}s</button>`).join('');
-    cvSetDuration(CV.duration);
-  }
-
-  function cvSyncOptions() {
-    const spec = cvSpec();
-    const modeSel = cvEl('cvMode');
-    const wantModes = CV.kind === 'image'
-      ? [['text_to_image', '文生图'], ['reference_image', '参考图生图']]
-      : Object.entries(CV_MODE_LABEL);
-    if ([...modeSel.options].map(o => o.value).join() !== wantModes.map(x => x[0]).join()) {
-      modeSel.innerHTML = wantModes.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
-    }
-    cvEl('cvDuration').style.display = CV.kind === 'image' ? 'none' : '';
-    cvEl('cvResolution').style.display = CV.kind === 'image' ? 'none' : '';
-    cvEl('mainInput').placeholder = CV.kind === 'image'
-      ? '写图片提示词，如：3D国漫半写实，橘猫坐在窗边看海。点 ＋ 可上传参考图'
-      : '写视频提示词，如：一只橘猫坐在窗边看海，镜头缓推，海浪声。点 ＋ 可上传首帧/参考图';
-    [...modeSel.options].forEach(o => {
-      o.disabled = !(spec.modes || []).includes(o.value);
-    });
-    if (modeSel.selectedOptions[0] && modeSel.selectedOptions[0].disabled) {
-      modeSel.value = (spec.modes || ['text_to_video'])[0];
-    }
-    cvPaintDuration();  // 预设档位按模型范围过滤，当前值自动夹紧
-    const res = cvEl('cvResolution');
-    const resolutions = spec.resolutions || ['720P'];
-    const savedR = CV.resChosen[cvEl('cvModel').value];
-    const defaultR = spec.default_resolution ||
-      (cvEl('cvModel').value === 'seedance-2.5' ? '480P' : '720P');
-    res.innerHTML = resolutions.map(r => `<option>${r}</option>`).join('');
-    res.value = resolutions.includes(savedR) ? savedR
-      : (resolutions.includes(defaultR) ? defaultR : resolutions[0]);
-    const hint = cvEl('cvHint');
-    const hintText = [CV.loadError,
-      PAID_ENABLED ? '' : '该账号未开通付费功能：付费模型已禁用，Muse ¥0 仍可用，请联系管理员开通',
-      spec.hint].filter(Boolean).join('；');
-    hint.style.display = hintText ? 'block' : 'none';
-    hint.textContent = hintText;
-    cvPreview();
-  }
-
-  function cvParams() {
-    return { prompt: (cvEl('mainInput').value || '').trim(),
-      model: cvEl('cvModel').value, mode: cvEl('cvMode').value,
-      duration: CV.duration || 10,
-      aspect: cvEl('cvAspect').value, resolution: cvEl('cvResolution').value,
-      image_count: CV.files.length };
-  }
-
-  async function cvPreview(showDetail) {
-    const el = cvEl('cvPrice');
-    if (!el) return;
-    if (showDetail) { el.textContent = '预览中…'; await initCreateVideo(); }
-    try {
-      const p = await api(CV.kind === 'image' ? '/api/create-image/preview' : '/api/create-video/preview',
-        { method: 'POST', body: JSON.stringify(cvParams()) });
-      const detail = CV.kind === 'image'
-        ? `${p.label} · ${cvEl('cvAspect').value} · ¥${p.unit_price}/张`
-        : `${p.label} · ${CV_MODE_LABEL[p.mode] || p.mode} · ${p.aspect} · ${p.duration}秒 · ${p.resolution} · ¥${p.unit_price_per_second}/秒`;
-      el.textContent = p.estimated_cost === 0 ? '¥0'
-        : `约 ¥${p.estimated_cost.toFixed(2)}${p.price_estimated ? '（估算）' : ''}`;
-      el.title = detail + '，确认计费后才生成';
-      if (showDetail) notify(p.ready ? `价格预览：${detail}，预计 ${el.textContent}`
-        : `价格预览：${detail}，预计 ${el.textContent}；但${p.hint || '该模型未配置'}`);
-      if (p.paid_allowed === false) setPaidEnabled(false);
-      else if (p.paid_allowed === true) setPaidEnabled(true);
-      if (!p.ready && p.hint) { const h = cvEl('cvHint'); h.style.display = 'block'; h.textContent = p.hint; }
-      if (p.paid_allowed === false && cvParams().model !== 'muse') {
-        const h = cvEl('cvHint'); h.style.display = 'block'; h.textContent = PAID_DENIED_MSG;
-        if (showDetail) notify(PAID_DENIED_MSG);
-      }
-    } catch (e) {
-      el.textContent = '价格预览';
-      el.title = '点击重试：' + e.message;
-      if (showDetail) notify('价格预览失败：' + e.message + '（确认后端已重启到最新版）');
-    }
-  }
-
-  function cvPaintThumbs() {
-    const box = cvEl('cvThumbs');
-    box.style.display = CV.files.length ? 'flex' : 'none';
-    box.innerHTML = CV.files.map((f, i) =>
-      `<span style="position:relative;display:inline-block">
-         <img src="${URL.createObjectURL(f)}" style="width:64px;height:64px;object-fit:contain;border-radius:8px">
-         <button data-cv-del="${i}" title="删除" style="position:absolute;top:-6px;right:-6px;border-radius:50%;width:20px;height:20px;border:none;cursor:pointer">×</button>
-         <span style="position:absolute;left:4px;bottom:4px;font-size:10px;background:rgba(0,0,0,.6);color:#fff;padding:1px 5px;border-radius:4px">${i + 1}</span>
-       </span>`).join('');
-    box.querySelectorAll('[data-cv-del]').forEach(b => b.onclick = () => {
-      CV.files.splice(parseInt(b.dataset.cvDel, 10), 1); cvPaintThumbs(); cvPreview();
-    });
-  }
-
-  async function cvPaintRecords() {
-    const box = cvEl('cvResults');
-    if (!box) return;
-    let list = [];
-    try { list = await api('/api/create-video/records') || []; }
-    catch (e) { box.innerHTML = ''; return; }
-    if (!list.length) {
-      box.innerHTML = '<div class="hint" style="text-align:center;padding:14px 0">还没有创作记录。写一句提示词，选 Muse（¥0）或付费模型，点 ↑ 生成第一条。</div>';
-      return;
-    }
-    box.innerHTML = '<h3 style="margin:0 0 12px">我的创作</h3>' +
-      '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px">' +
-      list.map(r => {
-      const when = new Date((r.created_at || 0) * 1000).toLocaleString();
-      const cost = r.estimated_cost === 0 ? '¥0' : `¥${Number(r.estimated_cost).toFixed(2)}${r.price_estimated ? '（估算）' : ''}`;
-      const st = CV_STATUS_LABEL[r.status] || r.status;
-      const task = r.task_status ? ` · 队列 ${esc(r.task_status)}` : '';
-      const media = r.status === 'succeeded' && r.output_path
-        ? (r.kind === 'image'
-          ? `<img style="width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:10px;background:#000"
-               src="/api/create-video/records/${r.id}/file?kind=output">`
-          : `<video controls preload="metadata" style="width:100%;aspect-ratio:16/9;object-fit:contain;border-radius:10px;background:#000"
-             src="/api/create-video/records/${r.id}/file?kind=output"></video>`)
-        : `<div style="width:100%;aspect-ratio:16/9;border-radius:10px;background:rgba(255,255,255,.05);
-             display:flex;align-items:center;justify-content:center;color:#9fb3c8;font-size:13px">
-             ${r.status === 'generating' ? '⏳ 生成中…' : r.status === 'failed' ? '⚠️ 生成失败' : '待生成'}</div>`;
-      const err = r.error ? `<div style="color:#ffb4ab;font-size:12px;margin-top:6px">${esc(r.error)}</div>` : '';
-      const imgs = (r.images || []).map((_, i) =>
-        `<img src="/api/create-video/records/${r.id}/file?kind=image&index=${i}"
-           style="width:36px;height:36px;object-fit:contain;border-radius:6px">`).join(' ');
-      return `<div class="panel-box">
-        ${media}
-        <div style="margin:8px 0 4px;font-size:13px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(r.prompt)}</div>
-        <div style="font-size:11.5px;color:#9fb3c8;line-height:1.7">
-          ${r.kind === 'image' ? '图片' : '视频'} · ${esc(((r.kind === 'image' ? CV.imageModels : CV.models) || {})[r.model]?.label || r.model)} · ${CV_MODE_LABEL[r.mode] || ({text_to_image:'文生图',reference_image:'参考图生图'})[r.mode] || r.mode}<br>
-          ${esc(r.aspect)}${r.kind === 'image' ? '' : ' · ' + r.duration + '秒 · ' + esc(r.resolution)} · ${cost} · ${st}${task}${r.attached ? ' · 已挂 ' + esc(r.attached.project_id) : ''}<br>${when}
-        </div>
-        ${r.instruction ? `<div style="color:#c4b5fd;font-size:12px;margin-top:6px">修改意见（最高优先级）：${esc(r.instruction)}</div>` : ''}
-        ${r.parent_id ? `<div style="color:#9fb3c8;font-size:11.5px;margin-top:4px">由 ${esc(r.parent_id)} 重新生成，旧片保留</div>` : ''}
-        ${imgs ? `<div style="display:flex;gap:6px;margin-top:6px">${imgs}</div>` : ''}
-        ${err}
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
-          ${r.status === 'succeeded' ? `<a class="btn btn-ghost btn-sm" href="/api/create-video/records/${r.id}/file?kind=output&download=1">⬇ 下载</a>
-          <button class="btn btn-primary btn-sm" data-cv-attach="${r.id}" data-cv-kind="${r.kind || 'video'}">挂到项目</button>` : ''}
-          ${(r.kind || 'video') === 'video' && r.status !== 'generating' ? `<button class="btn btn-primary btn-sm" data-cv-regen="${r.id}">重新生成</button>` : ''}
-          <button class="btn btn-ghost btn-sm" data-cv-reuse="${r.id}">复用提示词</button>
-          ${r.status !== 'generating' ? `<button class="btn btn-ghost btn-sm" data-cv-delrec="${r.id}" style="color:#ff9d94">删除</button>` : ''}
-        </div></div>`;
-    }).join('') + '</div>';
-    box.querySelectorAll('[data-cv-attach]').forEach(b => b.onclick = () => {
-      if (window.__attachCreation) window.__attachCreation(b.dataset.cvAttach, b.dataset.cvKind, cvPaintRecords);
-    });
-    box.querySelectorAll('[data-cv-regen]').forEach(b => b.onclick = async () => {
-      const r = list.find(x => x.id === b.dataset.cvRegen);
-      if (!r) return;
-      const isMuse = r.model === 'muse';
-      const modelLabel = ((CV.models || {})[r.model] || {}).label || r.model;
-      const cost = r.estimated_cost === 0 ? '￥0'
-        : '￥' + Number(r.estimated_cost).toFixed(2) + (r.price_estimated ? '（估算）' : '');
-      const v = await appForm({
-        title: '重新生成视频', okText: isMuse ? '建任务生成' : '确认计费生成',
-        sub: modelLabel + ' · ' + (CV_MODE_LABEL[r.mode] || r.mode) + ' · ' +
-          r.aspect + ' · ' + r.duration + '秒 · ' + r.resolution + ' · ' + cost +
-          ' · 参考图 ' + (r.images || []).length + ' 张挂载不变 · 新记录生成，旧片保留',
-        fields: [
-          { key: 'prompt', label: '提示词（可编辑）', type: 'textarea',
-            value: r.prompt || '', placeholder: '原提示词，可直接修改' },
-          { key: 'instruction', label: '修改意见（可选，最高优先级）',
-            type: 'textarea', value: r.instruction || '',
-            placeholder: '如：镜头再慢一点 / 不要有人物\n留空 = 只按上面提示词生成',
-            hint: '意见作为最高优先级硬约束拼在生成提示词顶部，Muse 队列卡上可核对' }],
-        validate: x => x.prompt ? '' : '提示词不能为空' });
-      if (!v) return;
-      if (!isMuse && !(await appConfirm({ title: '确认计费重新生成',
-        rows: [{ label: '模型', value: modelLabel },
-          { label: '规格', value: r.duration + '秒 · ' + r.resolution },
-          { label: '预计费用', value: cost, tone: 'cost' }],
-        note: '确认后立即调用生成新记录，旧片保留。',
-        okText: '确认计费' }))) return;
-      b.disabled = true;
-      try {
-        const rec = await api(`/api/create-video/records/${r.id}/regenerate`,
-          { method: 'POST', body: JSON.stringify({ prompt: v.prompt,
-            instruction: (v.instruction || '').trim(), confirm: !isMuse }) });
-        notify(isMuse ? '已建 Muse 重新生成任务，旧片保留' : '已提交重新生成，旧片保留');
-        cvPaintRecords(); cvPoll();
-      } catch (e) { notify('重新生成失败：' + e.message); b.disabled = false; }
-    });
-    box.querySelectorAll('[data-cv-reuse]').forEach(b => b.onclick = () => {
-      const r = list.find(x => x.id === b.dataset.cvReuse);
-      if (!r) return;
-      cvEl('mainInput').value = r.prompt;
-      CV.kind = r.kind || 'video';
-      if (cvEl('cvKind')) cvEl('cvKind').value = CV.kind;
-      cvFillModels();
-      if (r.model !== 'muse' && !PAID_ENABLED) {
-        cvEl('cvModel').value = 'muse'; cvSyncOptions();
-        notify('原记录是付费模型，该账号未开通付费功能，已切回 Muse ¥0');
-      } else if ((CV.kind === 'image' ? CV.imageModels : CV.models)[r.model]) { cvEl('cvModel').value = r.model; cvRememberModel(); cvSyncOptions(); }
-      cvEl('cvMode').value = r.mode;
-      cvEl('cvAspect').value = r.aspect;
-      if (r.duration) cvSetDuration(r.duration);
-      if ([...cvEl('cvResolution').options].some(o => o.value === r.resolution)) {
-        cvEl('cvResolution').value = r.resolution;
-        cvRememberResolution();
-      }
-      cvPreview();
-      cvEl('mainInput').focus();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      notify('已填回输入框，改完点 ↑ 重新生成（参考图需重新上传）');
-    });
-    box.querySelectorAll('[data-cv-delrec]').forEach(b => b.onclick = async () => {
-      const ok = await appConfirm({ title: '删除这条创作', icon: '🗑️',
-        message: '记录和视频文件会一并删除，不能恢复。',
-        okText: '删除', cancelText: '取消' });
-      if (!ok) return;
-      try {
-        await api(`/api/create-video/records/${b.dataset.cvDelrec}`, { method: 'DELETE' });
-        notify('已删除'); cvPaintRecords();
-      } catch (e) { notify('删除失败：' + e.message); }
-    });
-    if (list.some(r => r.status === 'generating')) cvPoll();
-  }
-
-  function cvPoll() {
-    if (CV.timer) return;
-    CV.timer = setInterval(async () => {
-      const box = cvEl('cvResults');
-      if (!box || !box.offsetParent) return;
-      await cvPaintRecords();
-      try {
-        const list = await api('/api/create-video/records') || [];
-        if (!list.some(r => r.status === 'generating')) {
-          clearInterval(CV.timer); CV.timer = null;
-        }
-      } catch (e) { /* 下轮再试 */ }
-    }, 6000);
-  }
-
-  async function cvSend() {
-    const p = cvParams();
-    if (!p.prompt) { notify(CV.kind === 'image' ? '先写图片提示词' : '先写视频提示词'); cvEl('mainInput').focus(); return; }
-    if (p.model !== 'muse' && !PAID_ENABLED) { notify(PAID_DENIED_MSG); return; }
-    let price;
-    try {
-      price = await api(CV.kind === 'image' ? '/api/create-image/preview' : '/api/create-video/preview',
-        { method: 'POST', body: JSON.stringify(p) });
-    } catch (e) { notify(e.message); return; }
-    if (price.paid_allowed === false && p.model !== 'muse') {
-      setPaidEnabled(false); cvFillModels(); cvSyncOptions();
-      notify(PAID_DENIED_MSG); return;
-    }
-    if (!price.ready) { notify(price.hint || '该模型未配置'); return; }
-    if (price.model && price.model !== p.model) {
-      notify('通道不一致：选的是 ' + p.model + '，预览返回 ' + price.model + '，已取消提交，请重新选择'); return;
-    }
-    // 是否走 Muse 只看选的通道，不看价格：MiniMax/Kolors 注册价 ¥0 也不是 Muse
-    const isMuse = p.model === 'muse';
-    const ok = await appConfirm({
-      title: isMuse ? '用 Muse 生成（¥0）'
-        : (price.estimated_cost === 0 ? '确认生成（注册价 ¥0）' : '确认计费生成'),
-      icon: '🎬',
-      rows: CV.kind === 'image'
-        ? [{ label: '模型', value: price.label },
-           { label: '画幅', value: p.aspect },
-           { label: '预计费用', tone: 'cost', value: isMuse ? '¥0（Muse 队列）'
-             : '¥' + price.estimated_cost.toFixed(2) + '/张' }]
-        : [{ label: '模型', value: price.label },
-           { label: '模式', value: CV_MODE_LABEL[p.mode] },
-           { label: '规格', value: p.aspect + ' · ' + p.duration + '秒 · ' + p.resolution },
-           { label: '预计费用', tone: 'cost', value: isMuse ? '¥0（Muse 队列）'
-             : '¥' + price.estimated_cost.toFixed(2) +
-               (price.price_estimated ? '（token 换算估算）' : '') +
-               '（¥' + price.unit_price_per_second + '/秒）' }],
-      note: isMuse ? '建 Muse 队列任务，巡检自动生成回写，不花钱。'
-        : '确认后立即调用 ' + price.label + ' 生成，不走 Muse 队列。',
-      okText: isMuse ? '建任务生成' : (price.estimated_cost === 0 ? '确认生成' : '确认计费'),
-      cancelText: '取消' });
-    if (!ok) return;
-    if (cvEl('cvModel').value !== p.model) { notify('通道已变更，请重新确认生成'); return; }
-    const fd = new FormData();
-    Object.entries(p).forEach(([k, v]) => { if (k !== 'image_count') fd.append(k, v); });
-    CV.files.forEach(f => fd.append('files', f));
-    try {
-      const res = await fetch(CV.kind === 'image' ? '/api/create-image/records' : '/api/create-video/records', { method: 'POST', body: fd });
-      const rec = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(rec.detail || (res.status + ' ' + res.statusText));
-      await api(`/api/create-video/records/${rec.id}/confirm`, { method: 'POST' });
-      notify(p.model === 'muse' ? '已建 Muse 任务，巡检生成后在下方出现' : '已提交生成，下方看进度');
-      CV.files = []; cvPaintThumbs(); cvPreview();
-      cvPaintRecords(); cvPoll();
-    } catch (e) { notify('生成提交失败：' + e.message); }
-  }
-
-  function cvFillModels() {
-    const sel = cvEl('cvModel');
-    const models = CV.kind === 'image' ? CV.imageModels : CV.models;
-    // 手动选过的通道优先（切图片/视频、刷新、重填列表都不覆盖；付费未开通时先显示 Muse，
-    // 选择本身保留，开通后重填自动恢复）；没手动选过时图片默认火山 Seedream（付费开通时）
-    const chosen = CV.chosen[CV.kind];
-    const keep = (models || {})[chosen] ? chosen
-      : (CV.kind === 'image' && PAID_ENABLED && (models || {}).volcengine) ? 'volcengine'
-      : sel.value;
-    sel.innerHTML = Object.entries(models || {})
-      .map(([k, s]) => {
-        const banned = k !== 'muse' && !PAID_ENABLED;
-        return `<option value="${k}"${banned ? ' disabled' : ''}>${esc(s.label)}` +
-          `${banned ? '（未开通付费功能）' : (s.ready ? '' : '（未配置）')}</option>`;
-      }).join('');
-    sel.value = (models || {})[keep] && (keep === 'muse' || PAID_ENABLED) ? keep : 'muse';
-  }
-
-  function cvBind() {
-    if (CV.bound || !cvEl('cvModel')) return;
-    CV.bound = true;
-    if (!CV.models) CV.models = CV_FALLBACK_MODELS;
-    if (!CV.imageModels) CV.imageModels = CV_FALLBACK_IMAGE_MODELS;
-    cvFillModels();
-    cvEl('cvKind').addEventListener('change', e => {
-      cvRememberModel();  // 先记下当前类型选的通道，切回来不丢
-      CV.kind = e.target.value; cvFillModels(); cvSyncOptions();
-      initCreateVideo();
-    });
-    ['cvModel', 'cvMode', 'cvAspect', 'cvResolution'].forEach(id =>
-      cvEl(id).addEventListener('change', () => {
-        if (id === 'cvModel') { cvRememberModel(); cvSyncOptions(); }
-        else { if (id === 'cvResolution') cvRememberResolution(); cvPreview(); }
-      }));
-    cvEl('cvDuration').addEventListener('click', e => {
-      const preset = e.target.closest('[data-cdur-preset]');
-      const step = e.target.closest('[data-cdur-step]');
-      if (preset) cvSetDuration(preset.dataset.cdurPreset);
-      else if (step && !step.disabled) cvSetDuration(CV.duration + parseInt(step.dataset.cdurStep, 10));
-      else return;
-      cvPreview();
-    });
-    const durInput = cvEl('cvDurationVal');
-    const applyDurInput = () => {
-      const raw = String(durInput.value).trim();
-      const n = parseInt(raw, 10);
-      const [lo, hi] = cvDurationRange();
-      if (!raw || Number.isNaN(n)) { notify(`秒数请输入 ${lo}–${hi} 的整数`); cvSetDuration(CV.duration); return; }
-      if (n < lo || n > hi) notify(`该模型时长 ${lo}–${hi} 秒，已调整为 ${Math.max(lo, Math.min(hi, n))} 秒`);
-      cvSetDuration(n); cvPreview();
-    };
-    durInput.addEventListener('change', applyDurInput);
-    durInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); applyDurInput(); durInput.blur(); } });
-    let inputTimer = null;
-    cvEl('mainInput').addEventListener('input', () => {
-      clearTimeout(inputTimer); inputTimer = setTimeout(() => cvPreview(), 500);
-    });
-    cvEl('cvPlus').onclick = () => cvEl('cvFiles').click();
-    cvEl('cvFiles').onchange = e => {
-      const picked = [...e.target.files].filter(f => f.type.startsWith('image/'));
-      if (picked.length !== e.target.files.length) notify('只接受图片文件，已忽略非图片');
-      CV.files = CV.files.concat(picked);
-      e.target.value = '';
-      const mode = cvEl('cvMode');
-      if (CV.kind === 'image') {
-        if (mode.value === 'text_to_image' && CV.files.length) mode.value = 'reference_image';
-      } else if (mode.value === 'text_to_video' && CV.files.length) {
-        mode.value = CV.files.length >= 2 ? 'reference_image' : 'first_frame';
-      }
-      if (CV.files.length) notify(`已上传 ${CV.files.length} 张图，模式：${mode.selectedOptions[0].textContent}（首尾帧与参考图互斥）`);
-      cvPaintThumbs(); cvPreview();
-    };
-    cvEl('cvPrice').onclick = () => cvPreview(true);
-    cvEl('cvSend').onclick = cvSend;
-    cvSyncOptions();
-  }
-
-  async function initCreateVideo() {
-    if (!cvEl('cvModel')) return;
-    cvBind();
-    if (!PAID_STATE_LOADED) {
-      await refreshPaidState();
-      cvFillModels(); cvSyncOptions();
-    }
-    if (CV.loading || (CV.modelsLoaded && CV.imageModelsLoaded)) return;
-    CV.loading = true;
-    const [vid, img] = await Promise.allSettled([
-      api('/api/create-video/models'), api('/api/create-image/models')]);
-    CV.loading = false;
-    const errors = [];
-    if (vid.status === 'fulfilled' && vid.value.models) { CV.models = vid.value.models; CV.modelsLoaded = true; }
-    else errors.push('视频模型列表加载失败');
-    if (img.status === 'fulfilled' && img.value.models) { CV.imageModels = img.value.models; CV.imageModelsLoaded = true; }
-    else errors.push('图片模型列表加载失败');
-    CV.loadError = errors.length
-      ? errors.join('、') + '（付费模型先按兜底列表显示，配置状态以重启后端后为准；点「价格预览」可重试）' : '';
-    cvFillModels(); cvSyncOptions(); cvPaintRecords();
-  }
-
   async function enhanceHome() {
     initCreateVideo();
   /* =========================================================
@@ -3930,7 +3022,7 @@
   }
 
   function ensureNodePage() {
-    if (SHORT_MODE || VIDEO_MODE) return;   // /short、/video 不建节点工作台入口
+    if (STUDIO_MODE || VIDEO_MODE) return;   // /short、/minsu、/video 不建节点工作台入口
     if (!document.getElementById('page-nodes')) {
       const sec = document.createElement('section');
       sec.className = 'page'; sec.id = 'page-nodes';
@@ -3951,7 +3043,7 @@
 
   /* Muse 自动运行：左主导航同级入口 + 开关页（巡检约每1分钟读开关） */
   function ensureMuseAutoPage() {
-    if (SHORT_MODE || VIDEO_MODE) return;   // /short、/video 不建 Muse 自动运行入口（巡检开关回主页面改）
+    if (STUDIO_MODE || VIDEO_MODE) return;   // /short、/minsu、/video 不建 Muse 自动运行入口（巡检开关回主页面改）
     ensureNodePage();
     if (!document.getElementById('page-muse-auto')) {
       const sec = document.createElement('section');
@@ -3975,7 +3067,7 @@
   }
 
   async function openMuseAuto() {
-    if (SHORT_MODE || VIDEO_MODE) { notify('本页只有视频生成，Muse 自动运行请回主页面'); if (VIDEO_MODE) videoLanding(); else showPage('projects'); return; }
+    if (STUDIO_MODE || VIDEO_MODE) { notify('本页只有单个工作室，Muse 自动运行请回主页面'); if (VIDEO_MODE) videoLanding(); else showPage('projects'); return; }
     if (NODE.queueTimer) { clearInterval(NODE.queueTimer); NODE.queueTimer = null; }
     ensureMuseAutoPage();
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-muse-auto'));
@@ -4033,7 +3125,7 @@
   window.__openCharacters = () => { NODE.view = 'characters'; openNodeWorkbench(); };
   async function openNodeWorkbench() {
     if (VIDEO_MODE) { notify('/video 只有视频生成，节点工作台请回主页面'); videoLanding(); return; }
-    if (SHORT_MODE) { notify('/short 只有商品短剧工作室，节点工作台请回主页面'); showPage(PID ? 'product' : 'projects', PID ? { _skipPick: true } : undefined); return; }
+    if (STUDIO_MODE) { notify('本页只有单个工作室，节点工作台请回主页面'); showPage(PID ? STUDIO_MODE : 'projects', PID ? { _skipPick: true } : undefined); return; }
     ensureNodePage();
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-nodes'));
     document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.nav === 'nodes'));
@@ -10166,7 +9258,7 @@
       const el = document.createElement('div');
       el.className = 'nav-item';
       el.setAttribute('data-nav', 'product');
-      el.innerHTML = `<span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 2h12l1 4H5z"/><path d="M5 6l1.2 14.4a2 2 0 0 0 2 1.6h7.6a2 2 0 0 0 2-1.6L19 6"/><path d="M9 10.5l1.8 1.8 3.2-3.2"/></svg></span><span class="lbl">商品短剧工作室</span><span class="badge new">New</span>`;
+      el.innerHTML = `<span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 2h12l1 4H5z"/><path d="M5 6l1.2 14.4a2 2 0 0 0 2 1.6h7.6a2 2 0 0 0 2-1.6L19 6"/><path d="M9 10.5l1.8 1.8 3.2-3.2"/></svg></span><span class="lbl">商品短剧工作室</span><span class="badge new">New</span><a class="nav-open" href="/short" target="_blank" rel="noopener" title="单独打开商品短剧工作室（新标签页）" onclick="event.stopPropagation()">↗</a>`;
       manjuNav.parentNode.insertBefore(el, manjuNav.nextSibling);
       // 关键：原型的 $$('[data-nav]').forEach 绑定已跑完，新 nav-item 手动绑
       el.addEventListener('click', () => showPage('product'));
@@ -10200,9 +9292,9 @@
       state.projects = state.projects || { minsu: null, manju: null, product: null };
 
       window.showPage = function (id, _opts) {
-        // /short 路由守卫：只允许商品短剧项目列表与五步工作室，其余入口一律回项目列表
+        // 单独入口路由守卫（/short商品短剧、/minsu民宿）：只允许项目列表与本工作室，其余入口一律回项目列表
         if (VIDEO_MODE) { videoLanding(); return; }
-        if (SHORT_MODE && id !== 'projects' && id !== 'product') id = 'projects';
+        if (STUDIO_MODE && id !== 'projects' && id !== STUDIO_MODE) id = 'projects';
         const _skipPick = !!(_opts && _opts._skipPick);
         // 拦截工作室 tab — 只接受「确实属于该工作室」的项目；跨工作室不串
         if (STUDIO_PAGES[id]) {
@@ -10436,6 +9528,54 @@
     showPage('projects');
   }
   window.__shortLanding = shortLanding;
+
+  /* /minsu 壳：同主页面顶栏/账号/样式，左导航与移动 tab 只留项目列表+民宿。 */
+  function applyMinsuChrome() {
+    if (!MINSU_MODE) return;
+    document.title = '民宿工作室';
+    document.body.classList.add('minsu-mode');
+    const logoTxt = document.querySelector('.logo .txt');
+    if (logoTxt) logoTxt.textContent = '民宿工作室';
+    document.querySelectorAll('.nav-item').forEach(n => {
+      if (!['projects', 'minsu'].includes(n.dataset.nav)) n.style.display = 'none';
+    });
+    document.querySelectorAll('.sidebar .nav-sep').forEach(n => { n.style.display = 'none'; });
+    const tabs = document.querySelector('.tabbar .tabs');
+    if (tabs && !tabs.querySelector('[data-minsu-tab]')) {
+      tabs.querySelectorAll('.tab').forEach(t => { t.style.display = 'none'; });
+      [['projects', '项目'], ['minsu', '民宿']].forEach(([nav, label]) => {
+        const t = document.createElement('div');
+        t.className = 'tab'; t.dataset.nav = nav; t.dataset.minsuTab = '1';
+        t.innerHTML = '<span class="ti">🏠</span>' + label;
+        t.addEventListener('click', () => showPage(nav));
+        tabs.appendChild(t);
+      });
+    }
+    document.querySelectorAll('.page').forEach(pg =>
+      pg.classList.toggle('active', pg.id === 'page-projects'));
+  }
+  /* /minsu 落地：URL 带民宿项目直进民宿工作室；否则（含新账号空列表）进项目列表。
+     未登录时 api 401 弹登录卡，登录成功后会再调一次本函数。 */
+  async function minsuLanding() {
+    if (!MINSU_MODE) return;
+    applyMinsuChrome();
+    try {
+      const list = (await api('/api/projects')) || [];
+      _PROJECTS_CACHE = list; window.__PROJECTS__ = list;
+      const pid = new URLSearchParams(location.search).get('pid');
+      const proj = pid && list.find(x => x.id === pid);
+      if (proj && studioOfForm(proj.form) === 'minsu') {
+        if (PID && pid !== PID) { _pdDocEdit = null; _nodeTextEdit = null; }
+        PID = pid;
+        if (typeof state !== 'undefined' && state.projects) state.projects.minsu = pid;
+        await reload();
+        showPage('minsu', { _skipPick: true });
+        return;
+      }
+    } catch (e) { /* 401 已弹登录卡；其余错误在项目列表页如实显示加载失败 */ }
+    showPage('projects');
+  }
+  window.__minsuLanding = minsuLanding;
 
   /* /video 项目化视频生成页：同壳/同登录，只留项目列表+图片管理+逐段生成。
      提示词写「图1=C01」或图片名/编码，生成时自动挂项目图片作参考图。 */
@@ -11124,4 +10264,5 @@
   window.renderProducePanel = renderProducePanel;
   if (VIDEO_MODE) videoLanding();
   else if (SHORT_MODE) shortLanding();
+  else if (MINSU_MODE) minsuLanding();
 })();

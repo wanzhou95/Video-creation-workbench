@@ -5,10 +5,22 @@ const _qs = new URLSearchParams(location.search);
    前端按 pathname 判模式（后端 /short 返回同一 index.html），不复制页面。 */
 const SHORT_MODE = /^\/short\/?$/.test(location.pathname);
 window.__SHORT_MODE__ = SHORT_MODE;
+/* /minsu 独立路由：同壳/同代码，只保留民宿工作室（照 /short 模式，架构拆分3b）。 */
+const MINSU_MODE = /^\/minsu\/?$/.test(location.pathname);
+window.__MINSU_MODE__ = MINSU_MODE;
+/* 单独入口模式：/short='product'、/minsu='minsu'、主页面=null；守卫/过滤按此走。 */
+const STUDIO_MODE = SHORT_MODE ? 'product' : (MINSU_MODE ? 'minsu' : null);
+window.__STUDIO_MODE__ = STUDIO_MODE;
 /* /video 独立路由：同壳/同代码，只保留项目列表+图片管理+逐段视频生成。 */
 const VIDEO_MODE = /^\/video\/?$/.test(location.pathname);
 window.__VIDEO_MODE__ = VIDEO_MODE;
 const isDrama10Project = p => !!(p && p.product_drama && p.product_drama.flow === 'drama10');
+/* 项目是否属于当前单独入口工作室（主页面全属于）；studioOfForm 在 projects 段，调用时已加载。 */
+function studioModeProject(p) {
+  if (SHORT_MODE) return isDrama10Project(p);
+  if (MINSU_MODE) return studioOfForm(p && p.form) === 'minsu';
+  return true;
+}
 // 项目显示名：名称（ID）；名称为空/与 ID 相同只显示一个，选中值仍是 ID
 const projLabel = p => {
   const t = String((p && p.title) || '').trim(), id = String((p && p.id) || '');
