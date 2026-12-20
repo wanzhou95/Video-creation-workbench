@@ -2696,6 +2696,28 @@
     return saved;
   }
   window.__confirmLeavePdDocEdit = _confirmLeavePdDocEdit;
+  // 节点文本编辑态与守卫必须声明在 IIFE 顶层：fetchAll/切项目/beforeunload 在 enhanceHome 外引用，
+  // 声明在 enhanceHome 内会 ReferenceError 挂后端未连接红条（2026-12-20 8001 实测）。
+  let _nodeTextEdit = null;  // 节点文本编辑态 {pid, ep, doc, original, current, dirty, save}
+  const _nodeTextEditFor = (doc, ep) => !!(_nodeTextEdit && _nodeTextEdit.pid === PID &&
+    _nodeTextEdit.ep === ep && _nodeTextEdit.doc === doc);
+  async function _confirmLeaveNodeText(nextPid, nextEp, nextDoc) {
+    if (!_nodeTextEdit) return true;
+    if (nextPid && _nodeTextEdit.pid === nextPid &&
+        (!nextEp || _nodeTextEdit.ep === nextEp) &&
+        (!nextDoc || _nodeTextEdit.doc === nextDoc)) return true;
+    if (!_nodeTextEdit.dirty) { _nodeTextEdit = null; return true; }
+    const choice = await appConfirm({ icon: '✏️', title: '有未保存改动',
+      message: _nodeTextEdit.doc + ' 正在编辑且未保存。切换前先保存到当前项目，还是放弃这些改动？',
+      okText: '保存并切换', cancelText: '取消切换',
+      extraAction: { label: '放弃改动切换' } });
+    if (choice === 'extra') { _nodeTextEdit = null; return true; }
+    if (!choice) return false;
+    const saved = _nodeTextEdit.save ? await _nodeTextEdit.save() : false;
+    if (!saved) notify('保存未成功，已取消切换，改动仍在编辑框里');
+    return saved;
+  }
+  window.__confirmLeaveNodeText = _confirmLeaveNodeText;
   async function refreshDocsIfStale() {
     if (!LIVE || !PID || _docFreshChecking) return;
     const real = window.__REAL__;
@@ -3662,26 +3684,6 @@
   let NODE = { data: null, tree: null, view: 'texts', doc: '剧本.md', cat: 'all', seg: null, ep: null, compare: [],
     qKind: 'all', qStatus: 'all', museAuto: null, queueTasks: null, queueTimer: null, queueSig: '',
     queueCardSig: {} };
-  let _nodeTextEdit = null;  // 节点文本编辑态 {pid, ep, doc, original, current, dirty, save}
-  const _nodeTextEditFor = (doc, ep) => !!(_nodeTextEdit && _nodeTextEdit.pid === PID &&
-    _nodeTextEdit.ep === ep && _nodeTextEdit.doc === doc);
-  async function _confirmLeaveNodeText(nextPid, nextEp, nextDoc) {
-    if (!_nodeTextEdit) return true;
-    if (nextPid && _nodeTextEdit.pid === nextPid &&
-        (!nextEp || _nodeTextEdit.ep === nextEp) &&
-        (!nextDoc || _nodeTextEdit.doc === nextDoc)) return true;
-    if (!_nodeTextEdit.dirty) { _nodeTextEdit = null; return true; }
-    const choice = await appConfirm({ icon: '✏️', title: '有未保存改动',
-      message: _nodeTextEdit.doc + ' 正在编辑且未保存。切换前先保存到当前项目，还是放弃这些改动？',
-      okText: '保存并切换', cancelText: '取消切换',
-      extraAction: { label: '放弃改动切换' } });
-    if (choice === 'extra') { _nodeTextEdit = null; return true; }
-    if (!choice) return false;
-    const saved = _nodeTextEdit.save ? await _nodeTextEdit.save() : false;
-    if (!saved) notify('保存未成功，已取消切换，改动仍在编辑框里');
-    return saved;
-  }
-  window.__confirmLeaveNodeText = _confirmLeaveNodeText;
   const NODE_VIEWS = [['texts', '项目文本'], ['characters', '人物保存区'], ['assets', '图片创作'], ['shots', '分镜创作'],
     ['video', '视频创作'], ['materials', '素材库'], ['audio', '音频'], ['drafts', '草稿箱'], ['queue', '🤖 Muse 队列']];
   const CAT_LABEL = { character: '角色', scene: '场景', prop: '道具', product: '商品' };
