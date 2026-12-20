@@ -2666,6 +2666,8 @@
       if (changed.length) notify('文档已更新：' + changed.join('、') + '（已同步最新版）');
     }
   }
+  // 拆分3a/3b抽出的account/projects段以裸名调用reload，残余IIFE须导出全局（点击时求值）
+  window.reload = reload;
 
   /** 文档新鲜度检查：工作室页渲染的是 reload() 时的内存快照，节点工作台/巡检
    *  写回后若不重拉就会看到旧版（如剧本已无人物版、工作室还显示有人物版）。
@@ -2696,6 +2698,7 @@
     return saved;
   }
   window.__confirmLeavePdDocEdit = _confirmLeavePdDocEdit;
+  window._confirmLeavePdDocEdit = _confirmLeavePdDocEdit;  // projects段裸名调用
   // 节点文本编辑态与守卫必须声明在 IIFE 顶层：fetchAll/切项目/beforeunload 在 enhanceHome 外引用，
   // 声明在 enhanceHome 内会 ReferenceError 挂后端未连接红条（2026-12-20 8001 实测）。
   let _nodeTextEdit = null;  // 节点文本编辑态 {pid, ep, doc, original, current, dirty, save}
@@ -2718,6 +2721,7 @@
     return saved;
   }
   window.__confirmLeaveNodeText = _confirmLeaveNodeText;
+  window._confirmLeaveNodeText = _confirmLeaveNodeText;  // projects段裸名调用
   async function refreshDocsIfStale() {
     if (!LIVE || !PID || _docFreshChecking) return;
     const real = window.__REAL__;
@@ -8926,6 +8930,7 @@
     showPage('projects');
   }
   window.__shortLanding = shortLanding;
+  window.shortLanding = shortLanding;  // account段登录落地裸名调用
 
   /* /minsu 壳：同主页面顶栏/账号/样式，左导航与移动 tab 只留项目列表+民宿。 */
   function applyMinsuChrome() {
@@ -8974,6 +8979,7 @@
     showPage('projects');
   }
   window.__minsuLanding = minsuLanding;
+  window.minsuLanding = minsuLanding;  // account段登录落地裸名调用
 
 
 
