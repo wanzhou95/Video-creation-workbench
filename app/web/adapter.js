@@ -9144,6 +9144,32 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         pdBox5.dataset.pdBound = '1';
         const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments?ep=${ep}`);
         const box = root.querySelector('#pdSegmentsBox');
+        // ③变更后对不上段：已生成视频保留显示+手动处理提醒，不消失
+        const orphanHtml = (d.orphan_segments || []).length
+          ? '<div class="hint" style="color:#ffb86b;border:1px solid #ffb86b;border-radius:8px;padding:10px 12px;margin:8px 0">⚠ ' +
+            esc(d.orphan_warning || '③已变更，部分已生成视频与现行③对不上，已保留显示') +
+            ' <button class="btn btn-ghost btn-sm" id="pdOrphanGo3">去③检查</button></div>' +
+            '<div class="seg-grid">' + d.orphan_segments.map(s => {
+              const sel = s.versions.find(v => v.version === s.selected) || s.versions[s.versions.length - 1];
+              const video = sel ? `<video controls preload="metadata" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
+              const dl = sel ? `<a class="btn btn-ghost btn-sm seg-dl-btn" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}&download=1&dl_name=${encodeURIComponent(sel.download_name || '')}" download>下载</a>` : '';
+              return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" style="outline:1px dashed #ffb86b">` +
+                `<div class="seg-title"><b>段${s.index}｜${esc(s.title || '已生成视频')}</b><span class="seg-meta">${s.duration ? s.duration + 's' : ''}</span></div>` +
+                `<div style="color:#ffb86b;font-size:12px">⚠ 与现行③对不上，已保留显示；核对③后手动处理</div>` +
+                video +
+                `<div class="seg-actions"><div class="seg-act-row seg-act-main"><button class="btn btn-ghost btn-sm" disabled title="与现行③对不上，禁用重新生成，避免按错误提示词扣费">重新生成已禁用</button>${dl}</div>` +
+                `<div class="seg-act-row seg-act-sub"><span class="seg-ver-chips">${segChipsHtml(s, false, ep)}</span></div></div></div>`;
+            }).join('') + '</div>'
+          : '';
+        const bindOrphan = () => {
+          const b = box.querySelector('#pdOrphanGo3');
+          if (b) b.onclick = () => jump('product', 3);
+        };
+        if (!d.segments.length && orphanHtml) {
+          box.innerHTML = orphanHtml;
+          bindOrphan();
+          return;
+        }
         if (!d.segments.length) {
           box.innerHTML = '<div class="hint">还没有段：段卡片来自③段提示词，生成视频还需要④设定图。' +
             '先去③生成段提示词，再去④补齐设定图，回来逐段生成。</div>' +
@@ -9203,7 +9229,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
                 ? `<div class="hint">提示词历史：${s.prompt_history.map(h => esc(h.created_at) + (h.instruction ? ' 修改意见「' + esc(h.instruction.slice(0, 40)) + '」' : '')).join('；')}</div>` : '') +
               '</details>' +
               `${video}<div class="seg-actions"><div class="seg-act-row seg-act-main"><button class="btn btn-primary btn-sm seg-gen-btn pdGenSeg" data-seg="${s.index}"${segJobActive(s) ? ' disabled title="本段生成中，不要重复提交以免重复扣费"' : ''}>${segJobUnknown(s) ? '⚠ 状态不明' : (segJobActive(s) ? '⏳ 生成中…' : (s.versions.length ? '重新生成本段' : '生成本段'))}</button>${dl}</div><div class="seg-act-row seg-act-sub"${sub ? '' : ' style="display:none"'}><span class="seg-ver-chips">${vers}</span>${segRecoverHtml(s, 'pdRecoverSeg', 'data-seg="' + s.index + '"')}${segResolveHtml(s, 'pdResolveUnknown', 'data-seg="' + s.index + '"')}</div></div></div>`;
-          }).join('') + '</div>';
+          }).join('') + '</div>' + orphanHtml;
+        bindOrphan();
         const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
         const pdResEl = box.querySelector('#pdResolution');
         if (pdResEl) pdResEl.onchange = async () => {
@@ -9356,6 +9383,10 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           } catch (e) { notify('一键生成失败：' + e.message); ev.target.disabled = false; }
         };
         box.querySelector('#pdSplice').onclick = async (ev) => {
+          if ((d.orphan_segments || []).length &&
+              !(await appConfirm({ icon: '⚠', title: '拼接不包含对不上段', okText: '照常拼接',
+                message: '段' + d.orphan_segments.map(s => s.index).join('、') +
+                  ' 已生成视频与现行③对不上，拼接只拼现行③段，不包含它们。先核对③再拼接，或确认照常拼接。' }))) return;
           const noSel = d.segments.filter(s => !s.versions.some(v => v.version === s.selected));
           if (noSel.length) {
             return showPrereqDialog({ studio: 'product', step: 5, stepLabel: '⑤视频生成',
