@@ -68,7 +68,7 @@ const documentStub = {
 const storage = { getItem: () => null, setItem() {}, removeItem() {}, clear() {} };
 const sandbox = {
   console, document: documentStub,
-  location: { pathname: '/', href: 'http://127.0.0.1:8001/', search: '', hash: '', origin: 'http://127.0.0.1:8001', reload() {} },
+  location: { pathname: process.env.SMOKE_PATH || '/', href: 'http://127.0.0.1:8001' + (process.env.SMOKE_PATH || '/'), search: '', hash: '', origin: 'http://127.0.0.1:8001', reload() {} },
   navigator: { userAgent: 'smoke', language: 'zh-CN', clipboard: { writeText: async () => {} } },
   localStorage: storage, sessionStorage: storage,
   fetch: async () => ({ ok: false, status: 401, json: async () => ({}), text: async () => '', headers: { get: () => null } }),
