@@ -1,4 +1,4 @@
-"""Seedance 2.5 来源切 Ciyuan（FY-seedance2.5-flash）：注册表/价格/payload/
+"""Seedance 2.5 来源切 Ciyuan（RXMF-seedance2.5-flash，FY 已下线）：注册表/价格/payload/
 提交轮询下载/失败退款路径/未配 key 报错（全 mock，无真实请求无计费）。"""
 import json
 import sys
@@ -14,7 +14,7 @@ from app.tests._adapter_src import adapter_source
 def test_registry_and_price():
     spec = pd.VIDEO_MODELS["seedance-2.5"]
     assert spec["provider"] == "ciyuan"
-    assert spec["model_id"] == "FY-seedance2.5-flash"
+    assert spec["model_id"] == "RXMF-seedance2.5-flash"
     assert spec["label"] == "Seedance 2.5（Ciyuan）"
     assert spec["ref_image_max"] == 10
     assert spec["resolutions"] == ["480P", "720P"]
@@ -22,7 +22,7 @@ def test_registry_and_price():
     p = pd.segment_price("seedance-2.5", 11.8, "720P")
     assert p["cost"] == 3.72 and p["unit_price_per_second"] == 0.31
     assert p["estimated"] is False and "积分" in p["price_note"]
-    assert pd.segment_price("seedance-2.5", 4, "480P")["cost"] == 0.72
+    assert pd.segment_price("seedance-2.5", 4, "480P")["cost"] == 0.68
     with pytest.raises(ValueError):  # Ciyuan 无 1080P
         pd.segment_price("seedance-2.5", 4, "1080P")
     # Seedance 2.0 保持方舟不变
@@ -30,12 +30,12 @@ def test_registry_and_price():
 
 
 def test_ciyuan_platform_seconds_ceil_billed_exact():
-    # 用户口径：13.5→14 生成/计费（¥2.52）；整数不变
+    # 用户口径：13.5→14 生成/计费（14×0.17=¥2.38）；整数不变
     p = pd.segment_price("seedance-2.5", 13.5, "480P")
     assert p["platform_seconds"] == 14 and p["billed_seconds"] == 14
-    assert p["cost"] == 2.52 and "原13.5s→按14s生成/计费" in p["duration_note"]
+    assert p["cost"] == 2.38 and "原13.5s→按14s生成/计费" in p["duration_note"]
     p2 = pd.segment_price("seedance-2.5", 14.5, "480P")
-    assert p2["platform_seconds"] == 15 and p2["cost"] == 2.7
+    assert p2["platform_seconds"] == 15 and p2["cost"] == 2.55
     p3 = pd.segment_price("seedance-2.5", 10, "480P")
     assert p3["platform_seconds"] == 10 and p3["duration_note"] == ""
     js = adapter_source()
@@ -44,13 +44,13 @@ def test_ciyuan_platform_seconds_ceil_billed_exact():
 
 
 def test_ciyuan_payload(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "ciyuanart_seedance_model", "FY-seedance2.5-flash")
+    monkeypatch.setattr(settings, "ciyuanart_seedance_model", "RXMF-seedance2.5-flash")
     img = tmp_path / "a.jpg"; img.write_bytes(b"\xff\xd8fake")
     first = tmp_path / "f.jpg"; first.write_bytes(b"\xff\xd8fake")
     body = pd.ciyuan_payload("提示词", [img], duration=11.8, ratio="9:16",
                              resolution="720P", negative="No text",
                              first_frame=first)
-    assert body["model"] == "FY-seedance2.5-flash"
+    assert body["model"] == "RXMF-seedance2.5-flash"
     assert body["seconds"] == 12 and body["aspect_ratio"] == "9:16"  # 11.8 向上取整提交
     assert body["resolution"] == "720p"
     assert body["images"][0].startswith("data:image/jpeg;base64,")
@@ -58,6 +58,10 @@ def test_ciyuan_payload(tmp_path, monkeypatch):
     assert "last_frame" not in body and "负向清单" in body["prompt"]
     with pytest.raises(ValueError):  # 无 21:9
         pd.ciyuan_payload("x", [], duration=5, ratio="21:9", resolution="720P")
+    monkeypatch.setattr(settings, "ciyuanart_seedance_model", "FY-seedance2.5-flash")
+    with pytest.raises(ValueError, match="已下线"):  # FY 下线拦截不扣费
+        pd.ciyuan_payload("x", [], duration=5, ratio="16:9", resolution="480P")
+    monkeypatch.setattr(settings, "ciyuanart_seedance_model", "RXMF-seedance2.5-flash")
     with pytest.raises(ValueError):  # 参考图上限 10
         pd.ciyuan_payload("x", [img] * 11, duration=5, ratio="16:9",
                           resolution="720P")
@@ -84,7 +88,7 @@ class _MockCiyuan:
     def post(self, url, headers=None, json=None):
         self.posts.append((url, headers or {}, json or {}))
         return _Resp({"id": "task_mock1", "status": "queued",
-                      "model": "FY-seedance2.5-flash", "seconds": 11.8},
+                      "model": "RXMF-seedance2.5-flash", "seconds": 11.8},
                      headers={"X-Vozeb-Pro-Points-Cost": "3.66",
                               "X-Vozeb-Pro-Points-Remaining": "196.34"})
     def get(self, url, headers=None):
@@ -108,7 +112,7 @@ def test_run_ciyuan_video_mock(tmp_path, monkeypatch):
     monkeypatch.setattr(pd.time, "sleep", lambda s: None)
     client = _MockCiyuan()
     out = tmp_path / "out.mp4"
-    res = pd.run_ciyuan_video(client, {"model": "FY-seedance2.5-flash",
+    res = pd.run_ciyuan_video(client, {"model": "RXMF-seedance2.5-flash",
                                        "prompt": "x", "seconds": 11.8,
                                        "aspect_ratio": "9:16",
                                        "resolution": "720p"}, out)
@@ -126,7 +130,7 @@ def test_run_ciyuan_video_failed_polls_to_refund(tmp_path, monkeypatch):
     monkeypatch.setattr(pd.time, "sleep", lambda s: None)
     client = _MockCiyuan(final="failed")
     with pytest.raises(ValueError, match="失败"):
-        pd.run_ciyuan_video(client, {"model": "FY-seedance2.5-flash",
+        pd.run_ciyuan_video(client, {"model": "RXMF-seedance2.5-flash",
                                      "prompt": "x", "seconds": 4,
                                      "aspect_ratio": "16:9",
                                      "resolution": "480p"}, tmp_path / "o.mp4")

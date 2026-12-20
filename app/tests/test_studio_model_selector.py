@@ -80,7 +80,7 @@ def test_frontend_selector_and_text_model_note():
     js = adapter_source()
     assert "studioModelSelect" in html and "studioModelOptions" in html
     assert "['muse','seedance-2.5']" in html
-    assert "Seedance 2.5 · 480P ¥0.18/s" in html
+    assert "Seedance 2.5 · 480P ¥0.17/s" in html
     assert "['muse','h3','wan3']" in html  # 其它工作室不变
     assert "剧本生成：Muse 任务 ¥0" in html
     assert "pdTextModelNote" in html

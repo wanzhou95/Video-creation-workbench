@@ -141,11 +141,11 @@ class Settings:
     minimax_configured: bool = bool(_env("MINIMAX_API_KEY"))
     seedance_model: str = _env("SEEDANCE_MODEL", "doubao-seedance-2-0-260128")
     seedance_configured: bool = bool(_env("ARK_API_KEY"))
-    # Seedance 2.5 来源（2026-12-15 用户决定）：Ciyuan 平台 FY-seedance2.5-flash
+    # Seedance 2.5 来源：Ciyuan 平台 RXMF-seedance2.5-flash（FY-seedance2.5-flash 已下线，2026-12-21 核 /v1/models 不在列表）
     # （方舟账号 Seedance 未开通）；key 只放 .env 的 CIYUANART_API_KEY。
     ciyuanart_api_key: str = _env("CIYUANART_API_KEY")
     ciyuanart_base_url: str = _env("CIYUANART_BASE_URL", "https://ciyuanart.im/v1")
-    ciyuanart_seedance_model: str = _env("CIYUANART_SEEDANCE_MODEL", "FY-seedance2.5-flash")
+    ciyuanart_seedance_model: str = _env("CIYUANART_SEEDANCE_MODEL", "RXMF-seedance2.5-flash")
     ciyuanart_configured: bool = bool(_env("CIYUANART_API_KEY"))
     # 万相 3.0（百炼）：视频 provider 开关 minimax-h3 / wan3；model 与 API Host 可直接给适配器
     wan3_model: str = _env("WAN3_MODEL", "wan3.0-video")

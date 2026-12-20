@@ -49,9 +49,9 @@ def test_480_price_and_persistence(env):
     d = c.get(f"{BASE}/segments").json()
     assert d["resolution"] == "480P"
     assert d["resolutions"] == ["480P"]
-    assert d["price_per_second"] == {"480P": 0.18}
-    assert d["segments"][0]["price"]["cost"] == 2.16
-    assert d["preview_total_cost"] == round(2.16 * len(d["segments"]), 2)
+    assert d["price_per_second"] == {"480P": 0.17}
+    assert d["segments"][0]["price"]["cost"] == 2.04
+    assert d["preview_total_cost"] == round(2.04 * len(d["segments"]), 2)
     assert c.get(f"{BASE}/settings").json()["resolution"] == "480P"
     # 720P 已移除：设置/段卡/生成显式传参均拦截明示
     for r in (c.put(f"{BASE}/settings", json={"resolution": "720P"}),

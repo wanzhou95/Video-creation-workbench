@@ -3302,7 +3302,7 @@
     const m = (models || {})['seedance-2.5'];
     if (!m) return '';
     return `<option value="seedance-2.5" selected>${esc(m.label)} · ` +
-      `段长5–28s由台词量+情绪语速定 · 参考图≤10·视频/音频≤5 · 480P ¥0.18/s</option>`;
+      `段长5–28s由台词量+情绪语速定 · 参考图≤10·视频/音频≤5 · 480P ¥0.17/s</option>`;
   }
   function pdMissingText(c) {
     const m = c.missing_segments || [];

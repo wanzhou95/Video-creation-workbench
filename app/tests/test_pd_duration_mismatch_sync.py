@@ -98,7 +98,7 @@ def test_sync_header_28_shifts_following_body_untouched(tmp_path):
     s1 = st["segments"][0]
     assert s1["duration"] == 28 and s1["submit_seconds"] == 28
     assert s1["duration_mismatch"] is None
-    assert s1["price"]["cost"] == round(28 * 0.18, 2)
+    assert s1["price"]["cost"] == round(28 * 0.17, 2)
     assert st["duration_mismatches"] == []
 
 
@@ -168,7 +168,7 @@ def test_run_segment_api_and_muse_blocked_no_charge(tmp_path, monkeypatch):
         pd.create_segment_muse_task(p, "EP001", 1)
     # 一致段预览总价只算可生成段（不一致段不进总价）
     st = pd.segments_status(p, model="seedance-2.5", resolution="480P")
-    assert st["preview_total_cost"] == round(12 * 0.18, 2)
+    assert st["preview_total_cost"] == round(12 * 0.17, 2)
     assert any("不一致" in e for e in st["errors"])
 
 
