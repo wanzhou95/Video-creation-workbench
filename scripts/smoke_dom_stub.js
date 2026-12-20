@@ -105,6 +105,26 @@ for (const item of scripts) {
     console.log(`FAIL 加载 ${name}: ${e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : e}`);
   }
 }
+// 内联 onclick 处理函数审计：页面里 onclick="fn(...)" 在浏览器按 window 全局
+// 解析，fn 若只存在于 adapter.js 残余 IIFE 闭包里没导出，点击就报错无反应
+// （2026-12-20 项目弹窗点不进去就是这类，冒烟当时没测到）。逐个核对全局存在。
+{
+  const handlers = new Set();
+  const sources = [html, ...scripts.filter(i => i.file).map(i => fs.readFileSync(path.join(web, i.file), 'utf8'))];
+  for (const src of sources) {
+    for (const m of src.matchAll(/\bon(?:click|change|input|submit|keydown|keyup|blur|focus)\s*=\s*\\?["']\s*(?:return\s+)?([A-Za-z_$][\w$]*)\s*\(/g)) {
+      if (!['event', 'this', 'if'].includes(m[1])) handlers.add(m[1]);
+    }
+  }
+  const missing = [...handlers].filter(h => typeof sandbox[h] !== 'function');
+  if (missing.length) {
+    failed++;
+    console.log(`FAIL 内联onclick处理函数未导出到全局（点击会无反应）: ${missing.join(', ')}`);
+  } else {
+    console.log(`PASS 内联onclick处理函数 ${handlers.size} 个全部在全局`);
+  }
+}
+
 // 等微任务（fetch 桩的 then 链）跑完，抓异步初始化异常
 setTimeout(() => {
   const real = errors.filter(e => !/401/.test(e));
