@@ -10,9 +10,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parents[2]
-ADAPTER = (ROOT / "app/web/adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 INDEX = (ROOT / "app/web/index.html").read_text(encoding="utf-8")
 
 
@@ -34,7 +35,8 @@ def test_short_route_serves_same_shell_as_home(client):
     assert short.text == home.text          # 同一 index.html，不复制页面
     assert client.get("/short/").status_code == 200
     # 相对路径引 adapter.js：/short 下解析为 /adapter.js，仍可达
-    assert 'src="adapter.js"' in short.text
+    assert 'src="adapter.js?v=' in short.text
+    assert 'src="adapter-core.js?v=' in short.text
     assert client.get("/adapter.js").status_code == 200
 
 

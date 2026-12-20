@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import media, pd_looks, product_drama, styles
 from app.config import settings
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 TABLE = (
     "# 人物表\n\n"
@@ -155,8 +156,7 @@ def test_segment_format_rule_look_annotation():
 
 
 def test_frontend_group_and_warning_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    adapter = adapter_source()
     assert "a.consistency_note" in adapter
     assert "a.group || a.name" in adapter
     assert "s.ref_warnings" in adapter
@@ -199,6 +199,5 @@ def test_look_card_segments_split_by_look(tmp_path, monkeypatch):
     assert "01_苏晚_后期.jpg" in missing[2]
     assert all("01_苏晚_后期.jpg" not in missing[i] for i in (1, 3, 4))
     # 前端缺图占位显示未标注说明
-    adapter = (Path(__file__).resolve().parent.parent / "web"
-               / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "a.segments_note" in adapter

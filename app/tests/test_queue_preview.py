@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import nodes
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 def test_preview_flag(tmp_path):
     root = tmp_path / "demo"; (root / "剧集" / "EP001" / ".muse-tasks").mkdir(parents=True)
@@ -19,6 +20,6 @@ def test_preview_flag(tmp_path):
     assert t["preview"]["exists"] is True and t["status"] == "awaiting_confirm"
 
 def test_frontend_preview_markup():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     for mark in ("data-task-doc", "点击看大图", "生成回写后这里会显示", "t.preview"):
         assert mark in js

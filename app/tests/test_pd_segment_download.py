@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app import product_drama as pd
 from app.project import Project
 from tests.test_product_drama_segments import DOC
+from app.tests._adapter_src import adapter_source
 
 
 def _proj(tmp_path, name="proj"):
@@ -138,8 +139,7 @@ def test_download_zip_route_paid_disabled_ok(client):
 
 
 def test_frontend_bulk_download_wiring():
-    adapter = (Path(__file__).resolve().parent.parent
-               / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "downloadSelectedSegs" in adapter
     assert "pdDownloadZip" in adapter and "nodeSegDownloadZip" in adapter
     assert "segments/download-zip" in adapter

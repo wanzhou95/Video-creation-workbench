@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import media, product_drama, styles
 from app.config import settings
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 
 def _proj(tmp_path, monkeypatch, style_id="photoreal"):
@@ -122,8 +123,7 @@ def test_custom_asset_preview_and_generate_final_prompt(tmp_path, monkeypatch):
 
 
 def test_frontend_style_stale_badge():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    adapter = adapter_source()
     # 紧凑卡共用 assetCardMeta（工作室④+节点④两处调用），警告全文在 helper 一处
     assert "旧画风·已过期" in adapter and adapter.count("assetCardMeta(a,") == 3  # +增量更新器
     assert "image_provider" in adapter  # 批量确认明示通道
@@ -177,7 +177,6 @@ def test_photoreal_character_turnaround_and_face_not_anime_sheet(tmp_path, monke
     st2 = product_drama.assets_status(p, "EP001")
     a2 = next(x for x in st2["assets"] if x["file"] == "01_苏晚.jpg")
     assert a2["exists"] and a2["mtime"] > 0 and a2["size"] > 0
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    adapter = adapter_source()
     assert adapter.count("&v=${a.mtime") >= 1  # 工作室④
     assert adapter.count("&v=' + (a.mtime") >= 1  # 节点④

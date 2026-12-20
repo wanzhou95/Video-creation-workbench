@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import media, product_drama
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 
 def _proj(tmp_path, monkeypatch):
@@ -69,7 +70,7 @@ def test_upload_endpoint_not_paid_gated():
 
 
 def test_frontend_upload_auto_name_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     # 上传任意文件名自动按③资产名对应，不要求先改同名；
     # 只有覆盖已有图才弹确认（旧图备份历史/）
     for token in ("data-pd-studio-upload", "data-pd-asset-upload", "data-node-seg-upload",

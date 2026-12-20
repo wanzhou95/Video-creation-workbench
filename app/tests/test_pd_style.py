@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 SEG_DOC = """# 测试片 段提示词
 
@@ -176,7 +177,7 @@ def test_style_injected_into_stages_assets_segments(env, monkeypatch):
 
 def test_frontend_style_selector():
     web = Path(__file__).resolve().parent.parent / "web"
-    js = (web / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "pdStyleSelect" in js and "画风已切换为" in js
     assert "🎨 画风：" in js  # 节点工作台画风徽标
     html = (web / "index.html").read_text(encoding="utf-8")

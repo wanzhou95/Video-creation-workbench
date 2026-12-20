@@ -5,9 +5,10 @@
 生成按钮挪到各步输入/上传区同行。
 """
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-ADAPTER = (ROOT / "app" / "web" / "adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 INDEX = (ROOT / "app" / "web" / "index.html").read_text(encoding="utf-8")
 CONFIG = (ROOT / "app" / "app" / "config.py").read_text(encoding="utf-8")
 MAIN = (ROOT / "app" / "app" / "main.py").read_text(encoding="utf-8")

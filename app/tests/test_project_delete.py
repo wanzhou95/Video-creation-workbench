@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 
 def _mkproj(root: Path, pid: str, owner: str = ""):
@@ -97,7 +98,7 @@ def test_restore_conflict(env):
 
 
 def test_frontend_delete_and_grouped_list():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "data-del=" in adapter and "/delete" in adapter
     assert "项目回收站" in adapter and "data-restore=" in adapter and "data-purge=" in adapter
     assert "data-studio-group" in adapter

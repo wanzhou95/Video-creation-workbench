@@ -16,6 +16,7 @@ import pytest
 from app import media, product_drama, styles
 from app.config import settings
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 NEW_PROMPTS = (
     "## 段 1｜场 1｜麻将室 · 掀桌\n\n"
@@ -150,8 +151,7 @@ def test_no_segments_custom_stays_main(tmp_path, monkeypatch):
 
 
 def test_frontend_unreferenced_wiring():
-    adapter = (Path(__file__).resolve().parent.parent
-               / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("pdUnreferencedHtml", "bindPdUnreferenced",
                   "未引用旧图（", "全部清理未引用旧图",
                   "data-pd-orphan-del", "data-pd-orphan-clean-all",

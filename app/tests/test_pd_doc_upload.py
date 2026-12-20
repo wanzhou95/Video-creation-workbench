@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
@@ -162,7 +163,7 @@ def test_paid_disabled_user_can_upload(env):
 
 def test_frontend_doc_upload_entry_wiring():
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     # 工作室①②明确按钮 + 建议文件名提醒
     assert 'id="pdUploadSourceDoc"' in html and "上传原剧本" in html
     assert "建议文件名「原剧本.md」" in html

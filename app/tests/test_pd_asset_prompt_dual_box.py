@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import media, product_drama, styles
 from app.config import settings
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 PROMPTS = (
     "## 段 1｜场 1｜工厂 · 开场\n\n"
@@ -200,8 +201,7 @@ def test_legacy_fingerprint_not_stale_after_reorder(tmp_path, monkeypatch):
 
 
 def test_frontend_dual_box_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" /
-               "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("pdDualFields", "① 固定框（系统自动添加，只读）",
                   "② 差异框（本图具体内容，可改）",
                   "拼接后完整提示词预览（只读，提交与此逐字一致）",

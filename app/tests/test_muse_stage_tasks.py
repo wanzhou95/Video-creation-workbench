@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 
 @pytest.fixture()
@@ -156,6 +157,6 @@ def test_stage_task_status_returns_newest_not_oldest(env):
     assert st["task"]["task_id"] == new["task_id"]
     assert st["task"]["status"] == "awaiting_confirm"
     # 前端防缓存 + 无任务时轮询等新任务出现（回写后自动刷新文档）
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "cache: 'no-store'" in adapter
     assert "museStageWatch" in adapter

@@ -12,6 +12,7 @@ from app import media, product_drama
 from app.engine import _Toolkit
 from app.project import Project
 from app.skills import STAGES
+from app.tests._adapter_src import adapter_source
 
 SEG = ("## 段 1｜场 1｜医院 · 缴费\n\n"
        "**上传素材**：图 1 = `s4b_医院缴费窗口.jpg`（场景首帧）、"
@@ -125,8 +126,7 @@ def test_text_stage_listing_only_names_library_images(tmp_path, monkeypatch):
 
 
 def test_frontend_auto_link_card_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web"
-               / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("素材库自动关联", "library_auto_linked",
                   "素材库待选", "素材库未匹配·待选",
                   "自动关联④"):

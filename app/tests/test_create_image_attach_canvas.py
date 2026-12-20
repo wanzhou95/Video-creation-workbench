@@ -9,6 +9,7 @@ from app import canvas as canvas_layer
 from app import create_video as cv
 from app.config import settings
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 ALICE = {"username": "alice", "role": "user"}
 
@@ -142,7 +143,7 @@ def test_attach_options_include_title_and_frontend_label(home, monkeypatch):
         {"id": "1", "title": "商品短剧test", "episodes": ["EP001", "EP002"]}]
     web = Path(__file__).resolve().parent.parent / "web"
     canvas_js = (web / "canvas3.js").read_text(encoding="utf-8")
-    adapter_js = (web / "adapter.js").read_text(encoding="utf-8")
+    adapter_js = adapter_source()
     # 挂载弹窗与画布项目下拉：名称（ID），值仍是 id；同名/空名不重复
     assert "options: projects.map(p => ({ value: p.id, label: projLabel3(p) }))" \
         in canvas_js

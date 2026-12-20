@@ -4,12 +4,11 @@
 且点击确认走 openNodeWorkbench 整页重载，列表刷新闪动/跳动。
 """
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 INDEX = WEB / "index.html"
-ADAPTER = WEB / "adapter.js"
-
-
+ADAPTER = adapter_source()
 def test_toast_strips_leading_icon_from_text():
     html = INDEX.read_text(encoding="utf-8")
     # 文案开头自带图标被去掉，只留横幅 ticon 一个
@@ -19,13 +18,13 @@ def test_toast_strips_leading_icon_from_text():
 
 
 def test_confirm_text_has_no_duplicate_check():
-    js = ADAPTER.read_text(encoding="utf-8")
+    js = ADAPTER
     assert "'✅ 已确认选定'" not in js
     assert "'已确认选定'" in js
 
 
 def test_queue_action_updates_locally_not_full_reload():
-    js = ADAPTER.read_text(encoding="utf-8")
+    js = ADAPTER
     handler = js.split("body.querySelectorAll('[data-task-act]')")[1].split("ensureNodePage();")[0]
     # 确认后局部合并任务状态 + patch 卡片，不再整页重载
     assert "mergeInto(NODE.queueTasks)" in handler
@@ -36,7 +35,7 @@ def test_queue_action_updates_locally_not_full_reload():
 
 
 def test_poll_skips_unchanged_and_patches_changed():
-    js = ADAPTER.read_text(encoding="utf-8")
+    js = ADAPTER
     poll = js.split("function ensureMuseQueuePoll()")[1].split("function ensureNodePage()")[0]
     # 无变化不重渲染
     assert "if (sig === NODE.queueSig) return;" in poll

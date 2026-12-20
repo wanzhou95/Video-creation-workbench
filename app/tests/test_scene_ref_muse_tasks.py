@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import media, nodes
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 SLOPE = "输入/实景/9238ded642d459fd3226b7f720b166c0.jpg"
 TERRACE = "输入/实景/fd9f5fc3ada4d4c808043925d76c97a1.jpg"
@@ -113,8 +114,7 @@ def test_single_shot_regenerate_and_node_generate_benefit(proj):
 
 
 def test_queue_card_shows_reference_thumbnail():
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    js = adapter_source()
     assert "所用参考图：" in js and "⚠ 无参考图（纯文生）" in js
     assert "首帧来源：" in js and "尾帧接力（上一段选定版尾帧）" in js
     assert "场景登记图" in js and "未涉及登记场景且非连贯" in js

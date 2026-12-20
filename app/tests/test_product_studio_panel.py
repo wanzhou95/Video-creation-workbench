@@ -5,10 +5,11 @@
 其「快评并分集」按钮还写死 jump('manju', 2)，点击直接跳到漫剧工作室。
 """
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 INDEX = (WEB / "index.html").read_text(encoding="utf-8")
-ADAPTER = (WEB / "adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 
 
 def test_product_has_own_step1_step2_panels():

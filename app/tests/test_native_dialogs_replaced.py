@@ -7,10 +7,11 @@
 """
 import re
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 WEB = ROOT / "app" / "web"
-ADAPTER = (WEB / "adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 CANVAS = (WEB / "canvas3.js").read_text(encoding="utf-8")
 INDEX = (WEB / "index.html").read_text(encoding="utf-8")
 

@@ -12,6 +12,7 @@ from app.engine import _Toolkit, _scaled_turns, run_stage  # noqa: E402
 from app.llm import Reply, ToolCall  # noqa: E402
 from app.project import Project  # noqa: E402
 from app.skills import STAGES  # noqa: E402
+from app.tests._adapter_src import adapter_source
 
 
 def _proj(tmp_path: Path) -> Project:
@@ -121,7 +122,7 @@ def test_turn_limit_scaled_by_target_and_reason(tmp_path: Path):
 
 def test_frontend_shows_incomplete_reason():
     root = Path(__file__).resolve().parent.parent
-    adapter = (root / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "j.incomplete_reason" in adapter
     main = (root / "app" / "main.py").read_text(encoding="utf-8")
     assert "incomplete_reason" in main

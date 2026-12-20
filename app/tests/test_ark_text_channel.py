@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import Settings
 from app.llm import LLMClient
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 APP = Path(__file__).resolve().parent.parent / "app"
@@ -131,7 +132,7 @@ def test_node_model_override_uses_legacy_chain():
 
 
 def test_labels_wired_not_hardcoded_siliconflow():
-    adapter = (WEB / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "原配置文本 API；顶部选的视频模型不写剧本" in adapter
     assert "硅基流动 API；顶部选的视频模型不写剧本" not in adapter
     main = (APP / "main.py").read_text(encoding="utf-8")

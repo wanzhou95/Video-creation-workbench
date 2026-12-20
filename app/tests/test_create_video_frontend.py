@@ -1,8 +1,9 @@
 """创作页视频生成前端回归：控件真实接线，不再是摆设 pill。"""
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
-ADAPTER = (WEB / "adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 INDEX = (WEB / "index.html").read_text(encoding="utf-8")
 
 

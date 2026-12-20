@@ -5,12 +5,13 @@
 带 ID 的显示名不能被改名保存写回标题。
 """
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
 
 def test_studio_title_includes_project_id():
-    adapter = (WEB / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     index = (WEB / "index.html").read_text(encoding="utf-8")
     # adapt() 页头标题走 projLabel（名称（ID）），漫剧/商品短剧再缀 EP001
     assert "const label = projLabel(meta) || String(meta.title || '');" in adapter

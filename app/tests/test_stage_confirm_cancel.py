@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 
 def test_engine_cancel_before_start_never_calls_llm(tmp_path):
@@ -163,8 +164,7 @@ def test_muse_cancel_pending_ok_written_back_rejected(env):
 
 
 def test_frontend_confirm_before_trigger_and_cancel_button():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(
-        encoding="utf-8")
+    adapter = adapter_source()
     # 确认框在真正提交 /run/ 之前，取消确认直接 return 不触发
     i_confirm = adapter.index("await askStageConfirm(stage, label, btn, opts)")
     i_run = adapter.index("/run/${stage}")

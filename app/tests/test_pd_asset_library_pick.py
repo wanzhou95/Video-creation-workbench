@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import media, nodes, product_drama
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 SEG = ("## 段 1｜场 1｜医院 · 缴费\n\n"
        "**上传素材**：图 1 = `s4b_医院缴费窗口.jpg`（场景首帧）\n\n"
@@ -78,8 +79,7 @@ def test_pick_rejects_outside_and_non_image(tmp_path, monkeypatch):
 
 
 def test_frontend_library_pick_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web"
-               / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("从素材库选择", "data-pd-library", "pdLibSearch",
                   "pdLibFilter", "assets/from-library", "确认覆盖设定图"):
         assert token in adapter, token
@@ -87,8 +87,7 @@ def test_frontend_library_pick_wiring():
 
 def test_frontend_materials_browser_entry_on_assets_page():
     """④顶部素材库入口（浏览管理）与每卡选图替换区分，工作室/节点都接线。"""
-    adapter = (Path(__file__).resolve().parent.parent / "web"
-               / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("data-pd-materials-browser", "pdMaterialsBrowserBtn()",
                   "bindPdMaterialsBrowser(box, reload)",
                   "bindPdMaterialsBrowser(pdBox",
@@ -104,8 +103,7 @@ def test_frontend_materials_browser_entry_on_assets_page():
 
 def test_frontend_material_dialogs_paginate_not_squish():
     """124 项全渲染曾把网格行压成细条：两弹窗都分页 24/页+行高不压缩。"""
-    adapter = (Path(__file__).resolve().parent.parent / "web"
-               / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     for token in ("MAT_PAGE_SIZE = 24", "matPagerHtml('pdLibPage')",
                   "matPagerHtml('pdMatPage')", "上一页", "下一页",
                   "grid-auto-rows:max-content", "align-content:start",

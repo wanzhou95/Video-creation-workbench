@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 DENIED = "未开通付费功能"
@@ -289,7 +290,7 @@ def test_admin_unrestricted(env):
 
 
 def test_frontend_paid_controls():
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     html = (WEB / "index.html").read_text(encoding="utf-8")
     canvas = (WEB / "canvas3.js").read_text(encoding="utf-8")
     # 账号管理：状态标签 + 开关 + 管理员禁用说明 + 调权限接口

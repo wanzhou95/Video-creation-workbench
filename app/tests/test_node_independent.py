@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import media, nodes, product_drama
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 
 def _proj(tmp_path, monkeypatch):
@@ -74,7 +75,7 @@ def test_update_segment_prompt_in_place(tmp_path, monkeypatch):
 
 
 def test_frontend_node_independent_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     # 空状态不再以跳转工作室为主按钮
     assert 'btn-primary btn-sm" data-goto-studio' not in adapter
     assert "去工作室第3步（段提示词）" not in adapter

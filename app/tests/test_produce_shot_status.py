@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import media, nodes
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 BOARD = """# 分镜
 ## SHOT-EP001-01 · 坡道
@@ -126,7 +127,7 @@ def test_awaiting_new_version_status(proj):
 
 def test_frontend_preview_fetched_before_cards():
     root = Path(__file__).resolve().parents[2]
-    js = (root / "app" / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert js.index("const pvFresh") < js.index("const qRows")
     assert "pvShot?.status" in js and "selected_path" in js
     assert "镜生成中/待确认" in js

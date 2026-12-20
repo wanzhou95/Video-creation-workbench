@@ -5,9 +5,10 @@
 截断、拼接按钮长串收纳；生成/上传按钮接线不变。
 """
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parents[2]
-ADAPTER = (ROOT / "app/web/adapter.js").read_text(encoding="utf-8")
+ADAPTER = adapter_source()
 
 
 def test_summary_helpers_exist():

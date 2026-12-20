@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import media, nodes
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 BOARD = """# 分镜
 ## SHOT-EP001-01 · 坡道
@@ -115,7 +116,7 @@ def test_api_suite_prompt_carries_instruction(proj):
 
 def test_frontend_dialog_and_queue_card_copy():
     root = Path(__file__).resolve().parents[2]
-    js = (root / "app" / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "修改意见（可选）" in js
     assert "不要有人物 / 镜头再慢一点 / 招牌文字保持清晰" in js
     assert "JSON.stringify({ shot, confirm: true, instruction })" in js

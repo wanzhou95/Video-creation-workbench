@@ -3,9 +3,9 @@ from pathlib import Path
 
 from app import media, product_drama
 from tests.test_pd_asset_prompt_summary import _proj
+from app.tests._adapter_src import adapter_source
 
-JS = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
-      ).read_text(encoding="utf-8")
+JS = adapter_source()
 
 
 def test_dialog_queue_serializes_and_cleans_overlay():
@@ -152,7 +152,7 @@ def test_delete_asset_image_backup_and_frontend(tmp_path, monkeypatch):
     assert out["affected_segments"] == ["段31"]
     assert not (home / "小牛.jpg").exists()
     assert (p.root / out["backup"]).is_file()
-    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     assert "data-pd-asset-delete" in js and "删除/取消选定图片" in js
     assert "回到缺图待选" in js
 

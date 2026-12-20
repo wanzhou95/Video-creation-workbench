@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
@@ -145,7 +146,7 @@ def test_paid_disabled_user_can_edit_save(env):
 
 def test_frontend_click_edit_wiring():
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     # ①②③共用可点击编辑面板：编辑按钮/空状态粘贴区/编辑器/保存取消
     assert "function pdDocPanel" in html
     assert "data-pd-doc-panel" in html and "data-pd-doc-edit" in html

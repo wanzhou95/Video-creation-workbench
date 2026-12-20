@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
 from tests.test_product_drama_segments import DOC
+from app.tests._adapter_src import adapter_source
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
@@ -125,7 +126,7 @@ def test_paid_disabled_user_can_upload(env):
 
 def test_frontend_upload_entry_wiring():
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    js = (WEB / "adapter.js").read_text(encoding="utf-8")
+    js = adapter_source()
     # 工作室③面板明确按钮 + 建议文件名提醒
     assert 'id="pdUploadPrompts"' in html and "上传视频提示词" in html
     assert "建议文件名「视频提示词.md」" in html

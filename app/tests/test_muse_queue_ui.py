@@ -1,8 +1,9 @@
 """Muse 队列独立视图前端回归：队列不混视频页、认领说明、自动运行禁用、轮询。"""
 from pathlib import Path
+from app.tests._adapter_src import adapter_source
 
 ROOT = Path(__file__).resolve().parents[2]
-JS = (ROOT / "app/web/adapter.js").read_text(encoding="utf-8")
+JS = adapter_source()
 
 
 def test_queue_is_own_node_view_with_filters():

@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import media, product_drama, styles
 from app.config import settings
 from app.project import Project
+from app.tests._adapter_src import adapter_source
 
 PROMPTS = (
     "## 段 1｜场 1｜工厂 · 开场\n\n"
@@ -279,8 +280,7 @@ def test_hash_ignores_upload_timecode_negative_churn(tmp_path, monkeypatch):
 
 
 def test_frontend_cancel_session_and_auto_approved_wiring():
-    adapter = (Path(__file__).resolve().parent.parent / "web"
-               / "adapter.js").read_text(encoding="utf-8")
+    adapter = adapter_source()
     assert "cpAutoCancelled" in adapter
     assert "sessionStorage.setItem(cpCancelKey" in adapter
     assert "auto_approved" in adapter
