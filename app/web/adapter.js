@@ -1867,7 +1867,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
   /* 工具栏计数/筛选按卡片标签重算（不重置当前筛选与滚动）。 */
   const segRefreshCounts = scope => {
     if (!scope) return;
-    const cards = [...scope.querySelectorAll('[data-seg-card]')];
+    const cards = [...scope.querySelectorAll('[data-seg-card]')]
+      .filter(c => !c.dataset.segOrphan);
     const has = (c, t) => (c.dataset.segTags || '').split(' ').includes(t);
     const counts = {
       all: cards.length,
@@ -2402,8 +2403,8 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
     if (!scope.dataset.segActBound) {
       scope.dataset.segActBound = '1';
       scope.addEventListener('click', async ev => {
-        const findSeg = idx => (scope._segments || [])
-          .find(x => x.index === idx);
+        const findSeg = idx => [...(scope._segments || []),
+          ...(scope._orphanSegments || [])].find(x => x.index === idx);
         const optBtn = ev.target.closest &&
           ev.target.closest('[data-seg-mount-optional]');
         if (optBtn) {
@@ -9156,7 +9157,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
               const sel = s.versions.find(v => v.version === s.selected) || s.versions[s.versions.length - 1];
               const video = sel ? `<video controls preload="metadata" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
               const dl = sel ? `<a class="btn btn-ghost btn-sm seg-dl-btn" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}&download=1&dl_name=${encodeURIComponent(sel.download_name || '')}" download>下载</a>` : '';
-              return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" style="outline:1px dashed #ffb86b">` +
+              return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" data-seg-orphan="1" style="outline:1px dashed #ffb86b">` +
                 `<div class="seg-title"><b>段${s.index}｜${esc(s.title || '已生成视频')}</b><span class="seg-meta">${s.duration ? s.duration + 's' : ''}</span></div>` +
                 `<div style="color:#ffb86b;font-size:12px">⚠ 与现行③对不上，已保留显示；核对③后手动处理</div>` +
                 video +
@@ -9170,7 +9171,12 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
         };
         if (!d.segments.length && orphanHtml) {
           box.innerHTML = orphanHtml;
+          box._segments = [];
+          box._orphanSegments = d.orphan_segments || [];
+          box._segEp = ep;
+          box._segNode = false;
           bindOrphan();
+          bindSegToolbar(box);
           return;
         }
         if (!d.segments.length) {
@@ -9245,6 +9251,7 @@ const retrySuffix = m => isBalanceErr(m) ? '' : '（可重试）';
           } catch (e) { notify('切换分辨率失败：' + e.message); pdResEl.disabled = false; }
         };
         box._segments = d.segments;
+        box._orphanSegments = d.orphan_segments || [];
         box._segEp = ep;
         box._segNode = false;
         box._segRefresh = () => reload();

@@ -89,3 +89,41 @@ def test_orphan_cards_inject_grid_style():
     i = js.index("const orphanHtml")
     assert "ensureSegGridStyle();" in js[max(0, i - 400):i]
     assert "'<div class=\"seg-grid\">' + d.orphan_segments.map" in js
+
+def test_orphan_select_version_when_doc_zero_segments(tmp_path):
+    p = _proj(tmp_path)
+    _register(p, [1])
+    ep = p.root / "剧集" / "EP001"
+    rel2 = "剧集/EP001/制作成果/视频/SEG-01_v2.mp4"
+    (p.root / rel2).write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+    reg = json.loads((ep / "段版本.json").read_text(encoding="utf-8"))
+    reg["1"]["versions"].append({"version": 2, "path": rel2})
+    (ep / "段版本.json").write_text(
+        json.dumps(reg, ensure_ascii=False), encoding="utf-8")
+    (ep / "视频提示词.md").write_text(
+        "场景：雪沟\n分镜1（3s）无段头碎片", encoding="utf-8")
+    out = pd.select_segment_version(p, "EP001", 1, 2)
+    assert out["selected"] == 2
+    st = pd.segments_status(p)
+    assert st["segments"] == []
+    assert st["orphan_segments"][0]["selected"] == 2
+    with pytest.raises(ValueError):
+        pd.select_segment_version(p, "EP001", 1, 99)
+    reg = json.loads((ep / "段版本.json").read_text(encoding="utf-8"))
+    reg["1"]["versions"].append(
+        {"version": 3, "path": "剧集/EP001/制作成果/视频/SEG-01_v3.mp4"})
+    (ep / "段版本.json").write_text(
+        json.dumps(reg, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ValueError):
+        pd.select_segment_version(p, "EP001", 1, 3)
+    reg = json.loads((ep / "段版本.json").read_text(encoding="utf-8"))
+    assert reg["1"]["selected"] == 2
+
+
+def test_orphan_select_buttons_bound():
+    js = (Path(__file__).resolve().parent.parent / "web" / "adapter.js"
+          ).read_text(encoding="utf-8")
+    assert "scope._orphanSegments" in js
+    assert "box._orphanSegments = d.orphan_segments" in js
+    i = js.index("if (!d.segments.length && orphanHtml)")
+    assert "bindSegToolbar(box);" in js[i:i + 500]

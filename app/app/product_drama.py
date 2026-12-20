@@ -9065,8 +9065,14 @@ def _select_segment_version_locked(p, ep: str, index: int,
                                    version: int) -> dict:
     reg = _load_seg_registry(p.root, ep)
     entry = reg.get(str(index))
-    if not entry or not any(v["version"] == version for v in entry["versions"]):
+    # 选版只认版本登记，不要求现行③里还有此段——③变更后保留段
+    # 仍可手动选版；但版本文件必须真实存在，防止选到空登记。
+    ver = next((v for v in (entry or {}).get("versions") or []
+                if v.get("version") == version), None)
+    if not entry or ver is None:
         raise ValueError(f"段{index} 没有版本 v{version}")
+    if not ver.get("path") or not (p.root / str(ver["path"])).is_file():
+        raise ValueError(f"段{index} 版本 v{version} 文件不存在，不能选定")
     entry["selected"] = version
     _save_seg_registry(p.root, ep, reg)
     return entry
