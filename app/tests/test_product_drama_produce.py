@@ -55,7 +55,7 @@ def test_segments_status_preview(tmp_path):
     for a in pd.assets_status(p)["assets"]:
         (home / a["file"]).write_bytes(b"\xff\xd8fake")
     st = pd.segments_status(p, model="seedance-2.5", resolution="480P")
-    assert st["preview_total_cost"] == round(12 * 0.18 * 2, 2)  # 11.8→12s×0.18
+    assert st["preview_total_cost"] == round(12 * 0.17 * 2, 2)  # 11.8→12s×0.17
     assert st["errors"] == []
 
 
@@ -117,9 +117,9 @@ def test_run_segment_api_mock(tmp_path, monkeypatch):
     monkeypatch.setattr(pd, "run_ciyuan_video", fake_ciyuan)
     client = _MockClient()
     out = pd.run_segment_api(p, "EP001", 1, model="seedance-2.5", client=client)
-    assert out["version"] == 1 and out["cost"] == 2.16
+    assert out["version"] == 1 and out["cost"] == 2.04
     assert (p.root / out["path"]).is_file()
-    assert seen["payload"]["model"] == "FY-seedance2.5-flash"
+    assert seen["payload"]["model"] == "RXMF-seedance2.5-flash"
     assert seen["payload"]["resolution"] == "480p"
     st = pd.segments_status(p)
     assert st["segments"][0]["selected"] == 1

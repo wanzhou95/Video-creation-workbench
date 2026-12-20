@@ -41,7 +41,7 @@ def test_seedance25_default_480_manual_720_kept():
     p = create_video.preview(prompt="", model="seedance-2.5",
                              mode="text_to_video", duration=10,
                              aspect="16:9", resolution="", image_count=0)
-    assert p["resolution"] == "480P" and p["estimated_cost"] == pytest.approx(1.8)
+    assert p["resolution"] == "480P" and p["estimated_cost"] == pytest.approx(1.7)
     p = create_video.preview(prompt="", model="seedance-2.5",
                              mode="text_to_video", duration=10,
                              aspect="16:9", resolution="720P", image_count=0)

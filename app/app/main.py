@@ -523,7 +523,8 @@ STUDIO_MODELS = ("muse", "wan3", "happywan", "seedance", "seedance-2.5", "h3")
 # 其它工作室/创作页/节点模型列表不受影响。旧选择自动回退 Seedance 2.5 480P。
 PD_MODEL = "seedance-2.5"
 PD_RESOLUTION = "480P"
-PD_MODEL_MSG = ("商品短剧只支持 Muse ¥0 与 Seedance 2.5 480P ¥0.18/s，"
+PD_PRICE_PER_SECOND = product_drama.VIDEO_MODELS[PD_MODEL]["price_per_second"][PD_RESOLUTION]
+PD_MODEL_MSG = (f"商品短剧只支持 Muse ¥0 与 Seedance 2.5 480P ¥{PD_PRICE_PER_SECOND:.2f}/s，"
                 "已移除 Wan3/HappyWan/Seedance 2.0/H3 与 720P")
 
 
@@ -3326,7 +3327,7 @@ def product_drama_segments(pid: str, ep: str = "EP001",
     except ValueError as e:
         raise HTTPException(400, str(e))
     out["resolutions"] = [PD_RESOLUTION]
-    out["price_per_second"] = {PD_RESOLUTION: 0.18}
+    out["price_per_second"] = {PD_RESOLUTION: PD_PRICE_PER_SECOND}
     # 段生成 job 状态随段卡下发：生成中/排队/失败刷新后仍可见，
     # 前端据此轮询、禁用重复提交（此前只看版本登记，生成中误显未生成）
     by_seg, batch = _segment_jobs(pid, ep)

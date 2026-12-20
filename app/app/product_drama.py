@@ -108,18 +108,18 @@ VIDEO_MODELS: dict[str, dict] = {
         "price_per_second": {"480P": 0.16, "720P": 0.5, "1080P": 0.5},
         "price_estimated": True, "return_last_frame": False,
     },
-    # Seedance 2.5 来源=Ciyuan 平台 FY-seedance2.5-flash（2026-12-15 用户决定，
-    # 方舟账号未开通）：4–30s、仅 480p/720p、参考图≤10、积分/秒 0.18/0.31
+    # Seedance 2.5 来源=Ciyuan 平台 RXMF-seedance2.5-flash（FY 已下线，2026-12-21 切换；
+    # 方舟账号未开通）：4–30s、仅 480p/720p、参考图≤10、积分/秒 480P 0.17（720P 0.31 未核实，保留旧值）
     # （1 积分≈1 元；小数时长向上取整秒生成/计费，失败自动退）。
     "seedance-2.5": {
         "label": "Seedance 2.5（Ciyuan）", "provider": "ciyuan",
-        "model_id": "FY-seedance2.5-flash", "prime_model_id": "",
+        "model_id": "RXMF-seedance2.5-flash", "prime_model_id": "",
         "duration_min": 4, "duration_max": 30, "segment_seconds": 12,
         "ref_image_max": 10, "ref_video_max": 5, "ref_audio_max": 5, "ref_word": "图片", "native_audio": True,
         "resolutions": ["480P", "720P"], "default_resolution": "480P",
-        "price_per_second": {"480P": 0.18, "720P": 0.31},
+        "price_per_second": {"480P": 0.17, "720P": 0.31},
         "price_estimated": False, "return_last_frame": False,
-        "price_note": "Ciyuan 积分≈元，按秒扣积分（失败自动退）",
+        "price_note": "Ciyuan 积分≈元，按秒扣积分（失败自动退）；720P 单价未核实",
     },
 }
 
@@ -6368,7 +6368,7 @@ def ciyuan_payload(prompt: str, image_paths: list[Path], *, duration: float,
                    ratio: str, resolution: str, negative: str = "",
                    first_frame: Path | None = None,
                    last_frame: Path | None = None, model_id: str = "") -> dict:
-    """Ciyuan POST /v1/videos payload（FY-seedance2.5-flash）。
+    """Ciyuan POST /v1/videos payload（RXMF-seedance2.5-flash）。
 
     参考图走 images（Base64 Data URL 保序，≤10）；首/尾帧单独字段不混进 images。
     """
@@ -6381,8 +6381,12 @@ def ciyuan_payload(prompt: str, image_paths: list[Path], *, duration: float,
         raise ValueError(f"Seedance 2.5（Ciyuan）不支持分辨率 {resolution}（可用: 480P/720P）")
     if len(image_paths) > 10:
         raise ValueError(f"Seedance 2.5（Ciyuan）参考图上限 10 张，当前 {len(image_paths)} 张")
+    _model = model_id or settings.ciyuanart_seedance_model
+    if str(_model).startswith("FY-"):
+        raise ValueError(f"次元型号 {_model} 已下线（不在平台可调用列表），提交已拦截不扣费；"
+                         "请把 app/.env 的 CIYUANART_SEEDANCE_MODEL 改为 RXMF-seedance2.5-flash 后重启")
     full = prompt_with_negatives(prompt, negative)
-    body: dict = {"model": model_id or settings.ciyuanart_seedance_model,
+    body: dict = {"model": _model,
                   "prompt": full,
                   "seconds": float(math.ceil(float(duration) - 1e-9)),
                   "aspect_ratio": ratio, "resolution": res}
@@ -6424,6 +6428,9 @@ def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None) -> dict
     """
     import uuid
     from .config import settings
+    if str(payload.get("model") or "").startswith("FY-"):
+        raise ValueError(f"次元型号 {payload.get('model')} 已下线（不在平台可调用列表），提交已拦截不扣费；"
+                         "请把 app/.env 的 CIYUANART_SEEDANCE_MODEL 改为 RXMF-seedance2.5-flash 后重启")
     if not settings.ciyuanart_api_key:
         raise ValueError("CIYUANART_API_KEY 未配置（填 app/.env 后重启）")
     base = settings.ciyuanart_base_url.rstrip("/")

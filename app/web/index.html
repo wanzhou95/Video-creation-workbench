@@ -838,7 +838,7 @@ const MODELS = {
   wan3:    {name:'Wan 3.0',    short:'Wan3', price:0.3, builtin:true, res:['480p','720p','1080p'], note:'多图参考 · 首尾帧 · 中文友好'},
   happywan:{name:'HappyWan',   short:'HappyWan', price:0.6, builtin:true, res:['480p','720p','1080p'], note:'段长2–45s · 参考图≤50（商品短剧五步）'},
   seedance:{name:'Seedance 2.0', short:'Seedance 2.0', price:0.99, builtin:true, res:['480p','720p','1080p'], note:'火山方舟 · 参考图≤9 · 720P约¥0.99/s估算（商品短剧五步）'},
-  'seedance-2.5':{name:'Seedance 2.5（Ciyuan）', short:'Seedance 2.5', price:0.31, builtin:true, res:['480p','720p'], note:'Ciyuan FY-seedance2.5-flash · 参考图≤10 · 720P 0.31积分/s≈¥0.31/s（商品短剧五步）'}
+  'seedance-2.5':{name:'Seedance 2.5（Ciyuan）', short:'Seedance 2.5', price:0.31, builtin:true, res:['480p','720p'], note:'Ciyuan RXMF-seedance2.5-flash · 参考图≤10 · 720P 0.31积分/s≈¥0.31/s（商品短剧五步）'}
 };
 /* 顶部模型选择器选项：drama10 五步全模型；其它工作室只有其生产通道支持的三种。
    语义：选 Muse=全流程建任务巡检生成¥0；选付费视频模型=③⑤走该模型，
@@ -850,7 +850,7 @@ function studioModelOptions(k){
   const keys = drama10 ? ['muse','seedance-2.5'] : ['muse','h3','wan3'];
   if (drama10 && !keys.includes(state.model)) state.model = 'seedance-2.5';
   const label = x => x==='muse' ? 'Muse · ¥0 半自动'
-    : drama10 ? 'Seedance 2.5 · 480P ¥0.18/s'
+    : drama10 ? 'Seedance 2.5 · 480P ¥0.17/s'
     : MODELS[x].short + ' · 720P ¥' + ({wan3:0.6,happywan:0.6,seedance:0.99,'seedance-2.5':0.31,h3:0.5}[x]) + '/s' + (x==='seedance'||x==='h3' ? '（估算）' : '');
   // 账号未开通付费功能（adapter.js 从 /api/session 同步 window.__PAID_ENABLED）时付费选项置灰标注
   const paidBanned = window.__PAID_ENABLED === false;
@@ -1905,17 +1905,18 @@ window.P = P; window.state = state; window.PROJ = PROJ; window.MODELS = MODELS;
 </script>
 
 <div class="modal" id="gateModal"></div>
-<script src="adapter-core.js?v=20261220-3f1"></script>
-<script src="adapter-confirm.js?v=20261220-3f1"></script>
-<script src="adapter-account.js?v=20261220-3f1"></script>
-<script src="adapter-projects.js?v=20261220-3f1"></script>
-<script src="adapter-creation.js?v=20261220-3f1"></script>
-<script src="adapter-cost.js?v=20261220-3f1"></script>
-<script src="adapter-video.js?v=20261220-3f1"></script>
-<script src="adapter-pd-segcards.js?v=20261220-3f1"></script>
-<script src="adapter-pd-assets.js?v=20261220-3f1"></script>
-<script src="adapter-muse-queue.js?v=20261220-3f1"></script>
-<script src="adapter.js?v=20261220-3f1"></script>
-<script src="canvas3.js?v=20261220-3f1"></script>
+<script src="adapter-core.js?v=20261221-3f2"></script>
+<script src="adapter-confirm.js?v=20261221-3f2"></script>
+<script src="adapter-account.js?v=20261221-3f2"></script>
+<script src="adapter-projects.js?v=20261221-3f2"></script>
+<script src="adapter-creation.js?v=20261221-3f2"></script>
+<script src="adapter-cost.js?v=20261221-3f2"></script>
+<script src="adapter-video.js?v=20261221-3f2"></script>
+<script src="adapter-pd-segcards.js?v=20261221-3f2"></script>
+<script src="adapter-pd-assets.js?v=20261221-3f2"></script>
+<script src="adapter-muse-queue.js?v=20261221-3f2"></script>
+<script src="adapter-nodes.js?v=20261221-3f2"></script>
+<script src="adapter.js?v=20261221-3f2"></script>
+<script src="canvas3.js?v=20261221-3f2"></script>
 </body>
 </html>
