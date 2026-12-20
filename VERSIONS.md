@@ -65,6 +65,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.20-6` | 2026-12-20 | 合并提交（内容 `ef816b2`+`8c36830`+`922872e`） | 拆分第3a步 adapter 抽 core/confirm/account + 编辑态绑定项目 + 红条修复 |
 | `v2026.12.20-7` | 2026-12-20 | 合并提交（内容 `07195af`） | pre-commit 合并提交豁免文件数上限、普通上限 50→200 |
 | `v2026.12.20-8` | 2026-12-20 | 合并提交（内容 `6cd9eb9`+`861ec48`+`355cfa3`） | 拆分第3b步 adapter 抽 projects/creation + 单独入口↗/minsu + 冒烟测试底座 |
+| `v2026.12.20-9` | 2026-12-20 | 合并提交（内容 `4164e76`+`534bf25`） | 拆分第3c步 adapter 抽 cost/video + 项目弹窗点击修复 |
 
 ---
 
@@ -524,6 +525,21 @@ online 合并后增量 3 个前端测试文件 17 passed。
 online 合并后增量 2 个路由测试文件 12 passed。
 发布前备份：`app/data/backup-release-v2026.12.20-8/`。
 回滚点：合并前 main `5bf64e9`（v2026.12.20-7）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.20-9` · 2026-12-20 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `4164e76` refactor(web)：架构拆分第3c步 adapter 抽 cost-produce/video
+- `534bf25` fix(web)：导出残余 IIFE 守卫/reload 全局，修项目弹窗点击无反应
+
+验证：发布前更新快照（2026-12-20 21:36 robocopy，线上无新增），8001 健康 200；
+测试窗口冒烟 PASS 39/FAIL 0/SKIP 1，四种模式加载无异常；弹窗点击修复 dev 全量 822 passed。
+快速发布口径——dev 全量 pytest 822 passed，
+online 合并后增量 2 个前端测试文件 12 passed。
+发布前备份：`app/data/backup-release-v2026.12.20-9/`。
+回滚点：合并前 main `cf3cf90`（v2026.12.20-8）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 
