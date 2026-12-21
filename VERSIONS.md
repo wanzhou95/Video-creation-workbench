@@ -80,6 +80,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.21-10` | 2026-12-21 | 合并提交（内容 `ef5c051`） | 拆分第5a步 pd_video 登记/状态/下载/拼接搬出 |
 | `v2026.12.21-11` | 2026-12-21 | 合并提交（内容 `58e7cd8`） | 拆分第5b步 pd_video 注册表+通道搬出 |
 | `v2026.12.21-12` | 2026-12-21 | 合并提交（内容 `3775f31`） | 拆分第5c步 价格表三处合并 pricing.py |
+| `v2026.12.21-13` | 2026-12-21 | 合并提交（内容 `0957a4b`） | 拆分第5d步 nodes materials 搬出 |
 
 ---
 
@@ -751,6 +752,19 @@ online 合并后增量 2 个测试文件 13 passed。
 online 合并后增量 2 个测试文件 12 passed。
 发布前备份：`app/data/backup-release-v2026.12.21-12/`。
 回滚点：合并前 main `4966948`（v2026.12.21-11）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.21-13` · 2026-12-21 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `0957a4b` refactor(nodes)：split 5d materials into node_materials, forwarding layer kept
+
+验证：发布前更新快照（2026-12-21 17:02 robocopy，线上无新增），8001 健康 200；冒烟 PASS 63。
+快速发布口径——dev 全量 pytest 825 passed，
+online 合并后增量 2 个测试文件 8 passed。
+发布前备份：`app/data/backup-release-v2026.12.21-13/`。
+回滚点：合并前 main `4585ec7`（v2026.12.21-12）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 
