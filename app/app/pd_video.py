@@ -42,6 +42,7 @@ from .pd_segments import (
     SEGMENT_NEGATIVE_CN, asset_kind, load_script_text, segment_completeness,
     segment_mount_report, speech_rate_report, validate_segments,
 )
+from .pricing import VIDEO_PRICE_PER_SECOND
 
 
 # ---------------------------------------------------------------- 模型注册表
@@ -56,7 +57,7 @@ VIDEO_MODELS: dict[str, dict] = {
         "ref_image_max": 10, "ref_video_max": 5, "ref_audio_max": 5,
         "ref_word": "图", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
-        "price_per_second": {"480P": 0.3, "720P": 0.6, "1080P": 1.2},
+        "price_per_second": dict(VIDEO_PRICE_PER_SECOND["wan3"]),
         "price_estimated": False, "return_last_frame": False,
     },
     "happywan": {
@@ -65,7 +66,7 @@ VIDEO_MODELS: dict[str, dict] = {
         "duration_min": 2, "duration_max": 45, "segment_seconds": 12,
         "ref_image_max": 50, "ref_video_max": 5, "ref_audio_max": 5, "ref_word": "图", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
-        "price_per_second": {"480P": 0.3, "720P": 0.6, "1080P": 1.2},
+        "price_per_second": dict(VIDEO_PRICE_PER_SECOND["happywan"]),
         "price_estimated": False, "return_last_frame": True,
     },
     "seedance": {
@@ -74,7 +75,7 @@ VIDEO_MODELS: dict[str, dict] = {
         "duration_min": 4, "duration_max": 15, "segment_seconds": 12,
         "ref_image_max": 9, "ref_video_max": 5, "ref_audio_max": 5, "ref_word": "图片", "native_audio": True,
         "resolutions": ["480P", "720P", "1080P"],
-        "price_per_second": {"480P": 0.46, "720P": 0.99, "1080P": 2.48},
+        "price_per_second": dict(VIDEO_PRICE_PER_SECOND["seedance"]),
         "price_estimated": True, "return_last_frame": True,
     },
     "h3": {
@@ -85,7 +86,7 @@ VIDEO_MODELS: dict[str, dict] = {
         "resolutions": ["480P", "720P", "1080P"],
         # H3 仅文生/首帧（能力矩阵已确认），段生产只挂图1场景首帧；
         # 单价按 media 登记值（Lite 480P 0.16 / H3 0.50）估算，预览标注估算。
-        "price_per_second": {"480P": 0.16, "720P": 0.5, "1080P": 0.5},
+        "price_per_second": dict(VIDEO_PRICE_PER_SECOND["h3"]),
         "price_estimated": True, "return_last_frame": False,
     },
     # Seedance 2.5 来源=Ciyuan 平台 RXMF-seedance2.5-flash（FY 已下线，2026-12-21 切换；
@@ -97,7 +98,7 @@ VIDEO_MODELS: dict[str, dict] = {
         "duration_min": 4, "duration_max": 30, "segment_seconds": 12,
         "ref_image_max": 10, "ref_video_max": 5, "ref_audio_max": 5, "ref_word": "图片", "native_audio": True,
         "resolutions": ["480P", "720P"], "default_resolution": "480P",
-        "price_per_second": {"480P": 0.17, "720P": 0.31},
+        "price_per_second": dict(VIDEO_PRICE_PER_SECOND["seedance-2.5"]),
         "price_estimated": False, "return_last_frame": False,
         "price_note": "Ciyuan 积分≈元，按秒扣积分（失败自动退）；720P 单价未核实",
     },

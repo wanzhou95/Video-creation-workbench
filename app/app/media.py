@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import provider_errors, styles
+from .pricing import (IMAGE_PRICE, MEDIA_PRICE_PER_SECOND, MEDIA_WAN3_PRICE,
+                      SPEECH_PRICE_PER_1K, media_price_for)
 from .config import settings
 from .project import Project
 
@@ -32,14 +34,9 @@ _DB_PATH = settings.app_data_dir / "media.db"
 _DB_LOCK = threading.Lock()          # SQLite 跨线程写保护
 _ADAPTER_TIMEOUT = 2100              # 子进程上限须大于适配器自身轮询上限（默认 1800s）
 
-# 单价表（元/秒）。MiniMax 来源《开发计划.md》D4：768P 0.50 · Lite 480P 0.16。
-# Wan3 来源百炼官方计价（wan3.0-video）：480P 0.3 / 720P 0.6 / 1080P 1.2；
-# wan3.0-video-prime 为 0.45 / 0.9 / 1.8（资源紧张时可能降级按标准版计费）。
-PRICE_PER_SECOND = {"MiniMax-H3-Lite": 0.16, "MiniMax-H3": 0.50, "MiniMax-H3-Highspeed": 0.50}
-_WAN3_PRICE = {
-    "wan3.0-video": {"480P": 0.3, "720P": 0.6, "1080P": 1.2},
-    "wan3.0-video-prime": {"480P": 0.45, "720P": 0.9, "1080P": 1.8},
-}
+# 单价表统一在 pricing.py（第5c步）；此处 re-export 同一对象保持旧引用。
+PRICE_PER_SECOND = MEDIA_PRICE_PER_SECOND
+_WAN3_PRICE = MEDIA_WAN3_PRICE
 PROVIDERS = {"minimax-h3", "wan3"}
 
 # 2.0 第二期：供应商能力矩阵（前端灰化与后端校验共用；未确认能力不承诺）
@@ -72,16 +69,7 @@ SPEECH_PROVIDERS = {
                                "FunAudioLLM/CosyVoice2-0.5B:anna",
                                "FunAudioLLM/CosyVoice2-0.5B:bella"]},
 }
-# 图片单价（元/张，登记值；Kolors/schnell 按计划核查为免费或极低价，先记 0，真实计费前以官网为准）
-IMAGE_PRICE = {"image-01-live": 0.0, "Kwai-Kolors/Kolors": 0.0,
-               "black-forest-labs/FLUX.1-schnell": 0.0, "Tongyi-MAI/Z-Image-Turbo": 0.036,
-               "black-forest-labs/FLUX.1-dev": 0.1,
-               "black-forest-labs/FLUX.1-Kontext-dev": 0.1,
-               # Seedream-5.0-flash 官方刊例 ¥0.12/张，输入参考图免费（2026-12-14 核实）
-               "doubao-seedream-5-0-flash-260915": 0.12}
-# 配音单价（元/千字，登记值；CosyVoice2 约 $7.15/百万UTF-8字节≈¥0.015/千字量级）
-SPEECH_PRICE_PER_1K = {"speech-2.8-hd": 0.0, "FunAudioLLM/CosyVoice2-0.5B": 0.015,
-                       "IndexTeam/IndexTTS-2": 0.015, "fishaudio/fish-speech-1.5": 0.03}
+# IMAGE_PRICE / SPEECH_PRICE_PER_1K 已迁 pricing.py，顶部 import re-export。
 
 def default_image_provider(provider: str | None = None) -> str:
     """通用生图默认通道：显式指定优先；未指定默认火山 Seedream
@@ -412,11 +400,7 @@ def parse_shots(ep_dir: Path) -> list[ShotPlan]:
 
 def price_for(model: str, resolution: str | None = None) -> float:
     """模型 → 单价（元/秒）；Wan3 按分辨率计价，未登记模型按 0 计并在预览里如实显示「单价未知」。"""
-    name = (model or "").strip()
-    if name in _WAN3_PRICE:
-        res = (resolution or settings.produce_resolution or "480P").strip().upper()
-        return _WAN3_PRICE[name].get(res, 0.0)
-    return PRICE_PER_SECOND.get(name, 0.0)
+    return media_price_for(model, resolution, settings.produce_resolution)
 
 
 # ---- SQLite 任务库（= 任务表 + 成本流水）----
