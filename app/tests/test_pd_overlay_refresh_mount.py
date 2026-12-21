@@ -1,7 +1,7 @@
 """遮罩残留/整页刷新/网络报错/缺图口径/移除挂载描述确认回归。"""
 from pathlib import Path
 
-from app import media, product_drama
+from app import media, pd_assets, pd_common, pd_segments, pd_video
 from tests.test_pd_asset_prompt_summary import _proj
 from app.tests._adapter_src import adapter_source
 
@@ -37,7 +37,7 @@ def test_missing_breakdown_button_count(tmp_path, monkeypatch):
         "图 2 = `缴费单.jpg`（关键道具）\n\n"
         "```text\n分镜1（0-5s）：参考图1卫生院走廊，拿着图2。\n```\n",
         encoding="utf-8")
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     assert len(st["missing"]) == len(st["missing_generatable"]) \
         + len(st["missing_incomplete"])
     assert "assetBatchCount" in JS and "可生成" in JS
@@ -52,7 +52,7 @@ def test_mount_text_description_present_and_absent(tmp_path, monkeypatch):
         "```text\n分镜1（0-5s）：岳家老屋院子里石桌摆着饭菜，"
         "系红布的小牛站在院门口。\n```\n",
         encoding="utf-8")
-    seg = product_drama.segments_status(p, "EP001")["segments"][0]
+    seg = pd_video.segments_status(p, "EP001")["segments"][0]
     refs = {r["file"]: r for r in seg["refs"]}
     # 场景泛称无地点描述；小牛有文字描述原文
     assert refs["s11_场景首帧.jpg"]["has_text_description"] is False
@@ -89,15 +89,15 @@ def test_repair_dedupe_not_readded_by_mount_fix():
         "```text\n分镜1（0-11s）：参考图片1，宁母站在院门口。\n"
         "分镜2（11-22s）：宁母笑着点头。\n负向：不要字幕。\n```\n")
     chars = {"村婶甲": {}, "宁母": {}}
-    new, plan = product_drama.repair_segment_format_text(
+    new, plan = pd_segments.repair_segment_format_text(
         text, renumber=True, characters=chars)
     assert plan["deduped_uploads"]
     assert plan["remaining_issues"] == []
-    parsed = product_drama.parse_segment_prompts(new)
+    parsed = pd_segments.parse_segment_prompts(new)
     for s in parsed["segments"]:
         files = [u["file"] for u in s["uploads"]]
         assert len(files) == len(set(files)), files
-    errs = product_drama.validate_segments(parsed)
+    errs = pd_segments.validate_segments(parsed)
     assert not [e for e in errs if "重复" in e or "未引用" in e], errs
     # 预览明示将修/不修、重复台词删除入口、⑤修复入口
     assert "将修：" in JS and "不修：重复台词" in JS
@@ -107,7 +107,7 @@ def test_repair_dedupe_not_readded_by_mount_fix():
         "分镜1（0-11s）：参考图片1，村婶甲参考图片2试吃。",
         "人物形象参考图片2（岳小满成年）。\n" * 8 +
         "分镜1（0-11s）：参考图片1，村婶甲参考图片2试吃。")
-    fixed2, _ = product_drama.repair_segment_format_text(
+    fixed2, _ = pd_segments.repair_segment_format_text(
         stacked, renumber=True, characters=chars)
     assert fixed2.count("人物形象参考图片2（岳小满成年）。") == 1
 
@@ -127,20 +127,20 @@ def test_auto_repair_and_drop_duplicate_dialogue(tmp_path, monkeypatch):
     f = p.root / "剧集" / "EP001" / "视频提示词.md"
     f.write_text(doc, encoding="utf-8")
     # 存量识别即自动修复重复挂载（不删段）
-    out = product_drama.auto_repair_deterministic(p, "EP001")
+    out = pd_assets.auto_repair_deterministic(p, "EP001")
     assert out["changed"] and out["items"]
     assert f.read_text(encoding="utf-8").count("01_村婶甲.jpg") == 1
     # 生成路径：重复台词超出②出现次数当场删超出段
     script = "村婶甲：这碗还是我煮的，你说谁傻？我爸为两个不认得的人卖了牛，让人笑了二十年\n"
-    new, plan = product_drama.repair_segment_format_text(
+    new, plan = pd_segments.repair_segment_format_text(
         doc, renumber=True, script_text=script,
         drop_duplicate_dialogue=True)
     assert plan["dropped_duplicate_dialogue"]
-    assert len(product_drama.parse_segment_prompts(new)["segments"]) == 1
+    assert len(pd_segments.parse_segment_prompts(new)["segments"]) == 1
 
 def test_delete_asset_image_backup_and_frontend(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    home = product_drama.asset_home(p.root, "EP001")
+    home = pd_common.asset_home(p.root, "EP001")
     home.mkdir(parents=True, exist_ok=True)
     (home / "小牛.jpg").write_bytes(b"fake")
     (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
@@ -148,7 +148,7 @@ def test_delete_asset_image_backup_and_frontend(tmp_path, monkeypatch):
         "**上传素材**：图 1 = `小牛.jpg`（关键道具）\n\n"
         "```text\n分镜1（0-10s）：参考图1小牛。\n负向：不要字幕。\n```\n",
         encoding="utf-8")
-    out = product_drama.delete_asset_image(p, "EP001", "小牛.jpg")
+    out = pd_assets.delete_asset_image(p, "EP001", "小牛.jpg")
     assert out["affected_segments"] == ["段31"]
     assert not (home / "小牛.jpg").exists()
     assert (p.root / out["backup"]).is_file()

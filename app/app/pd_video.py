@@ -4,15 +4,16 @@
 （VIDEO_MODELS/segment_price，FY 拦截与价格派生随段）、通道运行
 （dashscope/seedance/ciyuan payload、run/poll、run/resume_segment_api、
 create_segment_muse_task，创作页与 /video 共用）、段版本登记
-（_SEG_REGISTRY_LOCK/_ACTUAL_SEC_CACHE 单例随段搬，转发层 re-export
+（_SEG_REGISTRY_LOCK/_ACTUAL_SEC_CACHE 单例随段搬，直引
 同一对象）、选版、segments_status（含保留段 orphan 状态层）、下载
 命名/批量下载 zip/拼接。IO 助手已归 pd_common（7b）顶层直引；
 _apply_segment_prompt_override 已归 pd_doc_edit（7b），回引保留
 函数内延迟直引防循环；顶层 import pd_duration/pd_segments/
-pd_script/pd_assets/pd_common 单向无循环。product_drama.py 保留
-转发层 re-export 本模块全部名字供测试，7c 删除；main/pd_auto 经模块属性访问
+pd_script/pd_assets/pd_common 单向无循环。转发层
+product_drama.py 已于拆分7c删除，调用方与测试一律直引本模块；
+main/pd_auto 经模块属性访问
 run/resume_segment_api/segments_status/splice_segments，monkeypatch
-转发层仍有效；run_ciyuan_video/poll_ciyuan_video 为本模块内部裸名
+须 patch 本模块；run_ciyuan_video/poll_ciyuan_video 为本模块内部裸名
 调用，测试 patch 目标须指本模块。
 """
 from __future__ import annotations

@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import product_drama as pd
+from app import pd_assets, pd_duration, pd_segments, pd_video
 
 DOC = """# 测试片 段提示词
 
@@ -49,7 +49,7 @@ No subtitles, no watermark
 
 
 def test_plan_10min_wan():
-    plan = pd.plan_segments(600, "wan3")
+    plan = pd_duration.plan_segments(600, "wan3")
     assert plan["count"] == 50  # 平均约 12s/段估算，单段 5–28s 可变
     assert plan["duration_min"] == 5 and plan["duration_max"] == 28
     assert abs(plan["total_seconds"] - 600) < 12
@@ -59,29 +59,29 @@ def test_plan_10min_wan():
 
 
 def test_parse_and_validate_ok():
-    parsed = pd.parse_segment_prompts(DOC)
+    parsed = pd_segments.parse_segment_prompts(DOC)
     assert parsed["negative"] == "No subtitles, no watermark"
     assert len(parsed["segments"]) == 2
     assert parsed["segments"][0]["duration"] == 11.8
     assert parsed["total_seconds"] == 23.6
-    assert pd.validate_segments(parsed, "wan3") == []
+    assert pd_segments.validate_segments(parsed, "wan3") == []
 
 
 def test_validate_seedance_ref_word_and_limit():
-    parsed = pd.parse_segment_prompts(DOC)
+    parsed = pd_segments.parse_segment_prompts(DOC)
     # 引用词兼容：正文图N对 Seedance 图片N 口径也算引用，不误报
-    errs = pd.validate_segments(parsed, "seedance")
+    errs = pd_segments.validate_segments(parsed, "seedance")
     assert not any("未引用" in e for e in errs)
 
 
 def test_validate_catches_gap():
     bad = DOC.replace("分镜2（2-3.9s）", "分镜2（2.5-3.9s）", 1)
-    errs = pd.validate_segments(pd.parse_segment_prompts(bad), "wan3")
+    errs = pd_segments.validate_segments(pd_segments.parse_segment_prompts(bad), "wan3")
     assert any("不相接" in e for e in errs)
 
 
 def test_extract_assets_kinds():
-    assets = pd.extract_assets(pd.parse_segment_prompts(DOC))
+    assets = pd_assets.extract_assets(pd_segments.parse_segment_prompts(DOC))
     kinds = {a["file"]: a["kind"] for a in assets}
     assert kinds == {"s1_街道.jpg": "scene", "01_小林.jpg": "character",
                      "_ref_product.png": "product"}
@@ -90,13 +90,13 @@ def test_extract_assets_kinds():
 
 
 def test_price_preview():
-    p = pd.segment_price("wan3", 11.8, "720P")
+    p = pd_video.segment_price("wan3", 11.8, "720P")
     assert p["cost"] == 7.08 and p["estimated"] is False
-    s = pd.segment_price("seedance", 11.8, "720P")
+    s = pd_video.segment_price("seedance", 11.8, "720P")
     assert s["estimated"] is True and s["cost"] > p["cost"]
 
 
 def test_format_block_per_model():
-    assert "图1" in pd.segment_format_block("wan3", 600)
-    block = pd.segment_format_block("seedance", 600)
+    assert "图1" in pd_segments.segment_format_block("wan3", 600)
+    block = pd_segments.segment_format_block("seedance", 600)
     assert "图片1" in block and "最多 9 张" in block

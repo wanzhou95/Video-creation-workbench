@@ -8,7 +8,7 @@ tmp 项目 mock，不计费，不碰真实数据。
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, pd_looks, product_drama, styles
+from app import media, pd_looks, pd_assets, pd_common, pd_script, pd_segments, pd_video, styles
 from app.config import settings
 from app.project import Project
 from app.tests._adapter_src import adapter_source
@@ -55,7 +55,7 @@ def _proj(tmp_path, monkeypatch):
 
 def test_multi_look_one_sheet_per_look(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    assets = product_drama.assets_status(p, "EP001")["assets"]
+    assets = pd_assets.assets_status(p, "EP001")["assets"]
     files = [a["file"] for a in assets]
     for f in ("01_苏晚_前期.jpg", "01_苏晚_后期.jpg", "02_陆则.jpg"):
         assert f in files, files
@@ -81,12 +81,12 @@ def test_multi_look_one_sheet_per_look(tmp_path, monkeypatch):
 
 def test_segment_refs_mount_matching_look_sheet(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    home = product_drama.asset_home(p.root, "EP001")
+    home = pd_common.asset_home(p.root, "EP001")
     home.mkdir(parents=True, exist_ok=True)
     for f in ("s1_路口救人.jpg", "s2_车间.jpg", "01_苏晚_前期.jpg",
               "01_苏晚_后期.jpg", "02_陆则.jpg"):
         (home / f).write_bytes(b"img")
-    st = product_drama.segments_status(p, "EP001", model="seedance-2.5")
+    st = pd_video.segments_status(p, "EP001", model="seedance-2.5")
     seg1, seg2 = st["segments"]
     assert [r["file"] for r in seg1["refs"]] == [
         "s1_路口救人.jpg", "01_苏晚_前期.jpg", "02_陆则.jpg"]
@@ -99,13 +99,13 @@ def test_segment_refs_mount_matching_look_sheet(tmp_path, monkeypatch):
 
 def test_missing_look_image_reported_not_silent(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    st = product_drama.segments_status(p, "EP001", model="seedance-2.5")
+    st = pd_video.segments_status(p, "EP001", model="seedance-2.5")
     assert "01_苏晚_后期.jpg" in st["segments"][1]["missing"]
     ep = p.root / "剧集" / "EP001"
     (ep / "视频提示词.md").write_text(
         PROMPTS.replace("苏晚造型：后期。", "").replace("车间", "室内")
         .replace("直播", "室内"), encoding="utf-8")
-    st2 = product_drama.segments_status(p, "EP001", model="seedance-2.5")
+    st2 = pd_video.segments_status(p, "EP001", model="seedance-2.5")
     assert any("未标注当前造型" in w
                for w in st2["segments"][1]["ref_warnings"])
 
@@ -117,11 +117,11 @@ def test_ref_priority_drops_prop_before_character(tmp_path, monkeypatch):
                        {"n": 2, "file": "01_苏晚.jpg", "name": "苏晚"},
                        {"n": 3, "file": "保温杯.jpg", "name": "保温杯"},
                        {"n": 4, "file": "_ref_product.png", "name": "湿巾包装"}]}
-    characters = product_drama.load_character_table(p.root, "EP001")["characters"]
-    home = product_drama.asset_home(p.root, "EP001")
+    characters = pd_script.load_character_table(p.root, "EP001")["characters"]
+    home = pd_common.asset_home(p.root, "EP001")
     res = pd_looks.resolve_segment_refs(
         seg, home=home, project_root=p.root, characters=characters,
-        asset_kind_fn=product_drama.asset_kind, max_refs=3)
+        asset_kind_fn=pd_segments.asset_kind, max_refs=3)
     kept = [r["file"] for r in res["refs"]]
     assert "01_苏晚_前期.jpg" in kept
     assert "保温杯.jpg" in [d["file"] for d in res["dropped"]]
@@ -140,7 +140,7 @@ def test_batch_second_look_uses_first_as_reference(tmp_path, monkeypatch):
         return {"output_path": str(out), "version": 1}
 
     monkeypatch.setattr(media, "run_image", fake_run_image)
-    product_drama.generate_assets(
+    pd_assets.generate_assets(
         p, "EP001", suite="api", confirm=True,
         files=["01_苏晚_前期.jpg", "01_苏晚_后期.jpg"])
     assert seen[0]["aspect_ratio"] == "16:9"
@@ -149,7 +149,7 @@ def test_batch_second_look_uses_first_as_reference(tmp_path, monkeypatch):
 
 
 def test_segment_format_rule_look_annotation():
-    block = product_drama.segment_format_block("seedance-2.5", 600)
+    block = pd_segments.segment_format_block("seedance-2.5", 600)
     assert "造型：前期/后期" in block
     assert "01_<人物名>_前期.jpg" in block
     assert "不要拿前期服装图生成后期段落" in block
@@ -182,7 +182,7 @@ def test_look_card_segments_split_by_look(tmp_path, monkeypatch):
         "```text\n医院走廊。人物形象参考图2（苏晚），场景参考图1。\n"
         "分镜1（0-2s）：苏晚站在缴费窗口前。\n```\n",
         encoding="utf-8")
-    assets = product_drama.assets_status(p, "EP001")["assets"]
+    assets = pd_assets.assets_status(p, "EP001")["assets"]
     by = {a["file"]: a for a in assets}
     early, late = by["01_苏晚_前期.jpg"], by["01_苏晚_后期.jpg"]
     # 段1标注前期、段4场景词医院命中前期、段3未标注暂按前期；段2后期
@@ -194,7 +194,7 @@ def test_look_card_segments_split_by_look(tmp_path, monkeypatch):
     # 两张卡引用段不重叠、合计等于人物全部引用段
     assert not set(early["segments"]) & set(late["segments"])
     # ⑤缺图同口径：后期图缺失只影响段2，前期段不报后期图缺失
-    st = product_drama.segments_status(p, "EP001", model="seedance-2.5")
+    st = pd_video.segments_status(p, "EP001", model="seedance-2.5")
     missing = {s["index"]: s["missing"] for s in st["segments"]}
     assert "01_苏晚_后期.jpg" in missing[2]
     assert all("01_苏晚_后期.jpg" not in missing[i] for i in (1, 3, 4))

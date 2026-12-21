@@ -10,7 +10,7 @@ tmp 项目 mock，不计费，不碰真实数据。
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, pd_looks, product_drama, styles
+from app import media, pd_looks, pd_assets, pd_common, pd_video, styles
 from app.config import settings
 from app.project import Project
 
@@ -74,7 +74,7 @@ def test_normalize_character_name():
 
 def test_table_look_used_despite_descriptor_suffix(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     assert d["character_table"]["missing_characters"] == []
     by = {a["file"]: a for a in d["assets"]}
     early = by["01_张佳琳_前期.jpg"]
@@ -101,22 +101,22 @@ def test_table_look_used_despite_descriptor_suffix(tmp_path, monkeypatch):
 def test_existing_wrong_images_marked_stale_until_regenerated(
         tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    home = product_drama.asset_home(p.root, "EP001")
+    home = pd_common.asset_home(p.root, "EP001")
     home.mkdir(parents=True, exist_ok=True)
     for f in ("01_张佳琳_前期.jpg", "03_万鑫.jpg", "07_林城.jpg"):
         (home / f).write_bytes(b"old-wrong-suit")
     by = {a["file"]: a
-          for a in product_drama.assets_status(p, "EP001")["assets"]}
+          for a in pd_assets.assets_status(p, "EP001")["assets"]}
     for f in ("01_张佳琳_前期.jpg", "03_万鑫.jpg", "07_林城.jpg"):
         assert by[f]["prompt_stale"] is True, by[f]
         assert by[f]["character_table_stale"] is True, by[f]
     # 按当前提示词重新生成并记录指纹后过期标记消掉
     a = by["03_万鑫.jpg"]
-    product_drama._record_asset_prompt(
+    pd_assets._record_asset_prompt(
         p, "EP001", a["file"], a["prompt_raw"],
         image_mtime=(home / a["file"]).stat().st_mtime)
     by2 = {x["file"]: x
-           for x in product_drama.assets_status(p, "EP001")["assets"]}
+           for x in pd_assets.assets_status(p, "EP001")["assets"]}
     assert by2["03_万鑫.jpg"]["prompt_stale"] is False
     assert by2["03_万鑫.jpg"]["character_table_stale"] is False
 
@@ -124,13 +124,13 @@ def test_existing_wrong_images_marked_stale_until_regenerated(
 def test_missing_table_fallback_no_hardcoded_outfit(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, table=None)
     by = {a["file"]: a
-          for a in product_drama.assets_status(p, "EP001")["assets"]}
+          for a in pd_assets.assets_status(p, "EP001")["assets"]}
     wan = by["03_万鑫.jpg"]
     assert "缺人物表：万鑫" in wan["prompt_note"]
     # 兜底不编造统一服装，并明确禁止模型默认西装套装
     assert "不要默认套用黑色西装" in wan["prompt_raw"]
     assert "起球" not in wan["prompt_raw"]
-    raw, _ = product_drama.summarize_asset_prompt(
+    raw, _ = pd_assets.summarize_asset_prompt(
         {"file": "03_万鑫.jpg", "name": "万鑫人物图", "kind": "character"},
         None, {}, None, characters={})
     assert "万鑫" in raw and "万鑫人物图" not in raw
@@ -139,7 +139,7 @@ def test_missing_table_fallback_no_hardcoded_outfit(tmp_path, monkeypatch):
 
 def test_segment_refs_mount_pre_split_look_files(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    st = product_drama.segments_status(p, "EP001", model="seedance-2.5")
+    st = pd_video.segments_status(p, "EP001", model="seedance-2.5")
     files1 = [r["file"] for r in st["segments"][0]["refs"]]
     files2 = [r["file"] for r in st["segments"][1]["refs"]]
     assert "01_张佳琳_前期.jpg" in files1

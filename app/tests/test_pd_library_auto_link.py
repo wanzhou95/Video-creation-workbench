@@ -8,7 +8,7 @@ tmp 项目 mock，不计费，不碰真实数据。
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, product_drama
+from app import media, pd_assets
 from app.engine import _Toolkit
 from app.project import Project
 from app.skills import STAGES
@@ -52,7 +52,7 @@ def test_auto_link_by_stem_name_and_product_original(tmp_path, monkeypatch):
     (p.root / "素材库" / "苏语安童年造型.png").write_bytes(b"char-img")
     # 商品原图在输入/商品图，包装资产自动关联原图不重画
     (p.root / "输入" / "商品图" / "白底图.png").write_bytes(b"product-orig")
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     assets = _by_file(st)
     scene = assets["s4b_医院缴费窗口.jpg"]
     assert scene["exists"] and scene["library_auto_linked"]
@@ -73,7 +73,7 @@ def test_auto_link_by_stem_name_and_product_original(tmp_path, monkeypatch):
     assert not none["exists"] and none["library_match"] == "none"
     assert not (home / "s9_不存在的场景.jpg").exists()
     # 再次刷新：来源仍明示，不重复复制覆盖
-    st2 = product_drama.assets_status(p, "EP001")
+    st2 = pd_assets.assets_status(p, "EP001")
     assert _by_file(st2)["s4b_医院缴费窗口.jpg"]["library_auto_linked"]
 
 
@@ -81,7 +81,7 @@ def test_auto_link_ambiguous_waits_for_pick(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     (p.root / "素材库" / "转让协议.jpg").write_bytes(b"a")
     (p.root / "输入" / "转让协议.png").write_bytes(b"b")
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     prop = _by_file(st)["转让协议.jpg"]
     # 精确文件名唯一（素材库那张）优先于词干多候选
     assert prop["exists"] and prop["library_source"] == "素材库/转让协议.jpg"
@@ -91,7 +91,7 @@ def test_auto_link_multiple_same_stem_ambiguous(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     (p.root / "素材库" / "医院缴费窗口.jpg").write_bytes(b"a")
     (p.root / "输入" / "医院缴费窗口.png").write_bytes(b"b")
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     scene = _by_file(st)["s4b_医院缴费窗口.jpg"]
     assert not scene["exists"] and scene["library_match"] == "ambiguous"
     assert len(scene["library_candidates"]) == 2
@@ -104,7 +104,7 @@ def test_auto_link_never_overwrites_existing(tmp_path, monkeypatch):
     home = p.root / "剧集" / "EP001" / "设定图"
     (home / "s4b_医院缴费窗口.jpg").write_bytes(b"generated")
     (p.root / "素材库" / "医院缴费窗口.jpg").write_bytes(b"library")
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     scene = _by_file(st)["s4b_医院缴费窗口.jpg"]
     assert scene["exists"] and not scene["library_auto_linked"]
     assert (home / "s4b_医院缴费窗口.jpg").read_bytes() == b"generated"

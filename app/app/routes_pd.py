@@ -1,7 +1,7 @@
 """商品短剧 router（架构拆分第 6b 两刀自 main.py 逐字搬出）：设置/参考视频/
 转写/④资产/⑤段/③维护/自动化。main 在原注册位置 include_router，路由顺序不变；公共助手从
-web_common import，业务调用直引 pd_*（load_segments 仍在 product_drama 残余，
-第 7 步再直引）。付费确认闸门逻辑零改动。
+web_common import，业务调用直引 pd_*（load_segments 已归
+pd_common，拆分7b/7c）。付费确认闸门逻辑零改动。
 """
 from __future__ import annotations
 

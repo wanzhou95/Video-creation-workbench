@@ -7,7 +7,7 @@ ffprobe 读时长（冷 11.3s）。方案1 列表只读配置卡片字段；方�
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import main, pd_assets, pd_auto, pd_video, web_common, product_drama  # 拆分7a patch目标直引
+from app import main, pd_assets, pd_auto, pd_video, web_common  # 拆分7c直引pd_*（原经product_drama转发）
 from app.project import Project
 
 SEG = ("## 段 1｜场 1｜街道 · 开场\n\n"
@@ -55,8 +55,8 @@ def test_step5_done_lightweight(tmp_path, monkeypatch):
     film = p.root / "剧集/EP001/制作成果/段视频/SEG-01_v1.mp4"
     film.parent.mkdir(parents=True)
     film.write_bytes(b"mp4")
-    product_drama.register_segment_version(p, "EP001", 1, film)
-    assert product_drama.segments_selected_done(p, "EP001") is True
+    pd_video.register_segment_version(p, "EP001", 1, film)
+    assert pd_video.segments_selected_done(p, "EP001") is True
     assert pd_auto.step_done(p, "EP001", 5) is False  # 还没拼接成片
     splice = pd_auto.splice_path(p, "EP001")
     splice.parent.mkdir(parents=True, exist_ok=True)
@@ -64,4 +64,4 @@ def test_step5_done_lightweight(tmp_path, monkeypatch):
     assert pd_auto.step_done(p, "EP001", 5) is True
     # 选定版文件被删 → 不算完成（旧口径只看 selected 数字会误判）
     film.unlink()
-    assert product_drama.segments_selected_done(p, "EP001") is False
+    assert pd_video.segments_selected_done(p, "EP001") is False

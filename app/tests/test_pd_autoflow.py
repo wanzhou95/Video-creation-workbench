@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import pd_assets, pd_auto, pd_video  # 拆分7a patch目标直引
-from app import product_drama as pd
+from app import pd_assets, pd_common, pd_video
 from app.project import Project
 from tests.test_product_drama_segments import DOC
 from app.tests._adapter_src import adapter_source
@@ -100,9 +100,9 @@ def test_run_to_assets_only(tmp_path, monkeypatch):
 
     def fake_assets(p_, ep, suite=None, confirm=False, files=None, force=False):
         assert confirm is True
-        home = pd.asset_home(p_.root, ep)
+        home = pd_common.asset_home(p_.root, ep)
         home.mkdir(parents=True, exist_ok=True)
-        for a in pd.assets_status(p_, ep)["assets"]:
+        for a in pd_assets.assets_status(p_, ep)["assets"]:
             (home / a["file"]).write_bytes(b"fake")
         return {"suite": suite, "results": [], "remaining_missing": []}
     monkeypatch.setattr(pd_assets, "generate_assets", fake_assets)  # 拆分7a：pd_auto已直引
@@ -122,9 +122,9 @@ def test_run_to_video_with_splice_and_skip_done(tmp_path, monkeypatch):
     (ep_dir / "原剧本.md").write_text(SCRIPT, encoding="utf-8")
     (ep_dir / "剧本.md").write_text(SCRIPT, encoding="utf-8")
     (ep_dir / "视频提示词.md").write_text(DOC, encoding="utf-8")
-    home = pd.asset_home(p.root)
+    home = pd_common.asset_home(p.root)
     home.mkdir(parents=True, exist_ok=True)
-    for a in pd.assets_status(p)["assets"]:
+    for a in pd_assets.assets_status(p)["assets"]:
         (home / a["file"]).write_bytes(b"fake")
     calls = []
     _fake_stage(monkeypatch, calls)
@@ -133,7 +133,7 @@ def test_run_to_video_with_splice_and_skip_done(tmp_path, monkeypatch):
         out = p_.ep_dir(ep) / "制作成果" / "视频" / f"SEG-{index:02d}_v1.mp4"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"mp4fake")
-        pd.register_segment_version(p_, ep, index, out, model=model, cost=1.0)
+        pd_video.register_segment_version(p_, ep, index, out, model=model, cost=1.0)
         return {"index": index, "path": out.relative_to(p_.root).as_posix()}
     monkeypatch.setattr(pd_video, "run_segment_api", fake_seg)  # 拆分7a：pd_auto已直引
 
@@ -205,9 +205,9 @@ def _write_done_docs(p, stale=False):
     (ep_dir / "原剧本.md").write_text(SCRIPT, encoding="utf-8")
     (ep_dir / "剧本.md").write_text(SCRIPT, encoding="utf-8")
     (ep_dir / "视频提示词.md").write_text(DOC, encoding="utf-8")
-    home = pd.asset_home(p.root)
+    home = pd_common.asset_home(p.root)
     home.mkdir(parents=True, exist_ok=True)
-    for a in pd.assets_status(p)["assets"]:
+    for a in pd_assets.assets_status(p)["assets"]:
         (home / a["file"]).write_bytes(b"fake")
     now = time.time()
     # stale：①比②③新（①刚重生），②③过期；否则按序递增未过期
@@ -259,7 +259,7 @@ def test_product_image_blocker_and_upload_recognized(tmp_path):
     """无商品图：preview 先拦截不启动；上传 hash 名 jpg 后④认并复制原图。"""
     p = _proj(tmp_path)
     _write_done_docs(p, stale=False)
-    home = pd.asset_home(p.root)
+    home = pd_common.asset_home(p.root)
     for f in home.iterdir():
         f.unlink()
     for f in (p.root / "输入" / "商品图").iterdir():
@@ -276,7 +276,7 @@ def test_product_image_blocker_and_upload_recognized(tmp_path):
         .write_bytes(b"\xff\xd8fakejpg")
     pv = pd_auto.preview(p, "EP001", 4)
     assert not any("上传商品图" in b for b in pv["blockers"])
-    prod = next(a for a in pd.assets_status(p)["assets"]
+    prod = next(a for a in pd_assets.assets_status(p)["assets"]
                 if a["kind"] == "product")
     # 商品原图已自动关联落盘就绪，不再走生成复制
     assert prod["exists"] and prod["library_auto_linked"]

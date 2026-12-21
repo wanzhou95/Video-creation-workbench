@@ -9,7 +9,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import product_drama
+from app import pd_assets, pd_script
 
 TABLE = (
     "## 人物表\n\n"
@@ -33,8 +33,8 @@ PARSED = {"segments": [{
 
 
 def _prompt(file, name, look_index=0):
-    chars = product_drama.parse_character_table(TABLE)
-    raw, _ = product_drama.summarize_asset_prompt(
+    chars = pd_script.parse_character_table(TABLE)
+    raw, _ = pd_assets.summarize_asset_prompt(
         {"file": file, "name": name, "kind": "character",
          "look_index": look_index},
         PARSED, {}, None, characters=chars)

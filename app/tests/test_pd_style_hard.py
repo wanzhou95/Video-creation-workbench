@@ -9,7 +9,7 @@ tmp 项目 mock，不计费，不碰真实数据。
 import json, os, sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, product_drama, styles
+from app import media, pd_assets, styles
 from app.config import settings
 from app.project import Project
 from app.tests._adapter_src import adapter_source
@@ -60,7 +60,7 @@ def test_assets_status_final_prompt_version_file_no_card_and_stale(tmp_path, mon
     (home / "01_苏晚_v1.jpeg").write_bytes(b"old-anime")  # 生图版本产物
     old = time.time() - 3600
     os.utime(home / "01_苏晚.jpg", (old, old))
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     files = [a["file"] for a in d["assets"]]
     assert files.count("01_苏晚.jpg") == 1
     assert "01_苏晚_v1.jpeg" not in files  # 版本文件不单独成卡
@@ -86,7 +86,7 @@ def test_generate_assets_api_prompt_and_provider(tmp_path, monkeypatch):
         return {"output_path": str(out), "version": 1}
 
     monkeypatch.setattr(media, "run_image", fake_run_image)
-    out = product_drama.generate_assets(p, "EP001", suite="api", confirm=True,
+    out = pd_assets.generate_assets(p, "EP001", suite="api", confirm=True,
                                        files=["01_苏晚.jpg"])
     assert out["results"][0]["status"] == "generated"
     assert seen["provider"] == "volcengine"
@@ -96,7 +96,7 @@ def test_generate_assets_api_prompt_and_provider(tmp_path, monkeypatch):
 
 def test_custom_asset_preview_and_generate_final_prompt(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    pv = product_drama.custom_asset(
+    pv = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
         prompt="人物设定图：苏晚，动漫风三视图", suite="api", preview=True)
     assert pv["provider"] == "volcengine"
@@ -114,7 +114,7 @@ def test_custom_asset_preview_and_generate_final_prompt(tmp_path, monkeypatch):
         return {"output_path": str(out), "version": 1}
 
     monkeypatch.setattr(media, "run_image", fake_run_image)
-    out = product_drama.custom_asset(
+    out = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
         prompt="人物设定图：苏晚，动漫风三视图", suite="api", confirm=True)
     assert out["status"] == "generated"
@@ -134,7 +134,7 @@ def test_photoreal_character_turnaround_and_face_not_anime_sheet(tmp_path, monke
     character sheet/表情拼图），强约束真人实拍防动漫带偏。"""
     p = _proj(tmp_path, monkeypatch, style_id="photoreal_drama")
     assets = {x["file"]: x for x in
-              product_drama.assets_status(p, "EP001")["assets"]}
+              pd_assets.assets_status(p, "EP001")["assets"]}
     a = assets["01_苏晚.jpg"]
     for bad in ("4个表情", "表情特写", "设定图", "拼图", "character sheet"):
         assert bad not in a["prompt"], bad
@@ -151,11 +151,11 @@ def test_photoreal_character_turnaround_and_face_not_anime_sheet(tmp_path, monke
         assert bad not in out, (bad, out)
     assert "全身三视图" in out
     # 画幅：三视图横幅 16:9，人脸近景竖幅 3:4
-    assert product_drama._character_aspect(st, "turnaround") == "16:9"
-    assert product_drama._character_aspect(st, "sheet") == "16:9"
+    assert pd_assets._character_aspect(st, "turnaround") == "16:9"
+    assert pd_assets._character_aspect(st, "sheet") == "16:9"
     anime = styles._public(styles._PRESET_BY_ID["anime"],
                            source="preset", locked=True)
-    assert "正面、侧面、背面" in product_drama._character_body("苏晚", anime)
+    assert "正面、侧面、背面" in pd_assets._character_body("苏晚", anime)
     # 单张生成实际发出的提示词与画幅
     seen = {}
 
@@ -168,13 +168,13 @@ def test_photoreal_character_turnaround_and_face_not_anime_sheet(tmp_path, monke
         return {"output_path": str(out), "version": 1}
 
     monkeypatch.setattr(media, "run_image", fake_run_image)
-    product_drama.custom_asset(
+    pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚",
         file_id="01_苏晚.jpg", prompt=a["prompt"], suite="api",
         confirm=True)
     assert "三视图" in seen["prompt"] and "4个表情" not in seen["prompt"]
     assert seen["aspect"] == "16:9"
-    st2 = product_drama.assets_status(p, "EP001")
+    st2 = pd_assets.assets_status(p, "EP001")
     a2 = next(x for x in st2["assets"] if x["file"] == "01_苏晚.jpg")
     assert a2["exists"] and a2["mtime"] > 0 and a2["size"] > 0
     adapter = adapter_source()

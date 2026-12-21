@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import product_drama as pd
+from app import pd_common, pd_segments
 from app.engine import _Toolkit, _stage_completeness
 from app.project import Project
 from app.skills import STAGES
@@ -37,20 +37,20 @@ def test_completeness_gap_23_of_54():
     # 2026-12-18 新口径：完成=台词全覆盖+无重复+段号完整，
     # 总时长偏差只警告不续写凑数；无②时段号无缺口即不续写，
     # 占位行仍判未完成。remaining 仅作偏差参考保留。
-    parsed = pd.parse_segment_prompts(_doc(23, placeholder=True))
-    comp = pd.segment_completeness(parsed, 630, "seedance-2.5")
+    parsed = pd_segments.parse_segment_prompts(_doc(23, placeholder=True))
+    comp = pd_segments.segment_completeness(parsed, 630, "seedance-2.5")
     assert comp["actual_count"] == 23
     assert comp["missing_count"] == 0 and comp["complete"] is False
     assert comp["remaining_seconds"] == 358.6
     assert comp["missing_segments"] == []
     assert "偏差" in comp["duration_warning"]
     assert comp["placeholder_count"] == 1
-    assert any("占位符" in e for e in pd.validate_segments(parsed, "seedance-2.5"))
+    assert any("占位符" in e for e in pd_segments.validate_segments(parsed, "seedance-2.5"))
 
 
 def test_completeness_full():
-    parsed = pd.parse_segment_prompts(_doc(54))
-    assert pd.segment_completeness(parsed, 630, "seedance-2.5")["complete"] is True
+    parsed = pd_segments.parse_segment_prompts(_doc(54))
+    assert pd_segments.segment_completeness(parsed, 630, "seedance-2.5")["complete"] is True
 
 
 def test_write_tool_rejects_placeholder(tmp_path):
@@ -95,7 +95,7 @@ def test_completeness_counts_unique_not_entries():
     # 段1–41 + 段36–41 重复追加两轮 + 占位行：条数53，唯一41
     text = _doc(41) + "".join(SEG.format(n=i) for i in range(36, 42)) * 2
     text += "[2860 字符已写入 剧集/EP001/视频提示词.md，正文见文件，不要重复重写]\n"
-    comp = pd.segment_completeness(pd.parse_segment_prompts(text), 630,
+    comp = pd_segments.segment_completeness(pd_segments.parse_segment_prompts(text), 630,
                                    "seedance-2.5")
     assert comp["entry_count"] == 53 and comp["actual_count"] == 41
     assert comp["duplicate_segments"] == [f"段{i}" for i in range(36, 42)]
@@ -112,11 +112,11 @@ def test_cleanup_duplicate_segments_keeps_latest_and_backup(tmp_path):
     text = _doc(41) + "".join(SEG.format(n=i) for i in range(36, 42))
     text += "[144 字符已写入 剧集/EP001/视频提示词.md，正文见文件，不要重复重写]\n"
     (ep / "视频提示词.md").write_text(text, encoding="utf-8")
-    r = pd.cleanup_duplicate_segments(p, "EP001")
+    r = pd_segments.cleanup_duplicate_segments(p, "EP001")
     assert r["removed_entries"] == 6 and r["placeholder_removed"] == 1
     assert r["segment_count"] == 41 and r["backup"]
     assert (p.root / r["backup"]).is_file()
-    comp = pd.segment_completeness(pd.load_segments(p.root, "EP001"), 630,
+    comp = pd_segments.segment_completeness(pd_common.load_segments(p.root, "EP001"), 630,
                                    "seedance-2.5")
     assert comp["duplicate_count"] == 0 and comp["placeholder_count"] == 0
     assert comp["missing_segments"] == [] and comp["complete"] is True
@@ -170,11 +170,11 @@ NEW_PH = "（历史参数已省略 3510 字符，正文已落盘；此说明不�
 
 def test_strip_placeholder_both_wordings_keeps_body():
     text = _doc(51) + NEW_PH * 3 + "[100 字符已写入 x，正文见文件，不要重复重写]\n"
-    cleaned, removed = pd.strip_placeholder_lines(text)
+    cleaned, removed = pd_segments.strip_placeholder_lines(text)
     assert removed == 4 and cleaned == _doc(51)
-    parsed = pd.parse_segment_prompts(text)
+    parsed = pd_segments.parse_segment_prompts(text)
     assert parsed["placeholder_count"] == 4
-    comp = pd.segment_completeness(parsed, 630, "seedance-2.5")
+    comp = pd_segments.segment_completeness(parsed, 630, "seedance-2.5")
     assert comp["actual_count"] == 51
     assert comp["missing_segments"] == [] and comp["complete"] is False
 
@@ -196,7 +196,7 @@ def test_write_tool_strips_placeholder_and_rejects_pure(tmp_path):
     final = (ep / "视频提示词.md").read_text(encoding="utf-8")
     assert final.startswith(_doc(51) + NEW_PH * 2)
     assert "历史参数已省略" not in final[len(_doc(51)) + len(NEW_PH) * 2:]
-    comp = pd.segment_completeness(pd.load_segments(p.root, "EP001"), 630,
+    comp = pd_segments.segment_completeness(pd_common.load_segments(p.root, "EP001"), 630,
                                    "seedance-2.5")
     assert comp["actual_count"] == 54 and comp["missing_count"] == 0
 

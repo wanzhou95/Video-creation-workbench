@@ -3,7 +3,7 @@
 设定图目录/资产路径解析/③文档路径与加载/文档备份与 mtime 校验。
 只依赖标准库；_IMG_EXTS/parse_segment_prompts 在 pd_segments，
 函数内延迟直引防循环（pd_segments 顶层 import 本模块）。
-product_drama.py 保留转发层 re-export 本模块名字供测试，7c 删除。
+转发层 product_drama.py 已于拆分7c删除，调用方与测试一律直引本模块。
 """
 from __future__ import annotations
 

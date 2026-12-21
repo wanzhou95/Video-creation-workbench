@@ -4,7 +4,7 @@
 情绪语速基础、剧本逐场实测与预算分配。顶层只 import math/re；
 model_spec / extract_script_dialogues 两处回引保留函数内延迟 import
 防循环，分别待第 5 步 pd_video / 第 2 步 pd_segments 改指新模块。
-product_drama.py 保留转发层 re-export 全部名字，调用方零改动。
+转发层 product_drama.py 已于拆分7c删除，调用方与测试一律直引本模块。
 """
 from __future__ import annotations
 

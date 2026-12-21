@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
 
-from app import product_drama as pd
+from app import pd_video
 from app.project import Project
 from tests.test_product_drama_segments import DOC
 from app.tests._adapter_src import adapter_source
@@ -42,7 +42,7 @@ def _proj(tmp_path, name="demo", owner="nopay", ready=True):
 
 def test_build_assets_zip_display_names_and_manifest(tmp_path):
     p = _proj(tmp_path)
-    tmp_zip, zip_name, plan = pd.build_assets_zip(p, "EP001")
+    tmp_zip, zip_name, plan = pd_video.build_assets_zip(p, "EP001")
     try:
         assert zip_name == "测试片_EP001_设定图.zip"
         assert sorted(plan["items"]) == sorted(READY)
@@ -62,7 +62,7 @@ def test_build_assets_zip_display_names_and_manifest(tmp_path):
 def test_build_assets_zip_none_ready_raises(tmp_path):
     p = _proj(tmp_path, ready=False)
     with pytest.raises(ValueError, match="还没有已就绪设定图"):
-        pd.build_assets_zip(p, "EP001")
+        pd_video.build_assets_zip(p, "EP001")
 
 
 @pytest.fixture()

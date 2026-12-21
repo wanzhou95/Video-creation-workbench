@@ -4,7 +4,7 @@
 人物表不全），③段解析认不出、4s 低于段下限，靠临场合并丢结构。
 修复：①②简报注入 SCRIPT_FORMAT_RULE + 生成后结构校验打回。
 """
-from app import product_drama as pd
+from app import pd_script
 from app.engine import _STAGE_TASKS
 
 GOOD = (
@@ -20,30 +20,30 @@ GOOD = (
 
 
 def test_good_script_passes():
-    assert pd.script_structure_errors(GOOD, 70) == []
+    assert pd_script.script_structure_errors(GOOD, 70) == []
 
 
 def test_sc_shot_script_without_structure_rejected():
     bad = "### 第一幕（0:00–2:50）\n△【SC001-1|4s|全景】雪街。\n"
-    errs = pd.script_structure_errors(bad, 170)
+    errs = pd_script.script_structure_errors(bad, 170)
     assert errs and "③可识别格式" in errs[0]
 
 
 def test_missing_scene_people_and_table_flagged():
     text = "#### 第1场｜老街 0:00–1:10\n正文。\n"
-    errs = pd.script_structure_errors(text, 70)
+    errs = pd_script.script_structure_errors(text, 70)
     assert any("场景" in e and "人物" in e for e in errs)
     assert any("五列人物表" in e for e in errs)
 
 
 def test_duration_shortfall_flagged():
-    errs = pd.script_structure_errors(GOOD, 600)
+    errs = pd_script.script_structure_errors(GOOD, 600)
     assert any("覆盖不足" in e for e in errs)
 
 
 def test_brief_and_task_inject_format_rule():
     for stage in ("script-source", "product-implant"):
-        brief = pd.product_brief({"target_seconds": 600}, stage)
+        brief = pd_script.product_brief({"target_seconds": 600}, stage)
         assert "③可识别格式" in brief and "5–28s" in brief
         assert "第1场" in brief and "场景" in brief
     assert "③可识别格式" in _STAGE_TASKS["product-implant"]

@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, product_drama
+from app import media, pd_assets, pd_segments, pd_video
 from app.project import Project
 
 DOC = """## 段 1｜场1｜开场｜0:00–0:12｜12s｜2分镜
@@ -52,7 +52,7 @@ def _proj(tmp_path, monkeypatch):
 
 
 def test_template_paths_parse_basename_kinds_duration_refs():
-    parsed = product_drama.parse_segment_prompts(DOC)
+    parsed = pd_segments.parse_segment_prompts(DOC)
     assert [s["index"] for s in parsed["segments"]] == [1, 2]
     assert [s["duration"] for s in parsed["segments"]] == [12.0, 8.0]
     files = [u["file"] for u in parsed["segments"][0]["uploads"]]
@@ -61,13 +61,13 @@ def test_template_paths_parse_basename_kinds_duration_refs():
     assert parsed["segments"][0]["uploads"][2]["source"] == \
         "示例资产/产品参考/产品参考_示例粉.png"
     kinds = {a["file"]: a["kind"]
-             for a in product_drama.extract_assets(parsed)}
+             for a in pd_assets.extract_assets(parsed)}
     assert kinds == {"01_老街_小店.jpg": "scene",
                      "01_阿青_三视图.jpg": "character",
                      "产品参考_示例粉.png": "product",
                      "01_木勺.jpg": "prop"}
     # 图N/@图片N/图片N 都算引用，不误报未引用
-    assert product_drama.validate_segments(parsed, "seedance-2.5") == []
+    assert pd_segments.validate_segments(parsed, "seedance-2.5") == []
 
 
 def test_assets_and_segments_same_source_by_stem(tmp_path, monkeypatch):
@@ -78,20 +78,20 @@ def test_assets_and_segments_same_source_by_stem(tmp_path, monkeypatch):
         (home / name).write_bytes(b"img")
     # 产品图实际是 jpg（提示词写 .png）：同 stem 对应，不报缺图
     (home / "产品参考_示例粉.jpg").write_bytes(b"img")
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     assert st["missing"] == []
     prod = next(a for a in st["assets"] if a["kind"] == "product")
     assert prod["file"] == "产品参考_示例粉.jpg"
     assert prod["prompt_file"] == "产品参考_示例粉.png"
     assert prod["segments"] == [1]
-    seg = product_drama.segments_status(p, "EP001")["segments"][0]
+    seg = pd_video.segments_status(p, "EP001")["segments"][0]
     assert all(u["exists"] for u in seg["uploads"])
     assert seg["missing"] == []
 
 
 def test_upload_any_name_lands_asset_name_actual_ext(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    out = product_drama.upload_custom_asset(
+    out = pd_assets.upload_custom_asset(
         p, "EP001", b"photo", "微信图片_9999.jpg", kind="product",
         name="示例粉包装", file_id="产品参考_示例粉.png")
     assert out["file"] == "产品参考_示例粉.jpg"
@@ -99,7 +99,7 @@ def test_upload_any_name_lands_asset_name_actual_ext(tmp_path, monkeypatch):
     assert (home / "产品参考_示例粉.jpg").read_bytes() == b"photo"
     assert not list(home.glob("微信图片*"))
     # 再传 png 覆盖：旧 jpg 备份历史且不留双份
-    product_drama.upload_custom_asset(
+    pd_assets.upload_custom_asset(
         p, "EP001", b"photo2", "任意名.png", kind="product",
         name="示例粉包装", file_id="产品参考_示例粉.png")
     assert (home / "产品参考_示例粉.png").read_bytes() == b"photo2"

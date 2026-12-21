@@ -8,7 +8,7 @@
 import json, os, sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, pd_auto, product_drama
+from app import media, pd_auto, pd_assets
 from app.project import Project
 
 SEG = ("## 段 1｜场 1｜街道 · 开场\n\n"
@@ -36,13 +36,13 @@ def _ready_images(p):
     """两张引用图落盘并按当前③总结记指纹（模拟生成/上传完成）。"""
     home = p.root / "剧集/EP001/设定图"
     home.mkdir(parents=True, exist_ok=True)
-    for a in product_drama.assets_status(p, "EP001")["assets"]:
+    for a in pd_assets.assets_status(p, "EP001")["assets"]:
         f = home / a["file"]
         f.write_bytes(b"jpg")
-        product_drama._record_asset_prompt(
+        pd_assets._record_asset_prompt(
             p, "EP001", a["file"], a["prompt_raw"],
             image_mtime=f.stat().st_mtime)
-    assert product_drama.assets_status(p, "EP001")["ready"] is True
+    assert pd_assets.assets_status(p, "EP001")["ready"] is True
 
 
 def test_ready_assets_not_stale_when_prompts_touched(tmp_path, monkeypatch):
@@ -81,7 +81,7 @@ def test_true_stale_names_asset_and_upload_clears(tmp_path, monkeypatch):
     reason = pd_auto.step_stale_reason(p, "EP001", 4)
     assert "s1_街道.jpg" in reason
     # 上传替换该张后指纹刷新，过期解除
-    product_drama.upload_custom_asset(
+    pd_assets.upload_custom_asset(
         p, "EP001", b"new", "任意名.jpg", kind="scene", name="街道",
         file_id="s1_街道.jpg")
     assert pd_auto.step_stale(p, "EP001", 4) is False

@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import create_video as cv
-from app import product_drama as pd
+from app import pd_assets, pd_common, pd_doc_edit, pd_video
 from app.config import settings
 from tests.test_product_drama_produce import _proj
 from app.tests._adapter_src import adapter_source
@@ -19,30 +19,30 @@ def _ready_proj(tmp_path, monkeypatch):
     from app import media
     monkeypatch.setattr(media, "_DB_PATH", tmp_path / "media.db")
     p = _proj(tmp_path)
-    home = pd.asset_home(p.root)
+    home = pd_common.asset_home(p.root)
     home.mkdir(parents=True, exist_ok=True)
-    for a in pd.assets_status(p)["assets"]:
+    for a in pd_assets.assets_status(p)["assets"]:
         (home / a["file"]).write_bytes(b"\xff\xd8fake")
     return p
 
 
 def test_update_segment_prompt_backup_and_history(tmp_path, monkeypatch):
     p = _ready_proj(tmp_path, monkeypatch)
-    seg = pd.segments_status(p)["segments"][0]
-    out = pd.update_segment_prompt(p, "EP001", 1, seg["prompt"] + "\n镜头缓推",
+    seg = pd_video.segments_status(p)["segments"][0]
+    out = pd_doc_edit.update_segment_prompt(p, "EP001", 1, seg["prompt"] + "\n镜头缓推",
                                    instruction="不要有人物", source="regen")
     assert out["changed"] and out["backup"]
     assert (p.root / out["backup"]).is_file()
     doc = (p.ep_dir("EP001") / "视频提示词.md").read_text(encoding="utf-8")
     assert "镜头缓推" in doc
-    hist = pd.segments_status(p)["segments"][0]["prompt_history"]
+    hist = pd_video.segments_status(p)["segments"][0]["prompt_history"]
     assert hist[0]["source"] == "previous" and "镜头缓推" not in hist[0]["prompt"]
     assert hist[-1]["instruction"] == "不要有人物"
     # 未改动不重复备份
-    again = pd.update_segment_prompt(p, "EP001", 1, seg["prompt"] + "\n镜头缓推")
+    again = pd_doc_edit.update_segment_prompt(p, "EP001", 1, seg["prompt"] + "\n镜头缓推")
     assert again["changed"] is False and again["backup"] == ""
     with pytest.raises(ValueError):
-        pd.update_segment_prompt(p, "EP001", 1, "  ")
+        pd_doc_edit.update_segment_prompt(p, "EP001", 1, "  ")
 
 
 def test_run_segment_api_prompt_override_and_instruction(tmp_path, monkeypatch):
@@ -57,8 +57,8 @@ def test_run_segment_api_prompt_override_and_instruction(tmp_path, monkeypatch):
         return {"task_id": "mock-task-1"}
 
     monkeypatch.setattr("app.pd_video.run_ciyuan_video", fake_ciyuan)
-    seg = pd.segments_status(p)["segments"][0]
-    out = pd.run_segment_api(
+    seg = pd_video.segments_status(p)["segments"][0]
+    out = pd_video.run_segment_api(
         p, "EP001", 1, model="seedance-2.5", client=object(),
         prompt_override=seg["prompt"] + "\n结尾定格产品",
         instruction="招牌文字保持清晰")
@@ -67,7 +67,7 @@ def test_run_segment_api_prompt_override_and_instruction(tmp_path, monkeypatch):
     assert "结尾定格产品" in prompt
     assert "招牌文字保持清晰" in prompt.split("结尾定格产品")[0]
     assert "最高优先级" in prompt
-    st = pd.segments_status(p)["segments"][0]
+    st = pd_video.segments_status(p)["segments"][0]
     assert "结尾定格产品" in st["prompt"]
     assert st["versions"][0]["instruction"] == "招牌文字保持清晰"
     assert "结尾定格产品" in st["versions"][0]["prompt"]
@@ -76,8 +76,8 @@ def test_run_segment_api_prompt_override_and_instruction(tmp_path, monkeypatch):
 
 def test_create_segment_muse_task_carries_edited_prompt(tmp_path, monkeypatch):
     p = _ready_proj(tmp_path, monkeypatch)
-    seg = pd.segments_status(p)["segments"][0]
-    out = pd.create_segment_muse_task(
+    seg = pd_video.segments_status(p)["segments"][0]
+    out = pd_video.create_segment_muse_task(
         p, "EP001", 1, instruction="镜头再慢一点",
         prompt_override=seg["prompt"] + "\n雨声渐弱")
     task = out["task"]
@@ -86,7 +86,7 @@ def test_create_segment_muse_task_carries_edited_prompt(tmp_path, monkeypatch):
     assert task["params"]["user_instruction"] == "镜头再慢一点"
     assert task["params"]["prompt_edited"] is True
     assert "雨声渐弱" in task["params"]["segment_prompt"]
-    assert "雨声渐弱" in pd.segments_status(p)["segments"][0]["prompt"]
+    assert "雨声渐弱" in pd_video.segments_status(p)["segments"][0]["prompt"]
 
 
 def test_creation_regenerate_clones_and_keeps_old(tmp_path, monkeypatch):

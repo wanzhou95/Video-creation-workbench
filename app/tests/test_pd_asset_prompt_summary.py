@@ -10,7 +10,7 @@ tmp 项目 mock，不计费，不碰真实数据。
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, product_drama, styles
+from app import media, pd_assets, pd_common, pd_segments, pd_video, styles
 from app.config import settings
 from app.project import Project
 from app.tests._adapter_src import adapter_source
@@ -51,7 +51,7 @@ def _proj(tmp_path, monkeypatch):
 
 def test_scene_prompt_summarized_empty_street_no_person(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    by_file = {a["file"]: a for a in product_drama.assets_status(p, "EP001")["assets"]}
+    by_file = {a["file"]: a for a in pd_assets.assets_status(p, "EP001")["assets"]}
     a = by_file["s1_路口救人.jpg"]
     raw = a["prompt_raw"]
     for token in ("城市路口", "清晨雨后", "积水", "黑色轿车", "空镜",
@@ -66,7 +66,7 @@ def test_scene_prompt_summarized_empty_street_no_person(tmp_path, monkeypatch):
 
 def test_character_prompt_appearance_no_scene_plot(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    by_file = {a["file"]: a for a in product_drama.assets_status(p, "EP001")["assets"]}
+    by_file = {a["file"]: a for a in pd_assets.assets_status(p, "EP001")["assets"]}
     raw = by_file["01_苏晚.jpg"]["prompt_raw"]
     for token in ("苏晚", "米白羊毛大衣", "长发低盘", "珍珠耳环", "干净浅灰背景"):
         assert token in raw, (token, raw)
@@ -83,7 +83,7 @@ def test_incomplete_prompt_note_when_no_description(tmp_path, monkeypatch):
         "## 段 1｜场 1｜某地 · 开场\n\n"
         "**上传素材**：图 1 = `02_陆则.jpg`（陆则）\n\n"
         "```text\n分镜1（0-5s）：陆则走进画面 图1\n```\n", encoding="utf-8")
-    a = product_drama.assets_status(p, "EP001")["assets"][0]
+    a = pd_assets.assets_status(p, "EP001")["assets"][0]
     assert "提示词不完整" in a["prompt_note"] and "外貌" in a["prompt_note"]
 
 
@@ -99,11 +99,11 @@ def test_batch_and_single_use_summarized_prompt(tmp_path, monkeypatch):
         return {"output_path": str(out), "version": 1}
 
     monkeypatch.setattr(media, "run_image", fake_run_image)
-    product_drama.generate_assets(p, "EP001", suite="api", confirm=True,
+    pd_assets.generate_assets(p, "EP001", suite="api", confirm=True,
                                   files=["s1_路口救人.jpg"])
     assert "城市路口" in seen[-1] and "没有任何人物" in seen[-1]
     assert "苏晚" not in seen[-1].split("】", 1)[-1]
-    pv = product_drama.custom_asset(
+    pv = pd_assets.custom_asset(
         p, "EP001", kind="scene", name="路口救人", file_id="s1_路口救人.jpg",
         suite="api", preview=True)
     assert "城市路口" in pv["final_prompt"] and "积水" in pv["final_prompt"]
@@ -140,13 +140,13 @@ PROMPTS2 = (
 
 def test_letter_suffix_scene_and_generic_name(tmp_path, monkeypatch):
     # s4b/s6b 带字母后缀曾误判道具+通用名，提示词只剩空句连错三次
-    assert product_drama.asset_kind("s4b_医院缴费窗口.jpg", "场景首帧") == "scene"
-    assert product_drama.asset_kind("s6b_董事长办公室.jpg", "场景首帧") == "scene"
+    assert pd_segments.asset_kind("s4b_医院缴费窗口.jpg", "场景首帧") == "scene"
+    assert pd_segments.asset_kind("s6b_董事长办公室.jpg", "场景首帧") == "scene"
     p = _proj(tmp_path, monkeypatch)
     (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
         PROMPTS2, encoding="utf-8")
     by_file = {a["file"]: a for a in
-               product_drama.assets_status(p, "EP001")["assets"]}
+               pd_assets.assets_status(p, "EP001")["assets"]}
     a = by_file["s4b_医院缴费窗口.jpg"]
     assert a["kind"] == "scene" and a["name"] == "医院缴费窗口"
     raw = a["prompt_raw"]
@@ -167,7 +167,7 @@ def test_file_doc_prop_fuzzy_extract(tmp_path, monkeypatch):
     (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
         PROMPTS2, encoding="utf-8")
     by_file = {a["file"]: a for a in
-               product_drama.assets_status(p, "EP001")["assets"]}
+               pd_assets.assets_status(p, "EP001")["assets"]}
     a = by_file["作坊转让协议道具.jpg"]
     raw = a["prompt_raw"]
     for token in ("协议", "木案", "现金", "红章", "印刷标题", "文字行"):
@@ -182,18 +182,18 @@ def test_empty_prompt_batch_skip_and_single_block(tmp_path, monkeypatch):
         "## 段 1｜场 1｜某地 · 开场\n\n"
         "**上传素材**：图 1 = `神秘物件.jpg`（神秘物件）\n\n"
         "```text\n分镜1（0-5s）：他走进画面 图1\n```\n", encoding="utf-8")
-    a = product_drama.assets_status(p, "EP001")["assets"][0]
+    a = pd_assets.assets_status(p, "EP001")["assets"][0]
     assert a["prompt_incomplete"] and "提示词不完整" in a["prompt_note"]
     calls = []
     monkeypatch.setattr(media, "run_image",
                         lambda *x, **k: calls.append(1))
-    out = product_drama.generate_assets(p, "EP001", suite="api",
+    out = pd_assets.generate_assets(p, "EP001", suite="api",
                                         confirm=True)
     assert out["results"][0]["status"] == "skipped_incomplete_prompt"
     assert calls == []  # 未生成未计费
     # 单张空提示词拦截，二次确认 allow_incomplete 才放行预览外生成
     try:
-        product_drama.custom_asset(
+        pd_assets.custom_asset(
             p, "EP001", kind="prop", name="场景首帧",
             file_id="s9_某地.jpg", suite="api", confirm=True,
             prompt="道具图：场景首帧。干净背景，主体完整居中，"
@@ -202,7 +202,7 @@ def test_empty_prompt_batch_skip_and_single_block(tmp_path, monkeypatch):
     except ValueError as e:
         assert "提示词不完整已拦截" in str(e)
     assert calls == []
-    pv = product_drama.custom_asset(
+    pv = pd_assets.custom_asset(
         p, "EP001", kind="prop", name="场景首帧", file_id="s9_某地.jpg",
         suite="api", preview=True,
         prompt="道具图：场景首帧。干净背景，主体完整居中，无人物。")
@@ -235,7 +235,7 @@ def test_prop_action_sentences_incomplete_blocked(tmp_path, monkeypatch):
     (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
         PROMPTS_PROP_ACTION, encoding="utf-8")
     by = {a["file"]: a for a in
-          product_drama.assets_status(p, "EP001")["assets"]}
+          pd_assets.assets_status(p, "EP001")["assets"]}
     a = by["小罐.jpg"]
     assert a["prompt_incomplete"] and "提示词不完整" in a["prompt_note"]
     assert "本体描述" in a["prompt_note"]
@@ -246,7 +246,7 @@ def test_prop_action_sentences_incomplete_blocked(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(media, "run_image",
                         lambda *x, **k: calls.append(1))
-    out = product_drama.generate_assets(
+    out = pd_assets.generate_assets(
         p, "EP001", suite="api", confirm=True, files=["小罐.jpg"])
     assert out["results"][0]["status"] == "skipped_incomplete_prompt"
     assert calls == []
@@ -261,7 +261,7 @@ def test_prop_body_description_extracted(tmp_path, monkeypatch):
             "分镜2（4-8s）：一只旧陶罐，罐口沾着细粉，外壁斑驳。"),
         encoding="utf-8")
     by = {a["file"]: a for a in
-          product_drama.assets_status(p, "EP001")["assets"]}
+          pd_assets.assets_status(p, "EP001")["assets"]}
     a = by["小罐.jpg"]
     assert not a["prompt_incomplete"], a
     for token in ("小罐", "旧陶罐", "罐口沾着细粉"):
@@ -278,7 +278,7 @@ def test_transfer_agreement_no_body_incomplete(tmp_path, monkeypatch):
         "**上传素材**：图 1 = `转让协议.jpg`（关键道具）\n\n"
         "```text\n分镜1（0-5s）：他把纸推回去。\n```\n",
         encoding="utf-8")
-    a = product_drama.assets_status(p, "EP001")["assets"][0]
+    a = pd_assets.assets_status(p, "EP001")["assets"][0]
     assert a["prompt_incomplete"] and "提示词不完整" in a["prompt_note"]
     for bad in ("关键道具", "推回去", "印刷标题", "红色印章"):
         assert bad not in a["prompt_raw"], (bad, a["prompt_raw"])
@@ -298,14 +298,14 @@ def test_price_pitch_scenes_merged_product_ref(tmp_path, monkeypatch):
         "```text\n岳家老屋院子，石桌。\n"
         "分镜1（0-6s）：院子货堆旁，九块九一包。\n```\n",
         encoding="utf-8")
-    parsed = product_drama.load_segments(p.root, "EP001")
+    parsed = pd_common.load_segments(p.root, "EP001")
     for s in parsed["segments"]:
         files = [u["file"] for u in s["uploads"]]
         assert "s9_场景首帧.jpg" in files, files
         assert "_ref_product.png" in files, files
         assert not any("9.9" in f for f in files), files
     by = {a["file"]: a for a in
-          product_drama.assets_status(p, "EP001")["assets"]}
+          pd_assets.assets_status(p, "EP001")["assets"]}
     assert "s9_山珍海味_9.9六包.jpg" not in by
     assert "s9_山珍海味_9.9包.jpg" not in by
     scene = by["s9_场景首帧.jpg"]
@@ -327,14 +327,14 @@ def test_jiaofei_and_scene_no_description_incomplete(tmp_path, monkeypatch):
         "```text\n分镜1（0-5s）：他拿着缴费单走过去。\n```\n",
         encoding="utf-8")
     by = {a["file"]: a for a in
-          product_drama.assets_status(p, "EP001")["assets"]}
+          pd_assets.assets_status(p, "EP001")["assets"]}
     assert by["缴费单.jpg"]["prompt_incomplete"]
     assert "本体描述" in by["缴费单.jpg"]["prompt_note"]
     assert by["s3_某地.jpg"]["prompt_incomplete"]
     calls = []
     monkeypatch.setattr(media, "run_image",
                         lambda *x, **k: calls.append(1))
-    out = product_drama.generate_assets(
+    out = pd_assets.generate_assets(
         p, "EP001", suite="api", confirm=True)
     statuses = {x["file"]: x["status"] for x in out["results"]}
     assert statuses["缴费单.jpg"] == "skipped_incomplete_prompt"
@@ -351,7 +351,7 @@ def test_prop_missing_degrades_character_scene_block(tmp_path, monkeypatch):
         "图 2 = `01_岳小满.jpg`（岳小满）、图 3 = `缴费单.jpg`（关键道具）\n\n"
         "```text\n分镜1（0-5s）：参考图1，岳小满参考图2拿着图3缴费单。\n```\n",
         encoding="utf-8")
-    seg = product_drama.segments_status(p, "EP001")["segments"][0]
+    seg = pd_video.segments_status(p, "EP001")["segments"][0]
     assert seg["missing"] == ["s3_卫生院.jpg", "01_岳小满.jpg"]
     assert [x["file"] for x in seg["missing_optional"]] == ["缴费单.jpg"]
     assert seg["missing_optional"][0]["reason"] == "prop_missing"
@@ -368,13 +368,13 @@ def test_manual_remove_and_restore_mount(tmp_path, monkeypatch):
         "**上传素材**：图 1 = `s3_卫生院.jpg`（场景首帧）\n\n"
         "```text\n分镜1（0-5s）：参考图1卫生院走廊。\n```\n",
         encoding="utf-8")
-    assert product_drama.segments_status(p, "EP001")["segments"][0]["missing"]
-    _idx = product_drama.segments_status(p, "EP001")["segments"][0]["index"]
-    product_drama.set_segment_mount_optional(p, "EP001", _idx, "s3_卫生院.jpg", True)
-    seg = product_drama.segments_status(p, "EP001")["segments"][0]
+    assert pd_video.segments_status(p, "EP001")["segments"][0]["missing"]
+    _idx = pd_video.segments_status(p, "EP001")["segments"][0]["index"]
+    pd_assets.set_segment_mount_optional(p, "EP001", _idx, "s3_卫生院.jpg", True)
+    seg = pd_video.segments_status(p, "EP001")["segments"][0]
     assert seg["missing"] == [] and seg["missing_optional"]
-    product_drama.set_segment_mount_optional(p, "EP001", _idx, "s3_卫生院.jpg", False)
-    assert product_drama.segments_status(p, "EP001")["segments"][0]["missing"]
+    pd_assets.set_segment_mount_optional(p, "EP001", _idx, "s3_卫生院.jpg", False)
+    assert pd_video.segments_status(p, "EP001")["segments"][0]["missing"]
 
 
 def test_asset_skip_batch_and_segment_degrade(tmp_path, monkeypatch):
@@ -385,21 +385,21 @@ def test_asset_skip_batch_and_segment_degrade(tmp_path, monkeypatch):
         "**上传素材**：图 1 = `s3_卫生院.jpg`（场景首帧）\n\n"
         "```text\n分镜1（0-5s）：参考图1卫生院走廊，缴费窗口排队。\n```\n",
         encoding="utf-8")
-    product_drama.set_asset_skip(p, "EP001", "s3_卫生院.jpg", True)
-    st = product_drama.assets_status(p, "EP001")
+    pd_assets.set_asset_skip(p, "EP001", "s3_卫生院.jpg", True)
+    st = pd_assets.assets_status(p, "EP001")
     assert st["missing"] == [] and st["skipped_missing"]
     assert st["assets"][0]["skip_generate"]
     calls = []
     monkeypatch.setattr(media, "run_image",
                         lambda *a, **k: calls.append(1))
-    out = product_drama.generate_assets(p, "EP001", suite="api", confirm=True)
+    out = pd_assets.generate_assets(p, "EP001", suite="api", confirm=True)
     assert calls == []
     assert out["results"][0]["status"] == "skipped_not_generate"
-    seg = product_drama.segments_status(p, "EP001")["segments"][0]
+    seg = pd_video.segments_status(p, "EP001")["segments"][0]
     assert seg["missing"] == []
     assert seg["missing_optional"][0]["reason"] == "skip_generate"
-    product_drama.set_asset_skip(p, "EP001", "s3_卫生院.jpg", False)
-    assert product_drama.assets_status(p, "EP001")["missing"]
+    pd_assets.set_asset_skip(p, "EP001", "s3_卫生院.jpg", False)
+    assert pd_assets.assets_status(p, "EP001")["missing"]
     js = adapter_source()
     assert "pdAssetMoreHtml" in js and "data-pd-asset-skip" in js
     assert "data-asset-btn-row" in js and "更多 ▾" not in js

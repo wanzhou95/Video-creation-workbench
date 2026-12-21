@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, nodes, product_drama
+from app import media, nodes, pd_assets
 from app.project import Project
 
 
@@ -40,7 +40,7 @@ def _proj(tmp_path, monkeypatch):
 def test_regen_task_not_awaiting_confirm_until_writeback(tmp_path, monkeypatch):
     p, home = _proj(tmp_path, monkeypatch)
     (home / "01_苏晚.jpg").write_bytes(b"old-image")
-    out = product_drama.custom_asset(
+    out = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
         prompt="人物图：苏晚")
     tid = out["task_id"]
@@ -55,7 +55,7 @@ def test_regen_task_not_awaiting_confirm_until_writeback(tmp_path, monkeypatch):
     done = nodes.muse_task_action(p, "EP001", tid, "confirm")
     assert done["status"] == "done"
     by_file = {a["file"]: a
-               for a in product_drama.assets_status(p, "EP001")["assets"]}
+               for a in pd_assets.assets_status(p, "EP001")["assets"]}
     assert by_file["01_苏晚.jpg"]["exists"] is True
     assert (home / "01_苏晚.jpg").read_bytes() == b"new-image"
 
@@ -65,14 +65,14 @@ def test_assets_status_heals_missing_main_from_version(tmp_path, monkeypatch):
     (home / "01_苏晚_v1.jpeg").write_bytes(b"v1")
     (home / "01_苏晚_v2.jpeg").write_bytes(b"v2-latest")
     by_file = {a["file"]: a
-               for a in product_drama.assets_status(p, "EP001")["assets"]}
+               for a in pd_assets.assets_status(p, "EP001")["assets"]}
     assert by_file["01_苏晚.jpg"]["exists"] is True
     assert (home / "01_苏晚.jpg").read_bytes() == b"v2-latest"
 
 
 def test_confirm_restores_main_from_version_file(tmp_path, monkeypatch):
     p, home = _proj(tmp_path, monkeypatch)
-    out = product_drama.custom_asset(
+    out = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
         prompt="人物图：苏晚")
     tid = out["task_id"]
@@ -90,7 +90,7 @@ def test_confirm_restores_main_from_version_file(tmp_path, monkeypatch):
 
 def test_confirm_without_any_image_rejected(tmp_path, monkeypatch):
     p, home = _proj(tmp_path, monkeypatch)
-    out = product_drama.custom_asset(
+    out = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
         prompt="人物图：苏晚")
     tid = out["task_id"]

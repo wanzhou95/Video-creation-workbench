@@ -3,7 +3,7 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
-from app import media, product_drama
+from app import media, pd_assets
 from app.project import Project
 from app.tests._adapter_src import adapter_source
 
@@ -26,13 +26,13 @@ def _proj(tmp_path, monkeypatch):
 
 def test_upload_same_name_registers_and_clears_missing(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    assert {a["file"] for a in product_drama.assets_status(p, "EP001")["missing"]} == \
+    assert {a["file"] for a in pd_assets.assets_status(p, "EP001")["missing"]} == \
         {"01_苏晚.jpg", "s1_客厅.jpg"}
-    out = product_drama.upload_custom_asset(
+    out = pd_assets.upload_custom_asset(
         p, "EP001", b"img", "01_苏晚.jpg", kind="character", name="苏晚",
         file_id="01_苏晚.jpg")
     assert out["file"] == "01_苏晚.jpg"
-    st = product_drama.assets_status(p, "EP001")  # 工作室④/节点④同源读同一登记
+    st = pd_assets.assets_status(p, "EP001")  # 工作室④/节点④同源读同一登记
     assert [a["file"] for a in st["missing"]] == ["s1_客厅.jpg"]
     assert any(a["file"] == "01_苏晚.jpg" and a["exists"] for a in st["assets"])
 
@@ -40,7 +40,7 @@ def test_upload_same_name_registers_and_clears_missing(tmp_path, monkeypatch):
 def test_upload_different_name_saved_under_expected_name(tmp_path, monkeypatch):
     # 前端异名弹确认、用户选「按期望文件名登记」后，picked 名与 file_id 不同也落期望名
     p = _proj(tmp_path, monkeypatch)
-    out = product_drama.upload_custom_asset(
+    out = pd_assets.upload_custom_asset(
         p, "EP001", b"img2", "微信图片_20261216.jpg", kind="scene", name="客厅",
         file_id="s1_客厅.jpg")
     assert out["file"] == "s1_客厅.jpg"
@@ -51,12 +51,12 @@ def test_upload_different_name_saved_under_expected_name(tmp_path, monkeypatch):
 def test_upload_rejects_bad_format_and_backups_on_replace(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="不支持的图片格式"):
-        product_drama.upload_custom_asset(
+        pd_assets.upload_custom_asset(
             p, "EP001", b"x", "01_苏晚.gif", kind="character", name="苏晚",
             file_id="01_苏晚.jpg")
-    product_drama.upload_custom_asset(p, "EP001", b"one", "01_苏晚.jpg",
+    pd_assets.upload_custom_asset(p, "EP001", b"one", "01_苏晚.jpg",
                                       kind="character", name="苏晚", file_id="01_苏晚.jpg")
-    product_drama.upload_custom_asset(p, "EP001", b"two", "01_苏晚.JPG",
+    pd_assets.upload_custom_asset(p, "EP001", b"two", "01_苏晚.JPG",
                                       kind="character", name="苏晚", file_id="01_苏晚.jpg")
     hist = list((p.root / "剧集/EP001/设定图/历史").glob("01_苏晚_v*.jpg"))
     assert len(hist) == 1 and hist[0].read_bytes() == b"one"

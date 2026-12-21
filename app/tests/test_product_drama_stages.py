@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import product_drama as pd
+from app import pd_script
 from app.skills import STAGES
 from app.engine import _NO_CHECK_STAGES, _STAGE_TASKS
 from app import nodes
@@ -51,7 +51,7 @@ def test_brief_injection(tmp_path):
     implant = nodes._product_drama_brief(p, "product-implant")
     assert "男主改名阿强" in implant and "最高优先级" in implant
     assert nodes._product_drama_brief(p, "write") == ""
-    assert pd.product_brief({}, "write") == ""
+    assert pd_script.product_brief({}, "write") == ""
 
 
 def test_settings_roundtrip(tmp_path):
