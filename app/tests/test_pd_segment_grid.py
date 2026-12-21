@@ -71,7 +71,7 @@ def test_prompt_collapsed_but_editable_in_node():
 def test_actions_preserved():
     for token in ("pdGenSeg", "pdSelVer", "pdGenAll", "pdSplice", "pdSegInstruction",
                   "data-node-seg-gen", "data-node-seg-sel", "nodeSegGenAll", "nodeSegSplice",
-                  "一键生成全部", "拼接成片", "生成本段", "重新生成本段", "下载"):
+                  "生成缺失", "拼接成片", "生成本段", "重新生成本段", "下载"):
         assert token in ADAPTER, token
     # 节点缺图点生成有明确指引（不再只是 disabled 无反馈）
     assert "data-node-seg-missing" in ADAPTER

@@ -56,6 +56,9 @@ def test_segments_status_preview(tmp_path):
         (home / a["file"]).write_bytes(b"\xff\xd8fake")
     st = pd_video.segments_status(p, model="seedance-2.5", resolution="480P")
     assert st["preview_total_cost"] == round(12 * 0.17 * 2, 2)  # 11.8→12s×0.17
+    # 生成全部只跑缺失：两段都无版本，缺失口径与总价一致
+    assert st["missing_count"] == 2
+    assert st["preview_missing_cost"] == st["preview_total_cost"]
     assert st["errors"] == []
 
 

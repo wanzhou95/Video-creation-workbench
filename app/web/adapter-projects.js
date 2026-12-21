@@ -21,8 +21,9 @@ async function _openProjectPicker(studioPage, rememberedPid) {
   try {
     const all = (await api('/api/projects')) || [];
     // 一个项目对应一个工作室：只列属于当前工作室的项目
+    // 漫剧只列新流程（manju10）：旧 form 项目不进选择器、不进旧页面
     const list = all.filter(p => studioOfForm(p.form) === studioPage &&
-      studioModeProject(p));
+      studioModeProject(p) && (studioPage !== 'manju' || isManju10Project(p)));
     const cards = list.length
       ? list.map(p => _projectCardHTML(p, p.id === rememberedPid)).join('')
       : `<div class="panel-box" style="text-align:center;color:#888">这个工作室还没有项目 — 点下面「＋ 新建项目」<br>
@@ -102,9 +103,13 @@ async function _pickProject(pid, studioPage) {
 function studioOfForm(form) {
   const f = String(form || '');
   if (/商品短剧|商品广告|电商短剧|ad_short|product_drama/.test(f)) return 'product';
-  if (/二维动态漫|国漫二次元|Q版|Q 版|动态漫|motion_comic|2d_dynamic_comic|guoman|comic|anime/.test(f)) return 'manju';
+  // 旧漫剧 form 仍识别为 manju（只为下线提示/过滤，旧七步页面已删除）
+  if (/漫剧新流程|manju_drama|二维动态漫|国漫二次元|Q版|Q 版|动态漫|motion_comic|2d_dynamic_comic|guoman|comic|anime/.test(f)) return 'manju';
   return 'minsu';
 }
+/* 旧漫剧 form（无 manju10 标记）：已下线，不得进入工作室。 */
+const isLegacyManjuForm = form => /二维动态漫|国漫二次元|Q版|Q 版|动态漫|motion_comic|2d_dynamic_comic|guoman|comic|anime/.test(String(form || ''));
+window.__isLegacyManjuForm = isLegacyManjuForm;
 const STUDIO_LABEL = { minsu: '🏠 民宿工作室', manju: '🎭 漫剧工作室', product: '🛒 商品短剧工作室' };
 window.__studioOfForm__ = studioOfForm;
 
@@ -125,13 +130,14 @@ window.__saveBrief = async function (text) {
 /** 从历史列表 / 项目卡片打开一个项目：切 PID → 重载 → 进它所属的工作室。 */
 window.__openProject = async function (pid, form) {
   if (!pid) return;
+  if (isLegacyManjuForm(form)) { notify('旧漫剧流程已下线：漫剧现在只有新五步，请新建漫剧项目；旧项目可在项目列表删除'); return; }
   _pendingStudioPage = studioOfForm(form || '');
   await _pickProject(pid, _pendingStudioPage);
 };
 /** 工作室类型下拉选项（三档，值写进项目 form）。 */
 const FORM_OPTIONS = [
   { label: '🏠 民宿 / 实拍宣传片', form: '实拍' },
-  { label: '🎭 漫剧（二维动态漫）', form: '二维动态漫' },
+  { label: '🎭 漫剧（五步）', form: '漫剧新流程' },
   { label: '🛒 商品短剧', form: '商品短剧' },
 ];
 /** 统一输入框样式。 */
@@ -143,8 +149,8 @@ async function _paintProjects() {
   const root = document.getElementById('projectsBody');
   if (!root) return;
   root.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
-      <h2 style="font-size:18px;font-weight:700">${SHORT_MODE ? '商品短剧项目' : MINSU_MODE ? '民宿项目' : '项目列表'}</h2>
-      <div class="muted" style="font-size:12px">${SHORT_MODE ? '只显示商品短剧（五步）项目' : MINSU_MODE ? '只显示民宿项目' : '一个项目对应一个工作室'}</div>
+      <h2 style="font-size:18px;font-weight:700">${SHORT_MODE ? '商品短剧项目' : MINSU_MODE ? '民宿项目' : MANJU_MODE ? '漫剧项目' : '项目列表'}</h2>
+      <div class="muted" style="font-size:12px">${SHORT_MODE ? '只显示商品短剧（五步）项目' : MINSU_MODE ? '只显示民宿项目' : MANJU_MODE ? '只显示漫剧（五步）项目' : '一个项目对应一个工作室'}</div>
       <div style="flex:1"></div>
       <button class="btn btn-ghost btn-sm" id="trashBtn">🗑️ 回收站</button>
       <button class="btn btn-primary btn-sm" id="newProjBtn">＋ 新建项目</button>
@@ -164,7 +170,7 @@ async function _paintProjects() {
   if (STUDIO_MODE) list = list.filter(studioModeProject);
 
   if (!list.length) {
-    wrap.innerHTML = `<div class="panel-box muted" style="text-align:center;padding:30px">${SHORT_MODE ? '还没有商品短剧项目 — 点右上角「＋ 新建项目」，新建后直接进入①剧本来源' : MINSU_MODE ? '还没有民宿项目 — 点右上角「＋ 新建项目」' : '还没有任何项目 — 点右上角「＋ 新建项目」'}</div>`;
+    wrap.innerHTML = `<div class="panel-box muted" style="text-align:center;padding:30px">${SHORT_MODE ? '还没有商品短剧项目 — 点右上角「＋ 新建项目」，新建后直接进入①剧本来源' : MINSU_MODE ? '还没有民宿项目 — 点右上角「＋ 新建项目」' : MANJU_MODE ? '还没有漫剧项目 — 点右上角「＋ 新建项目」，新建后直接进入①原著来源' : '还没有任何项目 — 点右上角「＋ 新建项目」'}</div>`;
     _paintProjectTrash();
     return;
   }
@@ -191,9 +197,11 @@ async function _paintProjects() {
   // 按工作室分区：民宿 / 漫剧 / 商品短剧，分组标题 + 数量，组内卡片
   wrap.innerHTML = (SHORT_MODE ? [['product', '🛒 商品短剧工作室']]
       : MINSU_MODE ? [['minsu', '🏠 民宿工作室']]
+      : MANJU_MODE ? [['manju', '🎭 漫剧工作室']]
     : [['minsu', '🏠 民宿工作室'], ['manju', '🎭 漫剧工作室'], ['product', '🛒 商品短剧工作室']])
     .map(([key, label]) => {
-      const group = list.filter(p => studioOfForm(p.form) === key);
+      const group = list.filter(p => studioOfForm(p.form) === key &&
+        (key !== 'manju' || isManju10Project(p)));
       return `<div data-studio-group="${key}" style="margin-bottom:18px">
         <div style="display:flex;align-items:center;gap:8px;margin:6px 0 10px">
           <h3 style="font-size:15px;font-weight:700">${label}</h3>
@@ -202,7 +210,19 @@ async function _paintProjects() {
         ${group.length ? group.map(_cardHtml).join('')
           : '<div class="panel-box muted" style="text-align:center;padding:16px;font-size:12.5px">这个工作室还没有项目</div>'}
       </div>`;
-    }).join('');
+    }).join('') + (() => {
+      // 旧漫剧项目（无 manju10）只给下线提示+删除入口，不给进入按钮
+      const legacy = list.filter(p => studioOfForm(p.form) === 'manju' && !isManju10Project(p));
+      if (!legacy.length) return '';
+      return `<div style="margin-bottom:18px"><div style="display:flex;align-items:center;gap:8px;margin:6px 0 10px">
+          <h3 style="font-size:15px;font-weight:700">🎭 旧漫剧（已下线）</h3>
+          <span class="muted" style="font-size:12px">${legacy.length} 个项目 · 旧七步页面已删除，漫剧现在只有新五步</span></div>` +
+        legacy.map(p => `<div class="panel-box" style="margin-bottom:10px;opacity:.85">
+          <div style="font-weight:600;font-size:14px">${esc(p.title || p.id)} <span class="muted" style="font-size:11px">${esc(p.id)} · ${esc(p.form || '')}</span></div>
+          <div class="muted" style="font-size:12px;margin-top:4px">旧流程已下线，不能再进入；需要继续制作请新建漫剧项目走新五步。</div>
+          <div style="margin-top:10px"><button class="btn btn-ghost btn-sm" data-del="${esc(p.id)}" style="color:#ff9d94;border-color:rgba(226,105,95,.5)">🗑️ 删除</button></div>
+        </div>`).join('') + '</div>';
+    })();
 
   wrap.querySelectorAll('[data-pid]').forEach(btn => btn.onclick = async () => {
     const pid = btn.dataset.pid, studio = btn.dataset.studio;
@@ -265,6 +285,7 @@ async function _paintProjectTrash() {
   try { items = ((await api('/api/project-trash')) || {}).items || []; }
   catch (e) { box.innerHTML = `<div class="muted" style="font-size:12px">回收站加载失败：${esc(e.message)}</div>`; return; }
   if (SHORT_MODE) items = items.filter(t => t.flow === 'drama10');
+    if (MANJU_MODE) items = items.filter(t => t.flow === 'manju10');
     if (MINSU_MODE) items = items.filter(t => studioOfForm(t.form) === 'minsu');
   box.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin:22px 0 10px">
       <h3 style="font-size:15px;font-weight:700">🗑️ 项目回收站</h3>
@@ -318,11 +339,15 @@ function _openProjectForm(proj, presetStudio) {
   if (!modal) return;
   modal.classList.add('on');
   const isEdit = !!proj;
-  const presetForm = SHORT_MODE ? '商品短剧' : MINSU_MODE ? '实拍'
-    : presetStudio === 'product' ? '商品短剧' : presetStudio === 'manju' ? '二维动态漫' : '实拍';
+  const presetForm = SHORT_MODE ? '商品短剧' : MINSU_MODE ? '实拍' : MANJU_MODE ? '漫剧新流程'
+    : presetStudio === 'product' ? '商品短剧' : presetStudio === 'manju' ? '漫剧新流程' : '实拍';
   const curForm = proj && proj.form ? proj.form : presetForm;
-  const formSel = (SHORT_MODE ? FORM_OPTIONS.filter(o => o.form === '商品短剧')
-      : MINSU_MODE ? FORM_OPTIONS.filter(o => o.form === '实拍') : FORM_OPTIONS).map(o =>
+  const formOpts = SHORT_MODE ? FORM_OPTIONS.filter(o => o.form === '商品短剧')
+      : MINSU_MODE ? FORM_OPTIONS.filter(o => o.form === '实拍')
+      : MANJU_MODE ? FORM_OPTIONS.filter(o => o.form === '漫剧新流程') : FORM_OPTIONS;
+  const formSel = (isEdit && curForm && !formOpts.some(o => o.form === curForm)
+      ? `<option value="${esc(curForm)}" selected>旧漫剧（${esc(curForm)} · 已下线，改选上方类型即转新流程）</option>` : '') +
+    formOpts.map(o =>
     `<option value="${esc(o.form)}"${o.form === curForm ? ' selected' : ''}>${esc(o.label)}</option>`).join('');
   const aspectOpts = ['9:16', '16:9', '1:1', '4:3', '3:4'].map(a =>
     `<option value="${a}"${a === (proj && proj.aspect || '9:16') ? ' selected' : ''}>${a}</option>`).join('');
@@ -347,8 +372,8 @@ function _openProjectForm(proj, presetStudio) {
           <select id="pfAspect" style="${FIELD_CSS}">${aspectOpts}</select>
         </div>
         <div style="flex:1">
-          <div class="muted" id="pfSecondsLabel" style="font-size:11.5px;margin-bottom:4px">${curForm === '商品短剧' ? '目标时长（秒，可选；留空按上传剧本/视频实际，灵感原创留空默认约10分钟）' : '目标时长（秒，可选；留空=未设时长）'}</div>
-          <input id="pfSeconds" type="number" min="5" max="${curForm === '商品短剧' ? 3600 : 300}" placeholder="${curForm === '商品短剧' ? '留空=实际时长' : '留空=未设时长'}" value="${proj ? (curForm === '商品短剧' ? (proj.manual_seconds || '') : (proj.seconds || proj.target_seconds || '')) : ''}" style="${FIELD_CSS}">
+          <div class="muted" id="pfSecondsLabel" style="font-size:11.5px;margin-bottom:4px">${curForm === '漫剧新流程' ? '手动时长（秒，可选；留空按选中集实际，集时长不定）' : curForm === '商品短剧' ? '目标时长（秒，可选；留空按上传剧本/视频实际，灵感原创留空默认约10分钟）' : '目标时长（秒，可选；留空=未设时长）'}</div>
+          <input id="pfSeconds" type="number" min="5" max="${(curForm === '商品短剧' || curForm === '漫剧新流程') ? 3600 : 300}" placeholder="${(curForm === '商品短剧' || curForm === '漫剧新流程') ? '留空=实际时长' : '留空=未设时长'}" value="${proj ? (curForm === '商品短剧' ? (proj.manual_seconds || '') : curForm === '漫剧新流程' ? ((proj.manju_drama && proj.manju_drama.target_seconds_manual) ? (proj.manju_drama.target_seconds || '') : '') : (proj.seconds || proj.target_seconds || '')) : ''}" style="${FIELD_CSS}">
         </div>
       </div>
       <div>
@@ -366,8 +391,10 @@ function _openProjectForm(proj, presetStudio) {
   const pfErr = msg => { const e = q('pfErr'); e.textContent = msg || ''; e.style.display = msg ? 'block' : 'none'; if (msg) notify(msg); };
   // 切工作室类型同步时长标签/上限/placeholder；已填值超新上限则收至上限（可见），空值保持空不回填默认
   const syncSecondsField = () => {
-    const isPd = q('pfForm').value === '商品短剧';
-    q('pfSecondsLabel').textContent = isPd
+    const isPd = q('pfForm').value === '商品短剧' || q('pfForm').value === '漫剧新流程';
+    q('pfSecondsLabel').textContent = q('pfForm').value === '漫剧新流程'
+      ? '手动时长（秒，可选；留空按选中集实际，集时长不定）'
+      : isPd
       ? '目标时长（秒，可选；留空按上传剧本/视频实际，灵感原创留空默认约10分钟）'
       : '目标时长（秒，可选；留空=未设时长）';
     const sec = q('pfSeconds');

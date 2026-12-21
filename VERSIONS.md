@@ -92,6 +92,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.21-22` | 2026-12-21 | 合并提交（内容 `e408f7f`+`94e5471`+`50c789b`） | 拆分第7a/7b步 直引+自有定义搬出，浏览器点测脚本 |
 | `v2026.12.21-23` | 2026-12-21 | 合并提交（内容 `0a74671`+`5df2192`+`d121ffa`+`5a64ed4`） | 浏览器点测脚本修复四批 |
 | `v2026.12.21-24` | 2026-12-21 | 合并提交（内容 `d1270e6`） | 拆分第7c步 删 product_drama.py，架构拆分完成 |
+| `v2026.12.22-1` | 2026-12-22 | 合并提交（内容 `0e8c7df`+`3f27f26`） | 漫剧1a地基+①拆集删旧漫剧，费用口径修复 |
 
 ---
 
@@ -935,6 +936,21 @@ online 合并后增量 1 个测试文件 3 passed。
 online 合并后增量 2 个测试文件 6 passed。
 发布前备份：`app/data/backup-release-v2026.12.21-24/`。
 回滚点：合并前 main `08797f8`（v2026.12.21-23）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.22-1` · 2026-12-22 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `0e8c7df` feat(manju)：1a foundation and source planning, remove legacy manju
+- `3f27f26` fix(cost)：missing-segment preview and cost scope labels
+
+验证：发布前更新快照（2026-12-22 07:29 robocopy，线上无新增），8001 健康 200。
+漫剧新流程 1a：/manju 入口、混合拆集勾选 1–2 集、旧漫剧项目与旧页面已删；费用口径：生成缺失段预览价、付费次数/历史累计/估算标注。
+快速发布口径——dev 全量 pytest 834 passed（费用批口径），
+online 合并后增量 2 个测试文件 8 passed。
+发布前备份：`app/data/backup-release-v2026.12.22-1/`。
+回滚点：合并前 main `0f096b2`（v2026.12.21-24）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 

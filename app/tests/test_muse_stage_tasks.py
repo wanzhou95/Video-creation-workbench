@@ -21,7 +21,7 @@ def env(tmp_path, monkeypatch):
     assert c.post("/api/login", json={"username": "boss2", "password": "boss-pass-2"}).status_code == 200
     assert c.post("/api/projects", json={"id": "manju_m", "title": "漫剧Muse",
                                          "aspect": "9:16", "target_seconds": 90,
-                                         "form": "二维动态漫"}).status_code == 201
+                                         "form": "漫剧新流程"}).status_code == 201
     proj = root / "manju_m"
     (proj / "输入").mkdir(exist_ok=True)
     (proj / "输入" / "原著.md").write_text("第一章 公路求生，戚许抱起矿泉水。", encoding="utf-8")

@@ -149,6 +149,29 @@ class Project:
             json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return cur
 
+    def manju_drama(self) -> dict:
+        """漫剧新流程设置（short-drama.json 顶层 manju_drama）。
+
+        flow="manju10" = 漫剧五步流程；缺省/其它 = 旧漫剧（已下线，
+        只给提示）。其余键：target_seconds /
+        target_seconds_manual / source_filename / selected_episodes。
+        """
+        try:
+            cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        val = cfg.get("manju_drama")
+        return val if isinstance(val, dict) else {}
+
+    def set_manju_drama(self, updates: dict) -> dict:
+        cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        cur = cfg.get("manju_drama") if isinstance(cfg.get("manju_drama"), dict) else {}
+        cur.update({k: v for k, v in (updates or {}).items() if v is not None})
+        cfg["manju_drama"] = cur
+        self.config_path.write_text(
+            json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return cur
+
     def note(self) -> str:
         """项目备注（short-drama.json 顶层 note）。"""
         cfg = json.loads(self.config_path.read_text(encoding="utf-8"))

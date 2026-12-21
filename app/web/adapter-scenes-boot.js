@@ -142,12 +142,11 @@ function enhance() {
       renderProducePanel();
       renderCostBoard();
     }
-    // 漫剧 tab（最小接线：确保真实数据渲染 + 阶段状态刷新）
+    // 漫剧 tab（新五步）：只挂画风与成本，旧阶段/生产/原著接线已下线
     if (typeof state !== 'undefined' && state.page === 'manju') {
       const root = document.getElementById('manjuBody');
       if (root && LIVE) {
-        markNotWired(root); addGenButton(root); addStaleBanner(root); bindConfirmNextButtons(root); addStyleButton(root); bindNovel(root); bindStep1Basic(root);
-        renderProducePanel();
+        markNotWired(root); addStyleButton(root);
         renderCostBoard();
       }
     }
@@ -210,32 +209,6 @@ window.__uploadImages = function (category) {
       await reload();
       try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
     } catch (e) { notify('上传失败：' + e.message); }
-  });
-};
-
-/** 导入原著正文（txt/md）→ 输入/原著.md，novel-analyze 阶段从这里读。 */
-window.__uploadNovel = function () {
-  if (!LIVE) return notify('后端未连接，无法导入');
-  pickFiles('.txt,.md,text/plain', false, (files) => {
-    const f = files && files[0];
-    if (!f) return;
-    const rd = new FileReader();
-    rd.onload = async () => {
-      try {
-        const text = String(rd.result || '');
-        if (!text.trim()) return notify('文件是空的：' + f.name);
-        await api(`/api/projects/${enc(PID)}/docs/${enc('原著')}`, {
-          method: 'PUT', body: JSON.stringify({ content: text })
-        });
-        try { localStorage.setItem('novelDraft:' + PID, JSON.stringify({ text, ts: Date.now() })); } catch (e) {}
-        if (PROJ.manju) PROJ.manju.brief = text;
-        notify(`已导入《${f.name}》${text.length} 字 → 输入/原著.md`);
-        await reload();
-        try { if (typeof render === 'function') render(); enhance(); } catch (e) {}
-      } catch (e) { notify('导入失败：' + e.message); }
-    };
-    rd.onerror = () => notify('读取失败：' + f.name);
-    rd.readAsText(f, 'utf-8');
   });
 };
 

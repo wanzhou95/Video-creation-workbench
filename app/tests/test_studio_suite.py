@@ -20,7 +20,7 @@ def client(tmp_path, monkeypatch):
     assert c.post("/api/login", json={"username": "boss", "password": "boss-pass-1"}).status_code == 200
     assert c.post("/api/projects", json={"id": "manju_t", "title": "漫剧测试",
                                          "aspect": "9:16", "target_seconds": 90,
-                                         "form": "二维动态漫"}).status_code == 201
+                                         "form": "漫剧新流程"}).status_code == 201
     ep = root / "manju_t" / "剧集" / "EP001"; ep.mkdir(parents=True, exist_ok=True)
     (ep / "分镜.md").write_text(
         "# 分镜\n\n## SHOT-EP001-01 · 公路\n- 时长：5\n- 起点：公路\n- 动作：前行\n- 终点：远方\n",

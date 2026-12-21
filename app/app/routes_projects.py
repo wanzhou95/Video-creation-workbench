@@ -32,8 +32,10 @@ from . import nodes as node_layer
 from . import styles
 from . import pd_common, pd_segments  # 拆分7a/7b直引
 from .web_common import (ALLOWED_FORMS, ALLOWED_IMAGE_EXT, CANCEL_FORCE_SEC,
+    LEGACY_MANJU_FORMS,
     DocIn, MAX_UPLOAD_BYTES, PD_MODEL, PD_RESOLUTION, ProduceIn, ProjectIn,
-    ProjectPatch, _COMIC_KEYS, _JOB_CANCEL, _PRODUCT_KEYS, _TERMINAL,
+    ProjectPatch, _COMIC_KEYS, _JOB_CANCEL, _MANJU_NEW_KEYS, _PRODUCT_KEYS,
+    _TERMINAL,
     _acquire_lock, _auth_user, _can_access, _doc_path, _download_name,
     _lock_busy_error, _lock_holder, _meta, _node_call, _paid_allowed, _project,
     _project_lock_key, _prune_jobs, _release_lock, _require_paid, _visible_pids)
@@ -57,7 +59,7 @@ def _suggest_project_id(form: str = "") -> str:
     """默认项目 ID：<工作室前缀>_<日期>_<序号>，查 projects/ 全部目录避重（隔离下也撞不上他人项目）。"""
     f = form or ""
     prefix = "product" if any(k in f for k in _PRODUCT_KEYS) else \
-        "manju" if any(k in f for k in _COMIC_KEYS) else "minsu"
+        "manju" if any(k in f for k in _COMIC_KEYS + _MANJU_NEW_KEYS) else "minsu"
     base = f"{prefix}_{date.today():%Y%m%d}"
     taken = {d.name for d in settings.projects_root.iterdir()} \
         if settings.projects_root.exists() else set()
@@ -77,6 +79,10 @@ def suggest_project_id(form: str = ""):
 def create_project(body: ProjectIn, request: Request):
     """新建项目：vendor 的 project_tool.py init + EP001 骨架 + 实景目录。"""
     pid = body.id.strip()
+    if (body.form or "") in LEGACY_MANJU_FORMS:
+        raise HTTPException(400, "旧漫剧流程已下线：漫剧现在只有新五步，请用「漫剧新流程」类型新建")
+    if body.form and body.form not in ALLOWED_FORMS:
+        raise HTTPException(400, f"未知 form: {body.form}")
     if not _PROJECT_ID_RE.match(pid):
         raise HTTPException(400, "项目 ID 只能用英文/数字/下划线/短横线，且不能以符号开头")
     if (settings.projects_root / pid).exists():
@@ -101,6 +107,13 @@ def create_project(body: ProjectIn, request: Request):
             # 商品短剧默认画风：超写实真人剧（右上角可切换）
             styles.set_project_style(
                 p, style_id=styles.DEFAULT_PRODUCT_DRAMA_STYLE_ID)
+        if any(k in (body.form or "") for k in _MANJU_NEW_KEYS):
+            # 漫剧新项目进新五步；
+            # 手动时长默认空，留空按选中集实际（分集清单估算），不设默认秒数
+            p.set_manju_drama({"flow": "manju10",
+                               "target_seconds": body.target_seconds or None,
+                               "target_seconds_manual": bool(body.target_seconds),
+                               "selected_episodes": []})
     except FileExistsError:
         raise HTTPException(409, "项目已存在")
     except Exception as e:  # noqa: BLE001 —— init 失败原因（多为目录权限/名称非法）原样透出
@@ -112,13 +125,21 @@ def create_project(body: ProjectIn, request: Request):
 def patch_project(pid: str, body: ProjectPatch):
     """改项目基础信息：标题 / 画幅 / 目标时长 / 备注 / 工作室类型(form)。"""
     p = _project(pid)
-    if body.form is not None and body.form not in ALLOWED_FORMS:
+    if body.form is not None and body.form not in ALLOWED_FORMS \
+            and body.form != p.form():
+        # 存量旧 form 原样保留可改标题等；改成旧 form 或未知 form 一律拒绝
+        if body.form in LEGACY_MANJU_FORMS:
+            raise HTTPException(400, "旧漫剧流程已下线：不能改成旧漫剧类型，漫剧请用「漫剧新流程」")
         raise HTTPException(400, f"未知 form: {body.form}")
     # 显式传 target_seconds=null = 清空目标时长；未传该字段则保持不变
     p.update_basic(title=body.title, aspect=body.aspect, target_seconds=body.target_seconds,
                    note=body.note, form=body.form,
                    clear_target_seconds=("target_seconds" in body.model_fields_set
                                          and body.target_seconds is None))
+    if body.form and any(k in body.form for k in _MANJU_NEW_KEYS) \
+            and (p.manju_drama() or {}).get("flow") != "manju10":
+        # 显式把类型改成漫剧新流程才写新流程标识
+        p.set_manju_drama({"flow": "manju10", "selected_episodes": []})
     return _meta(p)
 
 
@@ -155,8 +176,10 @@ def _trash_item_meta(d: Path) -> dict | None:
     m = _TRASH_NAME_RE.match(d.name)
     pid = str(meta.get("id") or (m.group(1) if m else d.name))
     pd_cfg = cfg.get("product_drama") if isinstance(cfg.get("product_drama"), dict) else {}
+    mj_cfg = cfg.get("manju_drama") if isinstance(cfg.get("manju_drama"), dict) else {}
     return {"trash_id": d.name, "id": pid,
-            "form": str(cfg.get("form") or ""), "flow": str(pd_cfg.get("flow") or ""),
+            "form": str(cfg.get("form") or ""),
+            "flow": str(pd_cfg.get("flow") or mj_cfg.get("flow") or ""),
             "title": str(meta.get("title") or cfg.get("title") or pid),
             "owner": str(meta.get("owner") if meta.get("owner") is not None else cfg.get("owner") or ""),
             "deleted_by": str(meta.get("deleted_by") or ""),
@@ -277,9 +300,10 @@ def project_detail(pid: str):
 
 @router.put("/api/projects/{pid}/form")
 def set_project_form(pid: str, form: str):
-    """设置项目 form（二维动态漫 / 国漫二次元 / 实拍 / 水墨笔触 / Q版表达 等）。
-    漫剧 form 会自动触发 checker.py 的一致性强校验。"""
+    """设置项目 form（实拍 / 商品短剧 / 漫剧新流程 等）。旧漫剧 form 已下线。"""
     p = _project(pid)
+    if form in LEGACY_MANJU_FORMS:
+        raise HTTPException(400, "旧漫剧流程已下线：漫剧现在只有新五步，请用「漫剧新流程」")
     if form not in ALLOWED_FORMS:
         raise HTTPException(400, f"未知 form: {form}（合法值: {', '.join(ALLOWED_FORMS)}）")
     p.set_form(form)
@@ -544,6 +568,20 @@ def job_stream(jid: str, request: Request):
                                        "X-Accel-Buffering": "no"})
 
 
+def _cost_environment(request: Request) -> str:
+    """成本账本环境：APP_ENV 优先，未设按端口（8001 测试/8000 线上）。"""
+    if settings.app_env in ("dev", "online"):
+        return settings.app_env
+    port = request.url.port
+    return "dev" if port == 8001 else "online" if port == 8000 else ""
+
+
+def _cost_scope_label(title: str, pid: str) -> str:
+    """顶栏成本 label 带 ID，同名项目可区分（团2教训）。"""
+    return f"本项目成本（{title}（{pid}））" if title != pid \
+        else f"本项目成本（{pid}）"
+
+
 @router.get("/api/costs")
 def cost_dashboard(request: Request, pid: str | None = None,
                    days: int | None = None):
@@ -564,20 +602,41 @@ def cost_dashboard(request: Request, pid: str | None = None,
             raise HTTPException(404, "项目不存在")
         pids = {pid}
         title = pid
+        cfg = {}
         try:
             cfg = json.loads(real[pid].config_path.read_text(encoding="utf-8"))
             title = cfg.get("title") or pid
         except Exception:  # noqa: BLE001 标题读不到用 pid，不编造
             pass
         scope = {"type": "project", "pid": pid, "title": title,
-                 "label": f"本项目成本（{title}）"}
+                 "label": _cost_scope_label(title, pid)}
     else:
         pids = set(real) if visible is None else (set(real) & visible)
         scope = {"type": "all", "pid": None, "title": None,
                  "label": "全部项目成本合计"}
     agg = cost_ledger.project_costs(pids, days=days)
-    notes = ["按项目累计（不滚动）；pending 不计入总价；"
+    env = _cost_environment(request)
+    scope["environment"] = env
+    notes = ["账本为提交时估算价，实际扣费以平台流水为准",
+             "按项目累计（不滚动）；pending 不计入总价；"
              "文本按实际 token 估算（方舟 DeepSeek 高峰/空闲价，缓存命中按命中价、与未命中分开计）"]
+    if env == "dev":
+        notes.append("测试环境账本，与线上不互通（快照只同步项目文件，"
+                     "不复制账本；此处数字不是线上成本）")
+    if pid and agg["categories"]["video"]["count"]:
+        # ③坏/0段时视频费是历史累计：明示上下文，不隐藏不清零
+        try:
+            _form = str((cfg.get("creator_authority") or {})
+                        .get("production_profile", {})
+                        .get("choices", {}).get("form") or "")
+            if cfg.get("product_drama") or "商品" in _form:
+                _segs = pd_common.load_segments(
+                    real[pid].root, "EP001")["segments"]
+                if not _segs:
+                    notes.append("现行③解析 0 段：视频费用为历史生成累计"
+                                 "（含已保留/对不上段），不是当前⑤的费用")
+        except Exception:  # noqa: BLE001 段解析失败不阻断成本显示
+            pass
     if agg["categories"]["text"]["count"] == 0:
         notes.append("历史文本未入账（文本入账上线前的①②③费用无记录，不编造）")
     if agg["categories"]["text"]["unknown_price_calls"]:

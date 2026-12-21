@@ -30,9 +30,11 @@ def test_no_hardcoded_demo_data_in_runtime():
 
 def test_stage_pages_have_empty_states():
     html = (ROOT / "app/web/index.html").read_text(encoding="utf-8")
-    for marker in ["还没有分析与分集结果", "还没有剧本", "还没有视觉设定",
-                   "还没有分镜", "还没有视频提示词", "realDoc('项目开发/creative-brief.md')"]:
+    # 旧漫剧②分析分集页已下线；民宿共用阶段页空状态保留
+    for marker in ["还没有剧本", "还没有视觉设定",
+                   "还没有分镜", "还没有视频提示词"]:
         assert marker in html, marker
+    assert "还没有分析与分集结果" not in html
 
 
 def test_motions_parsed_from_real_doc():

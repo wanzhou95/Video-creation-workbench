@@ -136,7 +136,7 @@ def env(tmp_path, monkeypatch):
                                       "password": "boss-pass-3"}).status_code == 200
     assert c.post("/api/projects", json={"id": "manju_c", "title": "漫剧C",
                                          "aspect": "9:16", "target_seconds": 90,
-                                         "form": "二维动态漫"}).status_code == 201
+                                         "form": "漫剧新流程"}).status_code == 201
     proj = root / "manju_c"
     (proj / "输入").mkdir(exist_ok=True)
     (proj / "输入" / "原著.md").write_text("第一章。", encoding="utf-8")

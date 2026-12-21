@@ -1677,7 +1677,7 @@ async function bindProductDrama(root) {
       const isMuse = META.generation_suite === 'muse';
       box.innerHTML =
         `<div class="hint">${isMuse ? 'Muse 半自动 ¥0（目标模型 ' + esc(d.model_label) + ' 仅作段提示词规格）' : '模型 ' + esc(d.model_label)} · ${d.resolution} · 共 ${d.segments.length} 段 / ${d.total_seconds}s · ` +
-        (isMuse ? '建任务巡检生成，不计费' : `可生成段预览总价 ¥${d.preview_total_cost}${d.price_estimated ? '（估算）' : ''}`) +
+        (isMuse ? '建任务巡检生成，不计费' : `生成缺失 ${d.missing_count ?? 0} 段预览 ¥${d.preview_missing_cost ?? 0}${d.price_estimated ? '（估算）' : ''} · 全部可生成段对照 ¥${d.preview_total_cost}`) +
         '<span data-seg-batch>' + esc(segBatchText(d)) + '</span>' +
         (d.errors && d.errors.length ? `<br><span style="color:#ff8a8e">格式问题（来源③视频提示词.md，共 ${d.segments.length} 段/${d.total_seconds}s，与③横幅同源）：${esc(d.errors.slice(0, 5).join('；'))}</span> <button class="btn btn-ghost btn-sm" id="pdRepairFormat5">一键修复格式（去重/摘未引用/重排）</button>` : '') + '</div>' +
         segToolbarHtml(d.segments,
@@ -1687,9 +1687,15 @@ async function bindProductDrama(root) {
           '>' + pdResolutionOptions(d) + '</select></label>' +
           (isMuse ? '<span class="hint">Muse ¥0 固定档位</span>' : '') +
           '<button class="btn btn-primary btn-sm" id="pdGenAll"' +
-          (((d.running_segments || []).length || (d.unknown_segments || []).length) ? ' disabled title="已有段在生成中，不要重复提交"' : '') +
-          '>' + ((d.running_segments || []).length ? '⏳ 生成中…' : '一键生成全部') +
-          (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_total_cost}）`) + '</button>' +
+          (((d.running_segments || []).length || (d.unknown_segments || []).length)
+            ? ' disabled title="已有段在生成中，不要重复提交"'
+            : (d.segments.length && d.segments.every(s => (s.versions || []).length)
+              ? ' disabled title="全部段都已有版本，无需生成；单段可点重新生成"' : '')) +
+          '>' + ((d.running_segments || []).length ? '⏳ 生成中…'
+            : (d.segments.length && d.segments.every(s => (s.versions || []).length)
+              ? '全部已生成'
+              : `生成缺失${d.missing_count ?? 0}段` +
+                (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_missing_cost ?? 0}）`))) + '</button>' +
           ((d.batch_job && ['queued', 'running'].includes(d.batch_job.status))
             ? '<button class="btn btn-ghost btn-sm" id="pdCancelBatch"' +
               (d.batch_job.cancel_requested ? ' disabled title="取消中：当前段轮询到终态后批次停止"' : '') +
@@ -1829,7 +1835,7 @@ async function bindProductDrama(root) {
           return showPrereqDialog({ studio: 'product', step: 4, stepLabel: '④设定图',
             msg: '所有段都缺设定图（' + listSummaryText(missNames, '张') + '）：先去④设定图补齐，再回来一键生成。' });
         }
-        const skippedN = d.segments.length - runnable.length;
+        const skippedN = d.segments.length - (d.missing_count ?? runnable.length);
         const comp5 = d.completeness || {};
         const dupSegs = d.segments.filter(s => s.duplicate_body || s.duplicate_dialogue);
         const speechSegs = d.segments.filter(s =>
@@ -1860,10 +1866,10 @@ async function bindProductDrama(root) {
           (mountSegs.length
             ? '\n⚠ ' + mountSegs.length + ' 段出镜漏挂（不阻断生成，脸可能不一致；可先回③一键补挂）' : '');
         if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-          rows: [{ label: '范围', value: 'API 套一键生成全部可生成段' +
-              (skippedN ? '（' + skippedN + ' 段缺图/超限/段时长超限/时长不一致将跳过不扣费）' : '') },
+          rows: [{ label: '范围', value: 'API 套生成缺失 ' + (d.missing_count ?? 0) + ' 段' +
+              (skippedN ? '（其余 ' + skippedN + ' 段已生成/缺图/超限/段时长超限/时长不一致，不跑不扣费）' : '') },
             { label: '模型', value: d.model_label + ' · ' + d.resolution },
-            { label: '预览总价', value: '¥' + d.preview_total_cost, tone: 'cost' }],
+            { label: '预览总价', value: '¥' + (d.preview_missing_cost ?? 0) + '（估算，实际扣费以平台流水为准）', tone: 'cost' }],
           message: batchWarn.trim() }))) return;
         if (isMuse && batchWarn && !(await appConfirm({ icon: '⚠', title: '漏挂/超限提示',
           okText: '照常建任务', cancelText: '先处理',
