@@ -292,6 +292,15 @@ def minsu_page():
     return FileResponse(WEB / "index.html", media_type="text/html")
 
 
+@router.get("/manju")
+@router.get("/manju/")
+def manju_page():
+    """漫剧独立路由：返回与主页面同一 index.html，前端按 pathname 进
+    manju 模式（只保留漫剧新流程项目）。登录态/账号隔离与主页面共用，
+    未登录时页面壳照常下发、API 401 弹应用内登录卡（与 / 一致）。"""
+    return FileResponse(WEB / "index.html", media_type="text/html")
+
+
 @router.get("/video")
 @router.get("/video/")
 def video_page_route():

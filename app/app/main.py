@@ -44,6 +44,9 @@ from .routes_projects import (projects, _suggest_project_id, suggest_project_id,
 from . import routes_nodes
 from .routes_nodes import (NodeTextIn, NodeShotIn, NodeSuiteIn, NodeGenerateIn, get_nodes, put_node_text, put_node_shot, put_node_suite, upload_node_asset, get_node_asset_file, node_generate, get_muse_tasks, get_muse_next_batch, get_muse_task, get_stage_task, muse_task_action, regen_downstream, SceneAutofillIn, post_scene_autofill, get_scene_autofill, StyleIn, get_project_style, put_project_style, post_style_detect, get_style_detect, get_canvas, CanvasLayoutIn, put_canvas_layout, CanvasGenerateIn, canvas_generate, MuseAutoIn, _muse_auto_payload, get_muse_auto, put_muse_auto, CharacterIn, get_characters, put_character, lock_node_asset, node_select_version, AssetRegenIn, regenerate_node_asset, SegmentIn, DialogueIn, get_video_tree, create_video_segment, import_video_segment, select_video_segment, put_episode_suite, export_episode_muse, keyframe_segment, get_dialogue_track, put_dialogue_track, export_dubbing_track, MaterialRefIn, TrashIn, get_all_materials, get_materials, upload_materials, reference_material, preview_reference_material, get_trash, delete_to_trash, restore_trash)
 
+# 漫剧新流程 router（第1a步）：①原著来源/分集规划，零费用系统计算
+from . import routes_manju
+
 # 创作页 router（第 6e 步）：同名属性保留，残余裸名调用/test 引用不变
 from . import routes_creation
 from .routes_creation import (get_capabilities, CreatePreviewIn, create_video_models, create_video_preview, create_video_records, create_video_create, _gate_creation_record, create_video_confirm, create_video_retry, CreateRegenerateIn, create_video_regenerate, create_video_delete, create_video_file, CreateImagePreviewIn, create_image_models, create_image_preview, create_image_create, create_attach_options, AttachIn, create_record_attach)
@@ -70,7 +73,8 @@ async def basic_auth(request, call_next):
     path = request.url.path
     if path in ("/api/session", "/api/login", "/api/health") or path.startswith("/static/") \
             or path.endswith((".html", ".js", ".css", ".svg", ".ico", ".png", ".jpg")) \
-            or path in ("/", "/short", "/short/", "/minsu", "/minsu/", "/video", "/video/"):
+            or path in ("/", "/short", "/short/", "/minsu", "/minsu/",
+                        "/manju", "/manju/", "/video", "/video/"):
         return await call_next(request)
     user = _auth_user(request)
     if user:
@@ -111,6 +115,10 @@ app.include_router(routes_nodes.router)
 
 # 商品短剧路由已全部搬 routes_pd（6b 两刀），include 位置即原注册顺序
 app.include_router(routes_pd.router)
+
+
+# 漫剧新流程路由（第1a步）：注册在商品短剧之后、创作页之前
+app.include_router(routes_manju.router)
 
 
 # 创作页路由已搬 routes_creation（6e），include 位置即原注册顺序

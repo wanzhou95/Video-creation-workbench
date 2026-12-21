@@ -35,14 +35,22 @@ WEB = APP_DIR / "web"                                      # 前端静态目录�
 EP_DOCS = ("原剧本.md", "剧本.md", "视觉设定.md", "分镜.md", "图片提示词.md", "视频提示词.md", "剪辑单.md")
 INPUT_DOCS = {"卖点": "输入/卖点.md", "场景登记": "输入/场景登记.md", "原著": "输入/原著.md"}
 
+# 旧漫剧 form（七步流程）：2026-12-22 下线，只作存量识别，不再允许新建/改型
+LEGACY_MANJU_FORMS = (
+    "二维动态漫", "风格化三维", "水墨笔触", "Q版表达", "Q 版表达", "国漫二次元",
+    "motion_comic", "2d_dynamic_comic", "ink_wash", "chibi", "guoman", "anime", "2d_anime",
+)
 # 项目 form 合法值（决定项目归属哪个工作室）
 ALLOWED_FORMS = (
-    "实拍", "二维动态漫", "风格化三维", "水墨笔触", "Q版表达", "Q 版表达", "国漫二次元",
-    "live_action", "motion_comic", "2d_dynamic_comic", "ink_wash", "chibi", "guoman", "anime", "2d_anime",
+    "实拍", "live_action",
     "商品短剧", "商品广告", "电商短剧", "ad_short", "product_drama",
+    "漫剧新流程", "manju_drama",
 )
 _COMIC_KEYS = ("二维动态漫", "国漫二次元", "Q版", "Q 版", "动态漫", "motion_comic", "2d_dynamic_comic", "guoman", "comic", "anime")
 _PRODUCT_KEYS = ("商品短剧", "商品广告", "电商短剧", "ad_short", "product_drama")
+# 漫剧 form：新建据此写 manju_drama.flow="manju10" 进新五步；
+# 旧 form 项目已删除/下线，无标记项目只给下线提示。
+_MANJU_NEW_KEYS = ("漫剧新流程", "manju_drama")
 
 # 实景照片上传限制：格式白名单 + 单张大小上限（边界防护，防呆不防库）
 ALLOWED_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
@@ -414,6 +422,7 @@ def _meta(p: Project, light: bool = False) -> dict:
         "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员
         "form": p.form(),
         "product_drama": p.product_drama(),
+        "manju_drama": p.manju_drama(),
         "style": {} if light else styles.style_payload(p, ep),
         "stage_stale": {} if light else node_layer.stage_stale_map(p, ep),
         # 商品短剧④⑤过期（④按设定图内容指纹、⑤按成片时间）：步骤条黄点同源，

@@ -79,8 +79,18 @@
           const it = _PROJECTS_CACHE.find(x => x.id === pid);
           return it ? studioOfForm(it.form) : null;   // null = 缓存里没有该项目
         };
-        const urlPidOk = urlPid && (urlStudio ? urlStudio === id : studioOfPid(urlPid) === id);
-        const rememberedOk = rememberedPid && (!studioOfPid(rememberedPid) || studioOfPid(rememberedPid) === id);
+        // 单独入口（/short /minsu /manju）只认本入口项目：如 /manju 记忆里
+        // 是旧漫剧项目也不直进，回选择器（只列新流程项目）
+        const modeOk = pid => {
+          const it = _PROJECTS_CACHE.find(x => x.id === pid);
+          if (id === 'manju' && it) return isManju10Project(it);  // 旧漫剧不直进
+          if (!STUDIO_MODE) return true;
+          return !!(it && studioModeProject(it));
+        };
+        const urlPidOk = urlPid && modeOk(urlPid) &&
+          (urlStudio ? urlStudio === id : studioOfPid(urlPid) === id);
+        const rememberedOk = rememberedPid && modeOk(rememberedPid) &&
+          (!studioOfPid(rememberedPid) || studioOfPid(rememberedPid) === id);
 
         if (skipPick) {
           // 选完项目后自动进 — 跳过拦截，直接走后面
@@ -213,17 +223,23 @@
       const step = state.step[k] || 1;
       const p = PROJ[k];
       const drama10 = k === 'product' && typeof isDrama10 === 'function' && isDrama10();
-      const steps = drama10 ? PD_STEPS : k === 'minsu' ? M_STEPS : k === 'manju' ? J_STEPS : P_STEPS;
+      const manju10 = k === 'manju' && typeof isManju10 === 'function' && isManju10();
+      const steps = drama10 ? PD_STEPS : k === 'manju' ? MANJU_STEPS : k === 'minsu' ? M_STEPS : P_STEPS;
       let h = studioHead(k, steps, step);
-      if (drama10) {
+      if (k === 'manju' && !manju10) {
+        h += sManjuLegacyRemoved(p);  // 旧漫剧已下线：只给提示，不渲染旧七步
+      } else if (manju10) {
+        if (step === 1) h += s1ManjuNew(p);
+        else h += sManjuPending(p, step);
+      } else if (drama10) {
         if (step === 1) h += s1Drama(p);
         if (step === 2) h += s2Drama(p);
         if (step === 3) h += s3Drama(p);
         if (step === 4) h += s4Drama(p);
         if (step === 5) h += s5Drama(p);
       } else {
-      if (step === 1) h += k === 'minsu' ? s1Minsu(p) : k === 'product' ? s1Product(p) : s1Manju(p);
-      if (step === 2) h += k === 'minsu' ? s2Minsu(p) : k === 'product' ? s2Product(p) : s2Manju(p);
+      if (step === 1) h += k === 'minsu' ? s1Minsu(p) : s1Product(p);
+      if (step === 2) h += k === 'minsu' ? s2Minsu(p) : s2Product(p);
       if (step === 3) h += s3Script(p);
       if (step === 4) h += s4Look(p);
       if (step === 5) h += s5Board(p);
@@ -350,6 +366,55 @@ window.minsuLanding = minsuLanding;  // account段登录落地裸名调用
 
 
 
+/* /manju 壳：同主页面顶栏/账号/样式，左导航与移动 tab 只留项目列表+漫剧。 */
+function applyManjuChrome() {
+  if (!MANJU_MODE) return;
+  document.title = '漫剧工作室';
+  document.body.classList.add('manju-mode');
+  const logoTxt = document.querySelector('.logo .txt');
+  if (logoTxt) logoTxt.textContent = '漫剧工作室';
+  document.querySelectorAll('.nav-item').forEach(n => {
+    if (!['projects', 'manju'].includes(n.dataset.nav)) n.style.display = 'none';
+  });
+  document.querySelectorAll('.sidebar .nav-sep').forEach(n => { n.style.display = 'none'; });
+  const tabs = document.querySelector('.tabbar .tabs');
+  if (tabs && !tabs.querySelector('[data-manju-tab]')) {
+    tabs.querySelectorAll('.tab').forEach(t => { t.style.display = 'none'; });
+    [['projects', '项目'], ['manju', '漫剧']].forEach(([nav, label]) => {
+      const t = document.createElement('div');
+      t.className = 'tab'; t.dataset.nav = nav; t.dataset.manjuTab = '1';
+      t.innerHTML = '<span class="ti">🎭</span>' + label;
+      t.addEventListener('click', () => showPage(nav));
+      tabs.appendChild(t);
+    });
+  }
+  document.querySelectorAll('.page').forEach(pg =>
+    pg.classList.toggle('active', pg.id === 'page-projects'));
+}
+/* /manju 落地：URL 带漫剧新流程项目直进五步；否则（含新账号空列表、
+   旧漫剧项目）进项目列表。未登录 api 401 弹登录卡，登录后会再调一次。 */
+async function manjuLanding() {
+  if (!MANJU_MODE) return;
+  applyManjuChrome();
+  try {
+    const list = (await api('/api/projects')) || [];
+    _PROJECTS_CACHE = list; window.__PROJECTS__ = list;
+    const pid = new URLSearchParams(location.search).get('pid');
+    const proj = pid && list.find(x => x.id === pid);
+    if (proj && isManju10Project(proj)) {
+      if (PID && pid !== PID) { _pdDocEdit = null; _nodeTextEdit = null; }
+      PID = pid;
+      if (typeof state !== 'undefined' && state.projects) state.projects.manju = pid;
+      await reload();
+      showPage('manju', { _skipPick: true });
+      return;
+    }
+  } catch (e) { /* 401 已弹登录卡；其余错误在项目列表页如实显示加载失败 */ }
+  showPage('projects');
+}
+window.__manjuLanding = manjuLanding;
+window.manjuLanding = manjuLanding;  // account段登录落地裸名调用
+
 // 暴露给原型的 onclick（拼接/批量按钮动态注入，onclick 字符串引用 window.*）
 bindAccountAvatar();   // 页面加载即绑头像，不依赖选项目/登录态
 initCreateVideo();     // 创作页控件页面加载即绑，不依赖选项目/模型接口成功
@@ -359,3 +424,4 @@ window.renderProducePanel = renderProducePanel;
 if (VIDEO_MODE) videoLanding();
 else if (SHORT_MODE) shortLanding();
 else if (MINSU_MODE) minsuLanding();
+else if (MANJU_MODE) manjuLanding();

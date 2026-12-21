@@ -52,7 +52,7 @@ def test_product_old_docs(tmp_path, monkeypatch):
 
 
 def test_manju_docs(tmp_path, monkeypatch):
-    agg = nodes.aggregate(_proj(tmp_path, monkeypatch, "二维动态漫"))
+    agg = nodes.aggregate(_proj(tmp_path, monkeypatch, "漫剧新流程"))
     assert agg["flow"]["studio_label"] == "漫剧工作室"
     assert _docs(agg)[:2] == [("②", "原著分析.md", "novel-analyze"),
                               ("②", "分集大纲.md", "develop")]

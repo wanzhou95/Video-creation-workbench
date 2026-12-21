@@ -43,7 +43,7 @@ input,textarea,select{font-family:inherit}
 .nav-item .nav-open{margin-left:auto;color:var(--txt2);text-decoration:none;font-size:12px;line-height:1;padding:3px 5px;border-radius:6px;flex:0 0 auto}
 .nav-item .badge + .nav-open{margin-left:2px}
 .nav-item .nav-open:hover{color:#fff;background:rgba(255,255,255,.12)}
-body.short-mode .nav-open,body.minsu-mode .nav-open{display:none}
+body.short-mode .nav-open,body.minsu-mode .nav-open,body.manju-mode .nav-open{display:none}
 .nav-item .badge.hot{background:var(--red)}
 .nav-sep{margin:12px 12px 5px;font-size:11px;color:var(--txt3);letter-spacing:.5px}
 .avatar{width:26px;height:26px;border-radius:50%;background:var(--grad);flex:0 0 26px;display:grid;place-items:center;font-size:12px;color:#fff}
@@ -597,7 +597,7 @@ body.video-mode input[type=file]:disabled::file-selector-button{opacity:.45;curs
     <div class="nav-item" data-nav="assets"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2h6A2.5 2.5 0 0 1 20 9.5v7A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/></svg></span><span class="lbl">我的创作</span></div>
     <div class="nav-sep">工作室</div>
     <div class="nav-item" data-nav="minsu"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 11l8-6.5 8 6.5v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M10 21v-6h4v6"/></svg></span><span class="lbl">民宿工作室</span><a class="nav-open" href="/minsu" target="_blank" rel="noopener" title="单独打开民宿工作室（新标签页）" onclick="event.stopPropagation()">↗</a></div>
-    <div class="nav-item" data-nav="manju"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="5" width="17" height="14" rx="2.2"/><path d="M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4"/></svg></span><span class="lbl">漫剧工作室</span><span class="badge new">New</span></div>
+    <div class="nav-item" data-nav="manju"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="5" width="17" height="14" rx="2.2"/><path d="M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4"/></svg></span><span class="lbl">漫剧工作室</span><span class="badge new">New</span><a class="nav-open" href="/manju" target="_blank" rel="noopener" title="单独打开漫剧工作室（新标签页）" onclick="event.stopPropagation()">↗</a></div>
     <div class="nav-sep">对话</div>
     <div class="nav-item" data-nav="history"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="8"/><path d="M12 7.8V12l3 1.8"/></svg></span><span class="lbl">历史项目</span></div>
     <div class="sidebar-foot" style="margin-top:auto;display:flex;align-items:center;gap:9px;padding:10px 10px">
@@ -665,7 +665,7 @@ body.video-mode input[type=file]:disabled::file-selector-button{opacity:.45;curs
           <div class="skill" data-nav="manju"><span class="slash">/</span>漫剧全流程</div>
           <div class="skill" data-nav="minsu" onclick="jump('minsu',2)"><span class="slash">/</span>实景场景登记</div>
           <div class="skill" data-nav="minsu" onclick="jump('minsu',5)"><span class="slash">/</span>分镜脚本</div>
-          <div class="skill" data-nav="manju" onclick="jump('manju',2)"><span class="slash">/</span>原著分集</div>
+          <div class="skill" data-nav="manju" onclick="jump('manju',1)"><span class="slash">/</span>原著来源</div>
           <div class="skill" onclick="toast('12 个技能固定接入，不做插拔；换技能改代码')">12 个技能</div>
         </div>
 
@@ -676,7 +676,7 @@ body.video-mode input[type=file]:disabled::file-selector-button{opacity:.45;curs
             <span class="pill">工作室</span>
             <div class="txt">
               <h3>漫剧工作室</h3>
-              <p>原著 → 分集 → 剧本 → 视觉设定 → 分镜 → 提示词 → 成片</p>
+              <p>原著来源 → 改编剧本 → 段提示词 → 设定图 → 逐段生成</p>
             </div>
           </div>
           <div class="bcard-sm" data-nav="minsu">
@@ -1013,7 +1013,6 @@ window.closeGate = function(){ $('#gateModal').classList.remove('on'); };
    6. 路由
    ========================================================= */
 const M_STEPS = ['项目','场景登记','剧本','视觉设定','分镜','提示词','生产剪辑'];
-const J_STEPS = ['原著','分析分集','剧本','视觉设定','分镜','提示词','生产剪辑'];
 
 function showPage(id){
   state.page = id;
@@ -1045,7 +1044,7 @@ function render(){
 window.jump = function(k, step){
   // 步骤不设门禁：任意一步可直接打开看面板/已有内容/空状态；
   // 只在点生成时校验前置内容，缺什么提示去对应步骤补（adapter checkStagePrereq）。
-  const maxStep = (k==='product' && typeof isDrama10==='function' && isDrama10()) ? 5 : 7;
+  const maxStep = (k==='manju' || (k==='product' && typeof isDrama10==='function' && isDrama10())) ? 5 : 7;
   step = Math.min(maxStep, Math.max(1, step || 1));
   showPage(k); state.step[k]=step; render();
 };
@@ -1062,7 +1061,11 @@ function studioHead(k, steps, step){
   // 步骤不设门禁：每一步都可点开；✓ 只表示该步已有产物，生成时才校验前置
   const has = name => !!(realDoc(name) && realDoc(name).trim().length > 10);
   const pdDone = (window.__REAL__ && window.__REAL__.meta && window.__REAL__.meta.pd_step_done) || {};
-  const done = (k==='product' && isDrama10())
+  const done = k==='manju'
+    ? [!!(window.__REAL__ && window.__REAL__.meta && window.__REAL__.meta.manju_drama &&
+         (window.__REAL__.meta.manju_drama.selected_episodes || []).length),
+       false, false, false, false]
+    : (k==='product' && isDrama10())
     ? [has('原剧本.md'), has('剧本.md'), has('视频提示词.md'), !!pdDone['4'], !!pdDone['5']]
     : k==='minsu'
     ? [!!(p.brief && p.brief.trim()), has('场景登记'), has('剧本.md'), has('视觉设定.md'),
@@ -1109,17 +1112,22 @@ function paintStudio(k){
   const step = state.step[k];
   const p = PROJ[k];
   const drama10 = k==='product' && isDrama10();
-  const steps = drama10 ? PD_STEPS : k==='minsu'?M_STEPS:(k==='product'&&window.P_STEPS)?window.P_STEPS:J_STEPS;
+  const steps = drama10 ? PD_STEPS : k==='minsu'?M_STEPS:(window.P_STEPS||M_STEPS);
   let h = studioHead(k, steps, step);
-  if(drama10){
+  if(k==='manju'){
+    // 漫剧只有新五步（adapter-init 的 paintStudio 接管）；此处兜底不渲染旧七步
+    h += (typeof isManju10==='function' && isManju10())
+      ? (step===1 ? s1ManjuNew(p) : sManjuPending(p, step))
+      : sManjuLegacyRemoved(p);
+  } else if(drama10){
     if(step===1) h += s1Drama(p);
     if(step===2) h += s2Drama(p);
     if(step===3) h += s3Drama(p);
     if(step===4) h += s4Drama(p);
     if(step===5) h += s5Drama(p);
   } else {
-  if(step===1) h += k==='minsu' ? s1Minsu(p) : k==='product' ? s1Product(p) : s1Manju(p);
-  if(step===2) h += k==='minsu' ? s2Minsu(p) : k==='product' ? s2Product(p) : s2Manju(p);
+  if(step===1) h += k==='minsu' ? s1Minsu(p) : s1Product(p);
+  if(step===2) h += k==='minsu' ? s2Minsu(p) : s2Product(p);
   if(step===3) h += s3Script(p);
   if(step===4) h += s4Look(p);
   if(step===5) h += s5Board(p);
@@ -1259,20 +1267,6 @@ function s1Minsu(p){
     '<div class="kv"><span class="k">卖点状态</span><span class="v">'+(p.brief? '已填写 '+p.brief.length+' 字':'未填写')+'</span></div></div></aside></div>';
   return h;
 }
-function s1Manju(p){
-  let h = '<div class="ws"><div class="ws-main">';
-  h += '<div class="panel-box"><h3>① 原著 / 点子 <span class="r">$short-drama-novel-analyze</span></h3>'+
-    '<div class="field-label">原著或一句话点子</div>'+
-    '<textarea class="input" id="novelInput" placeholder="粘贴原著正文或一句话点子，输入即自动保存到 输入/原著.md" style="min-height:140px">'+esc(p.brief)+'</textarea>'+
-    '<div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="__uploadNovel()">导入原著文件（txt / md）</button>'+
-    '<button class="btn btn-primary" onclick="window.__novelNext?__novelNext():jump(\'manju\',2)">快评并分集 →</button>'+
-    '<span class="hint" id="novelSaveState" style="margin:0">自动保存</span></div>'+
-    '<div class="hint" style="margin-top:8px">有原著先快评："值不值得拆、怎么切集"；没有原著就从一句话点子起，走 develop 的题材钩子手册。粘贴内容自动保存，切换步骤/刷新不丢。</div></div>';
-  h += '<div class="panel-box"><h3>项目结构</h3><div class="tree">'+esc((p.meta.name||'项目')+'/\n├─ 输入/ 小说.txt  对标/\n├─ 分集地图.md        ← develop\n└─ EP001/\n   ├─ 剧本.md 视觉设定.md 分镜.md\n   ├─ 图片提示词.md 视频提示词.md\n   ├─ 剪辑单.md\n   └─ 制作成果/')+'</div></div>';
-  h += '</div><aside class="ws-side">'+skillCard('novel-analyze','抽样快评','章节索引 · 节奏分析 · 分集建议')+'</aside></div>';
-  return h;
-}
-
 /* ---------- S1 商品短剧：商品图 + 卖点（专属面板，不复用漫剧原著面板） ---------- */
 function s1Product(p){
   let h = '<div class="ws"><div class="ws-main">';
@@ -1356,33 +1350,6 @@ function s2Minsu(p){
     '<div class="chk"><span class="s p">1</span>剧本场景标题用地点原话</div>'+
     '<div class="chk"><span class="s p">2</span>该地点镜头首帧必须绑 REF-SCENE-*</div>'+
     '<div class="chk"><span class="s p">3</span>衍生机位原样带锚点短语</div></div></aside></div>';
-  return h;
-}
-function s2Manju(p){
-  const triage = realDoc('项目开发/source-analysis/triage.md');
-  const brief = realDoc('项目开发/creative-brief.md');
-  let h = '<div class="ws"><div class="ws-main">';
-  if(!triage && !brief){
-    h += emptyStage('还没有分析与分集结果',
-      '本页只显示当前项目的真实产物（项目开发/source-analysis/triage.md 与 creative-brief.md）。'+
-      (p.brief ? '原著已保存 '+p.brief.length+' 字，点右上角「生成分集」跑 novel-analyze → develop。' : '先回①粘贴或导入原著，再生成分集。'),
-      '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',1)">去①填原著</button>'+
-      '<button class="btn btn-primary btn-sm" onclick="var b=document.getElementById(\'genBtn\'); if(b) b.click(); else toast(\'右上角生成按钮未就绪，先选项目\')">生成分集</button>');
-  } else {
-    if(triage) h += '<div class="panel-box"><h3>② 原著快评 <span class="r">triage.md</span></h3><div class="md">'+esc(docExcerpt(triage,18))+'</div></div>';
-    if(brief) h += '<div class="panel-box"><h3>分集大纲 <span class="r">creative-brief.md</span></h3><div class="md">'+esc(docExcerpt(brief,22))+'</div></div>';
-    const gaps = [];
-    if(!p.chars.length) gaps.push('人物三视图（视觉设定阶段生成）');
-    if(!p.refs.length) gaps.push('场景锚点图（视觉设定/场景登记）');
-    if(!p.props.length) gaps.push('道具设定（视觉设定阶段生成）');
-    h += '<div class="panel-box"><h3>资产状态（来自真实文档）</h3>'+
-      '<div class="kv"><span class="k">人物</span><span class="v">'+(p.chars.length? esc(p.chars.map(c=>c.name).join(' / ')) : '未生成')+'</span></div>'+
-      '<div class="kv"><span class="k">场景</span><span class="v">'+(p.refs.length? esc(p.refs.map(r=>r.place).join(' / ')) : '未登记')+'</span></div>'+
-      '<div class="kv"><span class="k">道具</span><span class="v">'+(p.props.length? esc(p.props.map(x=>x.name).join(' / ')) : '未生成')+'</span></div>'+
-      (gaps.length? '<div class="hint" style="margin-top:8px">待补：'+esc(gaps.join('；'))+'</div>' : '')+'</div>';
-    h += '<div class="btn-row"><button class="btn btn-primary" onclick="jump(\'manju\',3)">去写第 1 集剧本 →</button></div>';
-  }
-  h += '</div><aside class="ws-side">'+skillCard('develop', (triage||brief)?'已产出':'未生成','核心矛盾 · 集尾钩子 · 导演阐述')+'</aside></div>';
   return h;
 }
 /* ---------- S3 剧本.md ---------- */
@@ -1920,6 +1887,7 @@ window.P = P; window.state = state; window.PROJ = PROJ; window.MODELS = MODELS;
 <script src="adapter-pd-steps.js?v=20261221-dur"></script>
 <script src="adapter-parse-load.js?v=20261221-dur"></script>
 <script src="adapter-scenes-boot.js?v=20261221-dur"></script>
+<script src="adapter-manju.js?v=20261221-manju1a"></script>
 <script src="adapter-init.js?v=20261221-dur"></script>
 <script src="canvas3.js?v=20261221-dur"></script>
 </body>

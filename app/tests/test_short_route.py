@@ -62,7 +62,7 @@ def test_short_mode_markers_and_guard():
     assert "if (!['projects', 'product'].includes(n.dataset.nav)) n.style.display = 'none';" in ADAPTER
     # 落地：drama10 项目直进五步，否则项目列表；登录成功重新落地
     assert "async function shortLanding()" in ADAPTER
-    assert "else if (SHORT_MODE) shortLanding(); else if (MINSU_MODE) minsuLanding(); else reload();" in ADAPTER
+    assert "else if (SHORT_MODE) shortLanding(); else if (MINSU_MODE) minsuLanding(); else if (MANJU_MODE) manjuLanding(); else reload();" in ADAPTER
     assert "else if (SHORT_MODE) shortLanding();\nelse if (MINSU_MODE) minsuLanding();\n" in ADAPTER
 
 

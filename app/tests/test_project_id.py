@@ -22,12 +22,12 @@ def client(tmp_path, monkeypatch):
 
 
 def test_suggest_id_avoids_existing(client):
-    r = client.get("/api/projects/suggest-id", params={"form": "二维动态漫"})
+    r = client.get("/api/projects/suggest-id", params={"form": "漫剧新流程"})
     assert r.status_code == 200
     first = r.json()["id"]
     assert re.fullmatch(r"manju_\d{8}_1", first)
     assert client.post("/api/projects", json={"id": first, "title": "一"}).status_code == 201
-    second = client.get("/api/projects/suggest-id", params={"form": "二维动态漫"}).json()["id"]
+    second = client.get("/api/projects/suggest-id", params={"form": "漫剧新流程"}).json()["id"]
     assert second != first and second.endswith("_2")
     assert client.get("/api/projects/suggest-id", params={"form": "商品短剧"}).json()["id"].startswith("product_")
     assert client.get("/api/projects/suggest-id", params={"form": "实拍"}).json()["id"].startswith("minsu_")

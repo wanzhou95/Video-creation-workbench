@@ -214,8 +214,6 @@ async function openStylePicker() {
 /** 每个 tab 各自的 step→stage 映射：product 多了 product-analyze(step1) + develop(step2)。 */
 const STEP_STAGE = {
   minsu: { 3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'], 6: ['video-prompts', '视频提示词.md', '视频提示词'] },
-  manju: { 1: ['novel-analyze', '项目开发/source-analysis/triage.md', '原著分析'], 2: ['develop', '项目开发/creative-brief.md', '分集'],
-           3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'], 6: ['video-prompts', '视频提示词.md', '视频提示词'] },
   product: { 1: ['product-analyze', '项目开发/product-brief.md', '商品剧情分析'], 2: ['develop', '项目开发/creative-brief.md', '分集'],
              3: ['write', '剧本.md', '剧本'], 4: ['assets', '视觉设定.md', '视觉设定'], 5: ['storyboard', '分镜.md', '分镜'], 6: ['video-prompts', '视频提示词.md', '视频提示词'] },
 };
@@ -230,6 +228,7 @@ function curStageConf() {
              2: ['product-implant', '剧本.md', '植入版剧本'],
              3: ['segment-prompts', '视频提示词.md', '段提示词'] }[step];
   }
+  if (curPage === 'manju') return undefined;  // 漫剧新五步不走旧阶段生成按钮
   return (STEP_STAGE[curPage] || STEP_STAGE.minsu)[step];
 }
 
@@ -986,59 +985,6 @@ async function runStage(stage, label, btn, opts) {
     if (stream) try { stream.close(); } catch (_) {}
   }
   return true;
-}
-
-/* ---------------- 原著输入持久化（漫剧 step1） ---------------- */
-/** 粘贴即存：localStorage 草稿兜底 + 防抖写 输入/原著.md；进入页面回填（草稿优先于服务器旧值）。 */
-function bindNovel(root) {
-  const curStep = (typeof state !== 'undefined' && state.step) ? (state.step.manju || 1) : 1;
-  if (curStep !== 1 || !PID) return;
-  const ta = root.querySelector('#novelInput') || root.querySelector('textarea.input');
-  if (!ta || ta.dataset.wiredNovel === PID) return;
-  ta.dataset.wiredNovel = PID;
-  const key = 'novelDraft:' + PID;
-  const stateEl = () => document.getElementById('novelSaveState');
-  let timer = null, saving = null;
-  const save = async () => {
-    const text = ta.value;
-    try { localStorage.setItem(key, JSON.stringify({ text, ts: Date.now() })); } catch (e) {}
-    if (PROJ.manju) PROJ.manju.brief = text;
-    if (!LIVE) return true;
-    try {
-      await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('原著')}`, {
-        method: 'PUT', body: JSON.stringify({ content: text })
-      });
-      const el = stateEl(); if (el) el.textContent = '已保存 ' + new Date().toLocaleTimeString();
-      return true;
-    } catch (e) {
-      const el = stateEl(); if (el) el.textContent = '保存失败（草稿已留本地）：' + e.message;
-      return false;
-    }
-  };
-  window.__saveNovel = () => { clearTimeout(timer); saving = save(); return saving; };
-  window.__novelNext = async () => { await window.__saveNovel(); jump('manju', 2); };
-  ta.addEventListener('input', () => {
-    try { localStorage.setItem(key, JSON.stringify({ text: ta.value, ts: Date.now() })); } catch (e) {}
-    if (PROJ.manju) PROJ.manju.brief = ta.value;
-    const el = stateEl(); if (el) el.textContent = '保存中…';
-    clearTimeout(timer); timer = setTimeout(save, 800);
-  });
-  ta.addEventListener('change', save);
-  ta.addEventListener('blur', save);
-  // 回填：本地草稿（未及落盘的粘贴）优先，其次服务器 输入/原著.md
-  (async () => {
-    let draft = '';
-    try { draft = (JSON.parse(localStorage.getItem(key) || '{}').text) || ''; } catch (e) {}
-    let server = '';
-    if (LIVE) {
-      try { server = (await api(`/api/projects/${encodeURIComponent(PID)}/docs/${encodeURIComponent('原著')}`)).content || ''; }
-      catch (e) {}
-    }
-    const text = draft && draft !== server ? draft : (server || draft);
-    if (text && ta.value !== text && document.activeElement !== ta) ta.value = text;
-    if (PROJ.manju && text) PROJ.manju.brief = text;
-    if (draft && draft !== server) save();  // 草稿补落盘
-  })();
 }
 
 /** 顶部统一模型选择器：muse=全流程半自动¥0；付费模型=api 套，

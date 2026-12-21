@@ -106,7 +106,7 @@ def test_common_health_and_create_three_studios(env):
     assert c.get("/api/health").status_code == 200
     login(c, "alice", "alice-pass")
     create(c, "test_minsu", "实拍", target_seconds=60)
-    create(c, "test_manju", "二维动态漫", target_seconds=90)
+    create(c, "test_manju", "漫剧新流程", target_seconds=90)
     p = create(c, "test_pd", "商品短剧")  # 时长留空
     ids = sorted(x["id"] for x in c.get("/api/projects").json())
     assert ids == ["test_manju", "test_minsu", "test_pd"]
@@ -189,7 +189,7 @@ def test_minsu_cancel_retry_and_stale(env):
 def test_manju_full_muse_flow(env):
     c, root = env
     login(c, "alice", "alice-pass")
-    create(c, "test_manju", "二维动态漫", target_seconds=90)
+    create(c, "test_manju", "漫剧新流程", target_seconds=90)
     proj = root / "test_manju"
     (proj / "输入").mkdir(exist_ok=True)
     (proj / "输入" / "原著.md").write_text("第一章：苏晚重生回到客厅。", encoding="utf-8")

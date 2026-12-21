@@ -8,16 +8,21 @@ window.__SHORT_MODE__ = SHORT_MODE;
 /* /minsu 独立路由：同壳/同代码，只保留民宿工作室（照 /short 模式，架构拆分3b）。 */
 const MINSU_MODE = /^\/minsu\/?$/.test(location.pathname);
 window.__MINSU_MODE__ = MINSU_MODE;
-/* 单独入口模式：/short='product'、/minsu='minsu'、主页面=null；守卫/过滤按此走。 */
-const STUDIO_MODE = SHORT_MODE ? 'product' : (MINSU_MODE ? 'minsu' : null);
+/* /manju 独立路由：同壳/同代码，只保留漫剧（五步）项目。 */
+const MANJU_MODE = /^\/manju\/?$/.test(location.pathname);
+window.__MANJU_MODE__ = MANJU_MODE;
+/* 单独入口模式：/short='product'、/minsu='minsu'、/manju='manju'、主页面=null。 */
+const STUDIO_MODE = SHORT_MODE ? 'product' : (MINSU_MODE ? 'minsu' : (MANJU_MODE ? 'manju' : null));
 window.__STUDIO_MODE__ = STUDIO_MODE;
 /* /video 独立路由：同壳/同代码，只保留项目列表+图片管理+逐段视频生成。 */
 const VIDEO_MODE = /^\/video\/?$/.test(location.pathname);
 window.__VIDEO_MODE__ = VIDEO_MODE;
 const isDrama10Project = p => !!(p && p.product_drama && p.product_drama.flow === 'drama10');
+const isManju10Project = p => !!(p && p.manju_drama && p.manju_drama.flow === 'manju10');
 /* 项目是否属于当前单独入口工作室（主页面全属于）；studioOfForm 在 projects 段，调用时已加载。 */
 function studioModeProject(p) {
   if (SHORT_MODE) return isDrama10Project(p);
+  if (MANJU_MODE) return isManju10Project(p);
   if (MINSU_MODE) return studioOfForm(p && p.form) === 'minsu';
   return true;
 }

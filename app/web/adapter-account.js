@@ -60,7 +60,7 @@ function showLoginGate() {
       document.body.classList.remove('login-locked');
       notify('登录成功 ✓');
       const bar = document.getElementById('adminBar'); if (bar) bar.remove();
-      if (VIDEO_MODE) videoLanding(); else if (SHORT_MODE) shortLanding(); else if (MINSU_MODE) minsuLanding(); else reload();
+      if (VIDEO_MODE) videoLanding(); else if (SHORT_MODE) shortLanding(); else if (MINSU_MODE) minsuLanding(); else if (MANJU_MODE) manjuLanding(); else reload();
       cvPaintRecords();   // 切账号后按当前账号重拉创作记录，不能残留上一账号卡片
     } catch (e) {
       err.style.display = 'block';

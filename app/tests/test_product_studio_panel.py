@@ -26,9 +26,12 @@ def test_product_has_own_step1_step2_panels():
 
 
 def test_paint_studio_dispatches_product_branch():
+    # 漫剧旧面板已删除：非民宿分支即商品面板，旧 s1Manju/s2Manju 不得回来
     for src in (INDEX, ADAPTER):
-        assert "k==='product' ? s1Product(p)" in src or "k === 'product' ? s1Product(p)" in src
-        assert "k==='product' ? s2Product(p)" in src or "k === 'product' ? s2Product(p)" in src
+        assert "s1Minsu(p) : s1Product(p)" in src
+        assert "s2Minsu(p) : s2Product(p)" in src
+        assert "function s1Manju(p)" not in src
+        assert "function s2Manju(p)" not in src
     # 旧的复用写法不得回来
     assert "商品短剧 step 1 复用漫剧" not in ADAPTER
 
