@@ -24,7 +24,7 @@ _ENSURE_CALLS = []
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import jobs, main, media, product_drama, users
+    from app import jobs, main, media, pd_assets, product_drama, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
     monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
@@ -47,7 +47,9 @@ def env(tmp_path, monkeypatch):
         return {"status": "fallback", "auto": True,
                 "note": "测试 mock 回落固定模板"}
 
-    monkeypatch.setattr(product_drama, "ensure_character_prompts",
+    # 4c后 generate_assets 与 ensure_character_prompts 同在 pd_assets
+    # 裸名调用，patch 目标须是 pd_assets（patch 转发层无效）
+    monkeypatch.setattr(pd_assets, "ensure_character_prompts",
                         _fake_ensure)
     c = TestClient(main.app)
     assert c.post("/api/login", json={"username": "boss",

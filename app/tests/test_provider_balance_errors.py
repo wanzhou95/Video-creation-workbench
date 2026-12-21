@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 
-from app import media, nodes, product_drama as pd, provider_errors as pe
+from app import media, nodes, pd_assets, product_drama as pd, provider_errors as pe
 from app.config import settings
 from app.tests._adapter_src import adapter_source
 
@@ -46,7 +46,9 @@ def test_ciyuan_402_maps_to_points_recharge(monkeypatch, tmp_path):
 def test_batch_assets_stops_on_balance(tmp_path, monkeypatch):
     assets = [{"file": f"s{i}.jpg", "name": f"场景{i}", "kind": "scene",
                "prompt_raw": "空镜场景"} for i in (1, 2, 3)]
-    monkeypatch.setattr(pd, "assets_status",
+    # 4c后 generate_assets 在 pd_assets 内裸名调用 assets_status，
+    # patch 目标须是 pd_assets（patch 转发层无效）
+    monkeypatch.setattr(pd_assets, "assets_status",
                         lambda p, ep: {"assets": assets, "missing": assets,
                                        "segment_count": 3})
     monkeypatch.setattr(nodes, "effective_suite", lambda p, ep, s=None: "api")
