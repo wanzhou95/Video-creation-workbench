@@ -58,9 +58,9 @@ def test_registry_beyond_doc_kept_as_orphan(tmp_path):
 
 def test_doc_save_gate_blocks_fragment_overwrite(tmp_path, monkeypatch):
     from fastapi import HTTPException
-    from app import main
+    from app import main, routes_projects
     p = _proj(tmp_path)
-    monkeypatch.setattr(main, "_project", lambda pid: p)
+    monkeypatch.setattr(routes_projects, "_project", lambda pid: p)
     with pytest.raises(HTTPException) as ei:
         main.write_doc("x", "视频提示词.md",
                        main.DocIn(content="只有一段碎片，无段头"))
@@ -73,10 +73,10 @@ def test_doc_save_gate_blocks_fragment_overwrite(tmp_path, monkeypatch):
 
 
 def test_doc_save_normal_backs_up_old(tmp_path, monkeypatch):
-    from app import main
+    from app import main, routes_projects
     from tests.test_product_drama_segments import DOC
     p = _proj(tmp_path)
-    monkeypatch.setattr(main, "_project", lambda pid: p)
+    monkeypatch.setattr(routes_projects, "_project", lambda pid: p)
     out = main.write_doc("x", "视频提示词.md", main.DocIn(content=DOC))
     assert out["ok"]
     hist = list((p.root / "剧集" / "EP001" / "历史").glob("视频提示词_v*.md"))

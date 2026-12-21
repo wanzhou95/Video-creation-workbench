@@ -12,7 +12,8 @@ ADAPTER = adapter_source()
 INDEX = (ROOT / "app" / "web" / "index.html").read_text(encoding="utf-8")
 CONFIG = (ROOT / "app" / "app" / "config.py").read_text(encoding="utf-8")
 MAIN = (ROOT / "app" / "app" / "main.py").read_text(encoding="utf-8") + \
-    (ROOT / "app" / "app" / "routes_pd.py").read_text(encoding="utf-8")  # 6b1: 设置模型搬 routes_pd
+    (ROOT / "app" / "app" / "routes_pd.py").read_text(encoding="utf-8") + \
+    (ROOT / "app" / "app" / "routes_projects.py").read_text(encoding="utf-8")  # 6b1 设置模型/6c _run_job
 WEB_COMMON = (ROOT / "app" / "app" / "web_common.py").read_text(encoding="utf-8")  # 6a: _meta 搬 web_common
 
 

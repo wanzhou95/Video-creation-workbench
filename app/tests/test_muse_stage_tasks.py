@@ -31,10 +31,10 @@ def env(tmp_path, monkeypatch):
 
 def test_muse_suite_stage_creates_text_task_no_llm(env, monkeypatch):
     c, proj = env
-    from app import main, web_common
+    from app import main, routes_projects, web_common
     def boom(*a, **k):
         raise AssertionError("Muse 套文本阶段不许调 LLM 引擎")
-    monkeypatch.setattr(main, "run_stage", boom)
+    monkeypatch.setattr(routes_projects, "run_stage", boom)
     c.put("/api/projects/manju_m/nodes/suite", json={"suite": "muse"})
     r = c.post("/api/projects/manju_m/run/novel-analyze")
     assert r.status_code == 202, r.text
@@ -116,9 +116,9 @@ def test_root_stage_docs_readable_and_in_node_texts(env):
 
 def test_api_suite_stage_unchanged(env, monkeypatch):
     c, proj = env
-    from app import main, web_common
+    from app import main, routes_projects, web_common
     from app.engine import StageResult
-    monkeypatch.setattr(main, "run_stage",
+    monkeypatch.setattr(routes_projects, "run_stage",
                         lambda *a, **k: StageResult(stage=a[2], ok=True, turns=1, target="x"))
     c.put("/api/projects/manju_m/nodes/suite", json={"suite": "api", "provider": "wan3"})
     r = c.post("/api/projects/manju_m/run/write")

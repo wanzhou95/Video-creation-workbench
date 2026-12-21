@@ -38,7 +38,7 @@ STAGE_CONTENT = {
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import jobs, main, web_common, media, users
+    from app import jobs, main, routes_projects, web_common, media, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
     users.create_user("alice", "alice-pass", "user")
@@ -53,7 +53,7 @@ def env(tmp_path, monkeypatch):
     # 付费哨兵：零费用测试中任何付费引擎调用都直接失败
     def boom(*a, **k):
         raise AssertionError("零费用测试误触付费引擎")
-    monkeypatch.setattr(main, "run_stage", boom)
+    monkeypatch.setattr(routes_projects, "run_stage", boom)
     monkeypatch.setattr(media, "run_image", boom)
     c = TestClient(main.app)
     return c, root
