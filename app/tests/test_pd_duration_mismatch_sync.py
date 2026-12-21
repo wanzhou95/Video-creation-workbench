@@ -159,7 +159,7 @@ def test_over_28_sync_blocked_not_truncated():
 def test_run_segment_api_and_muse_blocked_no_charge(tmp_path, monkeypatch):
     p = _proj(tmp_path)
     called = []
-    monkeypatch.setattr(pd, "run_ciyuan_video",
+    monkeypatch.setattr("app.pd_video.run_ciyuan_video",
                         lambda *a, **k: called.append(1))
     with pytest.raises(ValueError, match="分镜时长与段头不一致"):
         pd.run_segment_api(p, "EP001", 1, model="seedance-2.5")
@@ -176,7 +176,7 @@ def test_prompt_override_edited_longer_blocked_after_save(tmp_path, monkeypatch)
     doc = _seg(1, "0:00–0:15｜15s", "分镜1（0-15s）：全景。")
     p = _proj(tmp_path, doc)
     called = []
-    monkeypatch.setattr(pd, "run_ciyuan_video",
+    monkeypatch.setattr("app.pd_video.run_ciyuan_video",
                         lambda *a, **k: called.append(1))
     longer = ("写实短剧，场景参考图片1。\n分镜1（0-15s）：全景。\n"
               "分镜2（15-28s）：特写。\n负向：不要字幕")

@@ -114,7 +114,7 @@ def test_run_segment_api_mock(tmp_path, monkeypatch):
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
         return {"task_id": "mock-task-1"}
-    monkeypatch.setattr(pd, "run_ciyuan_video", fake_ciyuan)
+    monkeypatch.setattr("app.pd_video.run_ciyuan_video", fake_ciyuan)
     client = _MockClient()
     out = pd.run_segment_api(p, "EP001", 1, model="seedance-2.5", client=client)
     assert out["version"] == 1 and out["cost"] == 2.04

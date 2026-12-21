@@ -56,7 +56,7 @@ def test_run_segment_api_prompt_override_and_instruction(tmp_path, monkeypatch):
         out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
         return {"task_id": "mock-task-1"}
 
-    monkeypatch.setattr(pd, "run_ciyuan_video", fake_ciyuan)
+    monkeypatch.setattr("app.pd_video.run_ciyuan_video", fake_ciyuan)
     seg = pd.segments_status(p)["segments"][0]
     out = pd.run_segment_api(
         p, "EP001", 1, model="seedance-2.5", client=object(),
