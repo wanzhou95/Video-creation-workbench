@@ -114,8 +114,11 @@ def patch_project(pid: str, body: ProjectPatch):
     p = _project(pid)
     if body.form is not None and body.form not in ALLOWED_FORMS:
         raise HTTPException(400, f"未知 form: {body.form}")
+    # 显式传 target_seconds=null = 清空目标时长；未传该字段则保持不变
     p.update_basic(title=body.title, aspect=body.aspect, target_seconds=body.target_seconds,
-                   note=body.note, form=body.form)
+                   note=body.note, form=body.form,
+                   clear_target_seconds=("target_seconds" in body.model_fields_set
+                                         and body.target_seconds is None))
     return _meta(p)
 
 

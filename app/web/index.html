@@ -1071,7 +1071,7 @@ function studioHead(k, steps, step){
        has('项目开发/creative-brief.md') || has('项目开发/source-analysis/triage.md') || has('项目开发/product-brief.md'),
        has('剧本.md'), has('视觉设定.md'), has('分镜.md'), has('视频提示词.md'), false];
   return '<div class="studio-head"><button class="back" onclick="showPage(\'home\')">←</button>'+
-    '<div class="sname">'+esc(p.meta.title)+'<span>'+p.meta.aspect+' · '+p.meta.dur+'s</span></div>'+
+    '<div class="sname">'+esc(p.meta.title)+'<span>'+p.meta.aspect+' · '+(p.meta.dur ? p.meta.dur+'s' : '未设时长')+'</span></div>'+
     '<div class="steps">'+steps.map((n,i)=>{
       const s=i+1;
       const cls = s===step?'on':(done[i]?'done':'');
@@ -1236,7 +1236,7 @@ function s1Minsu(p){
     '<div class="row2"><div><div class="field-label">项目名</div><input class="input" value="'+esc(p.meta.rawTitle||p.meta.name)+'" onchange="P().meta.name=this.value;render()"></div>'+
     '<div><div class="field-label">类型</div><select class="select"><option>商业宣传片（非叙事短剧）</option><option>叙事短剧</option></select></div></div>'+
     '<div class="field-label">卖点 / 灵感（老板原话）</div><textarea class="input" style="min-height:80px" onchange="P().brief=this.value">'+esc(p.brief)+'</textarea>'+
-    '<div class="row2" style="margin-top:10px"><div><div class="field-label">画幅 / 时长</div><input class="input" readonly value="'+esc(p.meta.aspect)+' · '+p.meta.dur+'s（项目配置）"></div>'+
+    '<div class="row2" style="margin-top:10px"><div><div class="field-label">画幅 / 时长</div><input class="input" readonly value="'+esc(p.meta.aspect)+' · '+(p.meta.dur ? p.meta.dur+'s（项目配置）' : '未设时长')+'"></div>'+
     '<div><div class="field-label">目标视频模型（项目锁定）</div><select class="select" onchange="setModel(this.value)">'+
       Object.keys(MODELS).map(x=>{
         const banned = window.__PAID_ENABLED === false && x !== 'muse';
@@ -1278,7 +1278,7 @@ function s1Product(p){
   let h = '<div class="ws"><div class="ws-main">';
   h += '<div class="panel-box"><h3>① 商品图 + 卖点 <span class="r">$product-analyze</span></h3>'+
     '<div class="row2"><div><div class="field-label">项目名</div><input class="input" value="'+esc(p.meta.rawTitle||p.meta.name)+'"></div>'+
-    '<div><div class="field-label">画幅 / 时长</div><input class="input" value="'+esc(p.meta.aspect)+' · '+p.meta.dur+'s"></div></div>'+
+    '<div><div class="field-label">画幅 / 时长</div><input class="input" value="'+esc(p.meta.aspect)+' · '+(p.meta.dur ? p.meta.dur+'s' : '未设时长')+'"></div></div>'+
     '<div class="field-label">核心卖点（一条一行，至少 3 条）</div>'+
     '<textarea class="input" placeholder="例：&#10;一擦就掉，不留水痕&#10;10 包 9.9，到手价&#10;宝妈 / 租房党囤货&#10;失焦自动保存到 输入/卖点.md" style="min-height:120px">'+esc(p.brief)+'</textarea>'+
     '<div class="btn-row"><button class="btn btn-primary" onclick="var b=document.getElementById(\'genBtn\'); if(b) b.click(); else toast(\'右上角生成按钮未就绪，先选项目\')">生成商品剧情分析 →</button>'+
@@ -1411,7 +1411,7 @@ function s3Script(p){
     '<div class="kv"><span class="k">场次</span><span class="v">'+p.script.scenes.length+' 场</span></div>'+
     '<div class="kv"><span class="k">行数</span><span class="v">'+lines+' 行</span></div>'+
     '<div class="kv"><span class="k">中文字数</span><span class="v">'+cn+' 字 ≈ '+(cn/4.5).toFixed(1)+'s</span></div>'+
-    '<div class="kv"><span class="k">片长</span><span class="v">'+p.meta.dur+'s（留 0.3s 呼吸）</span></div></div></aside></div>';
+    '<div class="kv"><span class="k">片长</span><span class="v">'+(p.meta.dur ? p.meta.dur+'s（留 0.3s 呼吸）' : '未设时长')+'</span></div></div></aside></div>';
   return h;
 }
 
@@ -1905,22 +1905,22 @@ window.P = P; window.state = state; window.PROJ = PROJ; window.MODELS = MODELS;
 </script>
 
 <div class="modal" id="gateModal"></div>
-<script src="adapter-core.js?v=20261221-3i"></script>
-<script src="adapter-confirm.js?v=20261221-3i"></script>
-<script src="adapter-account.js?v=20261221-3i"></script>
-<script src="adapter-projects.js?v=20261221-3i"></script>
-<script src="adapter-creation.js?v=20261221-3i"></script>
-<script src="adapter-cost.js?v=20261221-3i"></script>
-<script src="adapter-video.js?v=20261221-3i"></script>
-<script src="adapter-pd-segcards.js?v=20261221-3i"></script>
-<script src="adapter-pd-assets.js?v=20261221-3i"></script>
-<script src="adapter-muse-queue.js?v=20261221-3i"></script>
-<script src="adapter-nodes.js?v=20261221-3i"></script>
-<script src="adapter-studio-common.js?v=20261221-3i"></script>
-<script src="adapter-pd-steps.js?v=20261221-3i"></script>
-<script src="adapter-parse-load.js?v=20261221-3i"></script>
-<script src="adapter-scenes-boot.js?v=20261221-3i"></script>
-<script src="adapter-init.js?v=20261221-3i"></script>
-<script src="canvas3.js?v=20261221-3i"></script>
+<script src="adapter-core.js?v=20261221-dur"></script>
+<script src="adapter-confirm.js?v=20261221-dur"></script>
+<script src="adapter-account.js?v=20261221-dur"></script>
+<script src="adapter-projects.js?v=20261221-dur"></script>
+<script src="adapter-creation.js?v=20261221-dur"></script>
+<script src="adapter-cost.js?v=20261221-dur"></script>
+<script src="adapter-video.js?v=20261221-dur"></script>
+<script src="adapter-pd-segcards.js?v=20261221-dur"></script>
+<script src="adapter-pd-assets.js?v=20261221-dur"></script>
+<script src="adapter-muse-queue.js?v=20261221-dur"></script>
+<script src="adapter-nodes.js?v=20261221-dur"></script>
+<script src="adapter-studio-common.js?v=20261221-dur"></script>
+<script src="adapter-pd-steps.js?v=20261221-dur"></script>
+<script src="adapter-parse-load.js?v=20261221-dur"></script>
+<script src="adapter-scenes-boot.js?v=20261221-dur"></script>
+<script src="adapter-init.js?v=20261221-dur"></script>
+<script src="canvas3.js?v=20261221-dur"></script>
 </body>
 </html>

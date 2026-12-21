@@ -1150,17 +1150,18 @@ function bindStep1Basic(root) {
   const durInput = findInput('画幅');
   if (durInput) {
     const aspect = pMeta.aspect || meta.aspect || '9:16';
-    const dur = pMeta.dur || meta.seconds || 22;
-    durInput.value = `${aspect} · ${dur}s`;
+    const dur = pMeta.dur || meta.seconds || null;
+    durInput.value = dur ? `${aspect} · ${dur}s` : `${aspect} · 未设时长`;
     durInput.addEventListener('change', async () => {
-      const m = durInput.value.match(/^(\d{1,2}:\d{1,2})\s*[·\-xX]\s*(\d+)\s*s?$/);
-      if (!m) return notify('格式应为 "9:16 · 22s"');
-      const body = { aspect: m[1], target_seconds: parseInt(m[2], 10) };
+      const m = durInput.value.match(/^(\d{1,2}:\d{1,2})\s*[·\-xX]\s*(?:(\d+)\s*s?|未设时长)$/);
+      if (!m) return notify('格式应为 "9:16 · 22s" 或 "9:16 · 未设时长"');
+      const body = { aspect: m[1], target_seconds: m[2] ? parseInt(m[2], 10) : null };
       try {
         await api(`/api/projects/${encodeURIComponent(PID)}`, {
           method: 'PATCH', body: JSON.stringify(body)
         });
         if (p.meta) { p.meta.aspect = body.aspect; p.meta.dur = body.target_seconds; }
+        if (META) META.seconds = body.target_seconds;
         notify('画幅/时长已保存');
       } catch (e) { notify('保存失败：' + e.message); }
     });

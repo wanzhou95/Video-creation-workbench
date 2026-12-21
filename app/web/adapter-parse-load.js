@@ -133,7 +133,7 @@ function adapt(meta, docs, applied) {
   return Object.assign({}, base, {
     key: applied,
     meta: { title, name: label || title, id: meta.id || '', rawTitle: meta.title || '',
-      aspect: meta.aspect, dur: Math.round(meta.seconds || 22), genre },
+      aspect: meta.aspect, dur: meta.seconds ? Math.round(meta.seconds) : null, genre },
     brief: isManju ? (docs['原著'] || base.brief || '')
       : (productBrief || docs['卖点'] || docs['项目开发/creative-brief.md'] || base.brief || ''),
     refs: refs.length ? refs : [],
