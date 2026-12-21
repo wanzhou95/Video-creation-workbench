@@ -9,7 +9,7 @@ tmp 项目 mock，不计费，不碰真实数据。
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import engine, media, product_drama, styles
+from app import engine, media, pd_assets, pd_common, pd_script, styles
 from app.config import settings
 from app.project import Project
 from app.tests._adapter_src import adapter_source
@@ -57,22 +57,22 @@ def _proj(tmp_path, monkeypatch, script=None, suite="api"):
 
 
 def test_parse_table_formats():
-    t = product_drama.parse_character_table(TABLE)
+    t = pd_script.parse_character_table(TABLE)
     assert t["张佳琳"]["age"] == "30"
     assert len(t["张佳琳"]["looks"]) == 2
     assert "低马尾" in t["张佳琳"]["looks"][0]["desc"]
     assert "西装" in t["张佳琳"]["looks"][1]["desc"]
-    lst = product_drama.parse_character_table(
+    lst = pd_script.parse_character_table(
         "## 人物表\n- 周小禾：28 岁，女主。\n## 场景表\n")
     assert lst["周小禾"]["age"] == "28岁"
-    plain = product_drama.parse_character_table(
+    plain = pd_script.parse_character_table(
         "## 人物表\n苏晚\t26\t女主\t米白羊毛大衣，长发低盘\t温柔坚定\n")
     assert "羊毛大衣" in plain["苏晚"]["look"]
 
 
 def test_character_prompt_from_table_multi_look_not_mixed(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, script=TABLE)
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     assert d["character_table"]["missing_characters"] == []
     a = {x["file"]: x for x in d["assets"]}["01_张佳琳_前期.jpg"]
     raw = a["prompt_raw"]
@@ -86,7 +86,7 @@ def test_character_prompt_from_table_multi_look_not_mixed(tmp_path, monkeypatch)
 
 def test_missing_table_marked(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)  # 只有③，无①②（21212 同款）
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     assert set(d["character_table"]["missing_characters"]) == {"张佳琳", "万鑫"}
     a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
     assert "缺人物表" in a["prompt_note"]
@@ -99,7 +99,7 @@ def test_table_without_look_column_marked(tmp_path, monkeypatch):
               "- 万鑫：33 岁，丈夫。\n\n## 场景表\n")
     p = _proj(tmp_path, monkeypatch, script=script)
     a = {x["file"]: x for x in
-         product_drama.assets_status(p, "EP001")["assets"]}["01_张佳琳.jpg"]
+         pd_assets.assets_status(p, "EP001")["assets"]}["01_张佳琳.jpg"]
     assert "30岁" in a["prompt_raw"]
     assert "缺造型列" in a["prompt_note"]
 
@@ -113,10 +113,10 @@ def test_stage_rules_require_character_table():
     assert "起球" in engine._STAGE_TASKS["script-source"]
     assert "洗得发白" in engine._STAGE_TASKS["script-source"]
     assert "不得删除" in engine._STAGE_TASKS["product-implant"]
-    brief = product_drama.product_brief(
+    brief = pd_script.product_brief(
         {"target_seconds": 600, "target_model": "wan3"}, "product-implant")
     assert "人物表" in brief and "造型" in brief
-    rule = product_drama.CHARACTER_TABLE_RULE
+    rule = pd_script.CHARACTER_TABLE_RULE
     for token in ("隐藏信息", "服装档次", "起球的深色卫衣", "洗得发白的校服",
                   "脏球鞋", "袖口常卷起", "粗金链", "手机壳发黄", "挂工牌",
                   "脸蛋冻得通红", "几乎素颜", "唇色转正红", "前期（工厂/家里）",
@@ -151,8 +151,8 @@ SAMPLE_TABLE = (
 
 
 def test_sample_table_prompt_assembly():
-    t = product_drama.parse_character_table(SAMPLE_TABLE)
-    part, note = product_drama.character_table_prompt_part(t["沈小禾"])
+    t = pd_script.parse_character_table(SAMPLE_TABLE)
+    part, note = pd_script.character_table_prompt_part(t["沈小禾"])
     # 默认第一套造型完整进提示词（服装/发型/妆容/状态细节）
     for token in ("30岁", "素色针织衫", "深色工装外套", "低马尾",
                   "几乎素颜", "袖口常卷起", "沉静克制的气质",
@@ -166,19 +166,19 @@ def test_sample_table_prompt_assembly():
     assert "其他造型可切换" in note
     assert "后期（公司）" in note and "深灰西装套装" in note
 
-    part, _ = product_drama.character_table_prompt_part(t["高大勇"])
+    part, _ = pd_script.character_table_prompt_part(t["高大勇"])
     for token in ("起球深色卫衣", "脏球鞋", "粗金链（假金）",
                   "手机壳发黄", "胡子拉碴", "散漫随意的气质"):
         assert token in part, (token, part)
     assert "洗脑" not in part
 
-    part, _ = product_drama.character_table_prompt_part(t["小石头"])
+    part, _ = pd_script.character_table_prompt_part(t["小石头"])
     for token in ("洗得发白的校服", "旧书包", "脸蛋冻得通红",
                   "身份气质：农村小学生", "清澈懂事的气质"):
         assert token in part, (token, part)
     assert "第一个用上产品" not in part and "护母" not in part
 
-    part, _ = product_drama.character_table_prompt_part(t["阿芬"])
+    part, _ = pd_script.character_table_prompt_part(t["阿芬"])
     for token in ("工厂蓝色工装", "围裙", "袖套", "挂工牌", "马尾",
                   "素颜", "身份气质：工厂职工", "拘谨内敛的气质",
                   "憨厚拘谨的气质"):
@@ -188,11 +188,11 @@ def test_sample_table_prompt_assembly():
 
 def test_generate_character_table_paid_mock(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    pv = product_drama.generate_character_table(p, "EP001", preview=True)
+    pv = pd_script.generate_character_table(p, "EP001", preview=True)
     assert pv["suite"] == "api" and "DeepSeek" in pv["model"]
     assert "按 token 计费" in pv["cost_note"]
     try:
-        product_drama.generate_character_table(p, "EP001")  # 无 confirm 不调用
+        pd_script.generate_character_table(p, "EP001")  # 无 confirm 不调用
         raise AssertionError("should require confirm")
     except ValueError as e:
         assert "confirm" in str(e)
@@ -207,19 +207,19 @@ def test_generate_character_table_paid_mock(tmp_path, monkeypatch):
             assert "张佳琳" in messages[1]["content"]
             return FakeReply()
 
-    out = product_drama.generate_character_table(
+    out = pd_script.generate_character_table(
         p, "EP001", confirm=True, client=FakeClient())
     assert out["status"] == "generated"
     assert (p.root / "剧集" / "EP001" / "人物表.md").is_file()
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     assert d["character_table"]["missing_characters"] == []
 
 
 def test_generate_character_table_muse_task(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, suite="muse")
-    pv = product_drama.generate_character_table(p, "EP001", preview=True)
+    pv = pd_script.generate_character_table(p, "EP001", preview=True)
     assert pv["estimated_cost"] == 0
-    out = product_drama.generate_character_table(p, "EP001")
+    out = pd_script.generate_character_table(p, "EP001")
     assert out["status"] == "muse_task"
     task_file = (p.root / "剧集" / "EP001" / ".muse-tasks"
                  / f"{out['task_id']}.json")
@@ -242,7 +242,7 @@ def test_frontend_character_table_wiring():
 def test_character_table_view_and_save_embedded(tmp_path, monkeypatch):
     script = TABLE + "\n## 场次正文\n\n张佳琳走进工厂。\n"
     p = _proj(tmp_path, monkeypatch, script=script)
-    v = product_drama.character_table_view(p, "EP001")
+    v = pd_script.character_table_view(p, "EP001")
     assert v["found"] and v["parse_ok"] and v["count"] == 2
     assert v["source"] == "剧本.md" and "②" in v["source_label"]
     assert "张佳琳" in v["raw"]
@@ -252,7 +252,7 @@ def test_character_table_view_and_save_embedded(tmp_path, monkeypatch):
     rows.append({"name": "连景琳", "age": "22", "identity": "工厂职工",
                  "look": "蓝色工装+围裙袖套，马尾、素颜、挂工牌",
                  "personality": "唯唯诺诺、老实本分；产品的制作人"})
-    out = product_drama.save_character_table(
+    out = pd_script.save_character_table(
         p, "EP001", rows=rows, expected_mtime=v["mtime"])
     assert out["count"] == 2 and out["backup"]
     text = (p.root / "剧集" / "EP001" / "剧本.md").read_text(encoding="utf-8")
@@ -262,7 +262,7 @@ def test_character_table_view_and_save_embedded(tmp_path, monkeypatch):
     assert "张佳琳走进工厂" in text
     assert (p.root / out["backup"]).is_file()
     # 保存后④提示词按新表组装
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
     assert "藏青工装" in a["prompt_raw"]
     assert d["character_table"]["count"] == 2
@@ -271,16 +271,16 @@ def test_character_table_view_and_save_embedded(tmp_path, monkeypatch):
 
 def test_character_table_save_conflict_and_raw(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, script=TABLE)
-    v = product_drama.character_table_view(p, "EP001")
+    v = pd_script.character_table_view(p, "EP001")
     import pytest as _pytest
     with _pytest.raises(ValueError, match="保存冲突"):
-        product_drama.save_character_table(
+        pd_script.save_character_table(
             p, "EP001", rows=v["characters"],
             expected_mtime=v["mtime"] - 100)
     with _pytest.raises(ValueError, match="解析不出"):
-        product_drama.save_character_table(
+        pd_script.save_character_table(
             p, "EP001", raw_markdown="随便写写没有表格")
-    out = product_drama.save_character_table(
+    out = pd_script.save_character_table(
         p, "EP001", raw_markdown=(
             "## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n"
             "|---|---|---|---|---|\n"
@@ -291,9 +291,9 @@ def test_character_table_save_conflict_and_raw(tmp_path, monkeypatch):
 
 def test_character_table_missing_create_and_stale(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)  # 无①②，只有③
-    v = product_drama.character_table_view(p, "EP001")
+    v = pd_script.character_table_view(p, "EP001")
     assert v["found"] is False and v["count"] == 0
-    out = product_drama.save_character_table(p, "EP001", rows=[
+    out = pd_script.save_character_table(p, "EP001", rows=[
         {"name": "张佳琳", "age": "30", "identity": "女主",
          "look": "素色针织衫，低马尾", "personality": "话少刀快"},
         {"name": "万鑫", "age": "33", "identity": "丈夫", "look": "",
@@ -302,19 +302,19 @@ def test_character_table_missing_create_and_stale(tmp_path, monkeypatch):
     assert any("万鑫" in w for w in out["warnings"])
     assert (p.root / "剧集" / "EP001" / "人物表.md").is_file()
     # 已有人物图 + 改表 → 过期标记
-    home = product_drama.asset_home(p.root, "EP001")
+    home = pd_common.asset_home(p.root, "EP001")
     home.mkdir(parents=True, exist_ok=True)
     (home / "01_张佳琳.jpg").write_bytes(b"x")
     import os, time as _time
     old = _time.time() - 100
     os.utime(home / "01_张佳琳.jpg", (old, old))
-    v2 = product_drama.character_table_view(p, "EP001")
+    v2 = pd_script.character_table_view(p, "EP001")
     rows = v2["characters"]
     rows[0]["look"] = "深灰西装套装，头发盘起"
-    out2 = product_drama.save_character_table(
+    out2 = pd_script.save_character_table(
         p, "EP001", rows=rows, expected_mtime=v2["mtime"])
     assert out2["stale_characters"] == ["张佳琳"]
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
     assert a["character_table_stale"] is True
     assert "深灰西装" in a["prompt_raw"]
@@ -323,7 +323,7 @@ def test_character_table_missing_create_and_stale(tmp_path, monkeypatch):
 def test_character_table_unparseable_raw_visible(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch,
               script="# 剧\n\n## 人物表\n\n这里写了一段散文没有表格。\n\n## 正文\n\n开场。\n")
-    v = product_drama.character_table_view(p, "EP001")
+    v = pd_script.character_table_view(p, "EP001")
     assert v["found"] and v["parse_ok"] is False
     assert "散文" in v["raw"]
 
@@ -346,7 +346,7 @@ def test_frontend_character_table_view_edit_wiring():
 # 造型列，人物图会生成湿漉漉的样子。规则只写常态、补生成多段
 # 交叉验证+存疑标注、④组装再过滤一层。
 def test_transient_state_not_in_base_look(tmp_path, monkeypatch):
-    rule = product_drama.CHARACTER_TABLE_RULE
+    rule = pd_script.CHARACTER_TABLE_RULE
     for token in ("基础造型常态", "场景临时状态不进造型列", "淋雨打湿",
                   "沾雨渍", "头发散乱", "唇色/脸色苍白", "临时披的外套",
                   "长期生活质感是常态"):
@@ -355,7 +355,7 @@ def test_transient_state_not_in_base_look(tmp_path, monkeypatch):
         assert "场景临时状态不进造型列" in engine._STAGE_TASKS[stage]
     # 补生成指令：多段交叉验证 + 具体存疑点 + 无剧本提醒
     p = _proj(tmp_path, monkeypatch, suite="muse")
-    out = product_drama.generate_character_table(p, "EP001")
+    out = pd_script.generate_character_table(p, "EP001")
     manifest = json.loads(
         (p.root / "剧集" / "EP001" / ".muse-tasks"
          / f"{out['task_id']}.json").read_text(encoding="utf-8"))
@@ -376,8 +376,8 @@ def test_prompt_part_strips_transient_state():
         "| 善良果决；产品实测第一人 |\n"
         "| 老周 | 68 | 节俭老人 | 洗得发白的旧棉袄，旧黑布鞋沾泥 "
         "| 节俭执拗 |\n")
-    t = product_drama.parse_character_table(table)
-    part, note = product_drama.character_table_prompt_part(t["林小雨"])
+    t = pd_script.parse_character_table(table)
+    part, note = pd_script.character_table_prompt_part(t["林小雨"])
     # 真实搭配与常态保留，临时状态剔除
     for token in ("香槟色礼服裙", "蓝色工装外套", "低马尾", "几乎素颜",
                   "平底浅口鞋", "订婚戒指"):
@@ -388,7 +388,7 @@ def test_prompt_part_strips_transient_state():
     # 其他造型提醒同样过滤、后期常态完整
     assert "袖口常卷起" in note and "打湿" not in note.split("其他造型")[1]
     # 长期生活质感保留，沾泥剔除
-    part, _ = product_drama.character_table_prompt_part(t["老周"])
+    part, _ = pd_script.character_table_prompt_part(t["老周"])
     assert "洗得发白的旧棉袄" in part and "旧黑布鞋" in part
     assert "沾泥" not in part
 
@@ -403,7 +403,7 @@ def test_character_clues_skip_transient_state():
         "shots": [{"n": 1, "start": 0, "end": 2,
                    "text": "林小雨穿香槟色礼服裙，雨水瞬间打湿了她的裙摆，"
                            "裙摆还在往下滴水，低马尾散乱"}]}]}
-    raw, _ = product_drama.summarize_asset_prompt(
+    raw, _ = pd_assets.summarize_asset_prompt(
         {"file": "01_林小雨.jpg", "name": "林小雨", "kind": "character"},
         parsed, {}, None, characters={})
     assert "礼服裙" in raw
@@ -430,7 +430,7 @@ def test_alias_and_change_look_recognition(tmp_path, monkeypatch):
         "（洗得发白、肘部磨亮）、深灰补丁工装裤、黑布棉鞋，同一块旧钢表带不摘 "
         "| 有魄力、讲体面；亲手试袋 |\n"
         "| 苏婉晴 | 28 | 女主 | 前期：米白大衣；换装后：蓝色工装 | 坚定 |\n")
-    t = product_drama.parse_character_table(table)
+    t = pd_script.parse_character_table(table)
     assert t["苏总"] is t["苏父"]  # 括号别名双键
     looks = t["苏总"]["looks"]
     assert [pd_looks.look_tag(x["label"]) for x in looks] == ["前期", "换装后"]
@@ -446,7 +446,7 @@ def test_alias_and_change_look_recognition(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, script=table)
     (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
         prompts, encoding="utf-8")
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     assert d["character_table"]["missing_characters"] == []
     assert d["character_table"]["count"] == 2  # 别名不重复计人数
     by_file = {x["file"]: x for x in d["assets"]}
@@ -478,7 +478,7 @@ def test_generate_character_table_coverage_warning(tmp_path, monkeypatch):
         def chat(self, messages, tools=None):
             return _Reply()
 
-    out = product_drama.generate_character_table(
+    out = pd_script.generate_character_table(
         p, "EP001", confirm=True, client=_Client())
     assert out["missing_characters"] == []
     assert out["missing_looks"] == ["苏总换装后"]
@@ -503,17 +503,17 @@ EMPTY_LOOK_TABLE = (
 
 def test_empty_age_look_columns_need_supplement(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, script=EMPTY_LOOK_TABLE)
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     ct = d["character_table"]
     assert ct["found"] and ct["missing_characters"] == []
     assert set(ct["missing_age_characters"]) == {"张佳琳", "万鑫"}
     assert set(ct["missing_look_characters"]) == {"张佳琳", "万鑫"}
     assert set(ct["incomplete_characters"]) == {"张佳琳", "万鑫"}
     assert ct["needs_supplement"] is True
-    v = product_drama.character_table_view(p, "EP001")
+    v = pd_script.character_table_view(p, "EP001")
     assert set(v["incomplete_characters"]) == {"张佳琳", "万鑫", "路人甲"}
     assert any("张佳琳 缺年龄/造型列" in w for w in v["warnings"])
-    pv = product_drama.generate_character_table(p, "EP001", preview=True)
+    pv = pd_script.generate_character_table(p, "EP001", preview=True)
     assert set(pv["incomplete_characters"]) == {"张佳琳", "万鑫", "路人甲"}
     assert "路人甲" in pv["characters"]  # 非资产人物一并覆盖不丢行
     assert pv["needs_supplement"] is True and "标过期" in pv["stale_note"]
@@ -521,11 +521,11 @@ def test_empty_age_look_columns_need_supplement(tmp_path, monkeypatch):
 
 def test_complete_table_no_supplement_prompt(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, script=TABLE)
-    ct = product_drama.assets_status(p, "EP001")["character_table"]
+    ct = pd_assets.assets_status(p, "EP001")["character_table"]
     assert ct["needs_supplement"] is False
     assert ct["incomplete_characters"] == []
     assert ct["missing_look_entries"] == []
-    v = product_drama.character_table_view(p, "EP001")
+    v = pd_script.character_table_view(p, "EP001")
     assert v["needs_supplement"] is False and v["warnings"] == []
 
 
@@ -538,7 +538,7 @@ def test_missing_look_entry_needs_supplement(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, script=TABLE)
     (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
         prompts, encoding="utf-8")
-    ct = product_drama.assets_status(p, "EP001")["character_table"]
+    ct = pd_assets.assets_status(p, "EP001")["character_table"]
     assert ct["missing_characters"] == []
     assert ct["missing_look_entries"] == ["张佳琳换装后"]
     assert ct["needs_supplement"] is True
@@ -548,7 +548,7 @@ def test_supplement_lands_and_assets_read_it(tmp_path, monkeypatch):
     # 补生成落盘链路：独立人物表.md 最高优先级，④提示词读到新
     # 造型、缺口清零、弹窗显示补齐、已有图过期、②正文不动
     p = _proj(tmp_path, monkeypatch, script=EMPTY_LOOK_TABLE)
-    home = product_drama.asset_home(p.root, "EP001")
+    home = pd_common.asset_home(p.root, "EP001")
     home.mkdir(parents=True, exist_ok=True)
     (home / "01_张佳琳.jpg").write_bytes(b"x")
     filled = (
@@ -572,7 +572,7 @@ def test_supplement_lands_and_assets_read_it(tmp_path, monkeypatch):
             assert "只补缺失的年龄与造型" in body
             return _Reply()
 
-    out = product_drama.generate_character_table(
+    out = pd_script.generate_character_table(
         p, "EP001", confirm=True, client=_Client())
     assert out["status"] == "generated" and out["warning"] == ""
     assert out["missing_fields"] == []
@@ -580,13 +580,13 @@ def test_supplement_lands_and_assets_read_it(tmp_path, monkeypatch):
     script = (p.root / "剧集" / "EP001" / "剧本.md").read_text(
         encoding="utf-8")
     assert "素色针织衫" not in script  # 不覆盖②
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     assert d["character_table"]["needs_supplement"] is False
     assert d["character_table"]["source"] == "人物表.md"
     a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
     assert "素色针织衫" in a["prompt_raw"] and "30岁" in a["prompt_raw"]
     assert a["character_table_stale"] is True  # 已有图标过期不自动重生
-    v = product_drama.character_table_view(p, "EP001")
+    v = pd_script.character_table_view(p, "EP001")
     assert v["source"] == "人物表.md" and v["warnings"] == []
     assert {r["name"]: r["look"] for r in v["characters"]}["张佳琳"]
 
@@ -606,15 +606,15 @@ def test_supplement_still_incomplete_warns_and_muse_dedupes(
         def chat(self, messages, tools=None):
             return _Reply()
 
-    out = product_drama.generate_character_table(
+    out = pd_script.generate_character_table(
         p, "EP001", confirm=True, client=_Client())
     assert "张佳琳缺年龄/造型" in out["missing_fields"]
     assert "覆盖不全" in out["warning"]
     # Muse 套连点不重复建任务（生成中状态可见）
     p2 = _proj(tmp_path / "m", monkeypatch, script=EMPTY_LOOK_TABLE,
                suite="muse")
-    first = product_drama.generate_character_table(p2, "EP001")
-    second = product_drama.generate_character_table(p2, "EP001")
+    first = pd_script.generate_character_table(p2, "EP001")
+    second = pd_script.generate_character_table(p2, "EP001")
     assert first["status"] == second["status"] == "muse_task"
     assert second["task_id"] == first["task_id"]
     assert second.get("deduped") is True

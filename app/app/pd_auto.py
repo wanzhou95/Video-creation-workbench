@@ -3,7 +3,7 @@
 复用现有生成逻辑，不另起炉灶：
 - ①②③文本阶段：Muse 套建阶段任务等巡检回写后自动确认（用户在自动化
   确认框中明确授权自动确认推进）；API 套同步跑阶段引擎（可取消、不回写）。
-- ④设定图：product_drama.generate_assets（Muse 建任务等回写自动确认 /
+- ④设定图：pd_assets.generate_assets（Muse 建任务等回写自动确认 /
   API confirm 后生图）。
 - ⑤视频：逐段 Muse 建任务等回写自动确认登记选版 / API 逐段生成，
   全部选定后 splice_segments 拼接成片。

@@ -5,7 +5,7 @@
 写前备份零改动。顶层 import pd_common/pd_assets/pd_duration/
 pd_script/pd_segments/pd_video 单向无循环（pd_video 回引
 _apply_segment_prompt_override 保留函数内延迟直引）。
-product_drama.py 保留转发层 re-export 本模块名字供测试，7c 删除。
+转发层 product_drama.py 已于拆分7c删除，调用方与测试一律直引本模块。
 """
 from __future__ import annotations
 

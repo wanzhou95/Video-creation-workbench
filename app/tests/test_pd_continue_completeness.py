@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app import pd_auto, product_drama as pd  # noqa: E402
+from app import pd_auto, pd_common, pd_duration, pd_script, pd_segments  # noqa: E402
 from app.engine import _Toolkit, _history_args, _scaled_turns, run_stage  # noqa: E402
 from app.llm import Reply, ToolCall  # noqa: E402
 from app.project import Project  # noqa: E402
@@ -57,22 +57,22 @@ def _proj(tmp_path: Path, cfg_extra=None) -> Project:
 
 def test_overview_timecodes_do_not_mask_truncated_body():
     text = _truncated()
-    stats = pd.script_body_stats(text)
+    stats = pd_script.script_body_stats(text)
     assert stats["scenes"] == [1, 2, 3, 4, 5]
     assert stats["body_end_seconds"] == 310
     assert stats["paragraph_count"] == 10
-    errs = pd.script_structure_errors(text, 660)
+    errs = pd_script.script_structure_errors(text, 660)
     assert any("覆盖不足" in e and "场6" in e for e in errs), errs
 
 
 def test_instruction_minutes_is_effective_target():
     cfg = {"target_seconds_manual": False,
            "instruction": "剧情帮我控制在11分钟左右"}
-    dur = pd.effective_target_seconds(cfg, "# 原剧本\n## 16分15秒 AI 短剧 · 完整剧本\n")
+    dur = pd_duration.effective_target_seconds(cfg, "# 原剧本\n## 16分15秒 AI 短剧 · 完整剧本\n")
     assert dur["seconds"] == 660 and dur["source"] == "instruction"
     cfg["target_seconds"] = 600
     cfg["target_seconds_manual"] = True
-    assert pd.effective_target_seconds(cfg)["seconds"] == 600
+    assert pd_duration.effective_target_seconds(cfg)["seconds"] == 600
 
 
 def test_turns_scaled_for_all_stages_without_manual_seconds(tmp_path):
@@ -149,7 +149,7 @@ def test_turn_cap_auto_extends_when_still_progressing(tmp_path):
                     client=mock, max_turns=3)
     assert any("自动续跑" in x for x in res.log), res.log
     text = (p.ep_dir("EP001") / "剧本.md").read_text(encoding="utf-8")
-    assert pd.script_scene_numbers(text) == [1, 2, 3, 4, 5, 6]
+    assert pd_script.script_scene_numbers(text) == [1, 2, 3, 4, 5, 6]
     assert not res.ok  # 6场372s/660s 仍缺失，不得标完成
     assert "未完成" in res.incomplete_reason
 
@@ -219,9 +219,9 @@ def test_auto_step3_doc_fixture_complete(tmp_path):
                          "instruction": ""})
     (p.ep_dir("EP001") / "剧本.md").write_text(SCRIPT, encoding="utf-8")
     (p.ep_dir("EP001") / "视频提示词.md").write_text(DOC, encoding="utf-8")
-    comp = pd.segment_completeness(
-        pd.load_segments(p.root, "EP001"), 60, "seedance-2.5",
-        characters=pd.load_character_table(p.root, "EP001")["characters"],
+    comp = pd_segments.segment_completeness(
+        pd_common.load_segments(p.root, "EP001"), 60, "seedance-2.5",
+        characters=pd_script.load_character_table(p.root, "EP001")["characters"],
         script_text=SCRIPT)
     assert comp["complete"], comp["dialogue_coverage"]
     assert pd_auto.step_done(p, "EP001", 3) is True
@@ -233,7 +233,7 @@ def test_autoflow_script_fixture_done(tmp_path):
     (p.ep_dir("EP001") / "原剧本.md").write_text(SCRIPT, encoding="utf-8")
     (p.ep_dir("EP001") / "剧本.md").write_text(SCRIPT, encoding="utf-8")
     cfg = p.product_drama() or {}
-    dur = pd.effective_target_seconds(cfg, SCRIPT)
-    errs = pd.script_structure_errors(SCRIPT, dur["seconds"])
+    dur = pd_duration.effective_target_seconds(cfg, SCRIPT)
+    errs = pd_script.script_structure_errors(SCRIPT, dur["seconds"])
     assert errs == [], f"dur={dur} target={cfg.get('target_seconds')} manual={cfg.get('target_seconds_manual')}"
     assert pd_auto.step_done(p, "EP001", 1) is True

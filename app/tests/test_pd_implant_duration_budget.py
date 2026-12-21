@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app import pd_auto, product_drama as pd  # noqa: E402
+from app import pd_auto, pd_duration, pd_script  # noqa: E402
 from app.engine import _STAGE_TASKS, _Toolkit  # noqa: E402
 from app.project import Project  # noqa: E402
 from app.skills import STAGES  # noqa: E402
@@ -72,7 +72,7 @@ OVER_DURS = [56, 108, 62, 76, 120, 100, 60, 70, 82, 70, 84]
 
 
 def test_budget_allocation_sums_to_target_and_ad_window():
-    budget = pd.allocate_scene_budgets(_orig(), 660)
+    budget = pd_duration.allocate_scene_budgets(_orig(), 660)
     assert budget["total_budget"] == 660
     assert sum(s["budget_seconds"] for s in budget["scenes"]) == 660
     assert budget["ad_scene"] == 9
@@ -82,7 +82,7 @@ def test_budget_allocation_sums_to_target_and_ad_window():
 
 
 def test_brief_injects_original_target_budget_and_compression():
-    brief = pd.product_brief(CFG, "product-implant", _script(OVER_DURS),
+    brief = pd_script.product_brief(CFG, "product-implant", _script(OVER_DURS),
                              orig_text=_orig())
     assert "①原剧本时长约975秒" in brief
     assert "②目标时长660秒" in brief and "手动设定" in brief
@@ -97,7 +97,7 @@ def test_brief_injects_original_target_budget_and_compression():
 
 def test_over_budget_header_claim_rejected_not_complete():
     text = _script(OVER_DURS)
-    report = pd.script_duration_report(text, 660, _orig())
+    report = pd_script.script_duration_report(text, 660, _orig())
     assert report["estimated_seconds"] == 888
     assert report["span_seconds"] == 888
     assert report["paragraph_seconds"] == 888
@@ -105,25 +105,25 @@ def test_over_budget_header_claim_rejected_not_complete():
     assert report["header_mismatch"] is True
     assert report["complete"] is False
     assert report["ad_start_ratio"] > 0.70
-    errs = pd.script_structure_errors(text, 660, orig_text=_orig(),
+    errs = pd_script.script_structure_errors(text, 660, orig_text=_orig(),
                                       enforce_duration=True)
     assert any("页眉时长与正文实测不一致" in e for e in errs), errs
     over = [e for e in errs if "时长预算超支" in e]
     assert over and "预算" in over[0] and "实际" in over[0]
     assert "replace_scene" in over[0] and "场2" in over[0]
     # ①不启用时长闸门：原剧本975s不因目标660被判超支
-    errs1 = pd.script_structure_errors(_orig(), 660)
+    errs1 = pd_script.script_structure_errors(_orig(), 660)
     assert not any("时长预算超支" in e for e in errs1)
 
 
 def test_within_budget_passes_and_system_header():
-    budget = pd.allocate_scene_budgets(_orig(), 660)
+    budget = pd_duration.allocate_scene_budgets(_orig(), 660)
     durs = [int(s["budget_seconds"]) for s in budget["scenes"]]
     text = _script(durs)
-    errs = pd.script_structure_errors(text, 660, orig_text=_orig(),
+    errs = pd_script.script_structure_errors(text, 660, orig_text=_orig(),
                                       enforce_duration=True)
     assert errs == [], errs
-    new, report = pd.apply_system_duration_header(text, 660, _orig())
+    new, report = pd_script.apply_system_duration_header(text, 660, _orig())
     assert report["complete"] is True
     assert "系统实测" in new and "非模型自报" in new
     assert "全场合计 660s" not in new.splitlines()[1]
@@ -136,7 +136,7 @@ def test_dialogue_estimate_catches_shrunk_labels():
             + "### 第1场｜山道救人｜0:00–0:10\n**场景**｜山道\n"
               "**人物**｜小满\n【段落1｜10s】动作。\n"
             + f"**小满**：（悲伤哽咽）{long_line}\n")
-    report = pd.script_duration_report(text, 50)
+    report = pd_script.script_duration_report(text, 50)
     assert report["dialogue_chars"] >= 240
     assert report["estimated_seconds"] > 55
     assert report["complete"] is False
@@ -144,21 +144,21 @@ def test_dialogue_estimate_catches_shrunk_labels():
 
 def test_key_plot_points_replace_verbatim_coverage():
     # 台词全改写但剧情点标题保留/标注去向 → 覆盖通过
-    budget = pd.allocate_scene_budgets(_orig(), 660)
+    budget = pd_duration.allocate_scene_budgets(_orig(), 660)
     text = _script([int(s["budget_seconds"]) for s in budget["scenes"]])
-    cov = pd.key_plot_coverage(_orig(), text)
+    cov = pd_script.key_plot_coverage(_orig(), text)
     assert cov["covered"] == cov["total"] == 11
     # 删掉一个剧情点且无去向标注 → 缺失明示
     broken = text.replace("先看货", "讲粉").replace("原场7保留", "原场7")
-    cov2 = pd.key_plot_coverage(_orig(), broken)
+    cov2 = pd_script.key_plot_coverage(_orig(), broken)
     assert cov2["missing"] and cov2["missing"][0]["scene"] == 7
-    errs = pd.script_structure_errors(broken, 660, orig_text=_orig(),
+    errs = pd_script.script_structure_errors(broken, 660, orig_text=_orig(),
                                       enforce_duration=True)
     assert any("关键剧情点缺失" in e for e in errs), errs
 
 
 def test_compression_over_30_needs_confirm_and_source_label():
-    plan = pd.implant_duration_plan(CFG, _orig(), _script(OVER_DURS))
+    plan = pd_script.implant_duration_plan(CFG, _orig(), _script(OVER_DURS))
     assert plan["original_seconds"] == 975
     assert plan["target_seconds"] == 660
     assert abs(plan["compression_ratio"] - 0.3231) < 0.001
@@ -168,7 +168,7 @@ def test_compression_over_30_needs_confirm_and_source_label():
     assert plan["current"]["estimated_seconds"] == 888
     # 目标接近原时长时不触发确认
     cfg2 = {**CFG, "target_seconds": 900}
-    assert pd.implant_duration_plan(cfg2, _orig())["needs_confirm"] is False
+    assert pd_script.implant_duration_plan(cfg2, _orig())["needs_confirm"] is False
 
 
 def test_replace_scene_only_touches_over_scene(tmp_path):
@@ -183,7 +183,7 @@ def test_replace_scene_only_touches_over_scene(tmp_path):
     assert out.startswith("[已写入 replace_scene]"), out
     text = kit.target.read_text(encoding="utf-8")
     assert "第1场" in text and "第11场" in text  # 达标/其余场保留
-    blocks = {b["scene"]: b for b in pd.script_scene_blocks(text)}
+    blocks = {b["scene"]: b for b in pd_duration.script_scene_blocks(text)}
     assert blocks[2]["estimated_seconds"] == 54
     assert blocks[5]["estimated_seconds"] == 120  # 未动场原样
     # 多场内容拒绝，一次只改一场
@@ -204,7 +204,7 @@ def test_auto_step_done_and_preview_same_gate(tmp_path):
     assert 2 in pv["will_run"]
     assert any("压缩改写约32%" in n and "实测约888" in n
                for n in pv["notes"]), pv["notes"]
-    budget = pd.allocate_scene_budgets(_orig(), 660)
+    budget = pd_duration.allocate_scene_budgets(_orig(), 660)
     (p.ep_dir("EP001") / "剧本.md").write_text(
         _script([int(s["budget_seconds"]) for s in budget["scenes"]]),
         encoding="utf-8")

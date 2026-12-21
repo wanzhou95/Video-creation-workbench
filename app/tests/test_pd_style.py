@@ -126,7 +126,7 @@ def test_switch_persists_and_marks_345_stale(env):
 
 def test_style_injected_into_stages_assets_segments(env, monkeypatch):
     c, root = env
-    from app import nodes as node_layer, product_drama as pd, styles
+    from app import nodes as node_layer, pd_assets, pd_video, styles
     p = _proj(root)
     # ①②③文本阶段（Muse 任务）带默认画风
     for stage in ("script-source", "product-implant", "segment-prompts"):
@@ -137,7 +137,7 @@ def test_style_injected_into_stages_assets_segments(env, monkeypatch):
     # ④设定图 Muse 任务带画风
     ep = root / "pd_proj/剧集/EP001"
     (ep / "视频提示词.md").write_text(SEG_DOC, encoding="utf-8")
-    out = pd.generate_assets(p, "EP001", suite="muse")
+    out = pd_assets.generate_assets(p, "EP001", suite="muse")
     assert out["results"][0]["status"] == "muse_task"
     tasks = [json.loads(f.read_text(encoding="utf-8"))
              for f in (ep / ".muse-tasks").glob("*.json")]
@@ -146,7 +146,7 @@ def test_style_injected_into_stages_assets_segments(env, monkeypatch):
     # ⑤段视频 Muse 任务带画风且不重复堆叠
     (ep / "设定图").mkdir(exist_ok=True)
     (ep / "设定图/s1_街道.jpg").write_bytes(b"jpg")
-    seg = pd.create_segment_muse_task(p, "EP001", 1)
+    seg = pd_video.create_segment_muse_task(p, "EP001", 1)
     assert seg["task"]["prompt"].count("画风硬约束：超写实真人剧") == 1
     # ⑤付费 API payload 组装带画风（mock client，不真实调用）
     seen = {}
@@ -169,7 +169,7 @@ def test_style_injected_into_stages_assets_segments(env, monkeypatch):
     monkeypatch.setattr("app.pd_video.run_ciyuan_video", fake_ciyuan)
     from app.config import settings
     monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key")
-    res = pd.run_segment_api(p, "EP001", 1, model="seedance-2.5",
+    res = pd_video.run_segment_api(p, "EP001", 1, model="seedance-2.5",
                              client=FakeClient())
     assert res["version"] >= 1
     assert "超写实真人剧" in json.dumps(seen["payload"], ensure_ascii=False)

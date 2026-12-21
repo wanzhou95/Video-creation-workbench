@@ -2,7 +2,7 @@
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, product_drama
+from app import media, pd_assets
 from app.project import Project
 from app.tests._adapter_src import adapter_source
 
@@ -26,7 +26,7 @@ def _proj(tmp_path, monkeypatch):
 
 def test_assets_status_carries_prompt_and_product_note(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    by_file = {a["file"]: a for a in product_drama.assets_status(p, "EP001")["assets"]}
+    by_file = {a["file"]: a for a in pd_assets.assets_status(p, "EP001")["assets"]}
     assert "苏晚" in by_file["01_苏晚.jpg"]["prompt"]
     assert "画风硬约束" in by_file["01_苏晚.jpg"]["prompt"]
     assert by_file["_ref_product.png"]["kind"] == "product"
@@ -38,7 +38,7 @@ def test_single_gen_muse_task_and_backup_on_regen(tmp_path, monkeypatch):
     home = p.root / "剧集/EP001/设定图"
     home.mkdir(parents=True)
     (home / "01_苏晚.jpg").write_bytes(b"old")
-    out = product_drama.custom_asset(
+    out = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
         prompt="人物设定图：苏晚\n【修改意见·最高优先级，必须遵守】不要有人物以外的文字")
     assert out["status"] == "muse_task" and out["task_id"]
@@ -49,12 +49,12 @@ def test_single_gen_muse_task_and_backup_on_regen(tmp_path, monkeypatch):
 
 def test_single_gen_preview_api_cost_and_product_free(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    pv = product_drama.custom_asset(
+    pv = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
         suite="api", preview=True)
     assert pv["preview"] and pv["suite"] == "api"
     assert pv["provider"] and pv["model"] and pv["estimated_cost"] is not None
-    pv2 = product_drama.custom_asset(
+    pv2 = pd_assets.custom_asset(
         p, "EP001", kind="product", name="湿巾包装", file_id="_ref_product.png",
         suite="api", preview=True)
     assert pv2["estimated_cost"] == 0 and "不 AI 重画" in pv2["note"]

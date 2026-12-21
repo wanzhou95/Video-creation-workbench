@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from fastapi.testclient import TestClient
 
-from app import product_drama as pd
+from app import pd_video
 from app.project import Project
 from tests.test_product_drama_segments import DOC
 from app.tests._adapter_src import adapter_source
@@ -34,27 +34,27 @@ def _add_version(p, index, version=1, select=True):
     out = p.ep_dir("EP001") / "制作成果" / "视频" / f"SEG-{index:02d}_v{version}.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(f"fake-mp4-seg{index}-v{version}".encode())
-    pd.register_segment_version(p, "EP001", index, out, model="mock")
+    pd_video.register_segment_version(p, "EP001", index, out, model="mock")
     if select:
-        pd.select_segment_version(p, "EP001", index, version)
+        pd_video.select_segment_version(p, "EP001", index, version)
     return out
 
 
 def test_download_name_zero_padded_sortable():
     seg2 = {"index": 2, "title": "街道 · 开场"}
     seg10 = {"index": 10, "title": "街道 · 产品段"}
-    n2 = pd.segment_download_name("EP001", seg2, 1, total=68)
-    n10 = pd.segment_download_name("EP001", seg10, 2, total=68)
+    n2 = pd_video.segment_download_name("EP001", seg2, 1, total=68)
+    n10 = pd_video.segment_download_name("EP001", seg10, 2, total=68)
     assert n2 == "EP001_段002_街道_开场_v1.mp4"
     assert n10 == "EP001_段010_街道_产品段_v2.mp4"
     assert sorted([n10, n2]) == [n2, n10]  # 按名称排序即播放顺序
     # 总段数更宽时同宽补零
-    assert "_段0002_" in pd.segment_download_name("EP001", seg2, 1, total=1000)
+    assert "_段0002_" in pd_video.segment_download_name("EP001", seg2, 1, total=1000)
 
 
 def test_download_name_sanitizes_illegal_chars():
     seg = {"index": 1, "title": '路口/救人: "雨夜" <特写> | 定格?'}
-    name = pd.segment_download_name("EP001", seg, 1, total=68)
+    name = pd_video.segment_download_name("EP001", seg, 1, total=68)
     assert not any(c in name for c in '<>:"/\\|?*')
     assert name.startswith("EP001_段001_") and name.endswith("_v1.mp4")
 
@@ -62,7 +62,7 @@ def test_download_name_sanitizes_illegal_chars():
 def test_segments_status_download_names_and_splice(tmp_path):
     p = _proj(tmp_path)
     _add_version(p, 1)
-    st = pd.segments_status(p)
+    st = pd_video.segments_status(p)
     v = st["segments"][0]["versions"][0]
     assert v["download_name"] == "EP001_段001_街道_开场_v1.mp4"
     assert st["download"] == {"selected": [1], "missing": [2]}
@@ -71,7 +71,7 @@ def test_segments_status_download_names_and_splice(tmp_path):
               / f"{p.root.name}_EP001_成片.mp4")
     splice.parent.mkdir(parents=True, exist_ok=True)
     splice.write_bytes(b"fake-final")
-    st = pd.segments_status(p)
+    st = pd_video.segments_status(p)
     assert st["splice"]["download_name"] == "测试片_EP001_成片.mp4"
 
 
@@ -79,7 +79,7 @@ def test_build_selected_zip_order_and_manifest(tmp_path):
     p = _proj(tmp_path)
     _add_version(p, 2)
     _add_version(p, 1)
-    tmp_zip, zip_name, plan = pd.build_selected_zip(p, "EP001")
+    tmp_zip, zip_name, plan = pd_video.build_selected_zip(p, "EP001")
     try:
         assert zip_name == "测试片_EP001_段视频_选定版.zip"
         assert plan["missing"] == []
@@ -98,9 +98,9 @@ def test_build_selected_zip_order_and_manifest(tmp_path):
 def test_build_selected_zip_partial_and_none(tmp_path):
     p = _proj(tmp_path)
     with pytest.raises(ValueError, match="还没有选定版"):
-        pd.build_selected_zip(p, "EP001")
+        pd_video.build_selected_zip(p, "EP001")
     _add_version(p, 1)
-    tmp_zip, _name, plan = pd.build_selected_zip(p, "EP001")
+    tmp_zip, _name, plan = pd_video.build_selected_zip(p, "EP001")
     try:
         assert plan["missing"] == [2]
         with zipfile.ZipFile(tmp_zip) as zf:

@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import product_drama as pd
+from app import pd_script
 from app import transcribe as tr
 
 
@@ -48,16 +48,16 @@ def test_write_reference_outputs(tmp_path):
                                        "emotion": "愤怒", "event": "",
                                        "lang": "普通话"}],
               "transcript_edited": False}
-    pd._write_reference_outputs(root, result)
+    pd_script._write_reference_outputs(root, result)
     d = root / "输入" / "参考视频"
     assert (d / "转写台词.txt").read_text(encoding="utf-8").startswith("[00:03")
     timeline = (d / "时间轴.md").read_text(encoding="utf-8")
     assert "画面帧 f_0001.jpg" in timeline and "台词（愤怒）：你把钱藏哪了？" in timeline
     assert json.loads((d / "解析.json").read_text(encoding="utf-8"))["transcript"]
     # 台词来源优先级：用户修订 > 转写
-    text, source = pd.reference_transcript_text(root, result)
+    text, source = pd_script.reference_transcript_text(root, result)
     assert source == "SenseVoice 本地转写"
     (d / "转写台词.txt").write_text("[00:03] 修订台词", encoding="utf-8")
     result["transcript_edited"] = True
-    text, source = pd.reference_transcript_text(root, result)
+    text, source = pd_script.reference_transcript_text(root, result)
     assert text == "[00:03] 修订台词" and source == "用户修订转写台词"

@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import product_drama as pd
+from app import pd_common, pd_doc_edit, pd_duration, pd_script, pd_segments, pd_video
 from app import pd_looks
 from app.project import Project
 from app.tests._adapter_src import adapter_source
@@ -31,7 +31,7 @@ def _seg(n, dur, shots, scene=1, title=None):
             "图片 2 = `01_小林_现在.jpg`（小林现在造型）\n\n```\n"
             f"写实短剧。本段{dur}秒。人物参考图片2，场景参考图片1。\n"
             f"{body}\n音效：环境声。风格：胶片。\n"
-            f"负向：{pd.SEGMENT_NEGATIVE_CN}\n```\n\n")
+            f"负向：{pd_segments.SEGMENT_NEGATIVE_CN}\n```\n\n")
 
 
 def _doc(*segs):
@@ -48,7 +48,7 @@ FULL = _doc(
 
 
 def test_dialogue_extraction_skips_stage_directions():
-    lines = pd.extract_script_dialogues(SCRIPT)
+    lines = pd_segments.extract_script_dialogues(SCRIPT)
     assert [x["speaker"] for x in lines] == \
         ["小林", "阿婆", "旁白", "小林", "小林"]
     assert lines[1]["emotion"] == "悲伤哽咽"
@@ -57,7 +57,7 @@ def test_dialogue_extraction_skips_stage_directions():
 
 def test_missing_dialogue_located_and_incomplete():
     doc = _doc(_seg(1, 8, [(0, 8, '小林说："阿婆，您慢点走，我扶您过这条街。"')]))
-    comp = pd.segment_completeness(pd.parse_segment_prompts(doc), 120,
+    comp = pd_segments.segment_completeness(pd_segments.parse_segment_prompts(doc), 120,
                                    "seedance-2.5", script_text=SCRIPT)
     assert comp["complete"] is False
     cov = comp["dialogue_coverage"]
@@ -70,7 +70,7 @@ def test_missing_dialogue_located_and_incomplete():
 
 def test_full_coverage_short_total_no_continue():
     # 台词全覆盖但总时长远低于目标：不自动续写凑数，只警告偏差
-    comp = pd.segment_completeness(pd.parse_segment_prompts(FULL), 600,
+    comp = pd_segments.segment_completeness(pd_segments.parse_segment_prompts(FULL), 600,
                                    "seedance-2.5", script_text=SCRIPT)
     assert comp["dialogue_coverage"]["coverage"] == 1.0
     assert comp["complete"] is True
@@ -81,7 +81,7 @@ def test_full_coverage_short_total_no_continue():
 def test_long_dialogue_short_shot_compressed():
     doc = _doc(_seg(1, 6, [(0, 2, '小林说："' + "这句话真的很长很长要说好一会儿呢" * 2 + '"'),
                            (2, 6, "全景，街道空镜。")]))
-    rep = pd.speech_rate_report(pd.parse_segment_prompts(doc))
+    rep = pd_segments.speech_rate_report(pd_segments.parse_segment_prompts(doc))
     assert rep["compressed"] and rep["compressed"][0]["segment"] == 1
     assert "压缩" in rep["compressed"][0]["message"]
 
@@ -89,7 +89,7 @@ def test_long_dialogue_short_shot_compressed():
 def test_short_dialogue_long_shot_dragged():
     doc = _doc(_seg(1, 12, [(0, 10, '小林说："走吧。"'),
                             (10, 12, "全景。")]))
-    rep = pd.speech_rate_report(pd.parse_segment_prompts(doc))
+    rep = pd_segments.speech_rate_report(pd_segments.parse_segment_prompts(doc))
     assert rep["dragged"]
 
 
@@ -99,23 +99,23 @@ def test_emotion_rates_same_chars_different_duration_pass():
                             (5, 10, "近景，沉默。")]))
     angry = _doc(_seg(1, 10, [(0, 3.5, f'情绪：急促怒斥，小林喊："{text}"'),
                               (3.5, 10, "近景。")]))
-    assert not pd.speech_rate_report(
-        pd.parse_segment_prompts(sad))["issues"]
-    assert not pd.speech_rate_report(
-        pd.parse_segment_prompts(angry))["issues"]
-    assert pd.SPEECH_RATES["悲伤哽咽"] < pd.SPEECH_RATES["急促怒斥"]
+    assert not pd_segments.speech_rate_report(
+        pd_segments.parse_segment_prompts(sad))["issues"]
+    assert not pd_segments.speech_rate_report(
+        pd_segments.parse_segment_prompts(angry))["issues"]
+    assert pd_duration.SPEECH_RATES["悲伤哽咽"] < pd_duration.SPEECH_RATES["急促怒斥"]
 
 
 def test_duplicate_body_incomplete_and_validate():
     seg = _seg(1, 10, [(0, 5, '小林说："阿婆，您慢点走，我扶您过这条街。"'),
                        (5, 10, "全景，街道。")])
     doc = _doc(seg, seg.replace("段 1", "段 2", 1))
-    parsed = pd.parse_segment_prompts(doc)
-    comp = pd.segment_completeness(parsed, 120, "seedance-2.5",
+    parsed = pd_segments.parse_segment_prompts(doc)
+    comp = pd_segments.segment_completeness(parsed, 120, "seedance-2.5",
                                    script_text=SCRIPT)
     assert comp["complete"] is False
     assert comp["duplicate_bodies"]["exact_groups"]
-    errs = pd.validate_segments(parsed, "seedance-2.5",
+    errs = pd_segments.validate_segments(parsed, "seedance-2.5",
                                 script_text=SCRIPT)
     assert any("正文完全重复" in e for e in errs)
     assert any("台词缺失" in e for e in errs)
@@ -128,13 +128,13 @@ def test_anchor_warning_and_format_block_no_12():
         segs.append(_seg(i, 12, [(0, 6, f'小林说："{chars}"'),
                                  (6, 12, f"全景，街道第{i}处。")],
                          title=f"标题{i}"))
-    rep = pd.speech_rate_report(pd.parse_segment_prompts(_doc(*segs)))
+    rep = pd_segments.speech_rate_report(pd_segments.parse_segment_prompts(_doc(*segs)))
     assert rep["anchor_warning"]
-    block = pd.segment_format_block("seedance-2.5", 660)
+    block = pd_segments.segment_format_block("seedance-2.5", 660)
     assert "禁止默认12s锚定" in block
     assert "台词完整" in block and "5.6" in block and "4.6" in block
     assert "默认约 12" not in block and "默认约12" not in block
-    plan = pd.plan_segments(660, "seedance-2.5")
+    plan = pd_duration.plan_segments(660, "seedance-2.5")
     assert plan["count_range"][0] < plan["count"] < plan["count_range"][1]
 
 
@@ -142,13 +142,13 @@ def test_dense_segment_long_sparse_short_suggested():
     dense = _doc(_seg(1, 22, [(0, 22, '小林说："' + "台词" * 50 + '"')]))
     sparse = _doc(_seg(1, 7, [(0, 3, '小林说："走吧，回家。"'),
                               (3, 7, "全景，收口。")]))
-    d = pd.speech_rate_report(pd.parse_segment_prompts(dense))
-    s = pd.speech_rate_report(pd.parse_segment_prompts(sparse))
+    d = pd_segments.speech_rate_report(pd_segments.parse_segment_prompts(dense))
+    s = pd_segments.speech_rate_report(pd_segments.parse_segment_prompts(sparse))
     assert d["per_segment"][1]["suggested_seconds"] >= 18
     assert s["per_segment"][1]["suggested_seconds"] <= 8
     # 提交时长=标注时长小数向上取整，不回落12
-    assert pd.platform_seconds("seedance-2.5", 13.5) == 14
-    assert pd.platform_seconds("seedance-2.5", 22) == 22
+    assert pd_duration.platform_seconds("seedance-2.5", 13.5) == 14
+    assert pd_duration.platform_seconds("seedance-2.5", 22) == 22
 
 
 def test_mount_recognizes_numbered_look_suffix():
@@ -158,8 +158,8 @@ def test_mount_recognizes_numbered_look_suffix():
         "沈知夏十年前造型", "01_沈知夏_十年前.jpg") == ("沈知夏", "十年前")
     doc = _doc(_seg(1, 10, [(0, 5, "中景，小林扶着阿婆走过街道。"),
                             (5, 10, "近景，小林回头。")]))
-    parsed = pd.parse_segment_prompts(doc)
-    rep = pd.segment_mount_report(
+    parsed = pd_segments.parse_segment_prompts(doc)
+    rep = pd_segments.segment_mount_report(
         parsed, {"小林": {"looks": [{"label": "现在"}]}}, "seedance-2.5")
     assert not [x for x in rep["missing_items"] if x["name"] == "小林"]
 
@@ -170,11 +170,11 @@ def test_rewrite_replace_only_specified_segments(tmp_path):
     ep = p.ep_dir("EP001")
     (ep / "剧本.md").write_text(SCRIPT, encoding="utf-8")
     (ep / "视频提示词.md").write_text(FULL, encoding="utf-8")
-    assert pd.parse_segment_spec("37,41-54") == [37] + list(range(41, 55))
+    assert pd_doc_edit.parse_segment_spec("37,41-54") == [37] + list(range(41, 55))
     candidate = _seg(2, 18, [(0, 9, '情绪：口播带货，小林说："家人们，这块抹布擦桌子就几秒，清水一泡就干净。"'),
                             (9, 18, '小林说："今天九块九发十块，赶紧拍一单回家试试。"')],
                      scene=2, title="重写版")
-    out = pd.apply_rewrite_segments(p, "EP001", "2", candidate)
+    out = pd_doc_edit.apply_rewrite_segments(p, "EP001", "2", candidate)
     final = (ep / "视频提示词.md").read_text(encoding="utf-8")
     assert "重写版" in final and out["backup"]
     # 段1逐字不动
@@ -191,12 +191,12 @@ def test_rewrite_preview_paid_requires_confirm_and_muse_task(tmp_path):
     (ep / "剧本.md").write_text(SCRIPT, encoding="utf-8")
     (ep / "视频提示词.md").write_text(FULL, encoding="utf-8")
     try:
-        pd.rewrite_segments_preview(p, "EP001", "2", suite="api",
+        pd_doc_edit.rewrite_segments_preview(p, "EP001", "2", suite="api",
                                     confirm=False)
         raise AssertionError("付费未确认应拦截")
     except ValueError as e:
         assert "confirm" in str(e)
-    out = pd.rewrite_segments_preview(p, "EP001", "2", suite="muse")
+    out = pd_doc_edit.rewrite_segments_preview(p, "EP001", "2", suite="muse")
     assert out["status"] == "muse_task" and out["task_id"]
     # 原文档未被改动
     assert (ep / "视频提示词.md").read_text(encoding="utf-8") == FULL
@@ -226,17 +226,17 @@ def test_quality_gate_and_state_consistency(tmp_path):
     # 引擎先清理重复段条目再校验：重复被清、缺失台词仍打回续写
     errs = _stage_completeness(p, "EP001", "segment-prompts")
     assert errs and any("台词" in e for e in errs)
-    comp = pd.segment_completeness(pd.load_segments(p.root, "EP001"),
+    comp = pd_segments.segment_completeness(pd_common.load_segments(p.root, "EP001"),
                                    600, "seedance-2.5",
                                    script_text=SCRIPT)
     assert comp["complete"] is False
     # 修复后文档校验即完成，连续两次判定一致（不残留过期未完成）
     (ep / "视频提示词.md").write_text(FULL, encoding="utf-8")
     assert _stage_completeness(p, "EP001", "segment-prompts") == []
-    comp1 = pd.segment_completeness(pd.load_segments(p.root, "EP001"),
+    comp1 = pd_segments.segment_completeness(pd_common.load_segments(p.root, "EP001"),
                                     600, "seedance-2.5",
                                     script_text=SCRIPT)
-    comp2 = pd.segment_completeness(pd.load_segments(p.root, "EP001"),
+    comp2 = pd_segments.segment_completeness(pd_common.load_segments(p.root, "EP001"),
                                     600, "seedance-2.5",
                                     script_text=SCRIPT)
     assert comp1["complete"] is comp2["complete"] is True
@@ -244,50 +244,50 @@ def test_quality_gate_and_state_consistency(tmp_path):
 
 def test_duration_source_priority():
     # 手动留空：按参考视频实际
-    ref = pd.effective_target_seconds(
+    ref = pd_duration.effective_target_seconds(
         {"reference": {"file": "x.mp4", "duration": 850}})
     assert ref["source"] == "reference" and ref["seconds"] == 850
     assert "参考视频实际时长" in ref["label"]
     # 手动留空：按剧本标注；改编说明原作 14:13/853 不得误读
-    scr = pd.effective_target_seconds(
+    scr = pd_duration.effective_target_seconds(
         {}, "## 11分00秒竖屏带货短剧 · 仿写剧本\n"
             "> **原作**：《两根油条》（14分13秒）\n"
             "| 总时长 | 14:13（853 秒） | **11:00（660 秒）** |\n" + SCRIPT)
     assert scr["source"] == "script_annotated" and scr["seconds"] == 660
-    scr2 = pd.effective_target_seconds({}, "总时长 11:00\n" + SCRIPT)
+    scr2 = pd_duration.effective_target_seconds({}, "总时长 11:00\n" + SCRIPT)
     assert scr2["source"] == "script_annotated" and scr2["seconds"] == 660
-    est = pd.effective_target_seconds({}, SCRIPT * 8)
+    est = pd_duration.effective_target_seconds({}, SCRIPT * 8)
     assert est["source"] == "script_estimated" and est["seconds"] > 0
     # 灵感原创留空：系统默认约10分钟并明示
-    insp = pd.effective_target_seconds({})
+    insp = pd_duration.effective_target_seconds({})
     assert insp["source"] == "default" and insp["seconds"] == 600
     assert "系统默认" in insp["label"]
     # 手动填了：覆盖实际并警告；已有旧值（无标记）保留不清除
-    man = pd.effective_target_seconds(
+    man = pd_duration.effective_target_seconds(
         {"target_seconds": 660, "target_seconds_manual": True},
         "总时长 14:13\n" + SCRIPT)
     assert man["source"] == "manual" and man["seconds"] == 660
     assert "手动设定" in man["label"] and man["warning"]
     # 无手动标记旧值（旧默认600）不算手动：有上传实际时以上传为准
     # （团2：600旧默认 vs 参考视频850.2）
-    legacy = pd.effective_target_seconds(
+    legacy = pd_duration.effective_target_seconds(
         {"target_seconds": 600,
          "reference": {"file": "x.mp4", "duration": 850.2}})
     assert legacy["source"] == "reference" and legacy["seconds"] == 850.2
-    legacy_scr = pd.effective_target_seconds(
+    legacy_scr = pd_duration.effective_target_seconds(
         {"target_seconds": 600}, "总时长 14:10\n" + SCRIPT)
     assert legacy_scr["source"] == "script_annotated"
     assert legacy_scr["seconds"] == 850
-    legacy_insp = pd.effective_target_seconds({"target_seconds": 660})
+    legacy_insp = pd_duration.effective_target_seconds({"target_seconds": 660})
     assert legacy_insp["source"] == "default"
     assert legacy_insp["seconds"] == 600
-    comp = pd.segment_completeness(
-        pd.parse_segment_prompts(FULL), legacy["seconds"],
+    comp = pd_segments.segment_completeness(
+        pd_segments.parse_segment_prompts(FULL), legacy["seconds"],
         "seedance-2.5", script_text=SCRIPT, duration_source=legacy)
     assert comp["target_seconds"] == 850.2
     assert comp["duration_source"]["source"] == "reference"
     # 清空手动：回实际来源
-    cleared = pd.effective_target_seconds(
+    cleared = pd_duration.effective_target_seconds(
         {"target_seconds": 660, "target_seconds_manual": False},
         "总时长 11:00\n" + SCRIPT)
     assert cleared["source"] == "script_annotated" and cleared["seconds"] == 660
@@ -305,7 +305,7 @@ def test_cost_fuse_and_prune_keeps_dialogue_checklist():
     src = (Path(__file__).resolve().parent.parent / "app" / "engine.py"
            ).read_text(encoding="utf-8")
     assert "费用熔断暂停" in src and "200_000" in src
-    assert "禁止 read_file 读图片" in pd.product_brief(
+    assert "禁止 read_file 读图片" in pd_script.product_brief(
         {"target_seconds": 600}, "segment-prompts")
 
 
@@ -338,8 +338,8 @@ _DLG_SCRIPT = f"""### 场 1｜街道
 
 
 def test_dialogue_exact_dup_different_visuals_detected():
-    parsed = pd.parse_segment_prompts(_dlg_doc())
-    comp = pd.segment_completeness(parsed, 120, "seedance-2.5",
+    parsed = pd_segments.parse_segment_prompts(_dlg_doc())
+    comp = pd_segments.segment_completeness(parsed, 120, "seedance-2.5",
                                    script_text=_DLG_SCRIPT)
     assert comp["complete"] is False
     assert not comp["duplicate_bodies"]["exact_groups"]  # 正文不重复
@@ -348,7 +348,7 @@ def test_dialogue_exact_dup_different_visuals_detected():
     # 只报超出②出现次数的后出现段，首现段不拦
     assert [g["indices"] for g in groups] == [[3], [4]]
     assert all(g["chars"] >= 20 and g["preview"] for g in groups)
-    errs = pd.validate_segments(parsed, "seedance-2.5",
+    errs = pd_segments.validate_segments(parsed, "seedance-2.5",
                                 script_text=_DLG_SCRIPT)
     assert any("台词完全重复" in e and "段1=段3" in e for e in errs)
 
@@ -358,13 +358,13 @@ def test_dialogue_intentional_repeat_in_script_allowed():
     two = _doc(_seg(1, 10, [(0, 10, f'小林说："{_L1}"')]),
                _seg(2, 10, [(0, 10, f'回声机位，小林说："{_L1}"')],
                     title="回声"))
-    rep = pd.duplicate_dialogue_report(
-        pd.parse_segment_prompts(two), script)
+    rep = pd_segments.duplicate_dialogue_report(
+        pd_segments.parse_segment_prompts(two), script)
     assert not rep["exact_groups"]  # ②出现2次放行2段
     three = two + _seg(3, 10, [(0, 10, f'又一遍，小林说："{_L1}"')],
                        title="第三遍")
-    rep3 = pd.duplicate_dialogue_report(
-        pd.parse_segment_prompts(three), script)
+    rep3 = pd_segments.duplicate_dialogue_report(
+        pd_segments.parse_segment_prompts(three), script)
     assert rep3["exact_groups"][0]["indices"] == [3]  # 超出才报
     assert rep3["exact_groups"][0]["script_allowance"] == 2
 
@@ -374,7 +374,7 @@ def test_dialogue_short_lines_not_flagged():
                             (3, 6, '阿婆说："推了。"')]),
                _seg(2, 6, [(0, 3, '小林说："嗯。"'),
                            (3, 6, '阿婆说："推了。"')], title="短句"))
-    rep = pd.duplicate_dialogue_report(pd.parse_segment_prompts(doc), "")
+    rep = pd_segments.duplicate_dialogue_report(pd_segments.parse_segment_prompts(doc), "")
     assert not rep["exact_groups"] and not rep["similar_pairs"]
 
 
@@ -384,8 +384,8 @@ def test_same_scene_different_dialogue_not_flagged():
         _seg(1, 12, [(0, 12, f'固定机位小店柜台前小林擦桌子，小林说："{_L1}"')]),
         _seg(2, 12, [(0, 12, f'固定机位小店柜台前小林擦桌子，小林说："{_L3}"')],
              title="同场景"))
-    rep = pd.duplicate_dialogue_report(
-        pd.parse_segment_prompts(doc), _DLG_SCRIPT)
+    rep = pd_segments.duplicate_dialogue_report(
+        pd_segments.parse_segment_prompts(doc), _DLG_SCRIPT)
     assert not rep["exact_groups"] and not rep["similar_pairs"]
 
 
@@ -395,7 +395,7 @@ def test_dialogue_similar_warns_but_complete():
     script = f"### 场 1｜街道\n- **旁白**：{a}\n"
     doc = _doc(_seg(1, 10, [(0, 10, f'旁白说："{a}"')]),
                _seg(2, 10, [(0, 10, f'旁白说："{b}"')], title="近似"))
-    comp = pd.segment_completeness(pd.parse_segment_prompts(doc), 120,
+    comp = pd_segments.segment_completeness(pd_segments.parse_segment_prompts(doc), 120,
                                    "seedance-2.5", script_text=script)
     assert comp["duplicate_dialogues"]["similar_pairs"]
     assert not comp["duplicate_dialogues"]["exact_groups"]
@@ -407,7 +407,7 @@ def test_dialogue_unquoted_narration_counted():
     doc = _doc(_seg(1, 10, [(0, 10, f"全景，旁白：{line}")]),
                _seg(2, 10, [(0, 10, f"俯拍，画外音：{line}")],
                     title="旁白重复"))
-    rep = pd.duplicate_dialogue_report(pd.parse_segment_prompts(doc), "")
+    rep = pd_segments.duplicate_dialogue_report(pd_segments.parse_segment_prompts(doc), "")
     assert rep["exact_groups"][0]["indices"] == [2]
 
 
@@ -422,24 +422,24 @@ def _proj_with_doc(tmp_path, doc, script=_DLG_SCRIPT):
 
 def test_duplicate_dialogue_blocks_generation(tmp_path):
     p, ep = _proj_with_doc(tmp_path, _dlg_doc())
-    home = pd.asset_home(p.root, "EP001")
+    home = pd_common.asset_home(p.root, "EP001")
     home.mkdir(parents=True, exist_ok=True)
     (home / "s1_街道.jpg").write_bytes(b"x")
     (home / "01_小林_现在.jpg").write_bytes(b"x")
-    st = pd.segments_status(p, "EP001")
+    st = pd_video.segments_status(p, "EP001")
     flags = {s["index"]: s["duplicate_dialogue"] for s in st["segments"]}
     assert flags == {1: False, 2: False, 3: True, 4: True}
     # API 单段（含前端总传的未改 prompt_override）与 Muse 建任务都拦
     seg3 = next(s for s in st["segments"] if s["index"] == 3)
     for override in (None, seg3["prompt"]):
         try:
-            pd.run_segment_api(p, "EP001", 3, model="seedance-2.5",
+            pd_video.run_segment_api(p, "EP001", 3, model="seedance-2.5",
                                prompt_override=override)
             raise AssertionError("台词重复段应拦截")
         except ValueError as e:
             assert "台词" in str(e) and "完全重复" in str(e)
     try:
-        pd.create_segment_muse_task(p, "EP001", 4)
+        pd_video.create_segment_muse_task(p, "EP001", 4)
         raise AssertionError("Muse 台词重复段应拦截")
     except ValueError as e:
         assert "完全重复" in str(e)
@@ -460,7 +460,7 @@ def test_delete_segments_preview_apply_and_registry(tmp_path):
             "selected": 1}
     (ep / "段版本.json").write_text(
         _json.dumps(reg, ensure_ascii=False), encoding="utf-8")
-    pv = pd.delete_segments_preview(p, "EP001", "3,4")
+    pv = pd_doc_edit.delete_segments_preview(p, "EP001", "3,4")
     assert pv["before_count"] == 4 and pv["after_count"] == 2
     assert pv["before_seconds"] == 47 and pv["after_seconds"] == 24
     assert pv["coverage_before"]["covered_lines"] == 3
@@ -469,13 +469,13 @@ def test_delete_segments_preview_apply_and_registry(tmp_path):
     assert [x["selected"] for x in pv["deleted"]] == [1, 1]
     # 预览不写盘
     assert "段 3" in (ep / "视频提示词.md").read_text(encoding="utf-8")
-    out = pd.delete_segments(p, "EP001", "3,4",
+    out = pd_doc_edit.delete_segments(p, "EP001", "3,4",
                              expected_mtime=pv["existing_mtime"])
     assert out["ok"] and out["backup"] and out["registry_backup"]
-    parsed = pd.load_segments(p.root, "EP001")
+    parsed = pd_common.load_segments(p.root, "EP001")
     assert [s["index"] for s in parsed["segments"]] == [1, 2]
     assert parsed["total_seconds"] == 24
-    comp = pd.segment_completeness(parsed, 120, "seedance-2.5",
+    comp = pd_segments.segment_completeness(parsed, 120, "seedance-2.5",
                                    script_text=_DLG_SCRIPT)
     assert comp["complete"] is True
     new_reg = _json.loads((ep / "段版本.json").read_text(encoding="utf-8"))
@@ -496,11 +496,11 @@ def test_delete_middle_renumbers_and_migrates_selected(tmp_path):
                     "selected": 1} for i in range(1, 5)}
     (ep / "段版本.json").write_text(
         _json.dumps(reg, ensure_ascii=False), encoding="utf-8")
-    pv = pd.delete_segments_preview(p, "EP001", "2")
+    pv = pd_doc_edit.delete_segments_preview(p, "EP001", "2")
     assert pv["declared_mapping"] == {"3": 2, "4": 3}
     assert [(x["from"], x["to"]) for x in pv["affected_selected"]] == \
         [(3, 2), (4, 3)]
-    pd.delete_segments(p, "EP001", "2",
+    pd_doc_edit.delete_segments(p, "EP001", "2",
                        expected_mtime=pv["existing_mtime"])
     text = (ep / "视频提示词.md").read_text(encoding="utf-8")
     assert "段 4" not in text and "段 3｜" in text
@@ -514,7 +514,7 @@ def test_delete_middle_renumbers_and_migrates_selected(tmp_path):
     vid.mkdir(parents=True, exist_ok=True)
     for i in (1, 3, 4):
         (vid / f"SEG-{i:02d}_v1.mp4").write_bytes(b"v")
-    plan = pd.selected_download_plan(p, "EP001")
+    plan = pd_video.selected_download_plan(p, "EP001")
     assert [x["index"] for x in plan["items"]] == [1, 2, 3]
     assert plan["missing"] == []
 
@@ -523,14 +523,14 @@ def test_delete_segments_conflict_and_guards(tmp_path):
     p, ep = _proj_with_doc(tmp_path, _dlg_doc())
     before = (ep / "视频提示词.md").read_text(encoding="utf-8")
     try:
-        pd.delete_segments(p, "EP001", "3,4", expected_mtime=1)
+        pd_doc_edit.delete_segments(p, "EP001", "3,4", expected_mtime=1)
         raise AssertionError("文档已改动应冲突拦截")
     except ValueError as e:
         assert "已被修改" in str(e)
     assert (ep / "视频提示词.md").read_text(encoding="utf-8") == before
     for spec in ("9", "1-4"):
         try:
-            pd.delete_segments_preview(p, "EP001", spec)
+            pd_doc_edit.delete_segments_preview(p, "EP001", spec)
             raise AssertionError(f"{spec} 应拦截")
         except ValueError:
             pass

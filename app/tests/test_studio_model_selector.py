@@ -65,13 +65,13 @@ def test_top_selector_models_persist_and_sync(client):
 
 
 def test_seedance_segment_price_estimated_and_h3_spec():
-    from app import product_drama as pd
-    p = pd.segment_price("seedance", 11.8, "720P")
+    from app import pd_segments, pd_video
+    p = pd_video.segment_price("seedance", 11.8, "720P")
     assert p["estimated"] is True and p["cost"] > 0
-    assert pd.model_spec("h3")["ref_image_max"] == 1
-    block = pd.segment_format_block("h3", 600)
+    assert pd_video.model_spec("h3")["ref_image_max"] == 1
+    block = pd_segments.segment_format_block("h3", 600)
     assert "只支持首帧" in block and "图 2" not in block.split("硬规则")[0]
-    block_s = pd.segment_format_block("seedance", 600)
+    block_s = pd_segments.segment_format_block("seedance", 600)
     assert "图片 1" in block_s or "图片1" in block_s
 
 

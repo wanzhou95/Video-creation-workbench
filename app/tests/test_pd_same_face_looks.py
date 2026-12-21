@@ -3,7 +3,7 @@
 import json, os, sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, pd_looks, product_drama, styles
+from app import media, pd_looks, pd_assets, pd_common, styles
 from app.config import settings
 from app.project import Project
 
@@ -42,7 +42,7 @@ def _proj(tmp_path, monkeypatch, suite="api"):
 
 def _by(p):
     return {a["file"]: a for a in
-            product_drama.assets_status(p, "EP001")["assets"]}
+            pd_assets.assets_status(p, "EP001")["assets"]}
 
 
 def test_later_look_recognized_and_prompt_constraint(tmp_path, monkeypatch):
@@ -60,7 +60,7 @@ def test_later_look_recognized_and_prompt_constraint(tmp_path, monkeypatch):
 
 def test_batch_muse_order_and_blocked_by(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, suite="muse")
-    out = product_drama.generate_assets(
+    out = pd_assets.generate_assets(
         p, "EP001", suite="muse",
         files=["01_苏总_换装后.jpg", "01_苏总_前期.jpg"])
     files = [r["file"] for r in out["results"]
@@ -92,13 +92,13 @@ def test_batch_api_reference_and_waiting(tmp_path, monkeypatch):
 
     monkeypatch.setattr(media, "run_image", fake_run_image)
     # 首套缺失只生成后套：等待不硬生成不扣费
-    out = product_drama.generate_assets(
+    out = pd_assets.generate_assets(
         p, "EP001", suite="api", confirm=True,
         files=["01_苏总_换装后.jpg"])
     assert out["results"][0]["status"] == "waiting_reference"
     assert seen == []
     # 整批逆序传入也首套先出、后套挂首套参考
-    out = product_drama.generate_assets(
+    out = pd_assets.generate_assets(
         p, "EP001", suite="api", confirm=True,
         files=["01_苏总_换装后.jpg", "01_苏总_前期.jpg"])
     assert [s[0] for s in seen] == ["01_苏总_前期", "01_苏总_换装后"]
@@ -109,16 +109,16 @@ def test_batch_api_reference_and_waiting(tmp_path, monkeypatch):
 def test_custom_single_reference_and_block(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, suite="muse")
     try:
-        product_drama.custom_asset(
+        pd_assets.custom_asset(
             p, "EP001", kind="character", name="苏总换装后",
             file_id="01_苏总_换装后.jpg", prompt="苏总蓝工装三视图")
         raise AssertionError("首套缺失应拦截后套")
     except ValueError as e:
         assert "保脸参考图" in str(e) and "未计费" in str(e)
-    home = product_drama.asset_home(p.root, "EP001")
+    home = pd_common.asset_home(p.root, "EP001")
     home.mkdir(parents=True, exist_ok=True)
     (home / "01_苏总_前期.jpg").write_bytes(b"first")
-    out = product_drama.custom_asset(
+    out = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏总换装后",
         file_id="01_苏总_换装后.jpg", prompt="苏总蓝工装三视图")
     task = out["task"]
@@ -129,7 +129,7 @@ def test_custom_single_reference_and_block(tmp_path, monkeypatch):
 
 def test_first_regen_marks_later_reference_stale(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    home = product_drama.asset_home(p.root, "EP001")
+    home = pd_common.asset_home(p.root, "EP001")
     home.mkdir(parents=True, exist_ok=True)
     (home / "01_苏总_换装后.jpg").write_bytes(b"later")
     (home / "01_苏总_前期.jpg").write_bytes(b"first-new")
@@ -143,7 +143,7 @@ def test_first_regen_marks_later_reference_stale(tmp_path, monkeypatch):
 
 def test_differentiation_instruction_same_person_age(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, suite="muse")
-    product_drama.generate_character_prompts(p, "EP001", suite="muse")
+    pd_assets.generate_character_prompts(p, "EP001", suite="muse")
     tasks = [json.loads(f.read_text(encoding="utf-8"))
              for f in (p.root / "剧集" / "EP001" / ".muse-tasks").glob("*.json")]
     prompt = tasks[0]["prompt"]
@@ -155,12 +155,12 @@ def test_differentiation_instruction_same_person_age(tmp_path, monkeypatch):
 
 def test_channel_without_reference_explicit(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    home = product_drama.asset_home(p.root, "EP001")
+    home = pd_common.asset_home(p.root, "EP001")
     home.mkdir(parents=True, exist_ok=True)
     (home / "01_苏总_前期.jpg").write_bytes(b"first")
     monkeypatch.setattr(settings, "minimax_image_configured", True)
     try:
-        product_drama.custom_asset(
+        pd_assets.custom_asset(
             p, "EP001", kind="character", name="苏总换装后",
             file_id="01_苏总_换装后.jpg", prompt="苏总蓝工装三视图",
             suite="api", confirm=True, provider="minimax",

@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import product_drama as pd
+from app import pd_script
 
 
 def _fake_runner(cmd, timeout=600):
@@ -29,7 +29,7 @@ def test_analyze_reference_video(tmp_path):
     root = tmp_path / "proj"
     (root / "输入" / "参考视频").mkdir(parents=True)
     (root / "输入" / "参考视频" / "ref.mp4").write_bytes(b"fake")
-    res = pd.analyze_reference_video(root, "输入/参考视频/ref.mp4",
+    res = pd_script.analyze_reference_video(root, "输入/参考视频/ref.mp4",
                                      runner=_fake_runner)
     assert res["duration"] == 802.5
     assert len(res["frames"]) == 12
@@ -45,7 +45,7 @@ def test_probe_rejects_bad_file(tmp_path):
     def bad(cmd, timeout=600):
         return subprocess.CompletedProcess(cmd, 1, "", "Invalid data")
     try:
-        pd.probe_video(tmp_path / "x.mp4", runner=bad)
+        pd_script.probe_video(tmp_path / "x.mp4", runner=bad)
         assert False, "应抛 ValueError"
     except ValueError:
         pass

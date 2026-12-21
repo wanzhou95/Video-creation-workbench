@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import llm as llm_mod
-from app import product_drama as pd
+from app import pd_script
 from app.llm import LLMClient, Reply
 from app.tests._adapter_src import adapter_source
 
@@ -43,35 +43,35 @@ def _proj_with_frames(tmp_path, duration=850.2, n_frames=160, subtitle=""):
 
 
 def test_plan_all_frames_14min(tmp_path):
-    plan = pd.reference_frame_plan(_proj_with_frames(tmp_path))
+    plan = pd_script.reference_frame_plan(_proj_with_frames(tmp_path))
     assert plan["count"] == 160                     # 全发不采样
     assert plan["frames_total"] == 160
     assert plan["over_limit"] is False
     ts = [f["timestamp"] for f in plan["frames"]]
     assert ts == sorted(ts) and ts[0] == 0 and abs(ts[-1] - 850.2) < 1
-    assert plan["est_image_tokens"] == 160 * pd.FRAME_EST_TOKENS_EACH
+    assert plan["est_image_tokens"] == 160 * pd_script.FRAME_EST_TOKENS_EACH
     assert plan["has_transcript"] is False
 
 
 def test_plan_over_limit_and_no_frames(tmp_path):
-    plan = pd.reference_frame_plan(
+    plan = pd_script.reference_frame_plan(
         _proj_with_frames(tmp_path / "a", duration=7200, n_frames=301))
     assert plan["over_limit"] is True and plan["count"] == 301
     try:
-        pd.reference_frame_content(tmp_path / "a" / "proj")
+        pd_script.reference_frame_content(tmp_path / "a" / "proj")
         assert False, "超限应明确拦截，不静默丢帧"
     except ValueError as e:
         assert "超过全发上限" in str(e)
     empty = tmp_path / "b"
     empty.mkdir()
-    assert pd.reference_frame_plan(empty)["count"] == 0
-    parts, plan2 = pd.reference_frame_content(empty)
+    assert pd_script.reference_frame_plan(empty)["count"] == 0
+    parts, plan2 = pd_script.reference_frame_content(empty)
     assert parts == [] and plan2["count"] == 0
 
 
 def test_content_all_frames_low_detail_no_transcript(tmp_path):
     root = _proj_with_frames(tmp_path, duration=100, n_frames=10)
-    parts, plan = pd.reference_frame_content(root)
+    parts, plan = pd_script.reference_frame_content(root)
     assert plan["count"] == 10
     images = [p for p in parts if p["type"] == "image_url"]
     assert len(images) == 10
@@ -87,7 +87,7 @@ def test_content_all_frames_low_detail_no_transcript(tmp_path):
 def test_content_with_transcript_and_subtitle(tmp_path):
     root = _proj_with_frames(tmp_path, duration=60, n_frames=6,
                              subtitle="主角：我回来了。")
-    parts, plan = pd.reference_frame_content(root)
+    parts, plan = pd_script.reference_frame_content(root)
     assert plan["has_transcript"] is True
     assert plan["transcript_chars"] > 0
     texts = [p.get("text", "") for p in parts]
@@ -98,7 +98,7 @@ def test_content_with_transcript_and_subtitle(tmp_path):
 def test_content_shorter_target_notes_compression(tmp_path):
     root = _proj_with_frames(tmp_path, duration=850, n_frames=6,
                              subtitle="台词一句。")
-    parts, _ = pd.reference_frame_content(root, target_seconds=600)
+    parts, _ = pd_script.reference_frame_content(root, target_seconds=600)
     assert any("用户主动选择压缩" in p.get("text", "") for p in parts)
 
 

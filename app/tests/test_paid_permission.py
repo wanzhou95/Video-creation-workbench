@@ -238,12 +238,12 @@ def test_product_drama_assets_segments_auto_blocked(env):
                json={"suite": "api", "confirm": True})
     assert r.status_code == 403 and DENIED in r.json()["detail"]
     # 补齐设定图文件后⑤一键全部也被拦（有待生成段时）
-    from app import product_drama as pd
+    from app import pd_assets, pd_common
     from app.project import Project
     proj = Project(tmp / "projects" / "alice_auto")
-    home = pd.asset_home(proj.root)
+    home = pd_common.asset_home(proj.root)
     home.mkdir(parents=True, exist_ok=True)
-    for a in pd.assets_status(proj)["assets"]:
+    for a in pd_assets.assets_status(proj)["assets"]:
         (home / a["file"]).write_bytes(b"fake")
     r = c.post(f"{base}/product-drama/segments/generate-all",
                json={"confirm": True})

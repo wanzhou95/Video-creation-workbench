@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 
-from app import create_video, media, nodes, product_drama
+from app import create_video, media, nodes, pd_assets
 from app.config import settings
 from app.project import Project
 from app.tests._adapter_src import adapter_source
@@ -47,8 +47,8 @@ def test_unspecified_provider_defaults_seedream_everywhere(proj, monkeypatch):
     assert media.default_image_provider(None) == "volcengine"
     assert media.image_model_for() == settings.seedream_image_model
     assert media.capabilities()["image_provider"] == "volcengine"
-    assert product_drama._asset_image_provider() == "volcengine"
-    assert product_drama._asset_image_provider(None) == "volcengine"
+    assert pd_assets._asset_image_provider() == "volcengine"
+    assert pd_assets._asset_image_provider(None) == "volcengine"
     # 节点 preview 未指定 provider：Seedream + ¥0.12
     out = nodes._preview(proj, ep="EP001", suite="api", kind="image",
                          mode="text_to_image", prompt="x", node_id="n",
@@ -67,7 +67,7 @@ def test_explicit_provider_still_honored():
     # 手动切换保留：显式 minimax/siliconflow 不被默认覆盖
     assert media.default_image_provider("minimax") == "minimax"
     assert media.default_image_provider("siliconflow") == "siliconflow"
-    assert product_drama._asset_image_provider("minimax") == "minimax"
+    assert pd_assets._asset_image_provider("minimax") == "minimax"
 
 
 def test_missing_ark_key_errors_not_silent_minimax(proj, monkeypatch):

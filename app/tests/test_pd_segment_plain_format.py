@@ -8,7 +8,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import product_drama as pd
+from app import pd_assets, pd_segments
 from app.tests._adapter_src import adapter_source
 
 PLAIN = """示例剧 · 分镜提示词
@@ -55,7 +55,7 @@ TEXT
 
 
 def test_plain_paste_format_parses():
-    r = pd.parse_segment_prompts(PLAIN)
+    r = pd_segments.parse_segment_prompts(PLAIN)
     assert len(r["segments"]) == 2
     assert r["total_seconds"] == 23.6
     assert "No face distortion" in r["negative"]
@@ -67,18 +67,18 @@ def test_plain_paste_format_parses():
     assert [u["name"] for u in s1["uploads"]] == ["小店", "阿青", "阿蓝"]
     assert "TEXT" not in s1["prompt"] and "上传素材" not in s1["prompt"]
     assert s2["title"].endswith("转折")
-    assert {a["file"] for a in pd.extract_assets(r)} == {
+    assert {a["file"] for a in pd_assets.extract_assets(r)} == {
         "S01.jpg", "C01.jpg", "C02.jpg", "P00.jpg"}
-    assert pd.validate_segments(r, "wan3") == []
+    assert pd_segments.validate_segments(r, "wan3") == []
 
 
 def test_zero_segments_diagnosis_points_at_nearest_marker():
-    r = pd.parse_segment_prompts("随手写的\n镜号1（2.5s）：近景，人物开口。\n")
+    r = pd_segments.parse_segment_prompts("随手写的\n镜号1（2.5s）：近景，人物开口。\n")
     assert r["segments"] == []
     assert "第2行" in r["diagnosis"] and "镜号1" in r["diagnosis"]
-    errs = pd.validate_segments(r, "wan3")
+    errs = pd_segments.validate_segments(r, "wan3")
     assert "未解析到任何段" in errs[0] and "第2行" in errs[0]
-    r2 = pd.parse_segment_prompts("没有任何标记的正文\n")
+    r2 = pd_segments.parse_segment_prompts("没有任何标记的正文\n")
     assert "缺段标题行" in r2["diagnosis"]
 
 
@@ -108,7 +108,7 @@ BARE = """段1
 
 
 def test_bare_segment_head_mirror_shots_and_ref_line():
-    r = pd.parse_segment_prompts(BARE)
+    r = pd_segments.parse_segment_prompts(BARE)
     assert len(r["segments"]) == 2
     s1, s2 = r["segments"]
     assert s1["label"] == "段1" and s1["duration"] == 14.5
@@ -117,14 +117,14 @@ def test_bare_segment_head_mirror_shots_and_ref_line():
     assert [u["file"] for u in s1["uploads"]] == [
         "s04_小店店堂.jpg", "C01_阿青_店里.jpg", "C02_阿蓝.jpg",
         "C03_老爷子.jpg"]
-    assert [pd.asset_kind(u["file"], u["name"]) for u in s1["uploads"]] == [
+    assert [pd_segments.asset_kind(u["file"], u["name"]) for u in s1["uploads"]] == [
         "scene", "character", "character", "character"]
     # 同名资产跨段同文件，场景编号递进
     assert s2["uploads"][0]["file"] == "s05_小店门口.jpg"
     assert s2["uploads"][1]["file"] == "C01_阿青_店里.jpg"
     assert s2["duration"] == 5.0
-    assert pd.validate_segments(r, "seedance-2.5") == []
-    assert {a["kind"] for a in pd.extract_assets(r)} == {"scene", "character"}
+    assert pd_segments.validate_segments(r, "seedance-2.5") == []
+    assert {a["kind"] for a in pd_assets.extract_assets(r)} == {"scene", "character"}
 
 
 XIAOJIE = """小节32　（约13.5s · 4:53–7:29）
@@ -153,7 +153,7 @@ XIAOJIE = """小节32　（约13.5s · 4:53–7:29）
 
 
 def test_xiaojie_heads_from_32_mirror_shots_and_ref_line():
-    r = pd.parse_segment_prompts(XIAOJIE)
+    r = pd_segments.parse_segment_prompts(XIAOJIE)
     assert [s["label"] for s in r["segments"]] == ["小节32", "小节33", "小节34"]
     assert [s["duration"] for s in r["segments"]] == [13.5, 5.0, 6.0]
     assert r["total_seconds"] == 24.5
@@ -163,14 +163,14 @@ def test_xiaojie_heads_from_32_mirror_shots_and_ref_line():
         "s04_小店店堂.jpg", "C01_阿青_店里.jpg", "C02_阿蓝.jpg"]
     assert r["segments"][2]["title"] == "门口"
     # 节选从 32 起不报段号不连续；跳号仍报
-    assert pd.validate_segments(r, "seedance-2.5") == []
-    bad = pd.parse_segment_prompts(XIAOJIE.replace("小节34", "小节36"))
+    assert pd_segments.validate_segments(r, "seedance-2.5") == []
+    bad = pd_segments.parse_segment_prompts(XIAOJIE.replace("小节34", "小节36"))
     assert any("段号不连续" in e
-               for e in pd.validate_segments(bad, "seedance-2.5"))
-    assert {a["file"] for a in pd.extract_assets(r)} == {
+               for e in pd_segments.validate_segments(bad, "seedance-2.5"))
+    assert {a["file"] for a in pd_assets.extract_assets(r)} == {
         "s04_小店店堂.jpg", "s05_小店直播台.jpg", "s06_小店门口.jpg",
         "C01_阿青_店里.jpg", "C02_阿蓝.jpg"}
-    errs = pd.validate_segments(pd.parse_segment_prompts("# 无段\n"), "wan3")
+    errs = pd_segments.validate_segments(pd_segments.parse_segment_prompts("# 无段\n"), "wan3")
     assert "小节N（约Xs）" in errs[0]
     js = adapter_source()
     assert "小节N（约Xs）" in js

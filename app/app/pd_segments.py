@@ -6,7 +6,7 @@
 pd_duration 与 pd_common（7b 文件 IO 助手）顶层直引无循环；
 segment_format_block 7b 随簇并入本模块，其 pd_video 依赖
 （UNIVERSAL_NEGATIVE/model_spec/ref_limits）函数内延迟直引防循环。
-product_drama.py 保留转发层 re-export 全部名字供测试，7c 删除。
+转发层 product_drama.py 已于拆分7c删除，调用方与测试一律直引本模块。
 """
 from __future__ import annotations
 

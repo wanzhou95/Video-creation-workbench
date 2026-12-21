@@ -148,8 +148,8 @@ def test_ciyuan_poll_params_user_spec():
 def test_ciyuan_delayed_first_poll(tmp_path):
     """新提交先等150秒再首查；恢复轮询默认立即查。"""
     import inspect
-    from app import product_drama as pd
-    sig = inspect.signature(pd.poll_ciyuan_video)
+    from app import pd_video
+    sig = inspect.signature(pd_video.poll_ciyuan_video)
     assert sig.parameters["interval_sec"].default == vc.CIYUAN_POLL_INTERVAL_SECONDS
     assert sig.parameters["first_delay_sec"].default == 0
 
@@ -179,7 +179,7 @@ def test_ciyuan_delayed_first_poll(tmp_path):
 
     statuses = []
     out = tmp_path / "SEG-01_v1.mp4"
-    res = pd.poll_ciyuan_video(
+    res = pd_video.poll_ciyuan_video(
         Client(), "task_d", out,
         progress_cb=lambda **kw: statuses.append(kw.get("provider_status")),
         first_delay_sec=vc.CIYUAN_FIRST_POLL_DELAY_SECONDS,

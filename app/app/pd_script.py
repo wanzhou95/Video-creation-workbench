@@ -6,7 +6,7 @@ pd_duration/pd_segments/pd_common（7b）顶层直引无循环；
 segment_format_block 已归 pd_segments（7b）随顶层 import；
 VIDEO_MODELS/extract_assets 回引保留函数内延迟直引防循环
 （pd_video/pd_assets 顶层引本模块）。
-product_drama.py 保留转发层 re-export 全部名字供测试，7c 删除。
+转发层 product_drama.py 已于拆分7c删除，调用方与测试一律直引本模块。
 """
 from __future__ import annotations
 

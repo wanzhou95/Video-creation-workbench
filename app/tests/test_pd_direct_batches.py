@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app import costs, product_drama as pd  # noqa: E402
+from app import costs, pd_script, pd_segments  # noqa: E402
 from app.engine import estimate_direct_stage, run_stage  # noqa: E402
 from app.llm import Reply, _cached_tokens  # noqa: E402
 from app.project import Project  # noqa: E402
@@ -121,7 +121,7 @@ def test_direct_segment_batches_calls_prefix_no_tools(tmp_path):
     p = _proj(tmp_path)
     script = _script11()
     (p.ep_dir("EP001") / "剧本.md").write_text(script, encoding="utf-8")
-    plan = pd.plan_segment_dialogues(script, 660)
+    plan = pd_segments.plan_segment_dialogues(script, 660)
     mock = _DirectSegmentMock(plan)
     res = run_stage(p, "EP001", "segment-prompts", "mock 简报",
                     client=mock)
@@ -137,8 +137,8 @@ def test_direct_segment_batches_calls_prefix_no_tools(tmp_path):
     assert res.usage["cached"] == 18000 * expect_calls
     text = (p.ep_dir("EP001") / "视频提示词.md").read_text(
         encoding="utf-8")
-    comp = pd.segment_completeness(
-        pd.parse_segment_prompts(text), 660, "seedance-2.5",
+    comp = pd_segments.segment_completeness(
+        pd_segments.parse_segment_prompts(text), 660, "seedance-2.5",
         script_text=script)
     assert comp["dialogue_coverage"]["missing_count"] == 0, comp
     assert "通用负向词" in text  # 文件头系统拼
@@ -148,7 +148,7 @@ def test_direct_truncation_retries_only_that_batch(tmp_path):
     p = _proj(tmp_path)
     script = _script11(lines_per_scene=2)
     (p.ep_dir("EP001") / "剧本.md").write_text(script, encoding="utf-8")
-    plan = pd.plan_segment_dialogues(script, 660)
+    plan = pd_segments.plan_segment_dialogues(script, 660)
     mock = _DirectSegmentMock(plan, truncate_first=True)
     res = run_stage(p, "EP001", "segment-prompts", "mock 简报",
                     client=mock)
@@ -199,7 +199,7 @@ def test_direct_implant_header_plus_scenes(tmp_path):
                     client=mock)
     assert mock.calls == 12  # 文件头1 + 11场，旧循环46轮
     text = (p.ep_dir("EP001") / "剧本.md").read_text(encoding="utf-8")
-    assert pd.script_scene_numbers(text) == list(range(1, 12))
+    assert pd_script.script_scene_numbers(text) == list(range(1, 12))
     assert "人物表" in text and "测试调味料" in text
     assert res.usage["cached"] == 13000 * 12
     # 完整性口径不变：达标 ok，未达标明示不标完成（二选一不断言假绿）

@@ -11,7 +11,7 @@
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, product_drama, styles
+from app import media, pd_assets, pd_doc_edit, pd_script, pd_segments, styles
 from app.project import Project
 from app.tests._adapter_src import adapter_source
 
@@ -90,27 +90,27 @@ def _proj(tmp_path, monkeypatch, prompts=EXTERNAL_DOC,
 
 
 def test_external_upload_line_with_qualifier_parsed():
-    parsed = product_drama.parse_segment_prompts(EXTERNAL_DOC)
+    parsed = pd_segments.parse_segment_prompts(EXTERNAL_DOC)
     assert len(parsed["segments"]) == 2
     assert parsed["total_seconds"] == 24.0
     assert [len(s["uploads"]) for s in parsed["segments"]] == [3, 3]
     # 嵌套括号名清洗干净，不带描述串
     names = [u["name"] for s in parsed["segments"] for u in s["uploads"]]
     assert names == ["茶馆", "阿青", "老周", "茶馆", "阿青", "吸水抹布"]
-    assets = product_drama.extract_assets(parsed)
+    assets = pd_assets.extract_assets(parsed)
     assert {a["file"] for a in assets} == {
         "s1_茶馆.jpg", "01_阿青.jpg", "02_老周.jpg", "p1_吸水抹布.jpg"}
     kinds = {a["file"]: a["kind"] for a in assets}
     assert kinds["s1_茶馆.jpg"] == "scene"
     assert kinds["01_阿青.jpg"] == "character"
     # 出镜人物都已挂载，不再假漏挂
-    chars = product_drama.parse_character_table(SCRIPT_WITH_TAIL_TABLE)
-    report = product_drama.segment_mount_report(parsed, chars)
+    chars = pd_script.parse_character_table(SCRIPT_WITH_TAIL_TABLE)
+    report = pd_segments.segment_mount_report(parsed, chars)
     assert report["missing_items"] == []
 
 
 def test_generated_format_still_parsed():
-    parsed = product_drama.parse_segment_prompts(GENERATED_DOC)
+    parsed = pd_segments.parse_segment_prompts(GENERATED_DOC)
     assert len(parsed["segments"]) == 1
     uploads = parsed["segments"][0]["uploads"]
     assert [u["file"] for u in uploads] == [
@@ -119,12 +119,12 @@ def test_generated_format_still_parsed():
 
 
 def test_tail_table_not_registered_as_characters():
-    chars = product_drama.parse_character_table(SCRIPT_WITH_TAIL_TABLE)
+    chars = pd_script.parse_character_table(SCRIPT_WITH_TAIL_TABLE)
     assert set(chars) == {"阿青", "老周"}
     # 无标题分隔、直接接另一张表时同样不误注册
     no_heading = SCRIPT_WITH_TAIL_TABLE.replace(
         "## 与原作逐场对应\n\n", "")
-    chars2 = product_drama.parse_character_table(no_heading)
+    chars2 = pd_script.parse_character_table(no_heading)
     assert set(chars2) == {"阿青", "老周"}
 
 
@@ -134,13 +134,13 @@ def test_preview_warns_when_no_assets_recognized(tmp_path, monkeypatch):
         "## 段 1｜场 1｜茶馆 · 开场｜0:00–0:12｜12s｜2分镜\n\n"
         "```text\n分镜1（0-6s）：中景，阿青进门。\n"
         "分镜2（6-12s）：近景，老周抬头。\n负向：无字幕\n```\n")
-    pv = product_drama.preview_segment_prompt_upload(
+    pv = pd_doc_edit.preview_segment_prompt_upload(
         p, "EP001", no_list.encode("utf-8"), "视频提示词.md")
     assert pv["can_import"] is True and pv["segment_count"] == 1
     assert pv["asset_count"] == 0
     assert any("素材清单未识别，④将为空" in w for w in pv["warnings"])
     # 清单可识别时无此警告
-    pv2 = product_drama.preview_segment_prompt_upload(
+    pv2 = pd_doc_edit.preview_segment_prompt_upload(
         p, "EP001", EXTERNAL_DOC.encode("utf-8"), "视频提示词.md")
     assert pv2["asset_count"] == 4
     assert not any("素材清单未识别" in w for w in pv2["warnings"])
@@ -148,7 +148,7 @@ def test_preview_warns_when_no_assets_recognized(tmp_path, monkeypatch):
 
 def test_product_name_maps_prop_asset_to_product(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     assert d["segment_count"] == 2
     by_file = {a["file"]: a for a in d["assets"]}
     assert set(by_file) == {"s1_茶馆.jpg", "01_阿青.jpg",
@@ -188,7 +188,7 @@ def test_scene_name_containing_alias_not_missing():
         "分镜2（6-12s）：永福日用品厂车间，孙师傅叹气。\n"
         "负向：无字幕\n```\n")
     chars = {"周永福": {"name": "周永福"}, "孙师傅": {"name": "孙师傅"}}
-    parsed = product_drama.parse_segment_prompts(doc)
-    report = product_drama.segment_mount_report(parsed, chars)
+    parsed = pd_segments.parse_segment_prompts(doc)
+    report = pd_segments.segment_mount_report(parsed, chars)
     assert [(x["label"], x["name"]) for x in report["missing_items"]] == [
         ("段2", "周永福")]

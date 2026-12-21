@@ -7,7 +7,7 @@ mock 不真扣费，不碰真实数据。
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, product_drama, styles
+from app import media, pd_assets, pd_common, pd_script, styles
 from app.config import settings
 from app.project import Project
 from app.tests._adapter_src import adapter_source
@@ -46,7 +46,7 @@ def _proj(tmp_path, monkeypatch, suite="api"):
 
 
 def _by_file(p):
-    return {a["file"]: a for a in product_drama.assets_status(p, "EP001")["assets"]}
+    return {a["file"]: a for a in pd_assets.assets_status(p, "EP001")["assets"]}
 
 
 def _fake_run_image(seen):
@@ -89,7 +89,7 @@ def test_single_api_submit_equals_preview_and_locks(tmp_path, monkeypatch):
     monkeypatch.setattr(media, "run_image", _fake_run_image(seen))
     char = _by_file(p)["01_张佳琳.jpg"]
     edited = "张佳琳，30岁，红色大衣，低马尾，素颜，左眉尾小痣。"
-    out = product_drama.custom_asset(
+    out = pd_assets.custom_asset(
         p, "EP001", kind="character", name="张佳琳",
         file_id="01_张佳琳.jpg", suite="api", confirm=True,
         prompt_variable=edited, instruction="背景更干净")
@@ -109,7 +109,7 @@ def test_single_api_submit_equals_preview_and_locks(tmp_path, monkeypatch):
     assert "蓝色棉袄" in a2["prompt_system_variable"]
     assert not a2["prompt_stale"]
     # 恢复系统汇总：差异回系统版，旧图随之标过期
-    out2 = product_drama.clear_manual_asset_prompt(p, "EP001", "01_张佳琳.jpg")
+    out2 = pd_assets.clear_manual_asset_prompt(p, "EP001", "01_张佳琳.jpg")
     assert out2["cleared"] and not out2["asset"]["prompt_manual_locked"]
     a3 = _by_file(p)["01_张佳琳.jpg"]
     assert "蓝色棉袄" in a3["prompt_variable"] and a3["prompt_stale"]
@@ -118,7 +118,7 @@ def test_single_api_submit_equals_preview_and_locks(tmp_path, monkeypatch):
 def test_single_muse_task_prompt_equals_full(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, suite="muse")
     char = _by_file(p)["01_张佳琳.jpg"]
-    out = product_drama.custom_asset(
+    out = pd_assets.custom_asset(
         p, "EP001", kind="character", name="张佳琳",
         file_id="01_张佳琳.jpg", suite="muse",
         prompt_variable=char["prompt_variable"])
@@ -136,7 +136,7 @@ def test_batch_variable_override_and_legacy_full_migration(tmp_path, monkeypatch
     scene_edited = "场景首帧空镜图：工厂车间夜景。环境：流水线停机，冷蓝月光。"
     legacy_full = (by["01_张佳琳.jpg"]["prompt_fixed"] +
                    "\n张佳琳旧全文改的差异 XYZ，红色大衣。")
-    out = product_drama.generate_assets(
+    out = pd_assets.generate_assets(
         p, "EP001", suite="api", confirm=True,
         files=["s1_工厂.jpg", "01_张佳琳.jpg"],
         prompt_variable_overrides={"s1_工厂.jpg": scene_edited},
@@ -159,22 +159,22 @@ def test_batch_variable_override_and_legacy_full_migration(tmp_path, monkeypatch
 
 def test_manual_save_clear_and_validation(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    a = product_drama.save_manual_asset_prompt(
+    a = pd_assets.save_manual_asset_prompt(
         p, "EP001", "p1_转让协议.jpg", "道具图：转让协议，红章醒目，木案上。")
     assert a["prompt_manual_locked"]
     assert "红章醒目" in a["prompt_variable"]
     try:
-        product_drama.save_manual_asset_prompt(p, "EP001", "p1_转让协议.jpg", "  ")
+        pd_assets.save_manual_asset_prompt(p, "EP001", "p1_转让协议.jpg", "  ")
         raise AssertionError("空差异应拦截")
     except ValueError as e:
         assert "差异框不能为空" in str(e)
     try:
-        product_drama.save_manual_asset_prompt(
+        pd_assets.save_manual_asset_prompt(
             p, "EP001", "_ref_product.png", "重画包装")
         raise AssertionError("产品图应拦截")
     except ValueError as e:
         assert "不 AI 重画" in str(e)
-    out = product_drama.clear_manual_asset_prompt(p, "EP001", "p1_转让协议.jpg")
+    out = pd_assets.clear_manual_asset_prompt(p, "EP001", "p1_转让协议.jpg")
     assert out["cleared"] and not out["asset"]["prompt_manual_locked"]
 
 
@@ -184,16 +184,16 @@ def test_legacy_fingerprint_not_stale_after_reorder(tmp_path, monkeypatch):
     home = p.root / "剧集/EP001/设定图"
     home.mkdir(parents=True)
     (home / "01_张佳琳.jpg").write_bytes(b"old")
-    parsed = product_drama.load_segments(p.root, "EP001")
-    characters = product_drama.load_character_table(p.root, "EP001")["characters"]
+    parsed = pd_common.load_segments(p.root, "EP001")
+    characters = pd_script.load_character_table(p.root, "EP001")["characters"]
     from app import styles as _styles
-    asset = next(a for a in product_drama.extract_assets(parsed)
+    asset = next(a for a in pd_assets.extract_assets(parsed)
                  if a["file"] == "01_张佳琳.jpg")
-    legacy_raw = product_drama._current_asset_raw(
+    legacy_raw = pd_assets._current_asset_raw(
         asset, parsed, p.product_drama() or {},
         _styles.project_style(p, "EP001"), characters,
-        product_drama.character_prompt_cache(p, "EP001"))[0]
-    product_drama._record_asset_prompt(
+        pd_assets.character_prompt_cache(p, "EP001"))[0]
+    pd_assets._record_asset_prompt(
         p, "EP001", "01_张佳琳.jpg", legacy_raw,
         image_mtime=(home / "01_张佳琳.jpg").stat().st_mtime)
     a = _by_file(p)["01_张佳琳.jpg"]
@@ -217,14 +217,14 @@ def test_frontend_dual_box_wiring():
 
 
 def test_split_negative_and_scene_semicolons():
-    fixed, variable = product_drama._split_asset_prompt(
+    fixed, variable = pd_assets._split_asset_prompt(
         "【人物差异】圆脸；低马尾。负向：不要对方的围裙。、不要网红脸、"
         "不要精修磨皮感、不要与同剧其他人物同脸、不要统一妆容发型、"
         "不要影楼定妆照感。", "character")
     assert "不要网红脸" in fixed and "不要网红脸" not in variable
     assert "不要对方的围裙" in variable
     assert "圆脸；低马尾" in variable  # 差异串不碎片化
-    fixed2, variable2 = product_drama._split_asset_prompt(
+    fixed2, variable2 = pd_assets._split_asset_prompt(
         "场景首帧空镜图：工厂；环境：流水线；机位：广角全景建立镜头，"
         "交代空间布局与纵深；严格空镜：画面中没有任何人物、无人脸。", "scene")
     assert "机位" in fixed2 and "严格空镜" in fixed2

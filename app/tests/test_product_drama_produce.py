@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import product_drama as pd
+from app import pd_assets, pd_common, pd_video
 from app.project import Project
 from tests.test_product_drama_segments import DOC
 
@@ -27,15 +27,15 @@ def _proj(tmp_path):
 
 def test_assets_status_and_product_copy(tmp_path):
     p = _proj(tmp_path)
-    st = pd.assets_status(p)
+    st = pd_assets.assets_status(p)
     # 商品原图已按素材库自动关联落盘就绪，缺图只剩人物/场景
     assert len(st["assets"]) == 3 and len(st["missing"]) == 2
     prod = next(a for a in st["assets"] if a["kind"] == "product")
     assert prod["exists"] and prod["library_auto_linked"]
-    out = pd.generate_assets(p, suite="muse")
+    out = pd_assets.generate_assets(p, suite="muse")
     by_file = {r["file"]: r["status"] for r in out["results"]}
     assert by_file["01_小林.jpg"] == "muse_task"
-    home = pd.asset_home(p.root)
+    home = pd_common.asset_home(p.root)
     assert (home / "_ref_product.png").read_bytes() == b"\x89PNGfake"
     # muse 任务目标指向设定图文件名
     tasks = list((p.root / "剧集" / "EP001" / ".muse-tasks").glob("*.json"))
@@ -46,15 +46,15 @@ def test_assets_status_and_product_copy(tmp_path):
 
 def test_segments_status_preview(tmp_path):
     p = _proj(tmp_path)
-    st = pd.segments_status(p, model="seedance-2.5", resolution="480P")
+    st = pd_video.segments_status(p, model="seedance-2.5", resolution="480P")
     assert len(st["segments"]) == 2
     assert st["segments"][0]["missing"]  # 未出设定图
     assert st["preview_total_cost"] == 0  # 缺图段不计入可生成总价
-    home = pd.asset_home(p.root)
+    home = pd_common.asset_home(p.root)
     home.mkdir(parents=True, exist_ok=True)
-    for a in pd.assets_status(p)["assets"]:
+    for a in pd_assets.assets_status(p)["assets"]:
         (home / a["file"]).write_bytes(b"\xff\xd8fake")
-    st = pd.segments_status(p, model="seedance-2.5", resolution="480P")
+    st = pd_video.segments_status(p, model="seedance-2.5", resolution="480P")
     assert st["preview_total_cost"] == round(12 * 0.17 * 2, 2)  # 11.8→12s×0.17
     assert st["errors"] == []
 
@@ -62,14 +62,14 @@ def test_segments_status_preview(tmp_path):
 def test_payloads(tmp_path):
     img = tmp_path / "a.jpg"
     img.write_bytes(b"\xff\xd8fake")
-    d = pd.dashscope_payload("happywan", "提示词", [img], duration=11.8,
+    d = pd_video.dashscope_payload("happywan", "提示词", [img], duration=11.8,
                              ratio="16:9", resolution="720P", negative="No text")
     assert d["model"] == "happywan"
     assert d["input"]["media"][0]["type"] == "reference_image"
     assert d["input"]["media"][0]["url"].startswith("data:image/jpeg;base64,")
     assert "负向清单" in d["input"]["prompt"]
     assert d["parameters"]["return_last_frame"] is True
-    s = pd.seedance_payload("seedance", "提示词", [img], duration=11.8,
+    s = pd_video.seedance_payload("seedance", "提示词", [img], duration=11.8,
                             ratio="16:9", resolution="720P")
     assert s["model"] == "doubao-seedance-2-0-260128"
     assert s["content"][1]["role"] == "reference_image"
@@ -102,9 +102,9 @@ class _MockClient:
 
 def test_run_segment_api_mock(tmp_path, monkeypatch):
     p = _proj(tmp_path)
-    home = pd.asset_home(p.root)
+    home = pd_common.asset_home(p.root)
     home.mkdir(parents=True, exist_ok=True)
-    for a in pd.assets_status(p)["assets"]:
+    for a in pd_assets.assets_status(p)["assets"]:
         (home / a["file"]).write_bytes(b"\xff\xd8fake")
     from app import config
     monkeypatch.setattr(config.settings, "ciyuanart_api_key", "mock-key")
@@ -116,12 +116,12 @@ def test_run_segment_api_mock(tmp_path, monkeypatch):
         return {"task_id": "mock-task-1"}
     monkeypatch.setattr("app.pd_video.run_ciyuan_video", fake_ciyuan)
     client = _MockClient()
-    out = pd.run_segment_api(p, "EP001", 1, model="seedance-2.5", client=client)
+    out = pd_video.run_segment_api(p, "EP001", 1, model="seedance-2.5", client=client)
     assert out["version"] == 1 and out["cost"] == 2.04
     assert (p.root / out["path"]).is_file()
     assert seen["payload"]["model"] == "RXMF-seedance2.5-flash"
     assert seen["payload"]["resolution"] == "480p"
-    st = pd.segments_status(p)
+    st = pd_video.segments_status(p)
     assert st["segments"][0]["selected"] == 1
     assert len(st["segments"][0]["versions"]) == 1
 
@@ -129,7 +129,7 @@ def test_run_segment_api_mock(tmp_path, monkeypatch):
 def test_splice_missing_version(tmp_path):
     p = _proj(tmp_path)
     try:
-        pd.splice_segments(p)
+        pd_video.splice_segments(p)
         assert False
     except ValueError as e:
         assert "选定版" in str(e)

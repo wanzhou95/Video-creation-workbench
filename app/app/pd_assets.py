@@ -4,8 +4,8 @@
 generate_assets/custom_asset/上传/重下载/素材库选取（4c），逐字搬运。
 顶层 import pd_script/pd_segments/provider_errors，单向无循环；
 文件 IO 助手已归 pd_common（7b）顶层直引；extract_assets 7b 随簇
-并入本模块。product_drama.py 保留转发层 re-export 本模块全部名字
-供测试，7c 删除。
+并入本模块。转发层 product_drama.py 已于拆分7c删除，
+调用方与测试一律直引本模块。
 ensure_character_prompts 与 generate_assets 同在本模块裸名调用，
 monkeypatch 须 patch pd_assets.ensure_character_prompts（4c 已改测试）。
 """

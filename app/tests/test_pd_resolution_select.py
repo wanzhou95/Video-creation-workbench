@@ -89,7 +89,7 @@ def test_old_model_and_720_fallback(env):
 
 def test_generate_passes_resolution(env, monkeypatch):
     c, _ = env
-    from app import pd_video, product_drama as pd
+    from app import pd_video
     seen = {}
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, product_drama
+from app import media, pd_assets
 from app.project import Project
 from app.tests._adapter_src import adapter_source
 
@@ -58,7 +58,7 @@ def test_validate_image_channel_rejects_unknown():
 
 def test_assets_status_carries_channels(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     providers = [c["provider"] for c in st["image_channels"]]
     assert providers[0] == "volcengine" and "muse" in providers
 
@@ -70,7 +70,7 @@ def test_single_gen_muse_channel_builds_task_without_paid_call(tmp_path, monkeyp
         raise AssertionError("Muse 通道不应调用付费生图")
 
     monkeypatch.setattr(media, "run_image", boom)
-    out = product_drama.custom_asset(
+    out = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
         prompt="人物图：苏晚", suite="muse")
     assert out["status"] == "muse_task" and out["task_id"]
@@ -78,7 +78,7 @@ def test_single_gen_muse_channel_builds_task_without_paid_call(tmp_path, monkeyp
 
 def test_single_gen_selected_provider_and_model(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    pv = product_drama.custom_asset(
+    pv = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
         suite="api", provider="siliconflow", model="Kwai-Kolors/Kolors",
         preview=True)
@@ -95,7 +95,7 @@ def test_single_gen_selected_provider_and_model(tmp_path, monkeypatch):
         return {"output_path": str(out), "version": 1}
 
     monkeypatch.setattr(media, "run_image", fake_run_image)
-    out = product_drama.custom_asset(
+    out = pd_assets.custom_asset(
         p, "EP001", kind="character", name="苏晚", file_id="01_苏晚.jpg",
         prompt="人物图：苏晚", suite="api", confirm=True,
         provider="siliconflow", model="Kwai-Kolors/Kolors")
@@ -115,7 +115,7 @@ def test_batch_gen_uses_selected_channel_for_whole_batch(tmp_path, monkeypatch):
         return {"output_path": str(out), "version": 1}
 
     monkeypatch.setattr(media, "run_image", fake_run_image)
-    out = product_drama.generate_assets(
+    out = pd_assets.generate_assets(
         p, "EP001", suite="api", confirm=True,
         provider="minimax", model="image-01-live")
     assert out["provider"] == "minimax" and out["model"] == "image-01-live"
@@ -128,7 +128,7 @@ def test_batch_gen_muse_channel_builds_tasks(tmp_path, monkeypatch):
     monkeypatch.setattr(media, "run_image",
                         lambda *a, **k: (_ for _ in ()).throw(
                             AssertionError("Muse 批量不应调用付费生图")))
-    out = product_drama.generate_assets(p, "EP001", suite="muse")
+    out = pd_assets.generate_assets(p, "EP001", suite="muse")
     assert out["suite"] == "muse" and out["provider"] == "muse"
     assert any(r["status"] == "muse_task" for r in out["results"])
 

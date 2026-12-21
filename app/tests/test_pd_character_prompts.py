@@ -2,7 +2,7 @@
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, product_drama, styles
+from app import media, pd_assets, styles
 from app.config import settings
 from app.project import Project
 from app.tests._adapter_src import adapter_source
@@ -55,7 +55,7 @@ class _Client:
 
 
 def _payload(p):
-    files = [a["file"] for a in product_drama._character_asset_files(p, "EP001")]
+    files = [a["file"] for a in pd_assets._character_asset_files(p, "EP001")]
     return json.dumps({
         "source_hash": "x",
         "style_dna": {"era": "当代", "region": "北方工业城市", "tone": "冷灰", "makeup": "素颜为主"},
@@ -66,7 +66,7 @@ def _payload(p):
 
 def test_missing_cache_fallback_marked(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     assert d["character_prompts"]["status"] == "missing"
     a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
     assert a["prompt_source"] == "template_fallback"
@@ -76,16 +76,16 @@ def test_missing_cache_fallback_marked(tmp_path, monkeypatch):
 
 def test_generate_and_compose_three_layers(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    pv = product_drama.generate_character_prompts(p, "EP001", preview=True)
+    pv = pd_assets.generate_character_prompts(p, "EP001", preview=True)
     assert pv["preview"] and "DeepSeek" in pv["model"]
     try:
-        product_drama.generate_character_prompts(p, "EP001")
+        pd_assets.generate_character_prompts(p, "EP001")
         raise AssertionError("未 confirm 应拦截")
     except ValueError as e:
         assert "confirm" in str(e)
-    out = product_drama.generate_character_prompts(p, "EP001", confirm=True, client=_Client(_payload(p)))
+    out = pd_assets.generate_character_prompts(p, "EP001", confirm=True, client=_Client(_payload(p)))
     assert out["status"] == "generated"
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     assert d["character_prompts"]["status"] == "fresh"
     by = {x["file"]: x for x in d["assets"]}
     a = by["01_张佳琳.jpg"]
@@ -100,9 +100,9 @@ def test_generate_and_compose_three_layers(tmp_path, monkeypatch):
 
 def test_cache_stale_after_script_change(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    product_drama.generate_character_prompts(p, "EP001", confirm=True, client=_Client(_payload(p)))
+    pd_assets.generate_character_prompts(p, "EP001", confirm=True, client=_Client(_payload(p)))
     (p.root / "剧集" / "EP001" / "剧本.md").write_text(TABLE + "\n改版\n", encoding="utf-8")
-    d = product_drama.assets_status(p, "EP001")
+    d = pd_assets.assets_status(p, "EP001")
     assert d["character_prompts"]["status"] == "stale"
     a = {x["file"]: x for x in d["assets"]}["01_张佳琳.jpg"]
     assert a["prompt_source"] == "template_fallback"
@@ -112,16 +112,16 @@ def test_cache_stale_after_script_change(tmp_path, monkeypatch):
 def test_generate_failure_no_cache_written(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     try:
-        product_drama.generate_character_prompts(p, "EP001", confirm=True, client=_Client("不是JSON"))
+        pd_assets.generate_character_prompts(p, "EP001", confirm=True, client=_Client("不是JSON"))
         raise AssertionError("解析失败应报错")
     except ValueError as e:
         assert "回落固定模板" in str(e)
-    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "missing"
+    assert pd_assets.character_prompt_cache(p, "EP001")["status"] == "missing"
 
 
 def test_muse_suite_creates_task(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, suite="muse")
-    out = product_drama.generate_character_prompts(p, "EP001", suite="muse")
+    out = pd_assets.generate_character_prompts(p, "EP001", suite="muse")
     assert out["status"] == "muse_task"
     tasks = list((p.root / "剧集" / "EP001" / ".muse-tasks").glob("*.json"))
     assert tasks and "互斥" in json.loads(tasks[0].read_text(encoding="utf-8"))["prompt"]
@@ -129,7 +129,7 @@ def test_muse_suite_creates_task(tmp_path, monkeypatch):
 
 def test_batch_prompt_override_submitted(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch, suite="muse")
-    out = product_drama.generate_assets(
+    out = pd_assets.generate_assets(
         p, "EP001", suite="muse", files=["01_张佳琳.jpg"],
         prompt_overrides={"01_张佳琳.jpg": "用户改过的差异化提示词 XYZ"})
     assert out["results"][0]["status"] == "muse_task"
@@ -151,38 +151,38 @@ def test_ensure_auto_paid_confirm_and_cache_hit(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     client = _CountingClient(_payload(p))
     # 未 confirm 不调用不扣费
-    out = product_drama.ensure_character_prompts(p, "EP001", client=client)
+    out = pd_assets.ensure_character_prompts(p, "EP001", client=client)
     assert out["status"] == "needs_confirm" and client.calls == 0
     # confirm 自动生成
-    out = product_drama.ensure_character_prompts(
+    out = pd_assets.ensure_character_prompts(
         p, "EP001", confirm=True, client=client)
     assert out["status"] == "generated" and client.calls == 1
     # 缓存命中零调用
-    out = product_drama.ensure_character_prompts(
+    out = pd_assets.ensure_character_prompts(
         p, "EP001", confirm=True, client=client)
     assert out["status"] == "fresh" and client.calls == 1
 
 
 def test_ensure_auto_failure_fallback(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    out = product_drama.ensure_character_prompts(
+    out = pd_assets.ensure_character_prompts(
         p, "EP001", confirm=True, client=_Client("不是JSON"))
     assert out["status"] == "fallback"
     assert "回落固定模板" in out["note"] and "可点刷新重试" in out["note"]
-    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "missing"
+    assert pd_assets.character_prompt_cache(p, "EP001")["status"] == "missing"
 
 
 def test_generate_assets_auto_ensure_muse_dedup(tmp_path, monkeypatch):
     """一键自动化/批量同路径：Muse 套自动建差异化任务且同源去重。"""
     p = _proj(tmp_path, monkeypatch, suite="muse")
-    out = product_drama.generate_assets(
+    out = pd_assets.generate_assets(
         p, "EP001", suite="muse", files=["01_张佳琳.jpg"])
     assert out["character_prompts_auto"]["status"] == "muse_task"
     tasks = [json.loads(f.read_text(encoding="utf-8")) for f in
              (p.root / "剧集" / "EP001" / ".muse-tasks").glob("*.json")]
     cp = [t for t in tasks if t.get("mode") == "character_prompts"]
     assert len(cp) == 1
-    out2 = product_drama.generate_assets(
+    out2 = pd_assets.generate_assets(
         p, "EP001", suite="muse", files=["02_万鑫.jpg"])
     assert out2["character_prompts_auto"]["task_id"] == cp[0]["task_id"]
     tasks = [json.loads(f.read_text(encoding="utf-8")) for f in
@@ -194,9 +194,9 @@ def test_generate_assets_auto_paid_uses_differentiated(tmp_path, monkeypatch):
     """付费批量 confirm 含文本费：自动生成后人物图任务提示词三层。"""
     p = _proj(tmp_path, monkeypatch, suite="muse")
     # 用 muse 套验证组装刷新路径的等价逻辑：先付费 ensure 落缓存
-    product_drama.ensure_character_prompts(
+    pd_assets.ensure_character_prompts(
         p, "EP001", suite="api", confirm=True, client=_Client(_payload(p)))
-    out = product_drama.generate_assets(
+    out = pd_assets.generate_assets(
         p, "EP001", suite="muse", files=["01_张佳琳.jpg"])
     assert out["character_prompts_auto"] is None  # 缓存 fresh 不重复生成
     tasks = [json.loads(f.read_text(encoding="utf-8")) for f in
@@ -207,7 +207,7 @@ def test_generate_assets_auto_paid_uses_differentiated(tmp_path, monkeypatch):
 def test_regen_clears_stale_with_differentiation(tmp_path, monkeypatch):
     """2026-12-18：差异化三层下单张/批量重生后不得仍标人物表过期。"""
     p = _proj(tmp_path, monkeypatch)
-    product_drama.generate_character_prompts(
+    pd_assets.generate_character_prompts(
         p, "EP001", confirm=True, client=_Client(_payload(p)))
 
     def fake_run_image(prompt, **kw):
@@ -219,27 +219,27 @@ def test_regen_clears_stale_with_differentiation(tmp_path, monkeypatch):
     monkeypatch.setattr(media, "run_image", fake_run_image)
     # 单张重新生成（确认框提示词为三层组装）
     cur = {a["file"]: a for a in
-           product_drama.assets_status(p, "EP001")["assets"]}
-    product_drama.custom_asset(
+           pd_assets.assets_status(p, "EP001")["assets"]}
+    pd_assets.custom_asset(
         p, "EP001", kind="character", name="张佳琳",
         file_id="01_张佳琳.jpg", suite="api", confirm=True,
         prompt=cur["01_张佳琳.jpg"]["prompt"])
     a = {x["file"]: x for x in
-         product_drama.assets_status(p, "EP001")["assets"]}["01_张佳琳.jpg"]
+         pd_assets.assets_status(p, "EP001")["assets"]}["01_张佳琳.jpg"]
     assert a["exists"] and not a["prompt_stale"], a
     assert not a.get("character_table_stale"), a
     # 批量改词重生：指纹按当前汇总记，不按改词记
-    product_drama.generate_assets(
+    pd_assets.generate_assets(
         p, "EP001", suite="api", confirm=True, files=["02_万鑫.jpg"],
         prompt_overrides={"02_万鑫.jpg": "用户改过的提示词 XYZ"})
     b = {x["file"]: x for x in
-         product_drama.assets_status(p, "EP001")["assets"]}["02_万鑫.jpg"]
+         pd_assets.assets_status(p, "EP001")["assets"]}["02_万鑫.jpg"]
     assert b["exists"] and not b["prompt_stale"], b
     # 真过期：人物表改版后仍准确标过期
     (p.root / "剧集" / "EP001" / "剧本.md").write_text(
         TABLE.replace("素色针织衫", "红色大衣"), encoding="utf-8")
     a2 = {x["file"]: x for x in
-          product_drama.assets_status(p, "EP001")["assets"]}["01_张佳琳.jpg"]
+          pd_assets.assets_status(p, "EP001")["assets"]}["01_张佳琳.jpg"]
     assert a2["prompt_stale"], a2
 
 
@@ -247,36 +247,36 @@ def test_consent_once_then_auto_no_confirm(tmp_path, monkeypatch):
     """确认一次后长期授权：剧本真变过期也自动刷新不再弹确认；
     preview 明示 auto_approved。"""
     p = _proj(tmp_path, monkeypatch)
-    pv = product_drama.generate_character_prompts(p, "EP001", preview=True)
+    pv = pd_assets.generate_character_prompts(p, "EP001", preview=True)
     assert pv["auto_approved"] is False
     client = _CountingClient(_payload(p))
-    out = product_drama.ensure_character_prompts(
+    out = pd_assets.ensure_character_prompts(
         p, "EP001", confirm=True, client=client)
     assert out["status"] == "generated" and client.calls == 1
-    pv = product_drama.generate_character_prompts(p, "EP001", preview=True)
+    pv = pd_assets.generate_character_prompts(p, "EP001", preview=True)
     assert pv["auto_approved"] is True
     # 剧本真变 -> stale，未 confirm 也自动生成（已授权）
     (p.root / "剧集" / "EP001" / "剧本.md").write_text(
         TABLE + "\n新剧情：张佳琳翻身。\n", encoding="utf-8")
-    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "stale"
-    out = product_drama.ensure_character_prompts(p, "EP001", client=client)
+    assert pd_assets.character_prompt_cache(p, "EP001")["status"] == "stale"
+    out = pd_assets.ensure_character_prompts(p, "EP001", client=client)
     assert out["status"] == "generated" and client.calls == 2
-    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "fresh"
+    assert pd_assets.character_prompt_cache(p, "EP001")["status"] == "fresh"
 
 
 def test_hash_ignores_upload_timecode_negative_churn(tmp_path, monkeypatch):
     """③挂载/时间码/负向小修不判差异化过期，不反复弹确认。"""
     p = _proj(tmp_path, monkeypatch)
-    product_drama.generate_character_prompts(
+    pd_assets.generate_character_prompts(
         p, "EP001", confirm=True, client=_Client(_payload(p)))
-    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "fresh"
+    assert pd_assets.character_prompt_cache(p, "EP001")["status"] == "fresh"
     doc = p.root / "剧集" / "EP001" / "视频提示词.md"
     doc.write_text(PROMPTS.replace(
         "分镜1（0-2s）", "分镜1（0:00-0:02）").replace(
         "**上传素材**：图 1 = `s1_工厂.jpg`（场景首帧）、",
         "**上传素材**：图 1 = `s1_工厂.jpg`（场景首帧）、图 9 = `x.jpg`（道具）、")
         + "负向：不要字幕。\n", encoding="utf-8")
-    assert product_drama.character_prompt_cache(p, "EP001")["status"] == "fresh"
+    assert pd_assets.character_prompt_cache(p, "EP001")["status"] == "fresh"
 
 
 def test_frontend_cancel_session_and_auto_approved_wiring():

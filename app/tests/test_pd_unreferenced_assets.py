@@ -13,7 +13,7 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
-from app import media, product_drama, styles
+from app import media, pd_assets, pd_doc_edit, styles
 from app.config import settings
 from app.project import Project
 from app.tests._adapter_src import adapter_source
@@ -62,7 +62,7 @@ def _proj(tmp_path, monkeypatch):
 
 def test_orphans_folded_not_in_main_or_stats(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     main_files = [a["file"] for a in st["assets"]]
     assert main_files == ["01_张佳琳_前期.jpg", "s1_麻将室.jpg",
                           "_ref_product.png", "免水洗湿巾_使用.jpg"] or \
@@ -92,7 +92,7 @@ def test_orphans_folded_not_in_main_or_stats(tmp_path, monkeypatch):
 def test_cleanup_single_group_moves_to_history(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     home = p.root / "剧集" / "EP001" / "设定图"
-    out = product_drama.cleanup_unreferenced_assets(
+    out = pd_assets.cleanup_unreferenced_assets(
         p, "EP001", files=["01_苏晚.jpg"])
     assert out["cleaned_groups"] == 1 and out["cleaned_files"] == 4
     assert out["remaining_unreferenced"] == 5
@@ -111,13 +111,13 @@ def test_cleanup_all_and_referenced_rejected(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     home = p.root / "剧集" / "EP001" / "设定图"
     with pytest.raises(ValueError, match="拒绝清理"):
-        product_drama.cleanup_unreferenced_assets(
+        pd_assets.cleanup_unreferenced_assets(
             p, "EP001", files=["01_张佳琳_前期.jpg"])
     assert (home / "01_张佳琳_前期.jpg").is_file()
-    out = product_drama.cleanup_unreferenced_assets(
+    out = pd_assets.cleanup_unreferenced_assets(
         p, "EP001", cleanup_all=True)
     assert out["cleaned_groups"] == 6 and out["cleaned_files"] == 14
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     assert st["unreferenced"] == [] and st["unreferenced_count"] == 0
     # 清理后主列表/在用图与版本文件保留
     assert (home / "01_张佳琳_前期.jpg").is_file()
@@ -131,7 +131,7 @@ def test_upload_preview_counts_orphans_after_import(tmp_path, monkeypatch):
     text = ("## 段 1｜场 1｜麻将室 · 掀桌\n\n"
             "**上传素材**：图 1 = `01_张佳琳_前期.jpg`（张佳琳前期）\n\n"
             "```text\n分镜1（0-5s）：掀桌 图1\n```\n")
-    pv = product_drama.preview_segment_prompt_upload(
+    pv = pd_doc_edit.preview_segment_prompt_upload(
         p, "EP001", text.encode(), "视频提示词.md")
     assert pv["can_import"]
     # s1_麻将室 也变未引用：原 6 组 + 麻将室 = 7 组，文件 14+1
@@ -144,7 +144,7 @@ def test_upload_preview_counts_orphans_after_import(tmp_path, monkeypatch):
 def test_no_segments_custom_stays_main(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     (p.root / "剧集" / "EP001" / "视频提示词.md").unlink()
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     assert st["unreferenced"] == []
     files = [a["file"] for a in st["assets"]]
     assert "01_苏晚.jpg" in files and "01_苏晚_v1.jpeg" not in files

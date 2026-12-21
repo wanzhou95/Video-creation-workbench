@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import product_drama as pd
+from app import pd_segments, pd_video
 from tests.test_product_drama_produce import _proj
 from app.tests._adapter_src import adapter_source
 
@@ -28,7 +28,7 @@ def _register(p, indices):
 def test_normal_consistent_no_orphan(tmp_path):
     p = _proj(tmp_path)  # DOC 2段
     _register(p, [1])
-    st = pd.segments_status(p)
+    st = pd_video.segments_status(p)
     assert len(st["segments"]) == 2
     assert st["orphan_segments"] == []
     assert st["orphan_warning"] == ""
@@ -39,7 +39,7 @@ def test_doc_fragment_zero_segments_keeps_registered(tmp_path):
     _register(p, [1, 2])
     (p.root / "剧集" / "EP001" / "视频提示词.md").write_text(
         "场景：雪沟\n分镜1（3s）无段头碎片", encoding="utf-8")
-    st = pd.segments_status(p)
+    st = pd_video.segments_status(p)
     assert st["segments"] == []
     assert [s["index"] for s in st["orphan_segments"]] == [1, 2]
     assert all(s["orphan"] and s["versions"] and s["selected"] == 1
@@ -50,7 +50,7 @@ def test_doc_fragment_zero_segments_keeps_registered(tmp_path):
 def test_registry_beyond_doc_kept_as_orphan(tmp_path):
     p = _proj(tmp_path)  # DOC 2段，登记多出段3
     _register(p, [1, 3])
-    st = pd.segments_status(p)
+    st = pd_video.segments_status(p)
     assert [s["index"] for s in st["segments"]] == [1, 2]
     assert [s["index"] for s in st["orphan_segments"]] == [3]
     assert "段3" in st["orphan_warning"]
@@ -69,7 +69,7 @@ def test_doc_save_gate_blocks_fragment_overwrite(tmp_path, monkeypatch):
     # 原文档未被覆盖
     text = (p.root / "剧集" / "EP001" / "视频提示词.md").read_text(
         encoding="utf-8")
-    assert len(pd.parse_segment_prompts(text)["segments"]) == 2
+    assert len(pd_segments.parse_segment_prompts(text)["segments"]) == 2
 
 
 def test_doc_save_normal_backs_up_old(tmp_path, monkeypatch):
@@ -102,20 +102,20 @@ def test_orphan_select_version_when_doc_zero_segments(tmp_path):
         json.dumps(reg, ensure_ascii=False), encoding="utf-8")
     (ep / "视频提示词.md").write_text(
         "场景：雪沟\n分镜1（3s）无段头碎片", encoding="utf-8")
-    out = pd.select_segment_version(p, "EP001", 1, 2)
+    out = pd_video.select_segment_version(p, "EP001", 1, 2)
     assert out["selected"] == 2
-    st = pd.segments_status(p)
+    st = pd_video.segments_status(p)
     assert st["segments"] == []
     assert st["orphan_segments"][0]["selected"] == 2
     with pytest.raises(ValueError):
-        pd.select_segment_version(p, "EP001", 1, 99)
+        pd_video.select_segment_version(p, "EP001", 1, 99)
     reg = json.loads((ep / "段版本.json").read_text(encoding="utf-8"))
     reg["1"]["versions"].append(
         {"version": 3, "path": "剧集/EP001/制作成果/视频/SEG-01_v3.mp4"})
     (ep / "段版本.json").write_text(
         json.dumps(reg, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(ValueError):
-        pd.select_segment_version(p, "EP001", 1, 3)
+        pd_video.select_segment_version(p, "EP001", 1, 3)
     reg = json.loads((ep / "段版本.json").read_text(encoding="utf-8"))
     assert reg["1"]["selected"] == 2
 

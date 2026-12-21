@@ -5,7 +5,7 @@ tmp 项目 mock，不计费，不碰真实数据。
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, nodes, product_drama
+from app import media, nodes, pd_assets
 from app.project import Project
 from app.tests._adapter_src import adapter_source
 
@@ -49,7 +49,7 @@ def test_pick_from_library_lands_ready_and_keeps_source(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     home = p.root / "剧集" / "EP001" / "设定图"
     (home / "s4b_医院缴费窗口.jpg").write_bytes(b"wrong-image")
-    out = product_drama.pick_asset_from_library(
+    out = pd_assets.pick_asset_from_library(
         p, "EP001", kind="scene", name="医院缴费窗口",
         file_id="s4b_医院缴费窗口.jpg",
         source_path="剧集/EP001/设定图/历史/s4b_医院缴费窗口_v1.jpg")
@@ -59,7 +59,7 @@ def test_pick_from_library_lands_ready_and_keeps_source(tmp_path, monkeypatch):
     assert (home / "历史" / "s4b_医院缴费窗口_v1.jpg").read_bytes() == b"old-version"
     backups = [f.read_bytes() for f in (home / "历史").glob("s4b_医院缴费窗口_v*.jpg")]
     assert b"wrong-image" in backups
-    st = product_drama.assets_status(p, "EP001")
+    st = pd_assets.assets_status(p, "EP001")
     a = st["assets"][0]
     assert a["exists"] and not a["prompt_stale"] and st["ready"]
 
@@ -68,7 +68,7 @@ def test_pick_rejects_outside_and_non_image(tmp_path, monkeypatch):
     p = _proj(tmp_path, monkeypatch)
     for bad in ("../outside.jpg", "剧集/EP001/视频提示词.md", "不存在.jpg"):
         try:
-            product_drama.pick_asset_from_library(
+            pd_assets.pick_asset_from_library(
                 p, "EP001", kind="scene", name="医院缴费窗口",
                 file_id="s4b_医院缴费窗口.jpg", source_path=bad)
             raise AssertionError(bad)

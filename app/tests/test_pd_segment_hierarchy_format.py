@@ -8,7 +8,7 @@ C01/C02 前后期变体、场景 S01、产品 P00）。mock 样本虚构，
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import media, pd_looks, product_drama as pd, styles
+from app import media, pd_looks, pd_assets, pd_segments, styles
 from app.config import settings
 from app.project import Project
 from app.tests._adapter_src import adapter_source
@@ -73,7 +73,7 @@ No subtitles, no watermark
 
 
 def test_hierarchy_parse_scene_context_and_parts():
-    parsed = pd.parse_segment_prompts(DOC)
+    parsed = pd_segments.parse_segment_prompts(DOC)
     segs = parsed["segments"]
     assert parsed["negative"] == "No subtitles, no watermark"
     assert len(segs) == 4 and parsed["total_seconds"] == 47.2
@@ -83,11 +83,11 @@ def test_hierarchy_parse_scene_context_and_parts():
     assert [s["scene_no"] for s in segs] == [1, 1, 1, 3]
     assert segs[0]["scene"] == "茶馆" and segs[0]["title"] == "茶馆 · 进门"
     assert segs[3]["scene"] == "工厂"
-    assert pd.validate_segments(parsed, "wan3") == []
+    assert pd_segments.validate_segments(parsed, "wan3") == []
 
 
 def test_code_uploads_names_kinds_and_look_variants():
-    parsed = pd.parse_segment_prompts(DOC)
+    parsed = pd_segments.parse_segment_prompts(DOC)
     up = parsed["segments"][0]["uploads"]
     assert [(u["file"], u["name"]) for u in up] == [
         ("S01.jpg", "茶馆"), ("C01.jpg", "小梅"), ("C03.jpg", "老周")]
@@ -95,7 +95,7 @@ def test_code_uploads_names_kinds_and_look_variants():
     assert up[1]["character"] == "小梅" and up[1]["look_tag"] == "前期"
     late = parsed["segments"][3]["uploads"][1]
     assert late["character"] == "小梅" and late["look_tag"] == "后期"
-    assets = {a["file"]: a for a in pd.extract_assets(parsed)}
+    assets = {a["file"]: a for a in pd_assets.extract_assets(parsed)}
     assert assets["S01.jpg"]["kind"] == "scene"
     assert assets["C01.jpg"]["kind"] == "character"
     assert assets["P00.jpg"]["kind"] == "product"
@@ -105,14 +105,14 @@ def test_code_uploads_names_kinds_and_look_variants():
 
 
 def test_resolve_refs_variant_file_unchanged(tmp_path):
-    parsed = pd.parse_segment_prompts(DOC)
+    parsed = pd_segments.parse_segment_prompts(DOC)
     seg = parsed["segments"][3]
     out = pd_looks.resolve_segment_refs(
         seg, home=tmp_path, project_root=tmp_path,
         characters={"小梅": {"looks": [
             {"label": "前期（茶馆）", "desc": "碎花裙"},
             {"label": "后期（工厂）", "desc": "工装+围裙"}]}},
-        asset_kind_fn=pd.asset_kind, max_refs=10)
+        asset_kind_fn=pd_segments.asset_kind, max_refs=10)
     files = [r["file"] for r in out["refs"]]
     # 编码变体原样挂载，不换成 C02_后期.jpg 之类不存在的文件
     assert files == ["S02.jpg", "C02.jpg", "P01.jpg"], files
@@ -140,7 +140,7 @@ def test_assets_status_no_double_expand(tmp_path, monkeypatch):
         "| 小梅 | 24岁 | 茶馆服务员转工厂工人 | 前期（茶馆）：碎花连衣裙，"
         "麻花辫，素颜；后期（工厂）：蓝色工装+围裙，低马尾，挂工牌 | "
         "倔强；产品使用者 |\n", encoding="utf-8")
-    st = pd.assets_status(Project(root), "EP001")
+    st = pd_assets.assets_status(Project(root), "EP001")
     files = [a["file"] for a in st["assets"]]
     # C01/C02 已是前后期拆图，不再展开 C01_前期/C01_后期
     assert "C01.jpg" in files and "C02.jpg" in files, files
@@ -156,16 +156,16 @@ def test_assets_status_no_double_expand(tmp_path, monkeypatch):
 
 def test_old_format_still_parses_and_hint_lists_both():
     from tests.test_product_drama_segments import DOC as OLD
-    parsed = pd.parse_segment_prompts(OLD)
+    parsed = pd_segments.parse_segment_prompts(OLD)
     assert len(parsed["segments"]) == 2
     assert parsed["segments"][0]["label"] == "段1"
     assert parsed["segments"][0]["scene"] == "街道"
-    assert pd.validate_segments(parsed, "wan3") == []
-    errs = pd.validate_segments(pd.parse_segment_prompts("# 无段\n"), "wan3")
+    assert pd_segments.validate_segments(parsed, "wan3") == []
+    errs = pd_segments.validate_segments(pd_segments.parse_segment_prompts("# 无段\n"), "wan3")
     assert errs and "## 段 N｜场 M" in errs[0] and "### 段 N" in errs[0]
     # 跳号仍报错（声明段号校验）
     bad = DOC.replace("### 段 3｜上岗", "### 段 5｜上岗")
-    errs = pd.validate_segments(pd.parse_segment_prompts(bad), "wan3")
+    errs = pd_segments.validate_segments(pd_segments.parse_segment_prompts(bad), "wan3")
     assert any("段号不连续" in e for e in errs)
 
 

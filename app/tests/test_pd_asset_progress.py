@@ -24,7 +24,7 @@ _ENSURE_CALLS = []
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import jobs, main, web_common, media, pd_assets, product_drama, users
+    from app import jobs, main, web_common, media, pd_assets, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
     monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
@@ -48,7 +48,7 @@ def env(tmp_path, monkeypatch):
                 "note": "测试 mock 回落固定模板"}
 
     # 4c后 generate_assets 与 ensure_character_prompts 同在 pd_assets
-    # 裸名调用，patch 目标须是 pd_assets（patch 转发层无效）
+    # 裸名调用，patch 目标须是 pd_assets（转发层已于7c删除）
     monkeypatch.setattr(pd_assets, "ensure_character_prompts",
                         _fake_ensure)
     c = TestClient(main.app)
@@ -270,14 +270,14 @@ def test_batch_duplicate_todo_generated_once(env, monkeypatch):
     """todo 重复条目只排一张：child job 不被覆盖、同一文件
     不重复生成不重复扣费。"""
     c, tmp_path = env
-    from app import main, web_common, media, product_drama
+    from app import main, web_common, media, pd_assets
     from app.config import settings
     from app.project import Project
     seen = []
     monkeypatch.setattr(media, "run_image",
                         _fake_image(tmp_path, seen=seen))
     p = Project(settings.projects_root / "asset_prog")
-    status = product_drama.assets_status(p, "EP001")
+    status = pd_assets.assets_status(p, "EP001")
     todo = status["missing"] + [status["missing"][0]]
     job = main._start_asset_batch(
         "asset_prog", "EP001", todo, suite="api",
