@@ -72,7 +72,7 @@ function _projectCardHTML(p, isLast) {
       <div style="width:36px;height:36px;background:rgba(110,240,194,.12);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:16px">📽️</div>
       <div style="flex:1;min-width:0">
         <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${lastTag}</div>
-        <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · ${esc(p.episode || 'EP001')}</div>
+        <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${(p.seconds || p.target_seconds) ? (p.seconds || p.target_seconds) + 's' : '未设时长'} · ${esc(p.episode || 'EP001')}</div>
         ${p.note ? `<div class="muted" style="font-size:11px;margin-top:3px;opacity:.85">📝 ${esc(p.note)}</div>` : ''}
       </div>
       <div style="color:#6ef0c2;font-size:12px;opacity:.6">→</div>
@@ -178,7 +178,7 @@ async function _paintProjects() {
         <div style="width:40px;height:40px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px">📽️</div>
         <div style="flex:1;min-width:0">
           <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${ownerTag}</div>
-          <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${p.seconds || p.target_seconds || 20}s · ${esc(p.episode || 'EP001')} · ${p.shot_count || 0} 镜</div>
+          <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${(p.seconds || p.target_seconds) ? (p.seconds || p.target_seconds) + 's' : '未设时长'} · ${esc(p.episode || 'EP001')} · ${p.shot_count || 0} 镜</div>
         </div>
       </div>
       ${noteHtml}
@@ -347,8 +347,8 @@ function _openProjectForm(proj, presetStudio) {
           <select id="pfAspect" style="${FIELD_CSS}">${aspectOpts}</select>
         </div>
         <div style="flex:1">
-          <div class="muted" style="font-size:11.5px;margin-bottom:4px">${curForm === '商品短剧' ? '目标时长（秒，可选；留空按上传剧本/视频实际，灵感原创留空默认约10分钟）' : '目标时长（秒）'}</div>
-          <input id="pfSeconds" type="number" min="5" max="${curForm === '商品短剧' ? 3600 : 300}" placeholder="${curForm === '商品短剧' ? '留空=实际时长' : ''}" value="${proj && (curForm === '商品短剧' ? (proj.manual_seconds || '') : (proj.seconds || proj.target_seconds)) || (curForm === '商品短剧' ? '' : 22)}" style="${FIELD_CSS}">
+          <div class="muted" id="pfSecondsLabel" style="font-size:11.5px;margin-bottom:4px">${curForm === '商品短剧' ? '目标时长（秒，可选；留空按上传剧本/视频实际，灵感原创留空默认约10分钟）' : '目标时长（秒，可选；留空=未设时长）'}</div>
+          <input id="pfSeconds" type="number" min="5" max="${curForm === '商品短剧' ? 3600 : 300}" placeholder="${curForm === '商品短剧' ? '留空=实际时长' : '留空=未设时长'}" value="${proj ? (curForm === '商品短剧' ? (proj.manual_seconds || '') : (proj.seconds || proj.target_seconds || '')) : ''}" style="${FIELD_CSS}">
         </div>
       </div>
       <div>
@@ -364,6 +364,19 @@ function _openProjectForm(proj, presetStudio) {
 
   const q = id => modal.querySelector('#' + id);
   const pfErr = msg => { const e = q('pfErr'); e.textContent = msg || ''; e.style.display = msg ? 'block' : 'none'; if (msg) notify(msg); };
+  // 切工作室类型同步时长标签/上限/placeholder；已填值超新上限则收至上限（可见），空值保持空不回填默认
+  const syncSecondsField = () => {
+    const isPd = q('pfForm').value === '商品短剧';
+    q('pfSecondsLabel').textContent = isPd
+      ? '目标时长（秒，可选；留空按上传剧本/视频实际，灵感原创留空默认约10分钟）'
+      : '目标时长（秒，可选；留空=未设时长）';
+    const sec = q('pfSeconds');
+    sec.max = isPd ? 3600 : 300;
+    sec.placeholder = isPd ? '留空=实际时长' : '留空=未设时长';
+    const v = parseInt(sec.value, 10);
+    if (v && v > Number(sec.max)) sec.value = sec.max;
+  };
+  q('pfForm').addEventListener('change', syncSecondsField);
   if (!isEdit) {
     // 默认 ID：先按本地规则即时预填，再向后端要避重建议（查全部目录，隔离下也不撞他人项目）；
     // 用户手动改过（dataset.auto 清除）后不再覆盖，切换工作室类型时未改过则重新生成。
@@ -391,9 +404,7 @@ function _openProjectForm(proj, presetStudio) {
     const body = {
       title: q('pfTitle').value.trim(),
       aspect: q('pfAspect').value,
-      target_seconds: q('pfForm').value === '商品短剧'
-        ? (parseInt(q('pfSeconds').value, 10) || null)
-        : (parseInt(q('pfSeconds').value, 10) || 22),
+      target_seconds: parseInt(q('pfSeconds').value, 10) || null,
       form: q('pfForm').value,
       note: q('pfNote').value.trim(),
     };

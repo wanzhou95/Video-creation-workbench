@@ -389,7 +389,7 @@ def _meta(p: Project, light: bool = False) -> dict:
         "title": cfg.get("title", p.root.name),
         "aspect": fmt.get("aspect_ratio", "9:16"),
         "seconds": (int(round(_dur["seconds"])) if _dur
-                    else fmt.get("target_seconds_per_episode") or 22),
+                    else fmt.get("target_seconds_per_episode") or None),
         "duration_source": _dur,
         # 编辑表单只回填手动值，避免把有效时长存成手动覆盖实际来源
         "manual_seconds": (int(_pd_cfg["target_seconds"])

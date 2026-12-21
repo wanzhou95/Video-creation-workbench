@@ -156,7 +156,8 @@ class Project:
 
     def update_basic(self, *, title: str | None = None, aspect: str | None = None,
                      target_seconds: int | None = None, note: str | None = None,
-                     form: str | None = None) -> None:
+                     form: str | None = None,
+                     clear_target_seconds: bool = False) -> None:
         """改项目基础信息：标题 / 画幅 / 目标时长 / 备注 / form。只动 short-drama.json。"""
         cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
         if title is not None:
@@ -164,7 +165,9 @@ class Project:
         fmt = cfg.setdefault("format", {})
         if aspect is not None:
             fmt["aspect_ratio"] = aspect
-        if target_seconds is not None:
+        if clear_target_seconds:
+            fmt["target_seconds_per_episode"] = None
+        elif target_seconds is not None:
             fmt["target_seconds_per_episode"] = target_seconds
         if note is not None:
             cfg["note"] = note
