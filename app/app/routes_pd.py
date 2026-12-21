@@ -23,7 +23,7 @@ from .project import Project
 from . import nodes as node_layer
 from . import provider_errors
 from . import pd_auto
-from . import product_drama
+from . import pd_common, pd_doc_edit
 from . import video_concurrency
 from . import pd_assets
 from . import pd_duration
@@ -115,7 +115,7 @@ def product_drama_settings(pid: str):
                 for st in ("product-implant", "segment-prompts")},
             "plan": pd_duration.plan_segments(target, model),
             "completeness": {**pd_segments.segment_completeness(
-                product_drama.load_segments(p.root, "EP001"), target, model,
+                pd_common.load_segments(p.root, "EP001"), target, model,
                 characters=pd_script.load_character_table(
                     p.root, "EP001")["characters"],
                 script_text=_script, duration_source=_dur),
@@ -1765,7 +1765,7 @@ def product_drama_segment_prompt(pid: str, index: int, body: SegmentPromptIn,
                                  ep: str = "EP001"):
     """节点页③⑤页内改单段提示词，写回 视频提示词.md。"""
     try:
-        return product_drama.update_segment_prompt(_project(pid), ep, index,
+        return pd_doc_edit.update_segment_prompt(_project(pid), ep, index,
                                                    body.prompt)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -1867,7 +1867,7 @@ def product_drama_rewrite_segments(pid: str, body: RewriteSegmentsIn,
     if _lock_holder(_project_lock_key(pid)):
         raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再重写")
     try:
-        return product_drama.rewrite_segments_preview(
+        return pd_doc_edit.rewrite_segments_preview(
             p, ep, body.spec, suite=suite, confirm=body.confirm,
             instruction=body.instruction)
     except ValueError as e:
@@ -1879,7 +1879,7 @@ def product_drama_rewrite_candidate(pid: str, spec: str,
                                     ep: str = "EP001"):
     """查看重写候选（Muse 回写后）：只预览校验，不写回。"""
     try:
-        return product_drama.rewrite_segments_candidate(
+        return pd_doc_edit.rewrite_segments_candidate(
             _project(pid), ep, spec)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -1892,7 +1892,7 @@ def product_drama_rewrite_apply(pid: str, body: RewriteSegmentsIn,
     if _lock_holder(_project_lock_key(pid)):
         raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再写回")
     try:
-        return product_drama.apply_rewrite_segments(
+        return pd_doc_edit.apply_rewrite_segments(
             _project(pid), ep, body.spec, body.candidate_text,
             expected_mtime=body.expected_mtime)
     except ValueError as e:
@@ -1911,7 +1911,7 @@ def product_drama_delete_segments_preview(pid: str,
     """安全删段·预览（不写盘不计费）：删后段数/总时长/台词覆盖
     变化/受影响选定版/段号映射/拦截项，确认框明示后才执行。"""
     try:
-        return product_drama.delete_segments_preview(
+        return pd_doc_edit.delete_segments_preview(
             _project(pid), ep, body.spec)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -1928,7 +1928,7 @@ def product_drama_delete_segments(pid: str, body: DeleteSegmentsIn,
     if _active_segment_job(pid, ep):
         raise HTTPException(409, "有段视频正在生成中，先等生成结束或取消批次后再删段")
     try:
-        return product_drama.delete_segments(
+        return pd_doc_edit.delete_segments(
             _project(pid), ep, body.spec,
             expected_mtime=body.expected_mtime)
     except ValueError as e:
@@ -1942,7 +1942,7 @@ async def product_drama_segment_prompts_preview_upload(
     上传导入不计费，付费禁用账号也可用。"""
     data = await file.read()
     try:
-        return product_drama.preview_segment_prompt_upload(
+        return pd_doc_edit.preview_segment_prompt_upload(
             _project(pid), ep, data, file.filename or "")
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -1956,7 +1956,7 @@ async def product_drama_segment_prompts_upload(
     0 段拒绝不覆盖；不计费、不自动触发任何生成。"""
     data = await file.read()
     try:
-        return product_drama.import_segment_prompt_upload(
+        return pd_doc_edit.import_segment_prompt_upload(
             _project(pid), ep, data, file.filename or "",
             expected_mtime=expected_mtime)
     except ValueError as e:
@@ -1971,7 +1971,7 @@ async def product_drama_doc_preview_upload(
     上传导入不计费，付费禁用账号也可用。"""
     data = await file.read()
     try:
-        return product_drama.preview_doc_upload(
+        return pd_doc_edit.preview_doc_upload(
             _project(pid), ep, stage, data, file.filename or "")
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -1986,7 +1986,7 @@ async def product_drama_doc_upload(
     下游已有产物按 mtime 标过期不删除；不计费、不自动触发任何生成。"""
     data = await file.read()
     try:
-        return product_drama.import_doc_upload(
+        return pd_doc_edit.import_doc_upload(
             _project(pid), ep, stage, data, file.filename or "",
             expected_mtime=expected_mtime)
     except ValueError as e:

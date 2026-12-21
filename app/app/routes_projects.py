@@ -30,7 +30,7 @@ from .media import (MediaError, active_model, active_provider, collect_shot,
 from .project import Project, list_projects, parse_scene_registry, unregistered_photos
 from . import nodes as node_layer
 from . import styles
-from . import pd_segments, product_drama  # 拆分7a：纯转发改直引，自有定义仍经product_drama
+from . import pd_common, pd_segments  # 拆分7a/7b直引
 from .web_common import (ALLOWED_FORMS, ALLOWED_IMAGE_EXT, CANCEL_FORCE_SEC,
     DocIn, MAX_UPLOAD_BYTES, PD_MODEL, PD_RESOLUTION, ProduceIn, ProjectIn,
     ProjectPatch, _COMIC_KEYS, _JOB_CANCEL, _PRODUCT_KEYS, _TERMINAL,
@@ -365,7 +365,7 @@ def write_doc(pid: str, name: str, body: DocIn, ep: str = "EP001", expected_mtim
                 400, f"保存已拦截：③现行 {_old_n} 段，新内容只解析出 "
                      f"{_new_n} 段，疑似内容残缺，覆盖会让⑤已生成段对不上。"
                      "请刷新页面确认③全文后再保存；确要换整篇请走③上传导入。")
-        product_drama._backup_doc_version(p, f)
+        pd_common._backup_doc_version(p, f)
     f.write_text(body.content, encoding="utf-8")
     return {"ok": True, "name": name, "size": f.stat().st_size,
             "mtime": int(f.stat().st_mtime), "note": "字段级写回（白名单）"}

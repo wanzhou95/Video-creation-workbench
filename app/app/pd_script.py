@@ -2,11 +2,11 @@
 
 ①参考视频解析/商品简报、剧本格式规则/植入规划/结构校验、人物表
 解析/缺口/视图/保存/造型提示词部件、人物表补生成。顶层 import
-pd_duration/pd_segments 无循环；VIDEO_MODELS/segment_format_block/
-asset_home/extract_assets/load_segments 五名回引保留函数内延迟
-import 防循环，待后续步归位。_APPEAR_WORDS/_clauses/_clean_desc
-随本步搬入，pd_assets（4b/4c）改从本模块 import，单向依赖。
-product_drama.py 保留转发层 re-export 全部名字，调用方零改动。
+pd_duration/pd_segments/pd_common（7b）顶层直引无循环；
+segment_format_block 已归 pd_segments（7b）随顶层 import；
+VIDEO_MODELS/extract_assets 回引保留函数内延迟直引防循环
+（pd_video/pd_assets 顶层引本模块）。
+product_drama.py 保留转发层 re-export 全部名字供测试，7c 删除。
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .pd_common import asset_home, load_segments
 from .pd_duration import (
     AD_WINDOW, COMPRESSION_CONFIRM_RATIO, DEFAULT_TARGET_SECONDS,
     SCRIPT_DURATION_TOLERANCE, _CLOCK_RANGE, _SCENE_HEAD_FULL,
@@ -29,7 +30,7 @@ from .pd_duration import (
 )
 from .pd_segments import (
     extract_script_dialogues, normalize_dialogue, plan_segment_dialogues,
-    segment_plan_brief,
+    segment_format_block, segment_plan_brief,
 )
 
 
@@ -43,7 +44,6 @@ def product_brief(cfg: dict, stage: str,
     不能拿②旧稿自报时长当原时长（山珍海味975s被页眉660掩盖）。
     """
     from .pd_video import VIDEO_MODELS  # 延迟import防循环（拆分7a直引）
-    from .product_drama import segment_format_block  # 自有定义待7b归位
     if stage not in ("script-source", "product-implant", "segment-prompts"):
         return ""
     cfg = cfg or {}
@@ -1520,7 +1520,7 @@ def save_character_table(p, ep: str = "EP001", *, rows=None,
     正文不变；无表时新建独立人物表.md（不改剧本）。写前备份
     历史/<名>_vN.md；expected_mtime 不匹配抛冲突（路由层转 409）。
     保存后记录变更人物，④已有的人物图标过期提醒重新生成。"""
-    from .product_drama import asset_home, extract_assets, load_segments  # 延迟import防循环：IO助手留product_drama（拆分4a）
+    from .pd_assets import extract_assets  # 延迟直引防循环（pd_assets 顶层引本模块）
     ep_dir = p.root / "剧集" / ep
     ep_dir.mkdir(parents=True, exist_ok=True)
     view = character_table_view(p, ep)
@@ -1797,7 +1797,7 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
     Muse 套建 ¥0 队列任务巡检回写；付费套走文本模型
     DeepSeek-V4.1-Flash（火山方舟，按 token 计费），preview 只报价、
     confirm 才调用，不擅自自动跑付费。"""
-    from .product_drama import extract_assets, load_segments  # 延迟import防循环：IO助手留product_drama（拆分4a）
+    from .pd_assets import extract_assets  # 延迟直引防循环（pd_assets 顶层引本模块）
     from . import nodes
     suite = nodes.effective_suite(p, ep, suite)
     ep_dir = p.root / "剧集" / ep

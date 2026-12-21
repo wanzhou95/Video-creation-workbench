@@ -737,7 +737,7 @@ def _history_args(tc) -> dict:
 def _stage_completeness(project: Project, ep: str, stage_id: str,
 *, strict_duration: bool = False) -> list[str]:
     """①②③完整性校验：占位行/段数时长/场次覆盖不足返回错误打回续写。"""
-    from . import product_drama as _pd
+    from . import pd_common as _pd  # 拆分7b直引 IO 助手
     from . import pd_duration, pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
     cfg = project.product_drama() or {}
     if not cfg:
@@ -1286,7 +1286,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     chunk 是「本轮做了什么」的简短描述（≤200 字），不是完整回复——避免 SSE 爆流量。
     """
     stage = STAGES[stage_id]
-    from . import product_drama as _pd
+    from . import pd_common as _pd  # 拆分7b直引 IO 助手
     from . import pd_duration, pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
     _orig_f = project.ep_dir(ep) / "原剧本.md"
     _pb = pd_script.product_brief(

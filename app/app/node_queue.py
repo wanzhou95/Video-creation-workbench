@@ -1037,7 +1037,7 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
                     if _new2 != _text2:
                         f.write_text(_new2, encoding="utf-8")
         if stage == "segment-prompts":
-            from . import product_drama as _pd
+            from . import pd_common as _pd  # 拆分7b直引 IO 助手
             from . import pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
             _model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
             # Muse 回写确认前同生成闭环：超限拆分/乱序排序/上传

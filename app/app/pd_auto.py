@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import nodes, pd_assets, pd_duration, pd_script, pd_segments, pd_video, product_drama as pd, provider_errors, video_concurrency  # 拆分7a：纯转发改直引，自有定义仍经pd
+from . import nodes, pd_assets, pd_duration, pd_script, pd_segments, pd_video, pd_common as pd, provider_errors, video_concurrency  # 拆分7a/7b直引，pd=pd_common（load_segments）
 from .config import settings
 
 STEPS = [

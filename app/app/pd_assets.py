@@ -3,10 +3,9 @@
 状态/双框/素材库关联/差异化/提示词汇总（4b）+ 生成簇
 generate_assets/custom_asset/上传/重下载/素材库选取（4c），逐字搬运。
 顶层 import pd_script/pd_segments/provider_errors，单向无循环；
-asset_home/load_segments/extract_assets/resolve_asset_path/_prompts_path/
-_backup_doc_version 等文件 IO 助手仍在 product_drama 残余，
-函数内延迟 import 回引（同第1、2步模式）。
-product_drama.py 保留转发层 re-export 本模块全部名字，调用方零改动。
+文件 IO 助手已归 pd_common（7b）顶层直引；extract_assets 7b 随簇
+并入本模块。product_drama.py 保留转发层 re-export 本模块全部名字
+供测试，7c 删除。
 ensure_character_prompts 与 generate_assets 同在本模块裸名调用，
 monkeypatch 须 patch pd_assets.ensure_character_prompts（4c 已改测试）。
 """
@@ -23,6 +22,10 @@ from pathlib import Path
 
 from . import provider_errors
 
+from .pd_common import (
+    _backup_doc_version, _prompts_path, asset_home, load_segments,
+    resolve_asset_path,
+)
 from .pd_script import (
     _APPEAR_WORDS, _NEUTRAL_EXPRESSION, _TRANSIENT_STATE_WORDS,
     _character_stale_state_path, _clauses, _clean_desc,
@@ -103,7 +106,6 @@ def cleanup_unreferenced_assets(p, ep: str = "EP001", *,
     """清理未引用旧图：整组（正图+_vN 版本）移到 设定图/历史/
     未引用清理_<时间>/，不直接抹除，可找回。只动当前③未引用组；
     传入被引用文件名明确报错，绝不误删在用图。删除免费。"""
-    from .product_drama import asset_home  # ??import????IO??/????product_drama???4b?
     status = assets_status(p, ep)
     orphans = status.get("unreferenced") or []
     if cleanup_all:
@@ -560,7 +562,6 @@ def _auto_link_library_assets(p, ep: str, expanded: list[dict],
     已有图只回读既往关联来源（文件大小/mtime 对得上才标自动关联，
     被重生/替换过不再冒充）。落盘等同从素材库选择：复制为资产
     文件、登记资产表、源文件保留；只补缺图不覆盖已有图。"""
-    from .product_drama import resolve_asset_path  # 延迟import：IO助手仍在product_drama残余（4c后_KIND_CATEGORY等已同模块）
     from . import media as _media, nodes as _nodes
     links = _load_library_links(p.root, ep)
     candidates = _library_image_candidates(p)
@@ -834,7 +835,6 @@ def save_character_prompts(p, ep: str = "EP001", *, style_dna=None,
 
 
 def _character_asset_files(p, ep: str) -> list[dict]:
-    from .product_drama import extract_assets, load_segments  # ??import????IO??/????product_drama???4b?
     parsed = load_segments(p.root, ep)
     characters = load_character_table(p.root, ep)["characters"]
     from . import pd_looks as _looks
@@ -1131,7 +1131,6 @@ def auto_repair_deterministic(p, ep: str = "EP001") -> dict:
     补参考句、漏挂补挂、段头同步。拆分/重排/删段/改台词仍
     需用户确认（手动按钮预览）。返回已自动修复清单供横幅报告。
     """
-    from .product_drama import _backup_doc_version, _prompts_path  # ??import????IO??/????product_drama???4b?
     f = _prompts_path(p.root, ep)
     if not f.is_file():
         return {"changed": False, "items": []}
@@ -1167,7 +1166,6 @@ def delete_asset_image(p, ep: str, fname: str) -> dict:
     """④删除/取消选定图片：移入设定图/历史/删除_<时间>/可恢复，
     卡片回到缺图待选；⑤引用该图的段变为缺图（道具降级文字，
     人物/场景/产品阻断生成），不改③挂载清单。免费。"""
-    from .product_drama import asset_home, load_segments, resolve_asset_path  # ??import????IO??/????product_drama???4b?
     import shutil as _sh
     from datetime import datetime as _dt
     home = asset_home(p.root, ep)
@@ -1194,7 +1192,6 @@ def delete_asset_image(p, ep: str, fname: str) -> dict:
 
 def assets_status(p, ep: str = "EP001") -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
-    from .product_drama import asset_home, extract_assets, load_segments, resolve_asset_path  # ??import????IO??/????product_drama???4b?
     parsed = load_segments(p.root, ep)
     char_table = load_character_table(p.root, ep)
     characters = char_table["characters"]
@@ -2007,7 +2004,6 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     设定图/历史/；产品图仍复制上传原图，无上传但已有产品图时保留现有图。
     """
     from . import media, nodes
-    from .product_drama import asset_home, load_segments  # 延迟import：IO助手仍在product_drama残余
     status = assets_status(p, ep)
     cfg = p.product_drama() or {}
     home = asset_home(p.root, ep)
@@ -2372,7 +2368,6 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     与工作室④同源。产品图复制上传原图不重画；Muse 建任务 ¥0；
     API 需 confirm，preview 只估价不生成。"""
     from . import media, nodes
-    from .product_drama import asset_home, extract_assets, load_segments  # 延迟import：IO助手仍在product_drama残余
     if kind not in _ASSET_KINDS:
         raise ValueError(f"未知设定图类别: {kind}（可用: {', '.join(_ASSET_KINDS)}）")
     name = str(name or "").strip()
@@ -2659,7 +2654,6 @@ def redownload_asset(p, ep: str = "EP001", *, kind: str, name: str,
     """重新下载已生成但下载失败的设定图：按 media_jobs 保存的
     URL 下载落位登记，零生成调用、不重复扣费（URL 约24h有效）。"""
     from . import media, nodes
-    from .product_drama import asset_home  # 延迟import：IO助手仍在product_drama残余
     if kind not in _ASSET_KINDS:
         raise ValueError(f"未知设定图类别: {kind}")
     fname = _safe_asset_file(file_id, name)
@@ -2704,7 +2698,6 @@ def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
     ⑤按 stem 挂图；同名旧图（任意扩展名）先备份历史再覆盖。
     """
     from . import nodes
-    from .product_drama import asset_home  # 延迟import：IO助手仍在product_drama残余
     if kind not in _ASSET_KINDS:
         raise ValueError(f"未知设定图类别: {kind}")
     if Path(filename or "").suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
@@ -2758,3 +2751,39 @@ def pick_asset_from_library(p, ep: str, *, kind: str, name: str,
                               kind=kind, name=name, file_id=file_id)
     return {**out, "status": "picked_from_library",
             "source_path": src.relative_to(p.root).as_posix()}
+
+
+# ------------------------------------------------------------ ③ 资产提取（7b 自 product_drama 搬入）
+def extract_assets(parsed: dict) -> list[dict]:
+    """从全部段的上传素材提取唯一设定图清单（文件名=素材ID），记录出现段。"""
+    by_file: dict[str, dict] = {}
+    for s in parsed.get("segments") or []:
+        for u in s["uploads"]:
+            a = by_file.setdefault(u["file"], {
+                "file": u["file"],
+                "name": _asset_display_name(u["file"], u["name"]),
+                "kind": asset_kind(u.get("source") or u["file"],
+                                   u["name"]),
+                "source": u.get("source") or "", "segments": [],
+                "character": u.get("character") or "",
+                "look_tag": u.get("look_tag") or ""})
+            # 首现名字是编码/通用名、后段给了真名时以后者为准
+            if a["name"] in ("", Path(u["file"]).stem,
+                             _stem_descriptive(u["file"])) and u["name"] \
+                    and u["name"] not in _GENERIC_ASSET_NAMES:
+                a["name"] = u["name"]
+            if u.get("character") and not a.get("character"):
+                a["character"] = u["character"]
+                a["look_tag"] = u.get("look_tag") or ""
+            if a["kind"] == "character":
+                from . import pd_looks as _looks
+                base, tag = _looks.normalize_character_name(
+                    a.get("character") or a["name"], a["file"])
+                if base:
+                    a["character"] = base
+                    a["look_tag"] = a.get("look_tag") or tag
+                    a["name"] = base + (tag or "")
+            if s["index"] not in a["segments"]:
+                a["segments"].append(s["index"])
+    order = {"character": 0, "scene": 1, "prop": 2, "product": 3, "product_use": 4}
+    return sorted(by_file.values(), key=lambda a: (order.get(a["kind"], 9), a["file"]))
