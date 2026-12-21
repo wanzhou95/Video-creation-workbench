@@ -111,7 +111,13 @@ def main():
                 el.click(); page.wait_for_timeout(1000); return ""
             step(f"进入{label}", go)
         def five_steps():
-            sts = page.locator(".steps .st")
+            page.evaluate("window.closeGate && closeGate()")
+            el = page.locator("[data-nav='product']").first
+            if el.count():
+                el.click(); page.wait_for_timeout(1200)
+                card = page.locator("#gateModal .panel-box, #gateModal [data-pid]").first
+                if card.count(): card.click(); page.wait_for_timeout(2000)
+            sts = page.locator(".steps .st, .st")
             n = sts.count()
             for i in range(min(n, 5)):
                 sts.nth(i).click(); page.wait_for_timeout(700)
@@ -120,6 +126,7 @@ def main():
 
         # 确认弹窗只看不确认：点生成类按钮后只点取消
         def confirm_dialog():
+            page.evaluate("window.closeGate && closeGate()")
             btn = page.locator("button:has-text('生成')").first
             if not btn.count(): return "当前页无生成按钮"
             btn.click(); page.wait_for_timeout(1000)
@@ -132,6 +139,7 @@ def main():
 
         # 新建弹窗时长留空
         def new_project():
+            page.evaluate("window.closeGate && closeGate()")
             btn = page.locator("button:has-text('新建')").first
             if not btn.count(): return "无新建按钮"
             btn.click(); page.wait_for_timeout(800)
