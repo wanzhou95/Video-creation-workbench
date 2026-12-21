@@ -89,7 +89,7 @@ def test_old_model_and_720_fallback(env):
 
 def test_generate_passes_resolution(env, monkeypatch):
     c, _ = env
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
     seen = {}
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
@@ -97,7 +97,7 @@ def test_generate_passes_resolution(env, monkeypatch):
         seen.update(model=model, resolution=resolution, index=index)
         return {"version": 1, "cost": 2.13, "path": "x.mp4"}
 
-    monkeypatch.setattr(pd, "run_segment_api", fake_run)
+    monkeypatch.setattr(pd_video, "run_segment_api", fake_run)
     assert c.put(f"{BASE}/settings",
                  json={"resolution": "480P"}).status_code == 200
     # 不传 resolution：取项目已存 480P 提交（后台线程，轮询 job）

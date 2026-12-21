@@ -65,7 +65,7 @@ def _wait_job(c, jid, timeout=5):
 
 def test_running_job_visible_and_duplicate_blocked(env, monkeypatch):
     c = env
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
     release = threading.Event()
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
@@ -76,7 +76,7 @@ def test_running_job_visible_and_duplicate_blocked(env, monkeypatch):
         release.wait(5)
         return {"version": 1, "cost": 2.13, "path": "x.mp4"}
 
-    monkeypatch.setattr(pd, "run_segment_api", fake_run)
+    monkeypatch.setattr(pd_video, "run_segment_api", fake_run)
     r = c.post(f"{BASE}/segments/1/generate", json={"confirm": True})
     assert r.status_code == 202, r.text
     jid = r.json()["id"]
@@ -107,13 +107,13 @@ def test_running_job_visible_and_duplicate_blocked(env, monkeypatch):
 
 def test_failed_job_error_visible(env, monkeypatch):
     c = env
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
                  prompt_override=None, progress_cb=None):
         raise ValueError("Ciyuan 视频任务失败（积分自动退）: 内容审核未通过")
 
-    monkeypatch.setattr(pd, "run_segment_api", fake_run)
+    monkeypatch.setattr(pd_video, "run_segment_api", fake_run)
     r = c.post(f"{BASE}/segments/1/generate", json={"confirm": True})
     assert r.status_code == 202, r.text
     assert _wait_job(c, r.json()["id"])["status"] == "error"
@@ -125,7 +125,7 @@ def test_failed_job_error_visible(env, monkeypatch):
 
 def test_batch_child_jobs_and_progress(env, monkeypatch):
     c = env
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
     seen = []
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
@@ -136,7 +136,7 @@ def test_batch_child_jobs_and_progress(env, monkeypatch):
                         provider_status="processing")
         return {"version": 1, "cost": 2.13, "path": "x.mp4"}
 
-    monkeypatch.setattr(pd, "run_segment_api", fake_run)
+    monkeypatch.setattr(pd_video, "run_segment_api", fake_run)
     r = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})
     assert r.status_code == 202, r.text
     batch = _wait_job(c, r.json()["id"])
@@ -165,7 +165,7 @@ def test_frontend_segment_status_wiring():
 def test_unknown_charge_blocks_until_resolved(env, monkeypatch):
     """旧版重启中断且无平台 id：已扣费状态不明，禁止重提，核对后解除。"""
     c = env
-    from app import main, web_common, product_drama as pd
+    from app import main, pd_video, web_common, product_drama as pd
     main.JOBS["SEG-unknown1"] = {
         "id": "SEG-unknown1", "kind": "segment_produce", "stage": "produce",
         "episode": "EP001", "status": "error", "started": time.time() - 600,
@@ -185,7 +185,7 @@ def test_unknown_charge_blocks_until_resolved(env, monkeypatch):
     r = c.post(f"{BASE}/segments/1/resolve-unknown",
                json={"confirm_checked": True})
     assert r.status_code == 200, r.text
-    monkeypatch.setattr(pd, "run_segment_api",
+    monkeypatch.setattr(pd_video, "run_segment_api",
                         lambda *a, **k: {"version": 1, "cost": 2.13})
     r = c.post(f"{BASE}/segments/1/generate", json={"confirm": True})
     assert r.status_code == 202, r.text
@@ -195,7 +195,7 @@ def test_unknown_charge_blocks_until_resolved(env, monkeypatch):
 def test_init_preserves_recoverable_and_recovery_polls(env, monkeypatch):
     """重启不标失败已提交段；恢复只轮询平台任务并登记版本，不重提。"""
     c = env
-    from app import jobs, main, web_common, product_drama as pd
+    from app import jobs, main, pd_video, web_common, product_drama as pd
     main.JOBS["SEG-recover1"] = {
         "id": "SEG-recover1", "kind": "segment_produce", "stage": "produce",
         "episode": "EP001", "status": "running", "started": time.time() - 300,
@@ -224,7 +224,7 @@ def test_init_preserves_recoverable_and_recovery_polls(env, monkeypatch):
 
 def test_failed_refund_pending_state(env, monkeypatch):
     c = env
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
                  prompt_override=None, progress_cb=None):
@@ -232,7 +232,7 @@ def test_failed_refund_pending_state(env, monkeypatch):
                     provider_status="failed", refunded=None)
         raise ValueError("Ciyuan 视频任务失败（积分自动退 refunded=None）: 审核未通过")
 
-    monkeypatch.setattr(pd, "run_segment_api", fake_run)
+    monkeypatch.setattr(pd_video, "run_segment_api", fake_run)
     r = c.post(f"{BASE}/segments/1/generate", json={"confirm": True})
     assert _wait_job(c, r.json()["id"])["status"] == "error"
     d = c.get(f"{BASE}/segments").json()
@@ -241,7 +241,7 @@ def test_failed_refund_pending_state(env, monkeypatch):
 
 def test_poll_ciyuan_success_result_field(tmp_path):
     """实测平台终态 success + result URL（非文档 completed/result_url）。"""
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
 
     class Resp:
         status_code = 200
@@ -290,7 +290,7 @@ class _Resp:
 
 def test_poll_ciyuan_404_retry_alternate_tasks_path(tmp_path, monkeypatch):
     """404/502 抖动重试，404 交替试 /tasks 等价路径，最终 success 下载。"""
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
     from app.config import settings
     monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key")
     monkeypatch.setattr(settings, "ciyuanart_base_url",
@@ -333,7 +333,7 @@ def test_poll_ciyuan_404_retry_alternate_tasks_path(tmp_path, monkeypatch):
 
 def test_poll_ciyuan_failed_refund_header(tmp_path, monkeypatch):
     """failed 终态读退款响应头并挂到异常上落库。"""
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
     from app.config import settings
     monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key")
 
@@ -350,7 +350,7 @@ def test_poll_ciyuan_failed_refund_header(tmp_path, monkeypatch):
 
 def test_poll_ciyuan_unknown_after_retry_window(tmp_path, monkeypatch):
     """重试窗口内一直 404：标已扣费状态不明（拦截重生），不标可重生。"""
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
     from app.config import settings
     monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key")
     clock = [0.0]
@@ -371,7 +371,7 @@ def test_poll_ciyuan_unknown_after_retry_window(tmp_path, monkeypatch):
 def test_batch_transient_circuit_breaker(env, monkeypatch):
     """连续3段提交404/502熔断停批，剩余未提交未计费。"""
     c = env
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
     seen = []
 
     def fake_run(p, ep, index, *, model, resolution="720P", instruction="",
@@ -389,7 +389,7 @@ def test_batch_transient_circuit_breaker(env, monkeypatch):
     ep_doc = (settings.projects_root / "seg_job" / "剧集" / "EP001"
               / "视频提示词.md")
     ep_doc.write_text(_DOC + extra, encoding="utf-8")
-    monkeypatch.setattr(pd, "run_segment_api", fake_run)
+    monkeypatch.setattr(pd_video, "run_segment_api", fake_run)
     r = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})
     assert r.status_code == 202, r.text
     batch = _wait_job(c, r.json()["id"])
@@ -405,7 +405,7 @@ def test_batch_cancel_queued_not_submitted(env, monkeypatch):
     """取消批次（并发10）：排队段立刻取消未计费不再提交，在途10段
     跑完批次停，取消后可一键续跑剩余。"""
     c = env
-    from app import product_drama as pd
+    from app import pd_video, product_drama as pd
     seen = []
     release = threading.Event()
 
@@ -425,7 +425,7 @@ def test_batch_cancel_queued_not_submitted(env, monkeypatch):
                     for i in range(3, 13))
     (settings.projects_root / "seg_job" / "剧集" / "EP001"
      / "视频提示词.md").write_text(_DOC + extra, encoding="utf-8")
-    monkeypatch.setattr(pd, "run_segment_api", fake_run)
+    monkeypatch.setattr(pd_video, "run_segment_api", fake_run)
     r = c.post(f"{BASE}/segments/generate-all", json={"confirm": True})
     assert r.status_code == 202, r.text
     bid = r.json()["id"]
@@ -459,7 +459,7 @@ def test_batch_cancel_queued_not_submitted(env, monkeypatch):
 def test_recover_provider_download(env, monkeypatch):
     """失败卡按平台任务号恢复下载：只查询登记，不重新提交计费。"""
     c = env
-    from app import main, web_common, product_drama as pd
+    from app import main, pd_video, web_common, product_drama as pd
     main.JOBS["SEG-failed1"] = {
         "id": "SEG-failed1", "kind": "segment_produce", "stage": "produce",
         "episode": "EP001", "status": "error", "started": time.time() - 600,
@@ -477,7 +477,7 @@ def test_recover_provider_download(env, monkeypatch):
                     select=select_version)
         return {"index": index, "version": 1, "recovered": True}
 
-    monkeypatch.setattr(pd, "resume_segment_api", fake_resume)
+    monkeypatch.setattr(pd_video, "resume_segment_api", fake_resume)
     r = c.post(f"{BASE}/segments/1/recover-provider", json={})
     assert r.status_code == 202, r.text
     job = _wait_job(c, r.json()["id"])

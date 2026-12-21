@@ -61,7 +61,7 @@ def test_single_gen_preview_api_cost_and_product_free(tmp_path, monkeypatch):
 
 
 def test_single_gen_endpoint_paid_gated():
-    main = (Path(__file__).resolve().parent.parent / "app" / "main.py").read_text(encoding="utf-8")
+    main = (Path(__file__).resolve().parent.parent / "app" / "routes_pd.py").read_text(encoding="utf-8")
     seg = main.split('"/api/projects/{pid}/product-drama/assets/custom"')[1][:700]
     assert "_require_paid" in seg
 
