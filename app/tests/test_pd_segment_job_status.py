@@ -20,10 +20,10 @@ BASE = "/api/projects/seg_job/product-drama"
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import jobs, main, media, users
+    from app import jobs, main, web_common, media, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     root = tmp_path / "projects"
     root.mkdir()
     monkeypatch.setattr(settings, "projects_root", root)
@@ -165,7 +165,7 @@ def test_frontend_segment_status_wiring():
 def test_unknown_charge_blocks_until_resolved(env, monkeypatch):
     """旧版重启中断且无平台 id：已扣费状态不明，禁止重提，核对后解除。"""
     c = env
-    from app import main, product_drama as pd
+    from app import main, web_common, product_drama as pd
     main.JOBS["SEG-unknown1"] = {
         "id": "SEG-unknown1", "kind": "segment_produce", "stage": "produce",
         "episode": "EP001", "status": "error", "started": time.time() - 600,
@@ -195,7 +195,7 @@ def test_unknown_charge_blocks_until_resolved(env, monkeypatch):
 def test_init_preserves_recoverable_and_recovery_polls(env, monkeypatch):
     """重启不标失败已提交段；恢复只轮询平台任务并登记版本，不重提。"""
     c = env
-    from app import jobs, main, product_drama as pd
+    from app import jobs, main, web_common, product_drama as pd
     main.JOBS["SEG-recover1"] = {
         "id": "SEG-recover1", "kind": "segment_produce", "stage": "produce",
         "episode": "EP001", "status": "running", "started": time.time() - 300,
@@ -459,7 +459,7 @@ def test_batch_cancel_queued_not_submitted(env, monkeypatch):
 def test_recover_provider_download(env, monkeypatch):
     """失败卡按平台任务号恢复下载：只查询登记，不重新提交计费。"""
     c = env
-    from app import main, product_drama as pd
+    from app import main, web_common, product_drama as pd
     main.JOBS["SEG-failed1"] = {
         "id": "SEG-failed1", "kind": "segment_produce", "stage": "produce",
         "episode": "EP001", "status": "error", "started": time.time() - 600,

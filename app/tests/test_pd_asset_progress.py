@@ -24,10 +24,10 @@ _ENSURE_CALLS = []
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import jobs, main, media, pd_assets, product_drama, users
+    from app import jobs, main, web_common, media, pd_assets, product_drama, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     root = tmp_path / "projects"
     root.mkdir()
     monkeypatch.setattr(settings, "projects_root", root)
@@ -270,7 +270,7 @@ def test_batch_duplicate_todo_generated_once(env, monkeypatch):
     """todo 重复条目只排一张：child job 不被覆盖、同一文件
     不重复生成不重复扣费。"""
     c, tmp_path = env
-    from app import main, media, product_drama
+    from app import main, web_common, media, product_drama
     from app.config import settings
     from app.project import Project
     seen = []

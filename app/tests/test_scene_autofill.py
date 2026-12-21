@@ -10,10 +10,10 @@ from app.tests._adapter_src import adapter_source
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, users
+    from app import main, web_common, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     root = tmp_path / "projects"
     for pid, suite in (("muse_proj", "muse"), ("api_proj", "api")):
         d = root / pid / "输入" / "实景"

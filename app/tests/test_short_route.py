@@ -20,10 +20,10 @@ INDEX = (ROOT / "app/web/index.html").read_text(encoding="utf-8")
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, users
+    from app import main, web_common, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     monkeypatch.setattr(settings, "projects_root", tmp_path / "projects")
     return TestClient(main.app)
 
@@ -88,7 +88,7 @@ def test_main_page_unaffected():
 
 
 def test_trash_meta_carries_flow_for_short_filter(tmp_path):
-    from app import main
+    from app import main, web_common
     d = tmp_path / "gone__20261215"
     d.mkdir()
     (d / "short-drama.json").write_text(json.dumps(

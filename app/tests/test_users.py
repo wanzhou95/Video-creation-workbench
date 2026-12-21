@@ -11,9 +11,9 @@ from app.tests._adapter_src import adapter_source
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, users
+    from app import main, web_common, users
     users.create_user("boss", "boss-pass-1", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     return TestClient(main.app)
 
 
@@ -75,7 +75,7 @@ def test_cannot_delete_self_or_last_admin(client):
 
 def test_role_change_guards_and_immediate_effect(client):
     from fastapi.testclient import TestClient
-    from app import main
+    from app import main, web_common
     _login(client, "boss", "boss-pass-1")
     client.post("/api/admin/users", json={"username": "alice",
                 "password": "alice-pass", "role": "user",
@@ -120,7 +120,7 @@ def test_role_change_guards_and_immediate_effect(client):
 
 def test_password_change_invalidates_sessions(client):
     from fastapi.testclient import TestClient
-    from app import main
+    from app import main, web_common
     _login(client, "boss", "boss-pass-1")
     client.post("/api/admin/users", json={"username": "alice",
                 "password": "alice-pass", "role": "user"})
@@ -160,7 +160,7 @@ def test_account_admin_frontend_buttons():
 
 def test_cookie_name_by_port_and_restart_keeps_login(client, monkeypatch):
     """8000/8001 cookie 名不同互不覆盖；sessions 落盘，重启后原 cookie 仍有效；登出失效。"""
-    from app import main
+    from app import main, web_common
     monkeypatch.setenv("PORT", "8000")
     assert main._session_cookie_name() == "ai_video_session"
     monkeypatch.setenv("PORT", "8001")

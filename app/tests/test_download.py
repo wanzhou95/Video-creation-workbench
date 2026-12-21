@@ -9,10 +9,10 @@ from fastapi.testclient import TestClient
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, users
+    from app import main, web_common, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     root = tmp_path / "projects" / "demo"
     (root / "剧集" / "EP001" / "视频" / "1-1").mkdir(parents=True)
     (root / "设定集" / "人物" / "江临" / "身份").mkdir(parents=True)

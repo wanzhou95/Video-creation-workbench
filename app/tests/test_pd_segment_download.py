@@ -114,12 +114,12 @@ def test_build_selected_zip_partial_and_none(tmp_path):
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, users
+    from app import main, web_common, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
     users.create_user("nopay", "nopay-pass-1", "user")
     users.set_paid_enabled("nopay", False)
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     p = _proj(tmp_path, "demo")
     _add_version(p, 1)
     monkeypatch.setattr(settings, "projects_root", tmp_path / "projects")

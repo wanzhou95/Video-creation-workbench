@@ -68,13 +68,13 @@ def test_build_assets_zip_none_ready_raises(tmp_path):
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, users
+    from app import main, web_common, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
     users.create_user("nopay", "nopay-pass-1", "user")
     users.set_paid_enabled("nopay", False)
     users.create_user("other", "other-pass-1", "user")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     _proj(tmp_path, "demo", owner="nopay")
     monkeypatch.setattr(settings, "projects_root", tmp_path / "projects")
     return TestClient(main.app)

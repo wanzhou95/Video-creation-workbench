@@ -21,11 +21,11 @@ def _task(root, pid, tid, status, stage="write"):
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, users
+    from app import main, web_common, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
     users.create_user("alice", "alice-pass", "user")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     monkeypatch.setattr(settings, "app_data_dir", tmp_path / "data")
     root = tmp_path / "projects"
     for pid, owner in (("alice_proj", "alice"), ("other_proj", "bob")):
