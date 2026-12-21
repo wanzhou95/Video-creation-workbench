@@ -41,7 +41,7 @@ def test_both_suites_get_format_and_self_check():
     # 原配置套 system_prompt 与 Muse 套 skill_rules 共用 system_prompt()
     assert STORYBOARD_FORMAT_BLOCK in STAGES["storyboard"].skill.system_prompt()
     assert "storyboard" not in _NO_CHECK_STAGES  # 引擎生成后 run_check 自检修正
-    nodes = (ROOT / "app" / "app" / "nodes.py").read_text(encoding="utf-8")
+    nodes = (ROOT / "app" / "app" / "node_queue.py").read_text(encoding="utf-8")
     assert "写完后必须自检" in nodes and "不要把格式报错留给用户确认时" in nodes
 
 

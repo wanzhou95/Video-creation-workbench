@@ -29,7 +29,7 @@ def test_storyboard_keeps_shot_errors():
 
 
 def test_nodes_confirm_uses_stage_scope():
-    src = (ROOT / "app" / "app" / "nodes.py").read_text(encoding="utf-8")
+    src = (ROOT / "app" / "app" / "node_queue.py").read_text(encoding="utf-8")
     assert "run_stage_check(stage" in src
 
 
