@@ -135,6 +135,6 @@ def test_labels_wired_not_hardcoded_siliconflow():
     adapter = adapter_source()
     assert "原配置文本 API；顶部选的视频模型不写剧本" in adapter
     assert "硅基流动 API；顶部选的视频模型不写剧本" not in adapter
-    main = (APP / "main.py").read_text(encoding="utf-8")
+    main = (APP / "main.py").read_text(encoding="utf-8") + (APP / "routes_account.py").read_text(encoding="utf-8")  # 6f: health 搬 routes_account
     assert "settings.text_model_label()" in main
     assert "settings.llm_model" not in main
