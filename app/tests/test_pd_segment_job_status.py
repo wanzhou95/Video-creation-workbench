@@ -214,7 +214,7 @@ def test_init_preserves_recoverable_and_recovery_polls(env, monkeypatch):
         out.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
         return {"task_id": task_id}
 
-    monkeypatch.setattr(pd, "poll_ciyuan_video", fake_poll)
+    monkeypatch.setattr("app.pd_video.poll_ciyuan_video", fake_poll)
     main._recover_segment_jobs()
     job = _wait_job(c, "SEG-recover1")
     assert job["status"] == "done" and job["result"]["recovered"] is True

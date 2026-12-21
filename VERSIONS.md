@@ -78,6 +78,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.21-8` | 2026-12-21 | 合并提交（内容 `2c1cf8e`） | 拆分第4b步 pd_assets 主簇搬出 |
 | `v2026.12.21-9` | 2026-12-21 | 合并提交（内容 `e824c86`） | 拆分第4c步 pd_assets 生成簇，第4步完成 |
 | `v2026.12.21-10` | 2026-12-21 | 合并提交（内容 `ef5c051`） | 拆分第5a步 pd_video 登记/状态/下载/拼接搬出 |
+| `v2026.12.21-11` | 2026-12-21 | 合并提交（内容 `58e7cd8`） | 拆分第5b步 pd_video 注册表+通道搬出 |
 
 ---
 
@@ -722,6 +723,19 @@ online 合并后增量 2 个④测试文件 16 passed。
 online 合并后增量 2 个⑤测试文件 15 passed。
 发布前备份：`app/data/backup-release-v2026.12.21-10/`。
 回滚点：合并前 main `2d47c00`（v2026.12.21-9）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.21-11` · 2026-12-21 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `58e7cd8` refactor(pd)：split 5b pd_video model registry and channel runtime, forwarding layer kept
+
+验证：发布前更新快照（2026-12-21 15:38 robocopy，线上无新增），8001 健康 200；冒烟 PASS 63。
+快速发布口径——dev 全量 pytest 822 passed，
+online 合并后增量 2 个测试文件 13 passed。
+发布前备份：`app/data/backup-release-v2026.12.21-11/`。
+回滚点：合并前 main `2c5429e`（v2026.12.21-10）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 

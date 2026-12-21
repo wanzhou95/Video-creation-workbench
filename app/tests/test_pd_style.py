@@ -166,7 +166,7 @@ def test_style_injected_into_stages_assets_segments(env, monkeypatch):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"mp4")
         return {"task_id": "t1"}
-    monkeypatch.setattr(pd, "run_ciyuan_video", fake_ciyuan)
+    monkeypatch.setattr("app.pd_video.run_ciyuan_video", fake_ciyuan)
     from app.config import settings
     monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key")
     res = pd.run_segment_api(p, "EP001", 1, model="seedance-2.5",
