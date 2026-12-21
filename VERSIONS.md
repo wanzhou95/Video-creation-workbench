@@ -75,6 +75,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.21-5` | 2026-12-21 | 合并提交（内容 `fa65292`） | 拆分第3h步第二刀 pd-steps 五步接线 |
 | `v2026.12.21-6` | 2026-12-21 | 合并提交（内容 `5b86701`） | 拆分第3i收尾 删除 adapter.js，前端拆分第3步完成 |
 | `v2026.12.21-7` | 2026-12-21 | 合并提交（内容 `4c63598`） | 拆分第4a步 pd_script 剧本/人物表/参考解析搬出 |
+| `v2026.12.21-8` | 2026-12-21 | 合并提交（内容 `2c1cf8e`） | 拆分第4b步 pd_assets 主簇搬出 |
 
 ---
 
@@ -678,6 +679,20 @@ online 合并后增量 3 个测试文件 15 passed。
 online 合并后增量 2 个测试文件 33 passed。
 发布前备份：`app/data/backup-release-v2026.12.21-7/`。
 回滚点：合并前 main `94d3e7a`（v2026.12.21-6）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.21-8` · 2026-12-21 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `2c1cf8e` refactor(pd)：split 4b pd_assets main cluster, forwarding layer kept
+
+验证：发布前更新快照（2026-12-21 14:07 robocopy，线上无新增），8001 健康 200；
+冒烟 PASS 63。
+快速发布口径——dev 全量 pytest 822 passed，
+online 合并后增量 2 个④测试文件 14 passed。
+发布前备份：`app/data/backup-release-v2026.12.21-8/`。
+回滚点：合并前 main `e3d5be3`（v2026.12.21-7）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 
