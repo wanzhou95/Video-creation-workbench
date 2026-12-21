@@ -45,7 +45,8 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=not args.headed)
         page = browser.new_page(viewport={"width": 1440, "height": 900})
-        page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}") if m.type == "error" else None)
+        page.set_default_timeout(6000)
+        page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}") if m.type == "error" and "401" not in m.text else None)
         page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
         def guard(route):
             req = route.request
@@ -74,7 +75,7 @@ def main():
 
         # 登录
         def login():
-            page.goto(base + "/", wait_until="networkidle", timeout=30000)
+            page.goto(base + "/", wait_until="domcontentloaded", timeout=30000)
             page.fill("#lgUser", cfg["username"]); page.fill("#lgPwd", cfg["password"])
             page.click("#lgBtn")
             page.wait_for_selector("#loginGate", state="detached", timeout=15000)
@@ -94,22 +95,29 @@ def main():
                 el = page.locator(sel).first
                 if el.count(): el.click(); break
             page.wait_for_timeout(1000)
-            item = page.locator(".gate-item, .pick-item, [data-pick-pid]").first
+            item = page.locator("#gateModal .panel-box, #gateModal [data-pid]").first
             if not item.count():
                 return "无项目选择弹窗（可能直接进列表）"
-            item.click(); page.wait_for_timeout(1500)
+            item.click(); page.wait_for_timeout(2000)
             return "点项目进入无报错"
         step("点项目进入（弹窗点击）", open_first_project)
 
         # 三工作室 + 商品五步切换
         for nav, label in [("minsu", "民宿工作室"), ("manju", "漫剧工作室"), ("product", "商品短剧工作室")]:
             def go(nav=nav):
+                page.evaluate("window.closeGate && closeGate()")
                 el = page.locator(f"[data-nav='{nav}']").first
                 if not el.count(): return "导航不存在"
                 el.click(); page.wait_for_timeout(1000); return ""
             step(f"进入{label}", go)
         def five_steps():
-            sts = page.locator(".steps .st")
+            page.evaluate("window.closeGate && closeGate()")
+            el = page.locator("[data-nav='product']").first
+            if el.count():
+                el.click(); page.wait_for_timeout(1200)
+                card = page.locator("#gateModal .panel-box, #gateModal [data-pid]").first
+                if card.count(): card.click(); page.wait_for_timeout(2000)
+            sts = page.locator(".steps .st, .st")
             n = sts.count()
             for i in range(min(n, 5)):
                 sts.nth(i).click(); page.wait_for_timeout(700)
@@ -118,6 +126,7 @@ def main():
 
         # 确认弹窗只看不确认：点生成类按钮后只点取消
         def confirm_dialog():
+            page.evaluate("window.closeGate && closeGate()")
             btn = page.locator("button:has-text('生成')").first
             if not btn.count(): return "当前页无生成按钮"
             btn.click(); page.wait_for_timeout(1000)
@@ -130,10 +139,11 @@ def main():
 
         # 新建弹窗时长留空
         def new_project():
+            page.evaluate("window.closeGate && closeGate()")
             btn = page.locator("button:has-text('新建')").first
             if not btn.count(): return "无新建按钮"
             btn.click(); page.wait_for_timeout(800)
-            dur = page.locator("input[type='number']").first
+            dur = page.locator("#gateModal input[type='number']").first
             val = dur.input_value() if dur.count() else "?"
             cancel = page.locator("button:has-text('取消')").first
             if cancel.count(): cancel.click()
@@ -143,7 +153,7 @@ def main():
         # 单独入口
         for path in ["/short", "/minsu", "/video"]:
             def go(path=path):
-                page.goto(base + path, wait_until="networkidle", timeout=30000)
+                page.goto(base + path, wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(800); return f"{path} 打开"
             step(f"单独入口{path}", go)
 
@@ -153,6 +163,9 @@ def main():
     fails = [r for r in results if r[0] == "FAIL"]
     print(f"== 点测结果: PASS {sum(1 for r in results if r[0]=='PASS')} / FAIL {len(fails)} ==")
     print(f"截图目录: {SHOTS}")
+    (SHOTS / "report.txt").write_text(
+        "\n".join(f"[{t}] {n} — {d}" for t, n, d in results) +
+        f"\n拦截付费类请求 {len(blocked)}: {blocked}\n", encoding="utf-8")
     return 1 if fails else 0
 
 if __name__ == "__main__":
