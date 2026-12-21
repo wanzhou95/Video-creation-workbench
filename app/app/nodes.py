@@ -329,8 +329,8 @@ def save_text(p: Project, ep: str, name: str, content: str, expected_mtime: int 
         f = p.ep_dir(ep) / name
     else:
         raise NodeError(f"未知文本节点: {name}")
-    from . import product_drama as _pd
-    content, placeholder_removed = _pd.strip_placeholder_lines(content or "")
+    from . import pd_duration, pd_segments  # 拆分7a直引（原经product_drama转发）
+    content, placeholder_removed = pd_segments.strip_placeholder_lines(content or "")
     if not content.strip():
         raise NodeError(f"内容为空，已拦截：不要存空文档覆盖 {name}，粘贴正文后再保存")
     _check_mtime(f, expected_mtime)
@@ -341,8 +341,8 @@ def save_text(p: Project, ep: str, name: str, content: str, expected_mtime: int 
     if name == "视频提示词.md":
         # ③保存即明示段头/分镜时长不一致（段号+段头秒数+分镜
         # 最大秒数），前端提示后横幅有一键同步入口，⑤生成硬拦
-        out["duration_mismatches"] = _pd.duration_mismatch_report(
-            _pd.parse_segment_prompts(content))
+        out["duration_mismatches"] = pd_duration.duration_mismatch_report(
+            pd_segments.parse_segment_prompts(content))
     return out
 
 

@@ -42,7 +42,8 @@ def product_brief(cfg: dict, stage: str,
     orig_text（①原剧本）：时长来源对照与每场预算按①实测分配，
     不能拿②旧稿自报时长当原时长（山珍海味975s被页眉660掩盖）。
     """
-    from .product_drama import VIDEO_MODELS, segment_format_block  # 延迟import防循环：模型注册表/段格式留product_drama（拆分4a）
+    from .pd_video import VIDEO_MODELS  # 延迟import防循环（拆分7a直引）
+    from .product_drama import segment_format_block  # 自有定义待7b归位
     if stage not in ("script-source", "product-implant", "segment-prompts"):
         return ""
     cfg = cfg or {}

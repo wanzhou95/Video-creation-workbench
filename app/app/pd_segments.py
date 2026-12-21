@@ -590,7 +590,7 @@ def segment_mount_report(parsed: dict, characters: dict | None = None,
     返回逐段 missing/over_limit 与汇总清单。旧文档只报告不阻断，
     是否拦截由调用方按新生成/⑤提交口径决定。
     """
-    from .product_drama import ref_limits  # 延迟import防循环：模型注册表留 product_drama
+    from .pd_video import ref_limits  # 延迟import防循环（拆分7a直引）
     from . import pd_looks as _looks
     limits = ref_limits(model)
     segs = parsed.get("segments") or []
@@ -780,7 +780,8 @@ def fix_segment_mounts(p, ep: str = "EP001",
     上传素材清单并补引用句；错造型换成正确造型资产。旧版先备份
     历史/；超 10 张上限的低优先级项不补、列入取舍清单明示；
     资产全片无先例（不知文件名）的不编造、列入 skipped。"""
-    from .product_drama import _backup_doc_version, _prompts_path, load_character_table  # 延迟import防循环：IO助手待第4/5步归位
+    from .pd_script import load_character_table  # 延迟import防循环（拆分7a直引）
+    from .product_drama import _backup_doc_version, _prompts_path  # 自有定义待7b归位
     cfg = p.product_drama() or {}
     model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
 
@@ -1933,7 +1934,7 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
     超限（图片≤10/视频≤5/音频≤5 与模型上限取交集）恒报错：
     ③生成时就限制，⑤提交前拦截，不等接口报错。
     """
-    from .product_drama import model_spec, ref_limits  # 延迟import防循环（模型注册表留product_drama）
+    from .pd_video import model_spec, ref_limits  # 延迟import防循环（拆分7a直引）
     spec = model_spec(model)
     errors: list[str] = []
     segs = parsed.get("segments") or []
@@ -2901,10 +2902,12 @@ def repair_segment_format(p, ep: str = "EP001", *, confirm: bool = False,
     段数/每段秒数/台词覆盖/总时长/段号映射/受影响选定版，不写盘
     不计费）；confirm=True 备份旧③+旧段版本.json 后写回并迁移
     版本登记（被拆段登记解除、视频文件保留）。"""
-    from .product_drama import (  # 延迟import防循环（第4/5步归位后改直引）
-        _SEG_REGISTRY_LOCK, _backup_doc_version, _check_doc_mtime,
-        _load_seg_registry, _prompts_path, _save_seg_registry,
-        _seg_registry_path, load_character_table)
+    from .pd_script import load_character_table  # 延迟import防循环（拆分7a直引）
+    from .pd_video import (  # 拆分7a直引
+        _SEG_REGISTRY_LOCK, _load_seg_registry, _save_seg_registry,
+        _seg_registry_path)
+    from .product_drama import (  # 自有定义待7b归位
+        _backup_doc_version, _check_doc_mtime, _prompts_path)
     f = _prompts_path(p.root, ep)
     if not f.is_file():
         raise ValueError("还没有视频提示词.md，无可修复")

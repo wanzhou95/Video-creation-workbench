@@ -325,8 +325,8 @@ class _Toolkit:
         project_path = (self.project.root / path).resolve()
         if p != self.target and ep_path != self.target and project_path != self.target:
             return f"[拒绝] 本阶段只能写 {self.target}，收到: {path}"
-        from . import product_drama as _pd_strip
-        content, _stripped = _pd_strip.strip_placeholder_lines(content or "")
+        from . import pd_segments  # 拆分7a直引（原经product_drama转发）
+        content, _stripped = pd_segments.strip_placeholder_lines(content or "")
         if not content.strip():
             return ("[拒绝] 本批 content 只有历史省略占位行、没有正文，"
                     "已拒绝写入。请写出本批真实完整内容"
@@ -343,15 +343,15 @@ class _Toolkit:
                 return "[拒绝] replace_scene 只用于①②剧本逐场替换"
             if not self.target.is_file():
                 return "[拒绝] 目标文档不存在，replace_scene 无可替换场次"
-            from . import product_drama as _pd_rs
+            from . import pd_script  # 拆分7a直引（原经product_drama转发）
             if self.enforce_plan and self.implant_plan:
-                _perrs = _pd_rs.validate_implant_batch_plan(
+                _perrs = pd_script.validate_implant_batch_plan(
                     content, self.implant_plan)
                 if _perrs:
                     return ("[拒绝] 本场不符合逐场规划、未落盘："
                             + "；".join(_perrs))
             try:
-                new_text, scene_no = _pd_rs.replace_script_scene(
+                new_text, scene_no = pd_script.replace_script_scene(
                     self.target.read_text(encoding="utf-8",
                                           errors="replace"), content)
             except ValueError as e:
@@ -381,8 +381,8 @@ class _Toolkit:
         # 本批，不落盘等整篇写完才发现（山珍海味缺74句根因）
         if self.enforce_plan and self.stage.id == "segment-prompts" \
                 and self.segment_plan:
-            from . import product_drama as _pd_plan
-            _perrs = _pd_plan.validate_segment_batch_plan(
+            from . import pd_segments  # 拆分7a直引（原经product_drama转发）
+            _perrs = pd_segments.validate_segment_batch_plan(
                 content or "", self.segment_plan)
             if _perrs:
                 return ("[拒绝] 本批不符合系统分段规划、未落盘："
@@ -390,8 +390,8 @@ class _Toolkit:
                         + ("；……" if len(_perrs) > 8 else ""))
         if self.enforce_plan and self.stage.id == "product-implant" \
                 and self.implant_plan and mode != "replace_scene":
-            from . import product_drama as _pd_plan2
-            _perrs = _pd_plan2.validate_implant_batch_plan(
+            from . import pd_script  # 拆分7a直引（原经product_drama转发）
+            _perrs = pd_script.validate_implant_batch_plan(
                 content or "", self.implant_plan)
             if _perrs:
                 return ("[拒绝] 本批不符合系统逐场规划、未落盘："
@@ -402,7 +402,7 @@ class _Toolkit:
         # 禁止静默接受超限段（2026-12-19 山珍海味42s/32s段）
         repair_note = ""
         if self.stage.id == "segment-prompts":
-            from . import product_drama as _pd_fix
+            from . import pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
             existing = self.target.read_text(
                 encoding="utf-8", errors="replace") \
                 if mode == "append" and self.target.is_file() else ""
@@ -419,19 +419,19 @@ class _Toolkit:
             else:
                 _batch_labels = {
                     s.get("label") for s in
-                    _pd_fix.parse_segment_prompts(content)["segments"]}
-                fixed, plan = _pd_fix.repair_segment_format_text(
+                    pd_segments.parse_segment_prompts(content)["segments"]}
+                fixed, plan = pd_segments.repair_segment_format_text(
                     candidate, renumber=False,
-                    script_text=_pd_fix.load_script_text(
+                    script_text=pd_segments.load_script_text(
                         self.project.root, self.ep),
                     drop_duplicate_dialogue=True,
-                    characters=_pd_fix.load_character_table(
+                    characters=pd_script.load_character_table(
                         self.project.root, self.ep)["characters"],
                     # append 只修本批，已有段逐字保留
                     only_labels=_batch_labels if existing else None)
             batch_labels = {
                 s.get("label") for s in
-                _pd_fix.parse_segment_prompts(content)["segments"]}
+                pd_segments.parse_segment_prompts(content)["segments"]}
             blocked_batch = [b for b in plan["blocked"]
                              if any(lbl and b.startswith(lbl)
                                     for lbl in batch_labels)]
@@ -487,7 +487,7 @@ class _Toolkit:
                                 + "、".join(
                                     f"{x['from']}→{x['to']}"
                                     for x in plan["declared_mapping"][:8]))
-                _parsed = _pd_fix.parse_segment_prompts(fixed)
+                _parsed = pd_segments.parse_segment_prompts(fixed)
                 _declared = [s.get("declared_index") or s["index"]
                              for s in _parsed["segments"]]
                 _next = (max(_declared) + 1) if _declared else 1
@@ -515,11 +515,11 @@ class _Toolkit:
             return ""
         if not (self.continue_mode or self.wrote_overwrite):
             return ""
-        from . import product_drama as _pd
+        from . import pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
         if self.stage.id in ("script-source", "product-implant"):
-            old_n = len(_pd.script_scene_numbers(
+            old_n = len(pd_script.script_scene_numbers(
                 self.target.read_text(encoding="utf-8", errors="replace")))
-            new_n = len(_pd.script_scene_numbers(content))
+            new_n = len(pd_script.script_scene_numbers(content))
             if old_n and new_n < old_n:
                 return (f"[拒绝] 本次 overwrite 只有 {new_n} 场，少于现有 "
                         f"{old_n} 场，已拦截不落盘、旧版原样保留。"
@@ -528,7 +528,7 @@ class _Toolkit:
         def _count(text):
             return len({(x.get("declared_index") or x["index"],
                          x.get("part") or "")
-                        for x in _pd.parse_segment_prompts(text)["segments"]})
+                        for x in pd_segments.parse_segment_prompts(text)["segments"]})
         old_n = _count(self.target.read_text(encoding="utf-8",
                                              errors="replace"))
         new_n = _count(content)
@@ -545,8 +545,8 @@ class _Toolkit:
         （2026-12-19 山珍海味：43段920s、台词重复段37=34）。"""
         if self.stage.id != "segment-prompts":
             return ""
-        from . import product_drama as _pd
-        segs = _pd.parse_segment_prompts(content)["segments"]
+        from . import pd_segments  # 拆分7a直引（原经product_drama转发）
+        segs = pd_segments.parse_segment_prompts(content)["segments"]
         if not segs:
             return ""
         keys = [(s.get("declared_index") or s["index"],
@@ -561,7 +561,7 @@ class _Toolkit:
         if mode == "append" and self.target.is_file():
             existing = {(s.get("declared_index") or s["index"],
                          s.get("part") or "")
-                        for s in _pd.parse_segment_prompts(
+                        for s in pd_segments.parse_segment_prompts(
                             self.target.read_text(
                                 encoding="utf-8",
                                 errors="replace"))["segments"]}
@@ -591,12 +591,12 @@ class _Toolkit:
     def _duplicate_append_error(self, content: str, mode: str) -> str:
         """append/overwrite 批次段号（或场号）与已有文档/本批内重复时拒绝，
         只许写缺失编号——防完整性打回时反复 append 同一批段。"""
-        from . import product_drama as _pd
+        from . import pd_segments  # 拆分7a直引（原经product_drama转发）
         if self.stage.id == "segment-prompts":
             def keys(text):
                 return [(s.get("declared_index") or s["index"],
                          s.get("part") or "")
-                        for s in _pd.parse_segment_prompts(text)["segments"]]
+                        for s in pd_segments.parse_segment_prompts(text)["segments"]]
             new_keys = keys(content)
             if not new_keys:
                 return ""
@@ -618,9 +618,9 @@ class _Toolkit:
             return ""
         if self.stage.id in ("script-source", "product-implant") \
                 and mode == "append" and self.target.is_file():
-            from . import product_drama as _pd2
-            new_scenes = _pd2.script_scene_numbers(content)
-            old_scenes = set(_pd2.script_scene_numbers(
+            from . import pd_script  # 拆分7a直引（原经product_drama转发）
+            new_scenes = pd_script.script_scene_numbers(content)
+            old_scenes = set(pd_script.script_scene_numbers(
                 self.target.read_text(encoding="utf-8", errors="replace")))
             dup = sorted(set(new_scenes) & old_scenes)
             if dup:
@@ -738,6 +738,7 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
 *, strict_duration: bool = False) -> list[str]:
     """①②③完整性校验：占位行/段数时长/场次覆盖不足返回错误打回续写。"""
     from . import product_drama as _pd
+    from . import pd_duration, pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
     cfg = project.product_drama() or {}
     if not cfg:
         return []
@@ -746,28 +747,28 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
     # 与意见要求的660s不一致、完整性误判（山珍海味）
     ep_dir = project.ep_dir(ep)
     _orig_for_target = ep_dir / "原剧本.md"
-    target = float(_pd.effective_target_seconds(
+    target = float(pd_duration.effective_target_seconds(
         cfg, (_orig_for_target.read_text(encoding="utf-8",
                                          errors="replace")
               if stage_id == "product-implant"
               and _orig_for_target.is_file()
-              else _pd.load_script_text(project.root, ep)))["seconds"])
+              else pd_segments.load_script_text(project.root, ep)))["seconds"])
     if stage_id == "segment-prompts":
         model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
 
         parsed = _pd.load_segments(project.root, ep)
-        _chars = _pd.load_character_table(project.root, ep)["characters"]
-        _script = _pd.load_script_text(project.root, ep)
-        comp = _pd.segment_completeness(parsed, target, model,
+        _chars = pd_script.load_character_table(project.root, ep)["characters"]
+        _script = pd_segments.load_script_text(project.root, ep)
+        comp = pd_segments.segment_completeness(parsed, target, model,
                                         characters=_chars,
                                         script_text=_script)
         if comp["duplicate_count"] or comp["placeholder_count"]:
             # 重复段/占位行是确定性垃圾：系统直接清理（旧版备份到 历史/，
             # 每段号保留最新版），不打回模型 append——打回只会越追加越多
             try:
-                _pd.cleanup_duplicate_segments(project, ep)
+                pd_segments.cleanup_duplicate_segments(project, ep)
                 parsed = _pd.load_segments(project.root, ep)
-                comp = _pd.segment_completeness(parsed, target, model,
+                comp = pd_segments.segment_completeness(parsed, target, model,
                                                 characters=_chars,
                                                 script_text=_script)
             except ValueError:
@@ -777,19 +778,19 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
         _f = ep_dir / "视频提示词.md"
         if _f.is_file():
             _text = _f.read_text(encoding="utf-8", errors="replace")
-            _fixed, _plan = _pd.repair_segment_format_text(
+            _fixed, _plan = pd_segments.repair_segment_format_text(
                 _text, renumber=False, characters=_chars)
             if _plan["changed"] and not _plan["blocked"]:
                 _pd._backup_doc_version(project, _f)
                 _f.write_text(_fixed, encoding="utf-8")
                 parsed = _pd.load_segments(project.root, ep)
-                comp = _pd.segment_completeness(
+                comp = pd_segments.segment_completeness(
                     parsed, target, model, characters=_chars,
                     script_text=_script)
         # 单段5–28s恒严格（含续写：旧口径续写关strict只查API
         # 4–30，29/30s段被接受）；漏挂/负向仍只新生成严格打回，
         # 续写旧文档只进横幅提示不阻断
-        errs = _pd.validate_segments(
+        errs = pd_segments.validate_segments(
             parsed, model, strict_duration_range=True,
             require_segment_negative=strict_duration,
             require_mounts=strict_duration, characters=_chars,
@@ -816,7 +817,7 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
             return [f"目标文档 {name} 不存在"]
         # 占位行是确定性垃圾：系统直接清理（备份 历史/，正文原样
         # 保留），不打回模型——打回只会让模型再抄一遍占位说明
-        _pd.cleanup_placeholder_doc(project, ep, name)
+        pd_segments.cleanup_placeholder_doc(project, ep, name)
         text = f.read_text(encoding="utf-8", errors="replace")
         # ③可识别结构校验 + ②时长预算闸门：正文实测偏差>10%/
         # 页眉自报不一致/关键剧情点缺失不标完成（山珍海味888s
@@ -827,21 +828,21 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
         if stage_id == "product-implant" and orig_text:
             # 段落秒数/场起止系统按逐场预算标注（字数超上限场
             # 不标注、不掩盖超支），模型自报秒数不再判达标
-            _plan = _pd.implant_scene_plan(cfg, orig_text, target)
-            _norm, _ninfo = _pd.normalize_script_paragraph_seconds(
+            _plan = pd_script.implant_scene_plan(cfg, orig_text, target)
+            _norm, _ninfo = pd_script.normalize_script_paragraph_seconds(
                 text, _plan)
             if _norm != text:
                 _pd._backup_doc_version(project, f)
                 f.write_text(_norm, encoding="utf-8")
                 text = _norm
-        errs = _pd.script_structure_errors(
+        errs = pd_script.script_structure_errors(
             text, target, orig_text=orig_text,
             enforce_duration=(stage_id == "product-implant"))
         if stage_id == "product-implant" and any(
                 "覆盖不足" in e for e in errs):
             if orig_text:
-                orig_scenes = _pd.script_scene_numbers(orig_text)
-                have = _pd.script_scene_numbers(text)
+                orig_scenes = pd_script.script_scene_numbers(orig_text)
+                have = pd_script.script_scene_numbers(text)
                 missing = [n for n in orig_scenes if n not in have]
                 if missing:
                     errs.append(
@@ -853,7 +854,7 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
         if stage_id == "product-implant" and not errs:
             # 达标后页眉由系统按正文实测生成，模型自报行被替换，
             # 页眉数字从此是系统校验结果而非模型宣称
-            new_text, _rep = _pd.apply_system_duration_header(
+            new_text, _rep = pd_script.apply_system_duration_header(
                 text, target, orig_text)
             if new_text != text:
                 f.write_text(new_text, encoding="utf-8")
@@ -874,11 +875,11 @@ def _scaled_turns(project: Project, ep: str, stage_id: str,
     if stage_id not in ("script-source", "product-implant",
                         "segment-prompts"):
         return base
-    from . import product_drama as _pd
+    from . import pd_duration, pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
     import math as _math
     cfg = project.product_drama() or {}
-    script = _pd.load_script_text(project.root, ep)
-    target = float(_pd.effective_target_seconds(cfg, script)["seconds"])
+    script = pd_segments.load_script_text(project.root, ep)
+    target = float(pd_duration.effective_target_seconds(cfg, script)["seconds"])
     if stage_id == "segment-prompts":
         batches = _math.ceil(max(1, _math.ceil(target / 16)) / 6)
     else:
@@ -887,8 +888,8 @@ def _scaled_turns(project: Project, ep: str, stage_id: str,
             orig = project.ep_dir(ep) / "原剧本.md"
             if orig.is_file():
                 src = orig.read_text(encoding="utf-8", errors="replace")
-        scenes = len(_pd.script_scene_numbers(src))
-        dlg = len(_pd.extract_script_dialogues(src))
+        scenes = len(pd_script.script_scene_numbers(src))
+        dlg = len(pd_segments.extract_script_dialogues(src))
         batches = max(scenes, _math.ceil(target / 75),
                       _math.ceil(dlg / 18), 1)
     return max(base, min(150, batches * 4 + 18))
@@ -912,7 +913,7 @@ def _direct_batches(stage_id: str, segment_plan, implant_plan,
 
     续写只含缺失场/段；重新生成含全部。返回 [{kind, items, label}]，
     items 为规划卡 dict 列表（文件头批 items 空）。"""
-    from . import product_drama as _pd
+    from . import pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
     batches: list[dict] = []
     if stage_id == "segment-prompts" and segment_plan:
         segs = [s for s in segment_plan.get("segments") or []
@@ -923,7 +924,7 @@ def _direct_batches(stage_id: str, segment_plan, implant_plan,
             batches.append({
                 "kind": "segments", "items": chunk,
                 "label": f"段{chunk[0]['index']}–{chunk[-1]['index']}",
-                "card": _pd.segment_plan_brief(
+                "card": pd_segments.segment_plan_brief(
                     {**segment_plan, "segments": chunk})})
     elif stage_id == "product-implant" and implant_plan:
         scenes = [s for s in implant_plan.get("scenes") or []
@@ -937,7 +938,7 @@ def _direct_batches(stage_id: str, segment_plan, implant_plan,
             batches.append({
                 "kind": "scene", "items": [s],
                 "label": f"场{s['scene']}",
-                "card": _pd.implant_plan_brief(
+                "card": pd_script.implant_plan_brief(
                     {**implant_plan, "scenes": [s]})})
     return batches
 
@@ -948,17 +949,17 @@ def estimate_direct_stage(project: Project, ep: str,
 
     按规划批数×固定前缀估算 token；缓存命中不确定，费用给
     全未命中上限与前缀全命中下限两档明示。无规划返回 None。"""
-    from . import product_drama as _pd
+    from . import pd_duration, pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
     cfg = project.product_drama() or {}
     if not cfg or stage_id not in ("product-implant",
                                    "segment-prompts"):
         return None
     try:
         if stage_id == "segment-prompts":
-            script = _pd.load_script_text(project.root, ep)
-            target = float(_pd.effective_target_seconds(
+            script = pd_segments.load_script_text(project.root, ep)
+            target = float(pd_duration.effective_target_seconds(
                 cfg, script)["seconds"])
-            plan = _pd.plan_segment_dialogues(script, target)
+            plan = pd_segments.plan_segment_dialogues(script, target)
             batches = _direct_batches(stage_id, plan, None,
                                       False, set(), set())
             source = script
@@ -968,16 +969,16 @@ def estimate_direct_stage(project: Project, ep: str,
             if not orig_f.is_file():
                 return None
             orig = orig_f.read_text(encoding="utf-8", errors="replace")
-            target = float(_pd.effective_target_seconds(
+            target = float(pd_duration.effective_target_seconds(
                 cfg, orig)["seconds"])
-            plan = _pd.implant_scene_plan(cfg, orig, target)
+            plan = pd_script.implant_scene_plan(cfg, orig, target)
             batches = _direct_batches(stage_id, None, plan,
                                       False, set(), set())
             source = orig
             units = f"{len(plan.get('scenes') or [])}场"
-        brief = _pd.product_brief(
+        brief = pd_script.product_brief(
             cfg, stage_id,
-            _pd.load_script_text(project.root, ep),
+            pd_segments.load_script_text(project.root, ep),
             orig_text=source if stage_id == "product-implant"
             else None)
         prefix_tokens = estimate_tokens(
@@ -1015,7 +1016,7 @@ def _run_direct_batches(project: Project, ep: str, stage_id: str,
     """②③直调批生成主路。返回 StageResult=已处理（含失败明示），
     None=不适用直调（无规划/无源剧本），调用方回落工具循环。"""
     from concurrent.futures import ThreadPoolExecutor
-    from . import product_drama as _pd
+    from . import pd_script, pd_segments, pd_video  # 拆分7a直引（原经product_drama转发）
     stage = STAGES[stage_id]
     # 源剧本全文注入固定前缀，模型不再 read_file 探路
     if stage_id == "product-implant":
@@ -1027,7 +1028,7 @@ def _run_direct_batches(project: Project, ep: str, stage_id: str,
     else:
         if not segment_plan:
             return None
-        source = _pd.load_script_text(project.root, ep)
+        source = pd_segments.load_script_text(project.root, ep)
         if not source.strip():
             return None
         source_label = "②植入版剧本全文"
@@ -1035,10 +1036,10 @@ def _run_direct_batches(project: Project, ep: str, stage_id: str,
     existing_segments: set = set()
     if continue_mode and kit.target.is_file():
         _old = kit.target.read_text(encoding="utf-8", errors="replace")
-        existing_scenes = set(_pd.script_scene_numbers(_old))
+        existing_scenes = set(pd_script.script_scene_numbers(_old))
         existing_segments = {
             (s.get("declared_index") or s["index"])
-            for s in _pd.parse_segment_prompts(_old)["segments"]}
+            for s in pd_segments.parse_segment_prompts(_old)["segments"]}
     batches = _direct_batches(stage_id, segment_plan, implant_plan,
                               continue_mode, existing_scenes,
                               existing_segments)
@@ -1159,10 +1160,10 @@ def _run_direct_batches(project: Project, ep: str, stage_id: str,
             # 批校验（与工具循环落盘前同口径）
             errs: list[str] = []
             if enforce_plan and batch["kind"] == "segments":
-                errs = _pd.validate_segment_batch_plan(
+                errs = pd_segments.validate_segment_batch_plan(
                     text, segment_plan)
                 declared = {(s.get("declared_index") or s["index"])
-                            for s in _pd.parse_segment_prompts(
+                            for s in pd_segments.parse_segment_prompts(
                                 text)["segments"]}
                 want = {s["index"] for s in batch["items"]}
                 if declared != want:
@@ -1170,16 +1171,16 @@ def _run_direct_batches(project: Project, ep: str, stage_id: str,
                         f"本批段号应为{sorted(want)}，收到"
                         f"{sorted(declared)}，只写本批段号")
             elif enforce_plan and batch["kind"] == "scene":
-                errs = _pd.validate_implant_batch_plan(
+                errs = pd_script.validate_implant_batch_plan(
                     text, implant_plan)
-                have = set(_pd.script_scene_numbers(text))
+                have = set(pd_script.script_scene_numbers(text))
                 want = {batch["items"][0]["scene"]}
                 if have != want:
                     errs.append(
                         f"本批只写场{sorted(want)}，收到场"
                         f"{sorted(have)}，不要写其它场")
             elif batch["kind"] == "header":
-                if _pd.script_scene_numbers(text):
+                if pd_script.script_scene_numbers(text):
                     errs.append("文件头批不要写场次正文")
                 if "人物表" not in text:
                     errs.append("文件头缺五列人物表")
@@ -1222,7 +1223,7 @@ def _run_direct_batches(project: Project, ep: str, stage_id: str,
                 # 文件头系统拼（通用负向），模型不默写
                 head = (f"# 视频提示词（Seedance 2.5 / Ciyuan）\n\n"
                         "## 通用负向词（每段都带）\n```\n"
-                        f"{_pd.UNIVERSAL_NEGATIVE}\n```\n\n")
+                        f"{pd_video.UNIVERSAL_NEGATIVE}\n```\n\n")
                 body = head + body
             out = kit.write_file(stage.target, body, mode="overwrite")
             res.log.append(f"直调组装落盘：{out[:160]}")
@@ -1286,10 +1287,11 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     """
     stage = STAGES[stage_id]
     from . import product_drama as _pd
+    from . import pd_duration, pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
     _orig_f = project.ep_dir(ep) / "原剧本.md"
-    _pb = _pd.product_brief(
+    _pb = pd_script.product_brief(
         project.product_drama() or {}, stage_id,
-        _pd.load_script_text(project.root, ep),
+        pd_segments.load_script_text(project.root, ep),
         orig_text=(_orig_f.read_text(encoding="utf-8", errors="replace")
                    if _orig_f.is_file() else None))
     if _pb:
@@ -1305,19 +1307,19 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     _segment_plan = _implant_plan = None
     _plan_brief_extra = ""
     if _cfg and stage_id == "segment-prompts":
-        _script = _pd.load_script_text(project.root, ep)
-        _target = float(_pd.effective_target_seconds(
+        _script = pd_segments.load_script_text(project.root, ep)
+        _target = float(pd_duration.effective_target_seconds(
             _cfg, _script)["seconds"])
         if _continue_mode:
             _parsed = _pd.load_segments(project.root, ep)
-            _comp = _pd.segment_completeness(
+            _comp = pd_segments.segment_completeness(
                 _parsed, _target, "seedance-2.5",
-                characters=_pd.load_character_table(
+                characters=pd_script.load_character_table(
                     project.root, ep)["characters"],
                 script_text=_script)
             _declared = [x.get("declared_index") or x["index"]
                          for x in _parsed.get("segments") or []]
-            _segment_plan = _pd.plan_segment_dialogues(
+            _segment_plan = pd_segments.plan_segment_dialogues(
                 _script, _target,
                 start_index=(max(_declared) + 1) if _declared else 1,
                 only_lines=_comp["dialogue_coverage"]["missing"])
@@ -1325,16 +1327,16 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                 "【续写规划覆盖全片规划】简报里的全片分段规划段号"
                 "仅供参考，本次只按下面续写任务卡 append 缺失段，"
                 "已有段禁止重写：\n"
-                + _pd.segment_plan_brief(_segment_plan))
+                + pd_segments.segment_plan_brief(_segment_plan))
         else:
-            _segment_plan = _pd.plan_segment_dialogues(
+            _segment_plan = pd_segments.plan_segment_dialogues(
                 _script, _target)
     if _cfg and stage_id == "product-implant" and _orig_f.is_file():
         _orig_text = _orig_f.read_text(encoding="utf-8",
                                        errors="replace")
-        _target2 = float(_pd.effective_target_seconds(
+        _target2 = float(pd_duration.effective_target_seconds(
             _cfg, _orig_text)["seconds"])
-        _implant_plan = _pd.implant_scene_plan(
+        _implant_plan = pd_script.implant_scene_plan(
             _cfg, _orig_text, _target2)
     kit = _Toolkit(project, ep, stage, duration_range=duration_range,
                    cancel_event=cancel_event,
@@ -1387,7 +1389,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         # 历史重发，token 计入 prompt 用量与文本成本账本）。超限/读图失败
         # 明确抛错中止，不静默降级纯文本。
         _cfg = project.product_drama() or {}
-        _parts, _plan = _pd.reference_frame_content(
+        _parts, _plan = pd_script.reference_frame_content(
             project.root,
             target_seconds=float(_cfg.get("target_seconds") or 0) or None)
         if _parts:
@@ -1460,12 +1462,12 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
         """当前落盘进度 (覆盖句数, 段/场数, 说明, 下一任务卡)。"""
         try:
             if stage_id == "segment-prompts" and _cfg:
-                _script = _pd.load_script_text(project.root, ep)
+                _script = pd_segments.load_script_text(project.root, ep)
                 _parsed = _pd.load_segments(project.root, ep)
-                _comp = _pd.segment_completeness(
-                    _parsed, float(_pd.effective_target_seconds(
+                _comp = pd_segments.segment_completeness(
+                    _parsed, float(pd_duration.effective_target_seconds(
                         _cfg, _script)["seconds"]), "seedance-2.5",
-                    characters=_pd.load_character_table(
+                    characters=pd_script.load_character_table(
                         project.root, ep)["characters"],
                     script_text=_script)
                 _cov = _comp["dialogue_coverage"]
@@ -1476,7 +1478,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                     _todo = [x for x in _segment_plan["segments"]
                              if x["index"] not in _declared][:6]
                     if _todo:
-                        _next = _pd.segment_plan_brief(
+                        _next = pd_segments.segment_plan_brief(
                             {**_segment_plan, "segments": _todo})
                 return (_cov["covered_lines"], _comp["actual_count"],
                         f"已落盘{_comp['actual_count']}段/"
@@ -1489,7 +1491,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                 _text = _f.read_text(encoding="utf-8",
                                      errors="replace") \
                     if _f.is_file() else ""
-                _blocks = _pd.script_scene_blocks(_text)
+                _blocks = pd_duration.script_scene_blocks(_text)
                 _chars = sum(b["dialogue_chars"] for b in _blocks)
                 _have = {b["scene"] for b in _blocks}
                 _next = ""
@@ -1497,7 +1499,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                     _todo = [x for x in _implant_plan["scenes"]
                              if x["scene"] not in _have][:1]
                     if _todo:
-                        _next = _pd.implant_plan_brief(
+                        _next = pd_script.implant_plan_brief(
                             {**_implant_plan, "scenes": _todo})
                 return (_chars, len(_blocks),
                         f"已落盘{len(_blocks)}场、台词{_chars}字",

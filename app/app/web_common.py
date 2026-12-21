@@ -25,7 +25,7 @@ from .project import Project, list_projects
 from . import nodes as node_layer
 from . import styles
 from . import users as user_store
-from . import product_drama
+from . import pd_assets, pd_duration, pd_segments, pd_video  # 拆分7a直引
 from . import pd_auto
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
@@ -381,8 +381,8 @@ def _meta(p: Project, light: bool = False) -> dict:
     # 手动留空时 format.target_seconds_per_episode 为空，旧口径回落
     # 民宿22s 显示在商品短剧页头（山珍海味 9:16·22s 误读）
     _pd_cfg = cfg.get("product_drama") or {}
-    _dur = product_drama.effective_target_seconds(
-        _pd_cfg, product_drama.load_script_text(p.root, ep)) \
+    _dur = pd_duration.effective_target_seconds(
+        _pd_cfg, pd_segments.load_script_text(p.root, ep)) \
         if _pd_cfg.get("flow") == "drama10" else None
     return {
         "id": p.root.name,
@@ -432,7 +432,7 @@ def _meta(p: Project, light: bool = False) -> dict:
 
 def _pd_step_state(p, ep: str) -> dict:
     """商品短剧④⑤步骤条状态：完成/过期/过期原因（pd_auto 同源口径）。"""
-    st4 = product_drama.assets_status(p, ep)
+    st4 = pd_assets.assets_status(p, ep)
     reasons = {"4": pd_auto.step_stale_reason(p, ep, 4, _assets_status=st4),
                "5": pd_auto.step_stale_reason(p, ep, 5)}
     return {"pd_step_stale": {k: bool(v) for k, v in reasons.items()},
@@ -446,7 +446,7 @@ STUDIO_MODELS = ("muse", "wan3", "happywan", "seedance", "seedance-2.5", "h3")
 # 其它工作室/创作页/节点模型列表不受影响。旧选择自动回退 Seedance 2.5 480P。
 PD_MODEL = "seedance-2.5"
 PD_RESOLUTION = "480P"
-PD_PRICE_PER_SECOND = product_drama.VIDEO_MODELS[PD_MODEL]["price_per_second"][PD_RESOLUTION]
+PD_PRICE_PER_SECOND = pd_video.VIDEO_MODELS[PD_MODEL]["price_per_second"][PD_RESOLUTION]
 PD_MODEL_MSG = (f"商品短剧只支持 Muse ¥0 与 Seedance 2.5 480P ¥{PD_PRICE_PER_SECOND:.2f}/s，"
                 "已移除 Wan3/HappyWan/Seedance 2.0/H3 与 720P")
 

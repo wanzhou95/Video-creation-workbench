@@ -30,7 +30,7 @@ from .media import (MediaError, active_model, active_provider, collect_shot,
 from .project import Project, list_projects, parse_scene_registry, unregistered_photos
 from . import nodes as node_layer
 from . import styles
-from . import product_drama
+from . import pd_segments, product_drama  # 拆分7a：纯转发改直引，自有定义仍经product_drama
 from .web_common import (ALLOWED_FORMS, ALLOWED_IMAGE_EXT, CANCEL_FORCE_SEC,
     DocIn, MAX_UPLOAD_BYTES, PD_MODEL, PD_RESOLUTION, ProduceIn, ProjectIn,
     ProjectPatch, _COMIC_KEYS, _JOB_CANCEL, _PRODUCT_KEYS, _TERMINAL,
@@ -356,9 +356,9 @@ def write_doc(pid: str, name: str, body: DocIn, ep: str = "EP001", expected_mtim
         # ③保存闸门：整篇覆盖前解析段数，0段/骤降直接拒绝（防编辑器
         # 内容残缺把完整③覆盖成碎片、⑤已生成段随之消失）；正常保存
         # 也先备份旧版到历史/，任何覆盖都可恢复。
-        _old_n = len(product_drama.parse_segment_prompts(
+        _old_n = len(pd_segments.parse_segment_prompts(
             f.read_text(encoding="utf-8", errors="replace"))["segments"])
-        _new_n = len(product_drama.parse_segment_prompts(
+        _new_n = len(pd_segments.parse_segment_prompts(
             body.content)["segments"])
         if _old_n and (_new_n == 0 or _new_n * 2 < _old_n):
             raise HTTPException(
