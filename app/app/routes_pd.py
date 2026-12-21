@@ -2026,7 +2026,7 @@ def _auto_stage_runner(p, ep: str, stage: str, cancel_event) -> dict:
                  "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
                  "model": settings.text_model_label(), "suite": "api",
                  "started": time.time(), "pid": pid, "autoflow": True}
-    from .main import _run_job  # 阶段任务运行器仍在 main（6c 随阶段路由搬），延迟 import 避循环
+    from .routes_projects import _run_job  # 6c: 阶段任务运行器随阶段路由搬 routes_projects
     _run_job(jid, pid, ep, stage, "")
     job = JOBS.get(jid) or {}
     if job.get("status") == "cancelled":

@@ -124,5 +124,5 @@ def test_frontend_shows_incomplete_reason():
     root = Path(__file__).resolve().parent.parent
     adapter = adapter_source()
     assert "j.incomplete_reason" in adapter
-    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8") + (root / "app" / "routes_projects.py").read_text(encoding="utf-8")  # 6c: _run_job 搬 routes_projects
     assert "incomplete_reason" in main

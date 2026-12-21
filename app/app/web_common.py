@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from .config import settings
 from .jobs import JOBS
+from .media import MediaError
 from .project import Project, list_projects
 from . import nodes as node_layer
 from . import styles
@@ -526,3 +527,14 @@ def _pd_resolution(model: str, resolution: str | None = None,
             f"商品短剧固定 480P，不支持分辨率 {str(resolution).upper()}"
             "（720P 已移除，提交已拦截不扣费）")
     return PD_RESOLUTION
+
+
+def _node_call(fn):
+    try:
+        return fn()
+    except node_layer.ConflictError as e:
+        raise HTTPException(409, str(e))
+    except node_layer.NodeError as e:
+        raise HTTPException(400, str(e))
+    except MediaError as e:
+        raise HTTPException(400, str(e))
