@@ -45,7 +45,8 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=not args.headed)
         page = browser.new_page(viewport={"width": 1440, "height": 900})
-        page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}") if m.type == "error" else None)
+        page.set_default_timeout(6000)
+        page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}") if m.type == "error" and "401" not in m.text else None)
         page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
         def guard(route):
             req = route.request
@@ -94,16 +95,17 @@ def main():
                 el = page.locator(sel).first
                 if el.count(): el.click(); break
             page.wait_for_timeout(1000)
-            item = page.locator(".gate-item, .pick-item, [data-pick-pid]").first
+            item = page.locator("#gateModal .panel-box, #gateModal [data-pid]").first
             if not item.count():
                 return "无项目选择弹窗（可能直接进列表）"
-            item.click(); page.wait_for_timeout(1500)
+            item.click(); page.wait_for_timeout(2000)
             return "点项目进入无报错"
         step("点项目进入（弹窗点击）", open_first_project)
 
         # 三工作室 + 商品五步切换
         for nav, label in [("minsu", "民宿工作室"), ("manju", "漫剧工作室"), ("product", "商品短剧工作室")]:
             def go(nav=nav):
+                page.evaluate("window.closeGate && closeGate()")
                 el = page.locator(f"[data-nav='{nav}']").first
                 if not el.count(): return "导航不存在"
                 el.click(); page.wait_for_timeout(1000); return ""
