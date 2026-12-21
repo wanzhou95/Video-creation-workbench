@@ -136,8 +136,8 @@ def test_attach_options_include_title_and_frontend_label(home, monkeypatch):
     (proj.root / "short-drama.json").write_text(
         json.dumps({"title": "商品短剧test", "owner": "alice"}),
         encoding="utf-8")
-    from app import main
-    monkeypatch.setattr(main, "_auth_user", lambda req: ALICE)
+    from app import main, routes_creation
+    monkeypatch.setattr(routes_creation, "_auth_user", lambda req: ALICE)
     out = main.create_attach_options(None)
     assert out["projects"] == [
         {"id": "1", "title": "商品短剧test", "episodes": ["EP001", "EP002"]}]
