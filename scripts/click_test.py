@@ -143,7 +143,7 @@ def main():
             btn = page.locator("button:has-text('新建')").first
             if not btn.count(): return "无新建按钮"
             btn.click(); page.wait_for_timeout(800)
-            dur = page.locator("input[type='number']").first
+            dur = page.locator("#gateModal input[type='number']").first
             val = dur.input_value() if dur.count() else "?"
             cancel = page.locator("button:has-text('取消')").first
             if cancel.count(): cancel.click()
