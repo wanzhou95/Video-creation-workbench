@@ -74,7 +74,7 @@ def main():
 
         # 登录
         def login():
-            page.goto(base + "/", wait_until="networkidle", timeout=30000)
+            page.goto(base + "/", wait_until="domcontentloaded", timeout=30000)
             page.fill("#lgUser", cfg["username"]); page.fill("#lgPwd", cfg["password"])
             page.click("#lgBtn")
             page.wait_for_selector("#loginGate", state="detached", timeout=15000)
@@ -143,7 +143,7 @@ def main():
         # 单独入口
         for path in ["/short", "/minsu", "/video"]:
             def go(path=path):
-                page.goto(base + path, wait_until="networkidle", timeout=30000)
+                page.goto(base + path, wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(800); return f"{path} 打开"
             step(f"单独入口{path}", go)
 
@@ -153,6 +153,9 @@ def main():
     fails = [r for r in results if r[0] == "FAIL"]
     print(f"== 点测结果: PASS {sum(1 for r in results if r[0]=='PASS')} / FAIL {len(fails)} ==")
     print(f"截图目录: {SHOTS}")
+    (SHOTS / "report.txt").write_text(
+        "\n".join(f"[{t}] {n} — {d}" for t, n, d in results) +
+        f"\n拦截付费类请求 {len(blocked)}: {blocked}\n", encoding="utf-8")
     return 1 if fails else 0
 
 if __name__ == "__main__":
