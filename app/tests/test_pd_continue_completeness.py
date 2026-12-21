@@ -206,7 +206,7 @@ def test_frontend_continue_entry_and_header_seconds():
     assert "pdContinueStage" in adapter
     assert "续写补齐缺失场次（不重写已有）" in adapter
     assert "manual_seconds" in adapter
-    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8") + (root / "app" / "web_common.py").read_text(encoding="utf-8")  # 6a: _meta 搬 web_common
     assert "effective_target_seconds" in main
     assert '"manual_seconds"' in main
 

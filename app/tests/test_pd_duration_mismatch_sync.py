@@ -195,11 +195,11 @@ def test_prompt_override_edited_longer_blocked_after_save(tmp_path, monkeypatch)
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import jobs, main, media, users
+    from app import jobs, main, web_common, media, users
     from app.config import settings
     from fastapi.testclient import TestClient
     users.create_user("boss", "boss-pass-1", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     root = tmp_path / "projects"
     root.mkdir()
     monkeypatch.setattr(settings, "projects_root", root)

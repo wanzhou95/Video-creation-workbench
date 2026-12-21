@@ -217,5 +217,6 @@ def test_frontend_confirm_shows_compression_risk():
     assert "implant_duration_plan" in adapter
     assert "压缩超过30%" in adapter
     assert "页眉是模型自报不是系统校验" in adapter
-    main = (root / "app" / "main.py").read_text(encoding="utf-8")
+    main = (root / "app" / "main.py").read_text(encoding="utf-8") + \
+        (root / "app" / "routes_pd.py").read_text(encoding="utf-8")  # 6b1: 设置路由搬 routes_pd
     assert '"implant_duration_plan"' in main

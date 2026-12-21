@@ -7,7 +7,7 @@ ffprobe 读时长（冷 11.3s）。方案1 列表只读配置卡片字段；方�
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import main, pd_auto, product_drama
+from app import main, pd_auto, web_common, product_drama
 from app.project import Project
 
 SEG = ("## 段 1｜场 1｜街道 · 开场\n\n"
@@ -34,7 +34,7 @@ def test_light_meta_skips_heavy_status(tmp_path, monkeypatch):
         raise AssertionError("列表轻量模式不应跑重状态计算")
     monkeypatch.setattr(product_drama, "segments_status", boom)
     monkeypatch.setattr(product_drama, "assets_status", boom)
-    monkeypatch.setattr(main, "_pd_step_state", boom)
+    monkeypatch.setattr(web_common, "_pd_step_state", boom)
     m = main._meta(p, light=True)
     # 卡片字段齐全（列表/换项目弹窗实际用的）
     assert m["id"] == "demo" and m["title"] == "demo"

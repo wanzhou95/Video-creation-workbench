@@ -83,7 +83,7 @@ def test_job_status_api_survives_restart(tmp_path: Path, monkeypatch):
     """端到端：进程重启后（main.JOBS 换成全新 store）GET /api/jobs/{jid} 仍返回任务。"""
     from fastapi.testclient import TestClient
 
-    from app import main
+    from app import main, web_common
 
     monkeypatch.setattr(jobs_mod, "_DB_PATH", tmp_path / "jobs.db")
     jobs_mod.init_jobs_db()
@@ -97,7 +97,7 @@ def test_job_status_api_survives_restart(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
     from app import users as user_store
     user_store.create_user("tester", "tester-pass", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     client = TestClient(main.app)
     assert client.post("/api/login", json={"username": "tester",
                                            "password": "tester-pass"}).status_code == 200

@@ -335,8 +335,9 @@ def test_frontend_character_table_view_edit_wiring():
                   "保存冲突", "人物表已更新·人物图过期",
                   "/product-drama/character-table?ep="):
         assert token in adapter, token
-    main = (Path(__file__).resolve().parent.parent / "app" / "main.py").read_text(
-        encoding="utf-8")
+    _app = Path(__file__).resolve().parent.parent / "app"
+    main = (_app / "main.py").read_text(encoding="utf-8") + \
+        (_app / "routes_pd.py").read_text(encoding="utf-8")  # 6b1: 人物表路由搬 routes_pd
     assert '"/api/projects/{pid}/product-drama/character-table"' in main
 
 

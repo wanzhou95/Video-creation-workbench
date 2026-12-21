@@ -22,11 +22,11 @@ IMPLANT = ("# 《测试植入版剧本》\n\n## 第1场｜街道 · 开场\n\n�
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, media, users
+    from app import main, web_common, media, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
     users.create_user("alice", "alice-pass", "user")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     root = tmp_path / "projects"
     root.mkdir()
     monkeypatch.setattr(settings, "projects_root", root)
@@ -79,7 +79,7 @@ def test_step1_preview_import_backup_and_downstream_stale(env):
     assert (ep / "原剧本.md").read_text(encoding="utf-8") == SCRIPT
     assert "旧内容" in (ep / "历史" / "原剧本_v1.md").read_text(encoding="utf-8")
     assert (ep / "剧本.md").exists() and (ep / "视频提示词.md").exists()  # 不删除
-    from app import main
+    from app import main, web_common
     from app import nodes as node_layer
     stale = node_layer.stage_stale_map(main._project("up_drama"), "EP001")
     assert stale["product-implant"]["stale"] is True
@@ -113,7 +113,7 @@ def test_step2_import_backup_stale_and_prereq(env):
     assert r.status_code == 201, r.text
     assert r.json()["backup"].endswith("历史/剧本_v1.md")
     assert (ep / "剧本.md").read_text(encoding="utf-8") == IMPLANT
-    from app import main
+    from app import main, web_common
     from app import nodes as node_layer
     stale = node_layer.stage_stale_map(main._project("up_drama"), "EP001")
     assert stale["segment-prompts"]["stale"] is True

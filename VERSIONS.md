@@ -82,6 +82,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.21-12` | 2026-12-21 | 合并提交（内容 `3775f31`） | 拆分第5c步 价格表三处合并 pricing.py |
 | `v2026.12.21-13` | 2026-12-21 | 合并提交（内容 `0957a4b`） | 拆分第5d步 nodes materials 搬出 |
 | `v2026.12.21-14` | 2026-12-21 | 合并提交（内容 `2165a25`） | 拆分第5e步 nodes queue 搬出，第5步完成 |
+| `v2026.12.21-15` | 2026-12-21 | 合并提交（内容 `aaab6b0`+`6c54746`） | 拆分第6a公共层 + 6b第一刀 routes_pd |
 
 ---
 
@@ -780,6 +781,21 @@ online 合并后增量 2 个测试文件 8 passed。
 online 合并后增量 2 个队列测试文件 7 passed。
 发布前备份：`app/data/backup-release-v2026.12.21-14/`。
 回滚点：合并前 main `a80fdd9`（v2026.12.21-13）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.21-15` · 2026-12-21 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `aaab6b0` refactor(web)：split 6a web_common from main, forwarding kept
+- `6c54746` refactor(web)：split 6b1 routes_pd settings reference assets
+
+验证：发布前更新快照（2026-12-21 18:33 robocopy，线上无新增），8001 健康 200；冒烟 PASS 63。
+main.py 降至 3,795 行，194 条路由顺序守卫一致。
+快速发布口径——dev 全量 pytest 826 passed，
+online 合并后增量 2 个测试文件 15 passed。
+发布前备份：`app/data/backup-release-v2026.12.21-15/`。
+回滚点：合并前 main `43e1cc3`（v2026.12.21-14）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 

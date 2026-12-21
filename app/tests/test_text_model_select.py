@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 ADAPTER = adapter_source()
 INDEX = (ROOT / "app" / "web" / "index.html").read_text(encoding="utf-8")
 CONFIG = (ROOT / "app" / "app" / "config.py").read_text(encoding="utf-8")
-MAIN = (ROOT / "app" / "app" / "main.py").read_text(encoding="utf-8")
+MAIN = (ROOT / "app" / "app" / "main.py").read_text(encoding="utf-8") + \
+    (ROOT / "app" / "app" / "routes_pd.py").read_text(encoding="utf-8")  # 6b1: 设置模型搬 routes_pd
+WEB_COMMON = (ROOT / "app" / "app" / "web_common.py").read_text(encoding="utf-8")  # 6a: _meta 搬 web_common
 
 
 def test_text_channel_prefer_and_options():
@@ -22,7 +24,7 @@ def test_text_channel_prefer_and_options():
 
 def test_text_provider_persisted_and_used():
     assert "text_provider: str | None" in MAIN
-    assert '"text_models": settings.text_channel_options()' in MAIN
+    assert '"text_models": settings.text_channel_options()' in WEB_COMMON
     assert "prefer=_prefer" in MAIN  # _run_job 按所选通道建 client
     assert "未知文本模型通道" in MAIN
 
@@ -60,5 +62,5 @@ def test_siliconflow_hidden_from_text_dropdown():
     assert 'pid == "siliconflow"' in CONFIG
     assert '("siliconflow",' not in CONFIG
     assert 'prefer == "siliconflow"' in CONFIG
-    assert "原选硅基流动已下线，已回落火山方舟" in MAIN
+    assert "原选硅基流动已下线，已回落火山方舟" in WEB_COMMON
     assert "text_provider_notice" in ADAPTER

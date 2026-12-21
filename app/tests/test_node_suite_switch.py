@@ -11,10 +11,10 @@ from app.tests._adapter_src import adapter_source
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, media, users
+    from app import main, web_common, media, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     root = tmp_path / "projects"; root.mkdir()
     monkeypatch.setattr(settings, "projects_root", root)
     monkeypatch.setattr(media, "_DB_PATH", tmp_path / "media.db")

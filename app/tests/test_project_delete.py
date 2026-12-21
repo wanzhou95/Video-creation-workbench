@@ -21,12 +21,12 @@ def _mkproj(root: Path, pid: str, owner: str = ""):
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, users
+    from app import main, web_common, users
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
     users.create_user("alice", "alice-pass", "user")
     users.create_user("bob", "bob-pass", "user")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     root = tmp_path / "projects"
     _mkproj(root, "alice_proj", "alice")
     _mkproj(root, "bob_proj", "bob")

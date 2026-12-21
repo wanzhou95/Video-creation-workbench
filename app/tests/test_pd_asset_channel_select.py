@@ -134,8 +134,9 @@ def test_batch_gen_muse_channel_builds_tasks(tmp_path, monkeypatch):
 
 
 def test_endpoints_paid_gated_and_pass_channel():
-    main = (Path(__file__).resolve().parent.parent / "app" / "main.py") \
-        .read_text(encoding="utf-8")
+    _app = Path(__file__).resolve().parent.parent / "app"
+    main = (_app / "main.py").read_text(encoding="utf-8") + \
+        (_app / "routes_pd.py").read_text(encoding="utf-8")  # 6b1: ④生成路由搬 routes_pd
     seg = main.split('"/api/projects/{pid}/product-drama/assets/generate"')[1][:2600]
     assert "_require_paid" in seg
     # 批量后台 job：通道校验后整批共用 provider/model
@@ -174,8 +175,9 @@ def test_studio_channels_only_seedream_and_muse():
 
 
 def test_backend_rejects_removed_model_in_studio_scene():
-    main = (Path(__file__).resolve().parent.parent / "app" / "main.py") \
-        .read_text(encoding="utf-8")
+    _app = Path(__file__).resolve().parent.parent / "app"
+    main = (_app / "main.py").read_text(encoding="utf-8") + \
+        (_app / "routes_pd.py").read_text(encoding="utf-8")  # 6b1: 通道校验搬 routes_pd
     assert "def _require_studio_image_channel" in main
     assert main.count("scene: str = \"\"") == 2
     seg = main.split('"/api/projects/{pid}/product-drama/assets/generate"')[1][:1200]

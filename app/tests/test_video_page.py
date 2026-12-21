@@ -19,12 +19,12 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, users, video_page
+    from app import main, web_common, users, video_page
     from app.config import settings
     users.create_user("boss", "boss-pass-1", "admin")
     users.create_user("alice", "alice-pass-1", "user")
     users.create_user("bob", "bob-pass-1", "user")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     monkeypatch.setattr(settings, "app_data_dir", tmp_path / "data")
     monkeypatch.setattr(settings, "projects_root", tmp_path / "projects")
     return TestClient(main.app), video_page

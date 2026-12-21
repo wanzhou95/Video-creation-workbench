@@ -54,7 +54,7 @@ def test_engine_cancel_during_chat_blocks_write(tmp_path):
 
 
 def test_run_job_cancel_keeps_written_content_and_backs_up(tmp_path, monkeypatch):
-    from app import main
+    from app import main, web_common
     from app.config import settings
     from app.engine import StageResult
 
@@ -89,7 +89,7 @@ def test_run_job_cancel_keeps_written_content_and_backs_up(tmp_path, monkeypatch
 
 def test_cancel_persists_cancelling_and_force_releases_after_timeout(env):
     import time as _time
-    from app import main
+    from app import main, web_common
     c, proj = env
     key = main._project_lock_key("manju_c")
     assert main._acquire_lock(key, "canceljob2", "segment-prompts", "manju_c") is None
@@ -123,10 +123,10 @@ def test_cancel_persists_cancelling_and_force_releases_after_timeout(env):
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, media, users
+    from app import main, web_common, media, users
     from app.config import settings
     users.create_user("boss3", "boss-pass-3", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     root = tmp_path / "projects"
     root.mkdir()
     monkeypatch.setattr(settings, "projects_root", root)

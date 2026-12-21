@@ -10,10 +10,10 @@ from app.tests._adapter_src import adapter_source
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AIVIDEO_USERS_FILE", str(tmp_path / "users.json"))
-    from app import main, media, users
+    from app import main, web_common, media, users
     from app.config import settings
     users.create_user("boss2", "boss-pass-2", "admin")
-    monkeypatch.setattr(main, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(web_common, "_SESSIONS_FILE", tmp_path / "sessions.json")
     root = tmp_path / "projects"; root.mkdir()
     monkeypatch.setattr(settings, "projects_root", root)
     monkeypatch.setattr(media, "_DB_PATH", tmp_path / "media.db")
@@ -31,7 +31,7 @@ def env(tmp_path, monkeypatch):
 
 def test_muse_suite_stage_creates_text_task_no_llm(env, monkeypatch):
     c, proj = env
-    from app import main
+    from app import main, web_common
     def boom(*a, **k):
         raise AssertionError("Muse 套文本阶段不许调 LLM 引擎")
     monkeypatch.setattr(main, "run_stage", boom)
@@ -116,7 +116,7 @@ def test_root_stage_docs_readable_and_in_node_texts(env):
 
 def test_api_suite_stage_unchanged(env, monkeypatch):
     c, proj = env
-    from app import main
+    from app import main, web_common
     from app.engine import StageResult
     monkeypatch.setattr(main, "run_stage",
                         lambda *a, **k: StageResult(stage=a[2], ok=True, turns=1, target="x"))
