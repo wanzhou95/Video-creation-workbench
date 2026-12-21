@@ -82,5 +82,6 @@ def test_frontend_no_retry_suffix_on_balance():
     assert "const isBalanceErr" in js and "retrySuffix(e.message)" in js
     assert "生成失败：' + e.message + '（可重试）'" not in js
     assert "stopped_reason" in js or "余额不足已停止" in js  # 批量停批进度面板展示
-    main = (APP / "main.py").read_text(encoding="utf-8")
+    main = (APP / "main.py").read_text(encoding="utf-8") + \
+        (APP / "routes_pd.py").read_text(encoding="utf-8")  # 6b1: ④批量停批搬 routes_pd
     assert 'stopped_reason="balance"' in main  # 段批量停批

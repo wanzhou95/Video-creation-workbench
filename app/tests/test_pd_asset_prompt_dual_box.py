@@ -209,8 +209,9 @@ def test_frontend_dual_box_wiring():
                   "data-pd-asset-prompt", "已手动修改", "恢复汇总",
                   "prompt-manual", "bindAssetPromptCards"):
         assert token in adapter, token
-    main = (Path(__file__).resolve().parent.parent / "app" /
-            "main.py").read_text(encoding="utf-8")
+    _app = Path(__file__).resolve().parent.parent / "app"
+    main = (_app / "main.py").read_text(encoding="utf-8") + \
+        (_app / "routes_pd.py").read_text(encoding="utf-8")  # 6b1: prompt-manual 搬 routes_pd
     assert "assets/prompt-manual" in main
     assert "prompt_variable_overrides" in main
 

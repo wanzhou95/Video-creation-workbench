@@ -206,8 +206,21 @@ EXPECTED = [
 ]
 
 
+def _flatten(routes):
+    # 6b1 起 include_router 在 app.routes 留 _IncludedRouter 占位，展开其子路由
+    # 后与搬运前快照逐条比对（path+methods+注册顺序不变）。
+    out = []
+    for r in routes:
+        sub = getattr(r, "original_router", None)
+        if sub is not None:
+            out.extend(_flatten(sub.routes))
+        else:
+            out.append(r)
+    return out
+
+
 def test_route_table_snapshot_and_mount_last():
     actual = [(tuple(sorted(getattr(r, "methods", []) or [])),
-               getattr(r, "path", "")) for r in main.app.routes]
+               getattr(r, "path", "")) for r in _flatten(main.app.routes)]
     assert actual == EXPECTED
     assert main.app.routes[-1].path == ""  # StaticFiles mount 最后注册
