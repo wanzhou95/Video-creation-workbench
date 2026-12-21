@@ -7,7 +7,7 @@ ffprobe 读时长（冷 11.3s）。方案1 列表只读配置卡片字段；方�
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import main, pd_auto, web_common, product_drama
+from app import main, pd_assets, pd_auto, pd_video, web_common, product_drama  # 拆分7a patch目标直引
 from app.project import Project
 
 SEG = ("## 段 1｜场 1｜街道 · 开场\n\n"
@@ -32,8 +32,8 @@ def test_light_meta_skips_heavy_status(tmp_path, monkeypatch):
     p = _proj(tmp_path)
     def boom(*a, **k):
         raise AssertionError("列表轻量模式不应跑重状态计算")
-    monkeypatch.setattr(product_drama, "segments_status", boom)
-    monkeypatch.setattr(product_drama, "assets_status", boom)
+    monkeypatch.setattr(pd_video, "segments_status", boom)  # 拆分7a：调用方已直引
+    monkeypatch.setattr(pd_assets, "assets_status", boom)  # 拆分7a：调用方已直引
     monkeypatch.setattr(web_common, "_pd_step_state", boom)
     m = main._meta(p, light=True)
     # 卡片字段齐全（列表/换项目弹窗实际用的）
@@ -49,7 +49,7 @@ def test_step5_done_lightweight(tmp_path, monkeypatch):
     p = _proj(tmp_path)
     def boom(*a, **k):
         raise AssertionError("⑤完成判定不应跑 segments_status/ffprobe")
-    monkeypatch.setattr(product_drama, "segments_status", boom)
+    monkeypatch.setattr(pd_video, "segments_status", boom)  # 拆分7a：调用方已直引
     assert pd_auto.step_done(p, "EP001", 5) is False
     # 登记选定版 + 成片文件 + 拼接成片齐 → 完成
     film = p.root / "剧集/EP001/制作成果/段视频/SEG-01_v1.mp4"

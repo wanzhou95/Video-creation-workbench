@@ -16,7 +16,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import product_drama
+from . import pd_video  # 拆分7a：原经product_drama转发改直引
 from .config import settings
 from .project import Project
 
@@ -24,7 +24,7 @@ _LOCK = threading.Lock()
 ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
 MODES = ("text_to_video", "first_frame", "first_last_frame", "reference_image")
 
-# 创作页模型注册表：付费三家复用 product_drama.VIDEO_MODELS，H3/Muse 单列。
+# 创作页模型注册表：付费三家复用 pd_video.VIDEO_MODELS，H3/Muse 单列。
 CREATE_MODELS: dict[str, dict] = {
     "muse": {"label": "Muse · ¥0 半自动", "provider": "muse",
              "duration_min": 4, "duration_max": 15, "ref_image_max": 10,
@@ -37,7 +37,7 @@ CREATE_MODELS: dict[str, dict] = {
                    "price_per_second": {}, "price_estimated": False},
 }
 for _k in ("wan3", "happywan", "seedance", "seedance-2.5"):
-    _s = product_drama.VIDEO_MODELS[_k]
+    _s = pd_video.VIDEO_MODELS[_k]
     CREATE_MODELS[_k] = {
         "label": _s["label"], "provider": _s["provider"],
         "duration_min": _s["duration_min"], "duration_max": _s["duration_max"],
@@ -165,9 +165,9 @@ def validate(*, prompt: str, model: str, mode: str, duration: float,
         raise ValueError(f"{spec['label']} 不支持该模式（仅文生/首帧），请换模型或改模式")
     if aspect not in ASPECTS:
         raise ValueError(f"不支持的比例: {aspect}")
-    if model == "seedance-2.5" and aspect not in product_drama.CIYUAN_ASPECTS:
+    if model == "seedance-2.5" and aspect not in pd_video.CIYUAN_ASPECTS:
         raise ValueError(f"Seedance 2.5（Ciyuan）不支持比例 {aspect}"
-                         f"（可用: {'/'.join(product_drama.CIYUAN_ASPECTS)}）")
+                         f"（可用: {'/'.join(pd_video.CIYUAN_ASPECTS)}）")
     res = (resolution or spec.get("default_resolution") or "720P").upper()
     if res not in spec["resolutions"]:
         raise ValueError(f"{spec['label']} 不支持分辨率 {resolution}（可用: {spec['resolutions']}）")
@@ -495,14 +495,14 @@ def run_paid(rec: dict, client=None) -> str:
     client = client or httpx.Client(timeout=120)
     roles = {"first_frame": ["first_frame"], "first_last_frame": ["first_frame", "last_frame"]}
     role_list = roles.get(rec["mode"]) or ["reference_image"] * len(image_paths)
-    spec = product_drama.model_spec(rec["model"])
+    spec = pd_video.model_spec(rec["model"])
     if spec["provider"] == "dashscope":
-        payload = product_drama.dashscope_payload(
+        payload = pd_video.dashscope_payload(
             rec["model"], _effective_prompt(rec), image_paths, duration=rec["duration"],
             ratio=rec["aspect"], resolution=rec["resolution"])
         for item, role in zip(payload["input"]["media"], role_list):
             item["type"] = role
-        host = product_drama.dashscope_host()
+        host = pd_video.dashscope_host()
         headers = {"Authorization": f"Bearer {settings.dashscope_api_key}",
                    "Content-Type": "application/json", "X-DashScope-Async": "enable"}
         r = client.post(f"{host}/api/v1/services/aigc/video-generation/video-synthesis",
@@ -511,7 +511,7 @@ def run_paid(rec: dict, client=None) -> str:
         task_id = (r.json().get("output") or {}).get("task_id")
         if not task_id:
             raise ValueError(f"百炼未返回 task_id: {r.text[:300]}")
-        product_drama._poll_and_download(
+        pd_video._poll_and_download(
             client, poll_url=f"{host}/api/v1/tasks/{task_id}", headers=headers, out=out,
             extract_url=lambda d: ((d.get("output") or {}).get("task_status"),
                                    (d.get("output") or {}).get("video_url")))
@@ -519,12 +519,12 @@ def run_paid(rec: dict, client=None) -> str:
         first = image_paths[0] if rec["mode"] in ("first_frame", "first_last_frame") else None
         last = image_paths[1] if rec["mode"] == "first_last_frame" and len(image_paths) > 1 else None
         refs = image_paths if rec["mode"] == "reference_image" else []
-        payload = product_drama.ciyuan_payload(
+        payload = pd_video.ciyuan_payload(
             _effective_prompt(rec), refs, duration=rec["duration"], ratio=rec["aspect"],
             resolution=rec["resolution"], first_frame=first, last_frame=last)
-        product_drama.run_ciyuan_video(client, payload, out)
+        pd_video.run_ciyuan_video(client, payload, out)
     else:
-        payload = product_drama.seedance_payload(
+        payload = pd_video.seedance_payload(
             rec["model"], _effective_prompt(rec), image_paths, duration=rec["duration"],
             ratio=rec["aspect"], resolution=rec["resolution"])
         for item, role in zip(payload["content"][1:], role_list):
@@ -539,7 +539,7 @@ def run_paid(rec: dict, client=None) -> str:
         task_id = r.json().get("id")
         if not task_id:
             raise ValueError(f"方舟未返回任务 id: {r.text[:300]}")
-        product_drama._poll_and_download(
+        pd_video._poll_and_download(
             client, poll_url=f"{base}/contents/generations/tasks/{task_id}",
             headers=headers, out=out,
             extract_url=lambda d: (d.get("status"),

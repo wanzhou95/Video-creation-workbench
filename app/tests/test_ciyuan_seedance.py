@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from app import create_video as cv
+from app import pd_video  # 拆分7a patch目标直引
 from app import product_drama as pd
 from app.config import settings
 from app.tests._adapter_src import adapter_source
@@ -109,7 +110,7 @@ class _MockCiyuan:
 def test_run_ciyuan_video_mock(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key-not-real")
     monkeypatch.setattr(settings, "ciyuanart_base_url", "https://ciyuanart.im/v1")
-    monkeypatch.setattr(pd.time, "sleep", lambda s: None)
+    monkeypatch.setattr(pd_video.time, "sleep", lambda s: None)  # 拆分7a直引
     client = _MockCiyuan()
     out = tmp_path / "out.mp4"
     res = pd.run_ciyuan_video(client, {"model": "RXMF-seedance2.5-flash",
@@ -127,7 +128,7 @@ def test_run_ciyuan_video_mock(tmp_path, monkeypatch):
 
 def test_run_ciyuan_video_failed_polls_to_refund(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "ciyuanart_api_key", "test-key-not-real")
-    monkeypatch.setattr(pd.time, "sleep", lambda s: None)
+    monkeypatch.setattr(pd_video.time, "sleep", lambda s: None)  # 拆分7a直引
     client = _MockCiyuan(final="failed")
     with pytest.raises(ValueError, match="失败"):
         pd.run_ciyuan_video(client, {"model": "RXMF-seedance2.5-flash",

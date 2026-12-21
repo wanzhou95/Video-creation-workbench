@@ -6,11 +6,11 @@
 create_segment_muse_task，创作页与 /video 共用）、段版本登记
 （_SEG_REGISTRY_LOCK/_ACTUAL_SEC_CACHE 单例随段搬，转发层 re-export
 同一对象）、选版、segments_status（含保留段 orphan 状态层）、下载
-命名/批量下载 zip/拼接。残余 IO 助手 asset_home/load_segments/
-resolve_asset_path 与 _apply_segment_prompt_override 回引保留函数内
-延迟 import 防循环；顶层 import pd_duration/pd_segments/pd_script/
-pd_assets 单向无循环。product_drama.py 保留转发层 re-export 本模块
-全部名字，调用方零改动；main/pd_auto 经模块属性访问
+命名/批量下载 zip/拼接。IO 助手已归 pd_common（7b）顶层直引；
+_apply_segment_prompt_override 已归 pd_doc_edit（7b），回引保留
+函数内延迟直引防循环；顶层 import pd_duration/pd_segments/
+pd_script/pd_assets/pd_common 单向无循环。product_drama.py 保留
+转发层 re-export 本模块全部名字供测试，7c 删除；main/pd_auto 经模块属性访问
 run/resume_segment_api/segments_status/splice_segments，monkeypatch
 转发层仍有效；run_ciyuan_video/poll_ciyuan_video 为本模块内部裸名
 调用，测试 patch 目标须指本模块。
@@ -33,6 +33,7 @@ from . import provider_errors, video_concurrency
 from .pd_assets import (
     asset_skip_files, assets_status, auto_repair_deterministic, optional_mounts,
 )
+from .pd_common import asset_home, load_segments, resolve_asset_path
 from .pd_duration import (
     _duration_block_reason, _duration_range_block_reason,
     effective_target_seconds, platform_seconds,
@@ -295,7 +296,6 @@ def segments_selected_done(p, ep: str = "EP001") -> bool:
     """⑤段是否全部选定（轻量判定）：只查段版本登记 selected 对应
     成片文件存在，不跑 segments_status（逐版本 ffprobe 读时长）。
     列表/步骤条/自动化完成判定用它；段卡详情仍走 segments_status。"""
-    from .product_drama import load_segments  # 延迟 import 回引残余 IO 助手（拆分第5a步）
     parsed = load_segments(p.root, ep)
     segs = parsed["segments"]
     if not segs:
@@ -345,8 +345,6 @@ def mount_text_description(seg: dict, ref: dict) -> dict:
 def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                     resolution: str | None = None) -> dict:
     """段卡片数据源：提示词/按序图片/缺图/版本/选版/单段与总价预览。"""
-    from .product_drama import (  # 延迟 import 回引残余 IO 助手（拆分第5a/5b步）
-        asset_home, load_segments, resolve_asset_path)
     _auto = auto_repair_deterministic(p, ep)
     cfg = p.product_drama() or {}
     model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
@@ -1103,7 +1101,7 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     """API 套单段生成（调用方已过 confirm 门禁）：提交→轮询→下载→登记版本。"""
     import httpx
     from . import media, nodes
-    from .product_drama import _apply_segment_prompt_override  # 延迟 import 回引残余（拆分第5b步）
+    from .pd_doc_edit import _apply_segment_prompt_override  # 延迟直引防循环（pd_doc_edit 顶层引本模块）
     from .config import settings
     # 商品短剧只留 Seedance 2.5 480P：旧模型/720P 提交拦截不扣费
     # （resume_segment_api 恢复已提交旧任务不受此限）
@@ -1428,7 +1426,7 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
                              prompt_override=None) -> dict:
     """Muse 套单段：建视频任务进队列（巡检生成回写，≤6 段/批由巡检控制）。"""
     from . import nodes
-    from .product_drama import _apply_segment_prompt_override  # 延迟 import 回引残余（拆分第5b步）
+    from .pd_doc_edit import _apply_segment_prompt_override  # 延迟直引防循环（pd_doc_edit 顶层引本模块）
     status = segments_status(p, ep)
     seg = next((s for s in status["segments"] if s["index"] == index), None)
     if not seg:

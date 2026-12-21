@@ -28,7 +28,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import create_video, product_drama, provider_errors, video_concurrency
+from . import create_video, pd_segments, pd_video, provider_errors, video_concurrency  # 拆分7a直引
 from .config import settings
 
 _LOCK = threading.Lock()
@@ -380,10 +380,10 @@ def preview(user: dict, pid: str, *, prompt: str, model: str,
     aspect = aspect or meta.get("aspect") or "9:16"
     if aspect not in ASPECTS:
         raise ValueError(f"不支持的比例: {aspect}")
-    if aspect not in product_drama.CIYUAN_ASPECTS:
+    if aspect not in pd_video.CIYUAN_ASPECTS:
         raise ValueError(f"Seedance 2.5（Ciyuan）不支持比例 {aspect}"
-                         f"（可用: {'/'.join(product_drama.CIYUAN_ASPECTS)}）")
-    res = (resolution or product_drama.default_resolution(model)).upper()
+                         f"（可用: {'/'.join(pd_video.CIYUAN_ASPECTS)}）")
+    res = (resolution or pd_video.default_resolution(model)).upper()
     if res not in spec["resolutions"]:
         raise ValueError(f"{spec['label']} 不支持分辨率 {resolution}"
                          f"（可用: {spec['resolutions']}）")
@@ -399,7 +399,7 @@ def preview(user: dict, pid: str, *, prompt: str, model: str,
                         f"{spec['ref_image_max']} 张，超出的不传入: "
                         + "、".join(refs[spec["ref_image_max"]:]))
         refs = refs[:spec["ref_image_max"]]
-    price = product_drama.segment_price(model, dur, res)
+    price = pd_video.segment_price(model, dur, res)
     unit, cost, estimated = (price["unit_price_per_second"],
                              price["cost"], price["estimated"])
     ready, hint = create_video._ready(model)
@@ -514,10 +514,10 @@ def batch_parse(user: dict, pid: str, *, text: str, model: str = MODEL,
                 resolution: str = "", aspect: str = "") -> dict:
     """整份段提示词自动拆段（复用③解析器，含纯文本格式）→ 逐段建草稿。"""
     get_project(user, pid)
-    parsed = product_drama.parse_segment_prompts(text or "")
+    parsed = pd_segments.parse_segment_prompts(text or "")
     if not parsed["segments"]:
         raise ValueError("解析不到段落：" + (parsed.get("diagnosis") or "") +
-                         "（" + product_drama.SEGMENT_FORMAT_HINT + "）")
+                         "（" + pd_segments.SEGMENT_FORMAT_HINT + "）")
     created, errors = [], []
     for s in parsed["segments"]:
         prompt = s["prompt"]
@@ -678,14 +678,14 @@ def _run_paid(pid: str, seg: dict, out: Path, client=None) -> None:
         return
     import httpx
     client = client or httpx.Client(timeout=120)
-    spec = product_drama.model_spec(model)
+    spec = pd_video.model_spec(model)
     if spec["provider"] == "dashscope":
         if not settings.wan3_configured:
             raise ValueError("DASHSCOPE_API_KEY 未配置（填 app/.env 后重启）")
-        payload = product_drama.dashscope_payload(
+        payload = pd_video.dashscope_payload(
             model, seg["prompt"], image_paths, duration=seg["duration"],
             ratio=seg["aspect"], resolution=seg["resolution"])
-        host = product_drama.dashscope_host()
+        host = pd_video.dashscope_host()
         headers = {"Authorization": f"Bearer {settings.dashscope_api_key}",
                    "Content-Type": "application/json",
                    "X-DashScope-Async": "enable"}
@@ -702,21 +702,21 @@ def _run_paid(pid: str, seg: dict, out: Path, client=None) -> None:
             raise ValueError(f"百炼未返回 task_id: {r.text[:300]}")
         cb(phase="polling", provider_task_id=task_id,
            provider_status="queued")
-        product_drama._poll_and_download(
+        pd_video._poll_and_download(
             client, poll_url=f"{host}/api/v1/tasks/{task_id}",
             headers=headers, out=out,
             extract_url=lambda d: ((d.get("output") or {}).get("task_status"),
                                    (d.get("output") or {}).get("video_url")),
             provider="百炼", progress_cb=cb, provider_task_id=task_id)
     elif spec["provider"] == "ciyuan":
-        payload = product_drama.ciyuan_payload(
+        payload = pd_video.ciyuan_payload(
             seg["prompt"], image_paths, duration=seg["duration"],
             ratio=seg["aspect"], resolution=seg["resolution"])
-        product_drama.run_ciyuan_video(client, payload, out, progress_cb=cb)
+        pd_video.run_ciyuan_video(client, payload, out, progress_cb=cb)
     else:  # ark Seedance 2.0
         if not settings.ark_api_key:
             raise ValueError("ARK_API_KEY 未配置（填 app/.env 后重启）")
-        payload = product_drama.seedance_payload(
+        payload = pd_video.seedance_payload(
             model, seg["prompt"], image_paths, duration=seg["duration"],
             ratio=seg["aspect"], resolution=seg["resolution"])
         if settings.seedance_model:
@@ -736,7 +736,7 @@ def _run_paid(pid: str, seg: dict, out: Path, client=None) -> None:
             raise ValueError(f"方舟未返回任务 id: {r.text[:300]}")
         cb(phase="polling", provider_task_id=task_id,
            provider_status="queued")
-        product_drama._poll_and_download(
+        pd_video._poll_and_download(
             client, poll_url=f"{base}/contents/generations/tasks/{task_id}",
             headers=headers, out=out,
             extract_url=lambda d: (d.get("status"),
@@ -753,13 +753,13 @@ def _resume_paid(pid: str, seg: dict, out: Path, client=None) -> None:
     cb(phase="recovering", provider_status="恢复轮询中")
     import httpx
     client = client or httpx.Client(timeout=120)
-    spec = product_drama.model_spec(model)
+    spec = pd_video.model_spec(model)
     if spec["provider"] == "ciyuan":
-        product_drama.poll_ciyuan_video(client, task_id, out, progress_cb=cb)
+        pd_video.poll_ciyuan_video(client, task_id, out, progress_cb=cb)
     elif spec["provider"] == "dashscope":
         headers = {"Authorization": f"Bearer {settings.dashscope_api_key}"}
-        product_drama._poll_and_download(
-            client, poll_url=f"{product_drama.dashscope_host()}"
+        pd_video._poll_and_download(
+            client, poll_url=f"{pd_video.dashscope_host()}"
                              f"/api/v1/tasks/{task_id}",
             headers=headers, out=out,
             extract_url=lambda d: ((d.get("output") or {}).get("task_status"),
@@ -768,7 +768,7 @@ def _resume_paid(pid: str, seg: dict, out: Path, client=None) -> None:
     elif spec["provider"] == "ark":
         headers = {"Authorization": f"Bearer {settings.ark_api_key}"}
         base = settings.ark_base_url.rstrip("/")
-        product_drama._poll_and_download(
+        pd_video._poll_and_download(
             client, poll_url=f"{base}/contents/generations/tasks/{task_id}",
             headers=headers, out=out,
             extract_url=lambda d: (d.get("status"),

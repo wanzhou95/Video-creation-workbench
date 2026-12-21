@@ -852,14 +852,14 @@ def _stage_inputs(p: Project, ep: str, stage: str) -> list[dict]:
 
 
 def _product_drama_brief(p: Project, stage: str) -> str:
-    from . import product_drama as pd
+    from . import pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
     try:
         cfg = p.product_drama() or {}
     except Exception:  # noqa: BLE001 配置异常不阻断建任务
         cfg = {}
     orig_f = p.ep_dir("EP001") / "原剧本.md"
-    return pd.product_brief(
-        cfg, stage, pd.load_script_text(p.root, "EP001"),
+    return pd_script.product_brief(
+        cfg, stage, pd_segments.load_script_text(p.root, "EP001"),
         orig_text=(orig_f.read_text(encoding="utf-8", errors="replace")
                    if orig_f.is_file() else None))
 
@@ -1014,7 +1014,7 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
             # Muse 回写确认同口径完整性闸门：正文覆盖不足、②时长
             # 实测偏差>10%/页眉自报不一致/关键剧情点缺失不得确认
             # 标完成（付费套引擎同口径，山珍海味888s页眉自报660）
-            from . import product_drama as _pd2
+            from . import pd_duration, pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
             _cfg2 = p.product_drama() or {}
             if _cfg2:
                 _orig_f = p.ep_dir(ep) / "原剧本.md"
@@ -1022,28 +1022,29 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
                                            errors="replace")
                          if stage == "product-implant"
                          and _orig_f.is_file() else None)
-                _tgt = float(_pd2.effective_target_seconds(
-                    _cfg2, _orig or _pd2.load_script_text(
+                _tgt = float(pd_duration.effective_target_seconds(
+                    _cfg2, _orig or pd_segments.load_script_text(
                         p.root, ep))["seconds"])
                 _text2 = f.read_text(encoding="utf-8", errors="replace")
-                _errs2 = _pd2.script_structure_errors(
+                _errs2 = pd_script.script_structure_errors(
                     _text2, _tgt, orig_text=_orig,
                     enforce_duration=(stage == "product-implant"))
                 errs = errs + _errs2
                 if stage == "product-implant" and not _errs2 and not errs:
                     # 达标后页眉由系统实测生成再确认
-                    _new2, _rep2 = _pd2.apply_system_duration_header(
+                    _new2, _rep2 = pd_script.apply_system_duration_header(
                         _text2, _tgt, _orig)
                     if _new2 != _text2:
                         f.write_text(_new2, encoding="utf-8")
         if stage == "segment-prompts":
-            from . import product_drama as _pd
+            from . import pd_common as _pd  # 拆分7b直引 IO 助手
+            from . import pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
             _model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
             # Muse 回写确认前同生成闭环：超限拆分/乱序排序/上传
             # 去重确定性修复后才校验（台词不变才写回，旧版备份）；
             # 单段5–28s恒严格，续写也不放行29/30s段
             _text = f.read_text(encoding="utf-8", errors="replace")
-            _fixed, _plan = _pd.repair_segment_format_text(
+            _fixed, _plan = pd_segments.repair_segment_format_text(
                 _text, renumber=False)
             if _plan["changed"] and not _plan["blocked"] and (
                     _plan["splits"] or _plan["order_sorted"]
@@ -1051,14 +1052,14 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
                 _pd._backup_doc_version(p, f)
                 f.write_text(_fixed, encoding="utf-8")
                 _text = _fixed
-            _parsed = _pd.parse_segment_prompts(_text)
-            _chars = _pd.load_character_table(p.root, ep)["characters"]
+            _parsed = pd_segments.parse_segment_prompts(_text)
+            _chars = pd_script.load_character_table(p.root, ep)["characters"]
             _strict = not (instr or "").lstrip().startswith("续写补齐")
-            errs = errs + _pd.validate_segments(
+            errs = errs + pd_segments.validate_segments(
                 _parsed, _model, require_mounts=_strict,
                 require_segment_negative=_strict,
                 strict_duration_range=True, characters=_chars,
-                script_text=_pd.load_script_text(p.root, ep))
+                script_text=pd_segments.load_script_text(p.root, ep))
         if errs:
             raise NodeError("checker 软门禁未通过，修正回写后再确认：" + "；".join(errs))
         return

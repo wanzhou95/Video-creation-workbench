@@ -28,7 +28,7 @@ SEGMENT_DURATION_MAX = 28.0
 
 def segment_duration_range(model: str) -> tuple[float, float]:
     """新生成单段时长范围：5–28 秒与模型 API 范围取交集。"""
-    from .product_drama import model_spec  # 延迟 import 防循环（拆分第1步）
+    from .pd_video import model_spec  # 延迟 import 防循环（拆分7a直引）
     spec = model_spec(model)
     return (max(SEGMENT_DURATION_MIN, float(spec["duration_min"])),
             min(SEGMENT_DURATION_MAX, float(spec["duration_max"])))
@@ -73,7 +73,7 @@ def platform_seconds(model: str, duration: float) -> float:
     14.5→15.04s，2026-12-16 两段真任务）；用户定口径小数一律向上
     取整作为生成与计费秒（13.5→14），提交 seconds 同步取整，
     不再出现标 13.5 生成 15 的错位。百炼/方舟 payload int(round)。"""
-    from .product_drama import model_spec  # 延迟 import 防循环（拆分第1步）
+    from .pd_video import model_spec  # 延迟 import 防循环（拆分7a直引）
     spec = model_spec(model)
     d = float(duration or 0)
     if spec["provider"] == "ciyuan":
@@ -307,7 +307,7 @@ def effective_target_seconds(cfg: dict, script_text: str | None = None) -> dict:
     target_seconds_manual=True 的明确填写才覆盖。灵感原创未填用
     系统默认约10分钟。
     """
-    from .product_drama import extract_script_dialogues  # 延迟 import 防循环（拆分第1步）
+    from .pd_segments import extract_script_dialogues  # 延迟 import 防循环（拆分7a直引）
     cfg = cfg or {}
     manual = float(cfg.get("target_seconds") or 0)
     has_manual = manual > 0 and cfg.get("target_seconds_manual") is True
@@ -388,7 +388,7 @@ def script_scene_blocks(text: str) -> list[dict]:
     台词说话时长×1.2动作反应)；无段落无跨度时台词×1.35。
     台词说话时长 = Σ(字数/情绪语速 + 句末停顿0.3s)。
     """
-    from .product_drama import extract_script_dialogues  # 延迟 import 防循环（拆分第1步）
+    from .pd_segments import extract_script_dialogues  # 延迟 import 防循环（拆分7a直引）
     text = text or ""
     heads = list(_SCENE_HEAD_FULL.finditer(text))
     out = []

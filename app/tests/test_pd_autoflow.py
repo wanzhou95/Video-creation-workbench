@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import pd_auto
+from app import pd_assets, pd_auto, pd_video  # 拆分7a patch目标直引
 from app import product_drama as pd
 from app.project import Project
 from tests.test_product_drama_segments import DOC
@@ -105,7 +105,7 @@ def test_run_to_assets_only(tmp_path, monkeypatch):
         for a in pd.assets_status(p_, ep)["assets"]:
             (home / a["file"]).write_bytes(b"fake")
         return {"suite": suite, "results": [], "remaining_missing": []}
-    monkeypatch.setattr(pd_auto.pd, "generate_assets", fake_assets)
+    monkeypatch.setattr(pd_assets, "generate_assets", fake_assets)  # 拆分7a：pd_auto已直引
     pd_auto.start(p, "EP001", 4, confirm=True)
     st = _wait(p)
     assert st["status"] == "done", st
@@ -135,14 +135,14 @@ def test_run_to_video_with_splice_and_skip_done(tmp_path, monkeypatch):
         out.write_bytes(b"mp4fake")
         pd.register_segment_version(p_, ep, index, out, model=model, cost=1.0)
         return {"index": index, "path": out.relative_to(p_.root).as_posix()}
-    monkeypatch.setattr(pd_auto.pd, "run_segment_api", fake_seg)
+    monkeypatch.setattr(pd_video, "run_segment_api", fake_seg)  # 拆分7a：pd_auto已直引
 
     def fake_splice(p_, ep="EP001", runner=None):
         out = pd_auto.splice_path(p_, ep)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"final")
         return {"path": out.relative_to(p_.root).as_posix(), "segments": 2, "size": 5}
-    monkeypatch.setattr(pd_auto.pd, "splice_segments", fake_splice)
+    monkeypatch.setattr(pd_video, "splice_segments", fake_splice)  # 拆分7a：pd_auto已直引
     pd_auto.start(p, "EP001", 5, confirm=True)
     st = _wait(p)
     assert st["status"] == "done", st
@@ -234,7 +234,7 @@ def test_stale_steps_regenerate_not_skip(tmp_path, monkeypatch):
     def fake_assets(p_, ep, suite=None, confirm=False, files=None, force=False):
         asset_forces.append(force)
         return {"suite": suite, "results": [], "remaining_missing": []}
-    monkeypatch.setattr(pd_auto.pd, "generate_assets", fake_assets)
+    monkeypatch.setattr(pd_assets, "generate_assets", fake_assets)  # 拆分7a：pd_auto已直引
     pd_auto.start(p, "EP001", 4, confirm=True)
     st = _wait(p)
     assert st["status"] == "done", st

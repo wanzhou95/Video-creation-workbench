@@ -3,9 +3,10 @@
 段提示词解析、资产类别判定、出镜必挂核对与一键补挂、占位清理、
 台词提取/覆盖、段规划与批次计划校验、语速/重复/完整性校验、
 格式修复与段头同步。顶层 import hashlib/re/shutil/Path 与
-pd_duration 16 名（无循环）；ref_limits/model_spec 与文件 IO 助手
-回引保留函数内延迟 import 防循环，待第 4/5 步归位后改直引。
-product_drama.py 保留转发层 re-export 全部名字，调用方零改动。
+pd_duration 与 pd_common（7b 文件 IO 助手）顶层直引无循环；
+segment_format_block 7b 随簇并入本模块，其 pd_video 依赖
+（UNIVERSAL_NEGATIVE/model_spec/ref_limits）函数内延迟直引防循环。
+product_drama.py 保留转发层 re-export 全部名字供测试，7c 删除。
 """
 from __future__ import annotations
 
@@ -14,8 +15,9 @@ import re
 import shutil
 from pathlib import Path
 
+from .pd_common import _backup_doc_version, _check_doc_mtime, _prompts_path
 from .pd_duration import (
-    DURATION_MISMATCH_TOLERANCE, SEGMENT_DEFAULT_SECONDS, SEGMENT_DURATION_MAX,
+    DEFAULT_TARGET_SECONDS, DURATION_MISMATCH_TOLERANCE, SEGMENT_DEFAULT_SECONDS, SEGMENT_DURATION_MAX,
     SEGMENT_DURATION_MIN, SPEECH_RATES, _HEADER_PLACEHOLDER_RANGE,
     _HEADER_RANGE_TOKEN, _fmt_header_clock, _header_clock_parts,
     _line_speech_seconds, dialogue_emotion, duration_mismatch_report,
@@ -590,7 +592,7 @@ def segment_mount_report(parsed: dict, characters: dict | None = None,
     返回逐段 missing/over_limit 与汇总清单。旧文档只报告不阻断，
     是否拦截由调用方按新生成/⑤提交口径决定。
     """
-    from .product_drama import ref_limits  # 延迟import防循环：模型注册表留 product_drama
+    from .pd_video import ref_limits  # 延迟import防循环（拆分7a直引）
     from . import pd_looks as _looks
     limits = ref_limits(model)
     segs = parsed.get("segments") or []
@@ -780,7 +782,7 @@ def fix_segment_mounts(p, ep: str = "EP001",
     上传素材清单并补引用句；错造型换成正确造型资产。旧版先备份
     历史/；超 10 张上限的低优先级项不补、列入取舍清单明示；
     资产全片无先例（不知文件名）的不编造、列入 skipped。"""
-    from .product_drama import _backup_doc_version, _prompts_path, load_character_table  # 延迟import防循环：IO助手待第4/5步归位
+    from .pd_script import load_character_table  # 延迟import防循环（拆分7a直引）
     cfg = p.product_drama() or {}
     model = "seedance-2.5"  # 商品短剧固定，旧 target 回退
 
@@ -911,7 +913,6 @@ def strip_placeholder_lines(text: str) -> tuple[str, int]:
 def cleanup_placeholder_doc(p, ep: str, filename: str) -> dict:
     """①②文档占位行自动清理：旧版备份到 历史/，只删占位行、
     正文原样保留。无占位时不写文件。"""
-    from .product_drama import _backup_doc_version  # 延迟import防循环：IO助手待后续归位
     f = p.ep_dir(ep) / filename
     if not f.is_file():
         return {"placeholder_removed": 0, "backup": ""}
@@ -1898,7 +1899,6 @@ def cleanup_duplicate_segments(p, ep: str = "EP001",
                                expected_mtime: int | None = None) -> dict:
     """一键清理③重复段/占位行（页面确认后调用）：旧版备份到 历史/，
     每段号保留最新完整版。无重复无占位时明确报错不写文件。"""
-    from .product_drama import _backup_doc_version, _check_doc_mtime, _prompts_path  # 延迟import防循环（第4/5步归位后改直引）
     f = _prompts_path(p.root, ep)
     if not f.is_file():
         raise ValueError("还没有视频提示词.md，无可清理")
@@ -1933,7 +1933,7 @@ def validate_segments(parsed: dict, model: str = "wan3", *,
     超限（图片≤10/视频≤5/音频≤5 与模型上限取交集）恒报错：
     ③生成时就限制，⑤提交前拦截，不等接口报错。
     """
-    from .product_drama import model_spec, ref_limits  # 延迟import防循环（模型注册表留product_drama）
+    from .pd_video import model_spec, ref_limits  # 延迟import防循环（拆分7a直引）
     spec = model_spec(model)
     errors: list[str] = []
     segs = parsed.get("segments") or []
@@ -2901,10 +2901,10 @@ def repair_segment_format(p, ep: str = "EP001", *, confirm: bool = False,
     段数/每段秒数/台词覆盖/总时长/段号映射/受影响选定版，不写盘
     不计费）；confirm=True 备份旧③+旧段版本.json 后写回并迁移
     版本登记（被拆段登记解除、视频文件保留）。"""
-    from .product_drama import (  # 延迟import防循环（第4/5步归位后改直引）
-        _SEG_REGISTRY_LOCK, _backup_doc_version, _check_doc_mtime,
-        _load_seg_registry, _prompts_path, _save_seg_registry,
-        _seg_registry_path, load_character_table)
+    from .pd_script import load_character_table  # 延迟import防循环（拆分7a直引）
+    from .pd_video import (  # 拆分7a直引
+        _SEG_REGISTRY_LOCK, _load_seg_registry, _save_seg_registry,
+        _seg_registry_path)
     f = _prompts_path(p.root, ep)
     if not f.is_file():
         raise ValueError("还没有视频提示词.md，无可修复")
@@ -3110,7 +3110,6 @@ def sync_segment_durations(p, ep: str = "EP001", *, confirm: bool = False,
     """一键同步段头：confirm=False 只预览（改动段数/总时长变化/
     拆段拦截清单，不写盘不计费）；confirm=True 备份旧版到历史/
     后写回（与③其它编辑一致），正文台词不动。"""
-    from .product_drama import _backup_doc_version, _check_doc_mtime, _prompts_path  # 延迟import防循环（第4/5步归位后改直引）
     f = _prompts_path(p.root, ep)
     if not f.is_file():
         raise ValueError("还没有视频提示词.md，无可同步")
@@ -3130,3 +3129,100 @@ def sync_segment_durations(p, ep: str = "EP001", *, confirm: bool = False,
     f.write_text(new_text, encoding="utf-8")
     plan["mtime"] = int(f.stat().st_mtime)
     return plan
+
+
+# ------------------------------------------------------------ ③ 段格式块（7b 自 product_drama 搬入）
+def segment_format_block(model: str, target_seconds: float = DEFAULT_TARGET_SECONDS) -> str:
+    """③段提示词生成硬格式（两套共用注入；按目标模型渲染引用词/上限/段长）。"""
+    from .pd_video import UNIVERSAL_NEGATIVE, model_spec, ref_limits  # 延迟直引防循环（pd_video 顶层引本模块）
+    spec = model_spec(model)
+    plan = plan_segments(target_seconds, model)
+    limits = ref_limits(model)
+    word = spec["ref_word"]
+    upload_example = (
+        f"**上传素材**：{word} 1 = `s1_<场景名>.jpg`（场景首帧；H3 只支持首帧驱动，"
+        "每段只挂这一张，人物/产品靠提示词文字描述一致性）"
+        if model == "h3" else
+        f"**上传素材**：{word} 1 = `s1_<场景名>.jpg`（场景首帧）、"
+        f"{word} 2 = `01_<人物名>_前期.jpg`（<人物名>前期人物图，三视图+人脸同图）")
+    return f"""# 【硬格式·段提示词】目标模型 {spec['label']}，逐段套用以下结构，写完自检
+全片目标总时长约 {plan['total_seconds']} 秒仅作参考，段数是台词量的
+自然结果（规划估算区间 {plan['count_range'][0]}–{plan['count_range'][1]} 段，不是生成指标）；
+单段时长由台词量+情绪语速+动作反应决定，严格 {plan['duration_min']:g}–{plan['duration_max']:g} 秒内
+自由拉长/缩短（台词密集段拉长到 18–28 秒，稀疏段缩短到 5–8 秒，
+禁止默认12s锚定；API 上限 4–30 秒，留余量不贴边）。
+段头必须标本段秒数与全片起止时间码。
+{DIALOGUE_RULE_BLOCK}
+广告/产品段落在全片 60%–70% 时长处（约第 {plan['ad_segment_range'][0]}–{plan['ad_segment_range'][1]} 段），
+前面至少 2 处铺垫（人物职业/困境/道具伏笔与产品相关），广告段是剧情解法，之后剧情收尾。
+
+文件头先写英文通用负向词（每段生成都带入，模型无独立负向字段）：
+## 通用负向词（每段都带）
+```
+{UNIVERSAL_NEGATIVE}
+```
+
+每段格式（段号从 1 连续；段头秒数=本段生成时长=分镜最大结束秒、起止跨度与段头秒数一致，起止时间码按各段时长累加；三者不一致⑤拦截）：
+## 段 1｜场 1｜<场景名> · <本段标题>｜0:00–0:18｜18s｜6分镜（秒数按本段台词量定，示例非固定12s）
+{upload_example}
+（参考素材每段硬上限：图片最多 {limits['image']} 张、视频 {limits['video']} 条、音频 {limits['audio']} 条，生成时就数清、绝不写需要超限的段；{word}1 固定场景首帧，其后按出场顺序排人物/道具/产品；
+产品段把产品图排入清单，文件名 `_ref_product.png`（<产品名>包装），包装以用户上传原图为准不重画）
+
+```
+<整体描述：写实电影感短剧，场景，时间光线，色调。本段秒数按台词量定，六个分镜，节奏…>
+{"人物形象靠文字描述锁定（外貌/服装/发型逐段一致），场景参考" + word + "1。" if model == "h3" else f"人物形象参考{word}2（<人物名>三视图+人脸锁脸锁服装），场景参考{word}1。<人物名>造型：前期（本段当前造型，与人物图文件名造型段一致）。"}
+分镜1（0-3s）：<景别，机位，画面动作，情绪：平静叙事，人物说："台词原文">
+分镜2（3-6s）：<情绪标注+台词原文，镜时长=字数/情绪语速+停顿+动作>
+分镜3（6-9s）：…
+分镜4（9-12s）：…
+分镜5（12-15s）：…
+分镜6（15-18s）：…（以上仅示例排版，每镜时长逐镜按台词算，不均分、不套12s）
+音效：<环境声/音效；BGM 说明>
+风格：<胶片/色调/景深/情绪>
+负向：{SEGMENT_NEGATIVE_CN}；再按本段时代/画风补充（如二十年前场景加「不要现代物件、不要错误年代道具」，
+古装加「不要现代服饰」）
+```
+（分镜时长逐镜按台词字数/情绪语速+停顿+动作反应算，禁止均分段时长；
+段时长=各镜之和。长段多承载台词/动作，短段只承载一个节拍，不硬塞台词。
+每段代码块末尾必须带上面这行中文「负向：」，复制单段生成也自带约束。）
+
+硬规则：
+1. 单段时长严格 {plan['duration_min']:g}–{plan['duration_max']:g} 秒，由台词量+情绪语速决定，
+   禁止默认12s锚定，段头标秒数+起止时间码；分镜时间戳首尾相接不重叠、
+   覆盖整段，每镜时长逐镜计算不均分；每镜标注情绪，台词写法
+   人物说："台词原文"，说话人必须与画面人物一致；长句拆相邻分镜不改字。
+2. 出镜必挂：每段分镜里每个出镜具名人物（含反应镜头、背景、段尾新入场）
+   必须挂对应造型阶段的人物设定图（童年/前期/后期/伪装等按剧情阶段选，
+   错阶段算漏挂）；台词里仅提及不出镜的人不挂，无名群演不挂。场景首帧
+   每段必挂，关键道具/产品实物出镜（尤其特写）必挂。写每段前先列本段
+   出镜名单逐个对清单，反应镜头里的人最容易漏、逐镜核对。
+   参考素材硬上限图片 {limits['image']} 张/视频 {limits['video']} 条/音频 {limits['audio']} 条：
+   出镜必挂与上限冲突时优先主出镜人物+场景+产品，反应/背景人物与小道具
+   取舍（或拆段），不得生成需要 {limits['image'] + 1} 张图的段。
+   上传素材清单里每张图必须在代码块中被引用（{word}N），引用顺序与清单一致；
+   同一素材全片文件名不变（场景 s<场号>_<场景名>.jpg、道具 <名>.jpg）。
+   人物按造型拆图：每套造型一张人物图，图内三视图全身（锁服装）+人脸近景（锁脸），
+   文件名 01_<名>_<造型>.jpg（单造型 01_<名>.jpg）；
+   每段清单引用本段当前造型的人物图一张，代码块标注「<人物名>造型：前期/后期」，
+   人物换场景换穿着时切到对应造型图，不要拿前期服装图生成后期段落。
+3. 首帧/尾帧接力与参考图互斥：本格式一律用参考图模式，不要写首尾帧要求；
+   连贯性靠场景首帧图 + 人物图（三视图+人脸同图）+ 提示词写清承接状态与当前造型服装。
+4. 产品信息（名称/卖点/价格）逐字来自用户输入，不编造功效与价格；
+   画面内不生成字幕/水印/品牌字样（包装文字以原图为准）。
+5. 段号唯一连续且由系统校验分配：每批段号必须紧接上一批
+   （跳号/重号/乱序批次会被系统拒绝落盘并明示应写段号，不要
+   先写结局段再补中间段）；单段超 {plan['duration_max']:g}s 的批次
+   系统会按分镜边界确定性拆成上/下两段（台词逐字保留），
+   但不要依赖拆分，写时就把台词分到两段；每段上传素材清单
+   同一文件名只能出现一次（重复项系统去重并顺延图号）。
+   写完自检：段号连续、每段上传素材图号连续、参考图不超 {limits['image']} 张
+   （视频≤{limits['video']} 条/音频≤{limits['audio']} 条）、逐段出镜名单与挂载清单
+   一一对应无漏挂无错造型、
+   分镜时间戳相接、每段时长在 {plan['duration_min']:g}–{plan['duration_max']:g} 秒内、每段代码块末尾有「负向：」行、
+   ②台词逐句全覆盖无缺句、无段正文重复、逐镜语速与情绪档匹配；
+   总时长与目标偏差如实呈现不凑数；不合格逐段修正后再回写。
+6. 长文档分批写：每次 write_file 最多写 6 段，第一批 overwrite、后续 append，
+   直到②台词逐句全覆盖、全部场次覆盖才结束（段数/总时长是自然结果）；
+   禁止把历史里的省略/占位说明当正文写入，禁止复制已有段凑时长；
+   台词缺失/正文重复时系统会打回续写补缺失台词，不会标完成。
+"""

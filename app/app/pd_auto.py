@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import nodes, product_drama as pd, provider_errors, video_concurrency
+from . import nodes, pd_assets, pd_duration, pd_script, pd_segments, pd_video, pd_common as pd, provider_errors, video_concurrency  # 拆分7a/7b直引，pd=pd_common（load_segments）
 from .config import settings
 
 STEPS = [
@@ -109,14 +109,14 @@ def step_done(p, ep: str, step: int) -> bool:
         orig_f = p.ep_dir(ep) / "原剧本.md"
         orig = (orig_f.read_text(encoding="utf-8", errors="replace")
                 if step == 2 and orig_f.is_file() else None)
-        target = float(pd.effective_target_seconds(
-            cfg, orig or pd.load_script_text(p.root, ep))["seconds"])
+        target = float(pd_duration.effective_target_seconds(
+            cfg, orig or pd_segments.load_script_text(p.root, ep))["seconds"])
         text = (p.ep_dir(ep) / doc).read_text(
             encoding="utf-8", errors="replace")
         # ②时长实测闸门与付费/Muse同口径：888s正文页眉自报660
         # 不算完成，自动化预览会明示将重跑②（确认后才跑，不静默
         # 改写旧项目）
-        return not pd.script_structure_errors(
+        return not pd_script.script_structure_errors(
             text, target, orig_text=orig,
             enforce_duration=(step == 2))
     if step == 3:
@@ -124,20 +124,20 @@ def step_done(p, ep: str, step: int) -> bool:
         if not parsed["segments"]:
             return False
         cfg = p.product_drama() or {}
-        target = float(pd.effective_target_seconds(
-            cfg, pd.load_script_text(p.root, ep))["seconds"]) \
-            if cfg else pd.DEFAULT_TARGET_SECONDS
-        comp = pd.segment_completeness(
+        target = float(pd_duration.effective_target_seconds(
+            cfg, pd_segments.load_script_text(p.root, ep))["seconds"]) \
+            if cfg else pd_duration.DEFAULT_TARGET_SECONDS
+        comp = pd_segments.segment_completeness(
             parsed, target, "seedance-2.5",
-            characters=pd.load_character_table(p.root, ep)["characters"],
-            script_text=pd.load_script_text(p.root, ep))
+            characters=pd_script.load_character_table(p.root, ep)["characters"],
+            script_text=pd_segments.load_script_text(p.root, ep))
         return bool(comp["complete"])
     if step == 4:
-        return bool(pd.assets_status(p, ep)["ready"])
+        return bool(pd_assets.assets_status(p, ep)["ready"])
     if step == 5:
         # 轻量判定：段版本登记 selected+成片文件存在，不跑
         # segments_status 逐视频 ffprobe（列表/计划判定都走这里）
-        return pd.segments_selected_done(p, ep) \
+        return pd_video.segments_selected_done(p, ep) \
             and splice_path(p, ep).is_file()
     return False
 
@@ -162,7 +162,7 @@ def step_stale_reason(p, ep: str, step: int, _assets_status=None) -> str:
                     "本步仍是旧版本")
         return ""
     if step == 4:
-        st = _assets_status or pd.assets_status(p, ep)
+        st = _assets_status or pd_assets.assets_status(p, ep)
         assets = [a for a in st["assets"] if not a.get("unreferenced")]
         if not st.get("segment_count") or not assets or st["missing"]:
             return ""  # 还没有③/图未齐：是未完成，不是过期
@@ -230,7 +230,7 @@ def _product_image_blocker(p, ep: str) -> str:
     from . import media
     if media.product_images(p.root):
         return ""
-    status = pd.assets_status(p, ep)
+    status = pd_assets.assets_status(p, ep)
     prod = [a for a in status["assets"] if a["kind"] == "product"]
     if prod and all(a["exists"] for a in prod):
         return ""
@@ -254,7 +254,7 @@ def _model_blockers(model: str) -> list[str]:
         return ["Seedance 2.5（Ciyuan）未配置：CIYUANART_API_KEY 未填"
                 "（app/.env 填后重启）"]
     if model == "seedance" and not settings.ark_api_key:
-        return [f"{pd.VIDEO_MODELS[model]['label']} 未开通/未配置："
+        return [f"{pd_video.VIDEO_MODELS[model]['label']} 未开通/未配置："
                 "ARK_API_KEY 未填（火山方舟开通后填 app/.env 重启）"]
     if model == "h3" and not settings.minimax_configured:
         return ["MiniMax H3 未配置：MINIMAX_API_KEY 未填（app/.env 填后重启）"]
@@ -294,7 +294,7 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
             blockers.append("②还没有产品名：先在②填产品名/卖点/价格")
         _orig_f = p.ep_dir(ep) / "原剧本.md"
         _script_f = p.ep_dir(ep) / "剧本.md"
-        _dur_plan = pd.implant_duration_plan(
+        _dur_plan = pd_script.implant_duration_plan(
             cfg,
             _orig_f.read_text(encoding="utf-8", errors="replace")
             if _orig_f.is_file() else "",
@@ -322,7 +322,7 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
                                 "或切 Muse 套 ¥0")
         if 4 in will_steps:
             from .media import IMAGE_PRICE
-            status4 = pd.assets_status(p, ep)
+            status4 = pd_assets.assets_status(p, ep)
             rerun4 = next(s["rerun"] for s in steps if s["step"] == 4)
             pool = status4["assets"] if rerun4 else status4["missing"]
             todo_assets = [a for a in pool if a["kind"] != "product"]
@@ -334,25 +334,25 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
         if 5 in will_steps:
             blockers += _model_blockers(model)
             res = _resolution(p, model)
-            st = pd.segments_status(p, ep, model=model, resolution=res)
+            st = pd_video.segments_status(p, ep, model=model, resolution=res)
             rerun5 = next(s["rerun"] for s in steps if s["step"] == 5)
             todo = st["segments"] if rerun5 else \
                 [s for s in st["segments"] if not s["selected"]]
             if todo:
                 est_video = round(sum(s["price"]["cost"] for s in todo), 2)
             else:
-                plan = pd.plan_segments(
-                    float(cfg.get("target_seconds") or pd.DEFAULT_TARGET_SECONDS), model)
+                plan = pd_duration.plan_segments(
+                    float(cfg.get("target_seconds") or pd_duration.DEFAULT_TARGET_SECONDS), model)
                 est_video = round(plan["total_seconds"]
-                                  * pd.segment_price(model, 1, res)["unit_price_per_second"], 2)
-            notes.append(f"⑤视频 {pd.VIDEO_MODELS[model]['label']} {res} 预估 "
-                         f"¥{est_video}{'（估算）' if pd.VIDEO_MODELS[model]['price_estimated'] else ''}")
+                                  * pd_video.segment_price(model, 1, res)["unit_price_per_second"], 2)
+            notes.append(f"⑤视频 {pd_video.VIDEO_MODELS[model]['label']} {res} 预估 "
+                         f"¥{est_video}{'（估算）' if pd_video.VIDEO_MODELS[model]['price_estimated'] else ''}")
     else:
         notes.append("Muse 套 ¥0：各步建任务等巡检生成回写，自动化将自动确认回写并推进"
                      "（你在确认框确认即授权自动确认）")
     state = load_state(p, ep)
     return {"target_step": target_step, "suite": suite, "model": model,
-            "model_label": pd.VIDEO_MODELS[model]["label"],
+            "model_label": pd_video.VIDEO_MODELS[model]["label"],
             "llm_model": settings.text_model_label(), "steps": steps,
             "will_run": will_steps, "blockers": blockers, "notes": notes,
             "estimate": {"image": est_image, "video": est_video,
@@ -559,7 +559,7 @@ def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
         blocker = _product_image_blocker(p, ep)
         if blocker:
             raise AutoError(blocker)
-        out = pd.generate_assets(p, ep, suite=suite, confirm=(suite != "muse"),
+        out = pd_assets.generate_assets(p, ep, suite=suite, confirm=(suite != "muse"),
                                  force=force)
         bad = [r for r in out["results"] if r["status"] == "missing_product_image"]
         if bad:
@@ -573,12 +573,12 @@ def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
         if _cancelled(p, ep, cancel_event):
             raise _Cancelled()
         if not step_done(p, ep, 4):
-            missing = [a["file"] for a in pd.assets_status(p, ep)["missing"]]
+            missing = [a["file"] for a in pd_assets.assets_status(p, ep)["missing"]]
             raise AutoError(f"设定图仍缺：{'、'.join(missing)}")
         return
     # ⑤ 视频生成 + 拼接
     res = _resolution(p, model)
-    st = pd.segments_status(p, ep, model=model, resolution=res)
+    st = pd_video.segments_status(p, ep, model=model, resolution=res)
     if not st["segments"]:
         raise AutoError("还没有段提示词，无法生成视频")
     if st["errors"]:
@@ -596,7 +596,7 @@ def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
         for s in todo:
             if _cancelled(p, ep, cancel_event):
                 raise _Cancelled()
-            out = pd.create_segment_muse_task(p, ep, s["index"])
+            out = pd_video.create_segment_muse_task(p, ep, s["index"])
             task_ids.append(out["task"]["task_id"])
         state["task_ids"] = task_ids
         _save_state(p, ep, state)
@@ -612,7 +612,7 @@ def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
             t = tasks.get(tid or "")
             target = (t or {}).get("target", {}).get("path", "")
             if target and (p.root / target).is_file():
-                pd.register_segment_version(p, ep, s["index"], p.root / target,
+                pd_video.register_segment_version(p, ep, s["index"], p.root / target,
                                             model="muse", cost=0.0, source="muse")
     else:
         # 并发10（与一键生成同口径）：完成一个补一个，提交错峰；
@@ -628,7 +628,7 @@ def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
                           f"{video_concurrency.VIDEO_CONCURRENCY}，已完成 "
                           f"{total - len(todo) + done_count['n']}/{total}）")
             try:
-                pd.run_segment_api(p, ep, seg["index"], model=model,
+                pd_video.run_segment_api(p, ep, seg["index"], model=model,
                                    resolution=res)
                 return {"ok": True}
             except Exception as e:  # noqa: BLE001 汇总后停住汇报
@@ -658,14 +658,14 @@ def _run_step(p, ep, state, step, cancel_event, force: bool = False) -> None:
             raise AutoError(first_error[0] + (
                 f"；剩余 {len(result['not_started'])} 段未提交未计费"
                 if result["not_started"] else ""))
-    st = pd.segments_status(p, ep, model=model, resolution=res)
+    st = pd_video.segments_status(p, ep, model=model, resolution=res)
     unselected = [s["index"] for s in st["segments"] if not s["selected"]]
     if unselected:
         raise AutoError(f"段 {unselected} 还没有选定版视频，停住检查")
     if _cancelled(p, ep, cancel_event):
         raise _Cancelled()
     _set_step(p, ep, state, step, "running", "全部段已选定，拼接成片中…")
-    out = pd.splice_segments(p, ep)
+    out = pd_video.splice_segments(p, ep)
     state["splice"] = out
     _save_state(p, ep, state)
 
