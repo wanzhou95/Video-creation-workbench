@@ -1,11 +1,12 @@
-"""商品短剧 router（架构拆分第 6b 第一刀自 main.py 逐字搬出）：设置/参考视频/
-转写/④资产。main 在原注册位置 include_router，路由顺序不变；公共助手从
+"""商品短剧 router（架构拆分第 6b 两刀自 main.py 逐字搬出）：设置/参考视频/
+转写/④资产/⑤段/③维护/自动化。main 在原注册位置 include_router，路由顺序不变；公共助手从
 web_common import，业务调用直引 pd_*（load_segments 仍在 product_drama 残余，
 第 7 步再直引）。付费确认闸门逻辑零改动。
 """
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 import uuid
@@ -21,7 +22,9 @@ from .jobs import JOBS, list_jobs as list_app_jobs
 from .project import Project
 from . import nodes as node_layer
 from . import provider_errors
+from . import pd_auto
 from . import product_drama
+from . import video_concurrency
 from . import pd_assets
 from . import pd_duration
 from . import pd_script
@@ -44,9 +47,10 @@ except Exception:  # 转写模块未落盘/依赖缺失时后端照常启动，�
             return _TranscribeStub.status()
 
     transcribe_mod = _TranscribeStub()
-from .web_common import (PD_MODEL, PD_MODEL_MSG, PD_RESOLUTION, _apply_studio_model,
-    _auth_user, _lock_holder, _paid_allowed, _pd_resolution, _project,
-    _project_lock_key, _require_paid, _studio_model)
+from .web_common import (PAID_DENIED, PD_MODEL, PD_MODEL_MSG, PD_PRICE_PER_SECOND,
+    PD_RESOLUTION, _JOB_CANCEL, _apply_studio_model, _auth_user, _lock_holder,
+    _paid_allowed, _pd_resolution, _project, _project_lock_key, _prune_jobs,
+    _require_paid, _studio_model)
 
 router = APIRouter()
 
@@ -900,3 +904,1187 @@ def product_drama_assets_generate_cancel(pid: str, body: ProductAssetsCancelIn,
     return {"ok": True, "job": target["id"],
             "note": "已取消：未开始的设定图不再生成未计费；"
                     "正在生成的那张已提交，结果保留"}
+
+
+class SegmentGenerateIn(BaseModel):
+    model: str | None = None
+    resolution: str | None = None
+    suite: str | None = None
+    confirm: bool = False
+    instruction: str = ""
+    # 单段重生确认框改的提示词：None=不改；传了落盘为该段当前提示词
+    prompt_override: str | None = None
+    only_missing: bool = True
+
+
+_SEG_ACTIVE = ("queued", "running")
+
+
+def _segment_charge_state(job: dict) -> str:
+    """扣费状态：charged 已扣费生成中 / recovering 恢复轮询 /
+    refunded 失败已退款 / refund_pending 失败待退款确认 /
+    unknown 已提交但状态不明（禁止重提）/ '' 未扣费或不适用。"""
+    if job.get("kind") != "segment_produce":
+        return ""
+    if job.get("refund_state"):
+        return str(job["refund_state"])
+    status = job.get("status")
+    if status in _SEG_ACTIVE:
+        if job.get("phase") == "recovering":
+            return "recovering"
+        return "charged" if job.get("provider_task_id") else ""
+    if status == "error" and job.get("phase") == "unknown":
+        return "unknown"   # 已扣费轮询重试超时：保留任务号拦截重生
+    if status == "error" and not job.get("provider_task_id") and \
+            "服务重启" in str(job.get("error") or ""):
+        return "unknown"   # 旧版未持久化平台 id：可能已扣费/已完成
+    return ""
+
+
+def _segment_job_view(job: dict) -> dict:
+    started = job.get("started") or 0
+    return {"id": job.get("id"), "kind": job.get("kind"),
+            "status": job.get("status"), "segment": job.get("segment"),
+            "model": job.get("model"), "resolution": job.get("resolution"),
+            "cost": job.get("cost"), "started": started,
+            # 排队段 started 是批次开始时间，显示已用时会误导（74分钟排队）：
+            # 排队/排队被取消只显示等待提交，不报已用时；当前段 started 在开跑时重置
+            "elapsed_seconds": (max(0, int(time.time() - started))
+                                if started and job.get("status") not in ("queued", "cancelled")
+                                else 0),
+            "finished": job.get("finished"), "error": job.get("error"),
+            "phase": job.get("phase") or "",
+            "provider_task_id": job.get("provider_task_id") or "",
+            "provider_status": job.get("provider_status") or "",
+            "cost_points": job.get("cost_points"),
+            "charge_state": _segment_charge_state(job),
+            "cancel_requested": bool(job.get("cancel_requested")),
+            "recoverable_task_id": job.get("recoverable_task_id") or "",
+            "batch_id": job.get("batch_id") or ""}
+
+
+def _segment_jobs(pid: str, ep: str) -> tuple[dict, dict | None]:
+    """⑤段 job 状态：每段最新单段 job + 最新批量 job（刷新恢复显示）。"""
+    jobs = [j for j in list_app_jobs(
+        pid, kinds=("segment_produce", "segment_batch"), limit=300)
+        if j.get("episode") == ep]
+    by_seg: dict[int, dict] = {}
+    batch = None
+    for job in jobs:  # 新→旧，每段只取最新一条
+        if job.get("kind") == "segment_batch":
+            if batch is None:
+                batch = {**_segment_job_view(job),
+                         "total": job.get("total") or 0,
+                         "done": job.get("done") or 0,
+                         "current": job.get("current"),
+                         "total_cost": job.get("total_cost"),
+                         "errors": job.get("errors") or [],
+                         "note": job.get("note") or "",
+                         "concurrency": job.get("concurrency")
+                         or video_concurrency.VIDEO_CONCURRENCY,
+                         "running_segments": sorted({
+                             j["segment"] for j in jobs
+                             if j.get("batch_id") == job.get("id")
+                             and j.get("status") == "running"
+                             and isinstance(j.get("segment"), int)}),
+                         "queued_count": len({
+                             j["segment"] for j in jobs
+                             if j.get("batch_id") == job.get("id")
+                             and j.get("status") == "queued"
+                             and isinstance(j.get("segment"), int)} - {
+                             j["segment"] for j in jobs
+                             if j.get("batch_id") == job.get("id")
+                             and j.get("status") == "running"
+                             and isinstance(j.get("segment"), int)}),
+                         "stopped_reason": job.get("stopped_reason") or ""}
+            continue
+        seg = job.get("segment")
+        if isinstance(seg, int) and seg not in by_seg:
+            by_seg[seg] = _segment_job_view(job)
+    # 最新 job 无平台任务号时（如排队/提交失败），附上更早已扣费失败
+    # job 的任务号，段卡仍可「按平台任务号恢复下载」不重复扣费
+    for job in jobs:  # 新→旧
+        if job.get("kind") != "segment_produce":
+            continue
+        seg = job.get("segment")
+        if not isinstance(seg, int) or seg not in by_seg:
+            continue
+        view = by_seg[seg]
+        if view.get("recoverable_task_id") or view.get("provider_task_id"):
+            continue
+        if job.get("provider_task_id") and job.get("status") == "error" \
+                and job.get("refund_state") != "refunded":
+            view["recoverable_task_id"] = job["provider_task_id"]
+    return by_seg, batch
+
+
+def _active_segment_job(pid: str, ep: str, index: int | None = None):
+    """生成中/排队/已扣费状态不明都拦截重提，防二次扣费。"""
+    by_seg, batch = _segment_jobs(pid, ep)
+    if batch and batch["status"] in _SEG_ACTIVE:
+        return batch
+    for seg, job in by_seg.items():
+        if (job["status"] in _SEG_ACTIVE
+                or job.get("charge_state") == "unknown") and \
+                (index is None or seg == index):
+            return job
+    return None
+
+
+def _segment_job_failed(jid: str, exc: Exception) -> None:
+    """段 job 失败落库：Ciyuan 失败区分已退款/待退款确认/已扣费状态不明。"""
+    job = JOBS.get(jid) or {}
+    refund_state = ""
+    extra = {}
+    if getattr(exc, "charged_unknown", False):
+        # 已扣费轮询重试超时：拦截重生，保留任务号可恢复下载
+        refund_state = "unknown"
+        extra = {"phase": "unknown",
+                 "provider_task_id": getattr(exc, "task_id", "")
+                 or job.get("provider_task_id") or ""}
+    elif job.get("model") == "seedance-2.5" or job.get("provider_task_id"):
+        refunded = getattr(exc, "refunded", None)
+        if refunded is None:
+            refunded = job.get("refunded")
+        extra = {"refunded": refunded}
+        if refunded not in (None, "", "0", "false", "False", False):
+            refund_state = "refunded"
+        elif "自动退" in str(exc) or job.get("phase") == "failed":
+            refund_state = "refund_pending"
+    JOBS[jid].update(status="error", ok=False,
+                     error=f"{type(exc).__name__}: {exc}",
+                     refund_state=refund_state, finished=time.time(), **extra)
+
+
+def _recover_segment_jobs() -> None:
+    """启动恢复：已提交平台的段 job 只轮询拿成片/退款，绝不重新提交；
+    排队未提交的段取消（未计费）；批量 job 按子 job 终态收尾。"""
+    try:
+        jobs = list_app_jobs(kinds=("segment_produce", "segment_batch"),
+                             limit=300)
+    except Exception:  # noqa: BLE001 恢复失败不挡启动
+        return
+    batches = [j for j in jobs if j.get("kind") == "segment_batch"
+               and j.get("status") in _SEG_ACTIVE]
+    for job in jobs:
+        if job.get("kind") != "segment_produce":
+            continue
+        jid = job["id"]
+        if job.get("status") == "queued":
+            JOBS[jid].update(status="cancelled", ok=False,
+                             error="服务重启，排队段未提交未计费，可重新生成",
+                             finished=time.time())
+        elif job.get("status") == "running" and job.get("provider_task_id"):
+            def _resume(job=job):
+                jid = job["id"]
+                try:
+                    JOBS[jid].update(phase="recovering",
+                                     provider_status="恢复轮询中")
+                    res = pd_video.resume_segment_api(
+                        Project(settings.projects_root / job["pid"]),
+                        job.get("episode") or "EP001", job["segment"],
+                        model=job.get("model") or "seedance-2.5",
+                        provider_task_id=job["provider_task_id"],
+                        resolution=job.get("resolution") or None,
+                        progress_cb=lambda **kw: JOBS[jid].update(**kw))
+                    JOBS[jid].update(status="done", ok=True, result=res,
+                                     phase="recovered", finished=time.time())
+                except Exception as e:  # noqa: BLE001
+                    _segment_job_failed(jid, e)
+            threading.Thread(target=_resume, daemon=True).start()
+    for batch in batches:
+        def _finalize(batch=batch):
+            bid = batch["id"]
+            for _ in range(240):   # 最多等 20 分钟子 job 恢复轮询
+                children = [j for j in list_app_jobs(
+                    batch.get("pid"), kinds=("segment_produce",), limit=300)
+                    if j.get("batch_id") == bid]
+                if children and all(j.get("status") not in _SEG_ACTIVE
+                                    for j in children):
+                    done = sum(1 for j in children
+                               if j.get("status") == "done")
+                    JOBS[bid].update(
+                        status="done", ok=done == len(children), done=done,
+                        current=None, finished=time.time(),
+                        note="服务重启后恢复：已提交段轮询完成，"
+                             "排队未提交段已取消未计费")
+                    return
+                if not children:
+                    break
+                time.sleep(5)
+            JOBS[bid].update(status="done", ok=False, current=None,
+                             finished=time.time(),
+                             note="服务重启后恢复收尾（详见各段卡状态）")
+        threading.Thread(target=_finalize, daemon=True).start()
+
+
+if "pytest" not in sys.modules:   # 测试导入不触发真实平台轮询
+    threading.Thread(target=_recover_segment_jobs, daemon=True).start()
+
+
+@router.get("/api/projects/{pid}/product-drama/segments")
+def product_drama_segments(pid: str, ep: str = "EP001",
+                           model: str | None = None,
+                           resolution: str | None = None):
+    """⑤段卡数据源：分辨率缺省取项目已存档位；附档位清单与各档单价，
+    前端选择器/段价/总价据此联动（单价不前端写死）。"""
+    p = _project(pid)
+    cfg = p.product_drama() or {}
+    eff_model = model or PD_MODEL
+    try:
+        res = _pd_resolution(eff_model, resolution, cfg)
+        out = pd_video.segments_status(p, ep, model=eff_model,
+                                            resolution=res)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    out["resolutions"] = [PD_RESOLUTION]
+    out["price_per_second"] = {PD_RESOLUTION: PD_PRICE_PER_SECOND}
+    # 段生成 job 状态随段卡下发：生成中/排队/失败刷新后仍可见，
+    # 前端据此轮询、禁用重复提交（此前只看版本登记，生成中误显未生成）
+    by_seg, batch = _segment_jobs(pid, ep)
+    for seg in out["segments"]:
+        seg["job"] = by_seg.get(seg["index"])
+    out["batch_job"] = batch
+    out["running_segments"] = sorted(
+        i for i, j in by_seg.items() if j["status"] in _SEG_ACTIVE)
+    out["unknown_segments"] = sorted(
+        i for i, j in by_seg.items() if j.get("charge_state") == "unknown")
+    return out
+
+
+@router.get("/api/projects/{pid}/product-drama/segments/download-zip")
+def product_drama_segments_download_zip(pid: str, ep: str = "EP001"):
+    """批量下载全部已选定版段视频 zip（顺序命名+顺序清单，方便剪辑）。
+
+    下载不计费，付费禁用账号也可用；无选定版 400 明确提示先选版。
+    临时 zip 在响应结束后清理。
+    """
+    try:
+        tmp_path, zip_name, _plan = pd_video.build_selected_zip(
+            _project(pid), ep)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return FileResponse(
+        tmp_path, media_type="application/zip", filename=zip_name,
+        background=BackgroundTask(lambda: tmp_path.unlink(missing_ok=True)))
+
+
+@router.post("/api/projects/{pid}/product-drama/segments/{index}/generate", status_code=202)
+def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn,
+                                   request: Request, ep: str = "EP001"):
+    """单段生成：Muse 套建队列任务；API 套 confirm 后后台生成（计费闸门）。"""
+    p = _project(pid)
+    cfg = p.product_drama() or {}
+    model = body.model or PD_MODEL
+    suite = node_layer.effective_suite(p, ep, body.suite)
+    try:
+        seg_res = _pd_resolution(model, body.resolution, cfg)
+        if suite == "muse":
+            out = pd_video.create_segment_muse_task(
+                p, ep, index, instruction=body.instruction,
+                prompt_override=body.prompt_override)
+            return {"suite": "muse", "task": out["task"]}
+        _require_paid(request)
+        if not body.confirm:
+            raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+        status = pd_video.segments_status(p, ep, model=model,
+                                               resolution=seg_res)
+        seg = next((x for x in status["segments"] if x["index"] == index), None)
+        if not seg:
+            raise HTTPException(404, f"段{index} 不存在")
+        if seg.get("ref_over_limit"):
+            raise HTTPException(
+                400, f"段{index} 参考素材超限 {seg.get('ref_counts')}，"
+                     f"上限 {seg.get('ref_limits')}（图片≤10/视频≤5/"
+                     "音频≤5），提交已拦截不扣费：回③拆段或减挂"
+                     "（优先主出镜人物+场景+产品，反应/小道具先取舍）")
+        if seg.get("duration_out_of_range") and (
+                body.prompt_override is None
+                or body.prompt_override.strip()
+                == (seg.get("prompt") or "").strip()):
+            raise HTTPException(400, seg.get("duration_range_reason")
+                                or f"段{index} 段时长不在单段5–28s范围，"
+                                "提交已拦截不扣费，回③拆分超限段")
+        _mm = seg.get("duration_mismatch") or {}
+        if _mm.get("blocking") and (body.prompt_override is None
+                                    or body.prompt_override.strip()
+                                    == (seg.get("prompt") or "").strip()):
+            # 段头/分镜不一致：不建 job 不扣费（改了提示词的
+            # 由 run_segment_api 落稿后复检同口径拦截）
+            raise HTTPException(400, _mm["message"])
+        if seg["missing"]:
+            raise HTTPException(400, f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    active = _active_segment_job(pid, ep, index)
+    if active:
+        if active.get("charge_state") == "unknown":
+            raise HTTPException(
+                409, f"段{index} 上次提交状态不明（job {active['id']}，可能已扣费），"
+                     "先去平台核对任务/余额并在段卡解除拦截，不要直接重新生成以免二次扣费")
+        raise HTTPException(
+            409, f"段{index} 已在生成中（job {active['id']}，"
+                 f"{active.get('model') or model} · {active.get('resolution') or seg_res}），"
+                 "不要重复提交以免重复扣费，等段卡状态更新")
+    jid = "SEG-" + uuid.uuid4().hex[:10]
+    JOBS[jid] = {"id": jid, "kind": "segment_produce", "stage": "produce",
+                 "episode": ep, "status": "running", "started": time.time(),
+                 "pid": pid, "segment": index, "model": model,
+                 "resolution": seg_res, "cost": seg["price"]["cost"],
+                 "instruction": body.instruction,
+                 "prompt_edited": body.prompt_override is not None,
+                 "phase": "submitting", "provider_status": ""}
+
+    def _run():
+        try:
+            res = pd_video.run_segment_api(
+                Project(settings.projects_root / pid), ep, index, model=model,
+                resolution=seg_res, instruction=body.instruction,
+                prompt_override=body.prompt_override,
+                progress_cb=lambda **kw: JOBS[jid].update(**kw))
+            JOBS[jid].update(status="done", ok=True, result=res,
+                             finished=time.time())
+        except Exception as e:  # noqa: BLE001 后台失败落 job 供前端轮询
+            _segment_job_failed(jid, e)
+    threading.Thread(target=_run, daemon=True).start()
+    return JOBS[jid]
+
+
+@router.post("/api/projects/{pid}/product-drama/segments/generate-all", status_code=202)
+def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
+                                        request: Request, ep: str = "EP001"):
+    """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台并发10生成。"""
+    if body.prompt_override is not None:
+        raise HTTPException(400, "一键生成全部不支持单段改提示词："
+                                 "逐段点「重新生成本段」改，或只填统一修改意见")
+    p = _project(pid)
+    cfg = p.product_drama() or {}
+    model = body.model or PD_MODEL
+    suite = node_layer.effective_suite(p, ep, body.suite)
+    try:
+        res = _pd_resolution(model, body.resolution, cfg)
+        status = pd_video.segments_status(p, ep, model=model,
+                                               resolution=res)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    todo = [x for x in status["segments"] if not x["missing"]
+            and not x.get("ref_over_limit")
+            and not x.get("duplicate_body")
+            and not x.get("duplicate_dialogue")
+            and not x.get("duration_out_of_range")
+            and not (x.get("duration_mismatch") or {}).get("blocking")
+            and (not body.only_missing or not x["versions"])]
+    skipped = [{"index": x["index"], "missing": x["missing"]}
+               for x in status["segments"] if x["missing"]]
+    skipped += [{"index": x["index"], "missing": [],
+                 "reason": "正文与其它段完全重复（疑似复制凑时长），"
+                           "已拦截不提交不扣费，回③删段或重写指定段"}
+                for x in status["segments"] if x.get("duplicate_body")
+                and not x.get("duplicate_dialogue")]
+    skipped += [{"index": x["index"], "missing": [],
+                 "reason": "台词与其它段完全重复（"
+                           + "=".join(x.get("duplicate_dialogue_with")
+                                      or [])
+                           + "），已拦截不提交不扣费，回③删段或重写指定段"}
+                for x in status["segments"]
+                if x.get("duplicate_dialogue")]
+    skipped += [{"index": x["index"], "missing": [],
+                 "ref_over_limit": x.get("ref_over_limit"),
+                 "ref_counts": x.get("ref_counts"),
+                 "reason": "参考素材超限（图片≤10/视频≤5/音频≤5），"
+                           "已拦截不提交不扣费，回③拆段或减挂"}
+                for x in status["segments"] if x.get("ref_over_limit")]
+    skipped += [{"index": x["index"], "missing": [],
+                 "duration_mismatch": x.get("duration_mismatch"),
+                 "reason": (x.get("duration_mismatch") or {})["message"]}
+                for x in status["segments"]
+                if (x.get("duration_mismatch") or {}).get("blocking")]
+    skipped += [{"index": x["index"], "missing": [],
+                 "duration_out_of_range": True,
+                 "reason": x.get("duration_range_reason") or
+                 f"段{x['index']} 段时长不在单段5–28s范围，"
+                 "已拦截不提交不扣费，回③拆分超限段"}
+                for x in status["segments"]
+                if x.get("duration_out_of_range")]
+    # 生成时校验前置：无段/全缺图先拦并指明去哪步补，不建任务不计费
+    if not status["segments"]:
+        raise HTTPException(400, "还缺③段提示词：先去③生成段提示词，再生成段视频")
+    if not todo and skipped:
+        dup = [x["index"] for x in skipped
+               if "完全重复" in (x.get("reason") or "")]
+        miss0 = sorted({m for x in skipped for m in x["missing"]})
+        if dup and not miss0:
+            raise HTTPException(
+                400, f"段{'、'.join(map(str, dup))} 正文/台词与其它段"
+                     "完全重复，提交已拦截不扣费：回③删段或重写指定段"
+                     "后再一键生成")
+        mm_segs = [x for x in skipped if x.get("duration_mismatch")]
+        miss = sorted({m for x in skipped for m in x["missing"]})
+        oor_segs = [x for x in skipped if x.get("duration_out_of_range")]
+        if oor_segs and not miss and not dup and not mm_segs:
+            raise HTTPException(
+                400, "；".join(x["reason"] for x in oor_segs[:5])
+                + "。先回③点「拆分超限段/重排段号」后再一键生成")
+        if mm_segs and not miss and not dup:
+            raise HTTPException(
+                400, "；".join(x["reason"] for x in mm_segs[:5])
+                + "。先回③一键同步段头后再一键生成")
+        over = [x["index"] for x in skipped if x.get("ref_over_limit")]
+        if over and not miss:
+            raise HTTPException(
+                400, f"段{'、'.join(map(str, over))} 参考素材超限"
+                     "（图片≤10/视频≤5/音频≤5），提交已拦截不扣费："
+                     "回③拆段或减挂（优先主出镜人物+场景+产品，"
+                     "反应/小道具先取舍）后再一键生成")
+        raise HTTPException(
+            400, f"所有段都缺设定图（{'、'.join(miss)}）：先去④设定图补齐，再一键生成")
+    if not todo:
+        raise HTTPException(400, "所有段都已有版本，无需一键生成（单段可点重新生成）")
+    if suite == "muse":
+        created = []
+        for x in todo:
+            out = pd_video.create_segment_muse_task(
+                p, ep, x["index"], instruction=body.instruction)
+            created.append(out["task"]["task_id"])
+        return {"suite": "muse", "created": created, "skipped": skipped,
+                "total_cost": 0}
+    if todo:
+        _require_paid(request)
+    if not body.confirm:
+        raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+    active = _active_segment_job(pid, ep)
+    if active:
+        raise HTTPException(
+            409, f"已有段在生成中（job {active['id']}），不要重复提交以免重复扣费，"
+                 "等段卡状态更新后再一键生成")
+    jid = "SEGB-" + uuid.uuid4().hex[:10]
+    JOBS[jid] = {"id": jid, "kind": "segment_batch", "stage": "produce",
+                 "episode": ep, "status": "running", "started": time.time(),
+                 "pid": pid, "total": len(todo), "done": 0, "current": None,
+                 "concurrency": video_concurrency.VIDEO_CONCURRENCY,
+                 "running_segments": [], "queued_count": len(todo),
+                 "model": model, "resolution": res,
+                 "total_cost": round(sum(x["price"]["cost"] for x in todo), 2),
+                 "skipped": skipped, "errors": []}
+    # 每段子 job 先排队落库：段卡立刻显示排队/生成中，刷新可恢复
+    child_ids = {}
+    for x in todo:
+        cid = "SEG-" + uuid.uuid4().hex[:10]
+        child_ids[x["index"]] = cid
+        JOBS[cid] = {"id": cid, "kind": "segment_produce", "stage": "produce",
+                     "episode": ep, "status": "queued", "started": time.time(),
+                     "pid": pid, "segment": x["index"], "model": model,
+                     "resolution": res, "cost": x["price"]["cost"],
+                     "phase": "queued", "provider_status": "",
+                     "batch_id": jid}
+
+    def _run_all():
+        """并发10：同时最多10段提交/轮询，完成一个补一个，提交匀速限速12次/分（每5秒1个）；
+        取消/熔断/余额停批只停新提交，在途段轮询到终态，未启动段
+        标未提交未计费。进度/错误在协调线程串行落库免竞态。"""
+        proj = Project(settings.projects_root / pid)
+        lock = threading.Lock()
+        running: set[int] = set()
+        state = {"done": 0, "errors": []}
+
+        def _sync_batch():
+            with lock:
+                segs = sorted(running)
+            JOBS[jid].update(
+                done=state["done"], running_segments=segs,
+                current=segs[0] if segs else None,
+                queued_count=max(0, len(todo) - state["done"] - len(segs)))
+
+        def _worker(x):
+            cid = child_ids[x["index"]]
+            if JOBS[jid].get("cancel_requested") or \
+                    (JOBS.get(cid) or {}).get("status") == "cancelled":
+                return {"ok": False, "cancelled": True}
+            if body.only_missing:
+                # 排队期间该段已被「恢复下载」登记版本：跳过不重复扣费
+                try:
+                    fresh = pd_video.segments_status(
+                        proj, ep, model=model, resolution=res)
+                    fseg = next((z for z in fresh["segments"]
+                                 if z["index"] == x["index"]), None)
+                except Exception:  # noqa: BLE001 查不到不阻断正常生成
+                    fseg = None
+                if fseg and fseg.get("versions"):
+                    JOBS[cid].update(
+                        status="done", ok=True, phase="recovered_skip",
+                        error="", finished=time.time(),
+                        result={"index": x["index"], "skipped": "已恢复登记"})
+                    return {"ok": True, "skipped": True}
+            with lock:
+                running.add(x["index"])
+            JOBS[cid].update(status="running", started=time.time(),
+                             phase="submitting")
+            _sync_batch()
+            try:
+                res_seg = pd_video.run_segment_api(
+                    proj, ep, x["index"], model=model,
+                    resolution=res, instruction=body.instruction,
+                    progress_cb=lambda _cid=cid, **kw: JOBS[_cid].update(**kw))
+                JOBS[cid].update(status="done", ok=True, result=res_seg,
+                                 finished=time.time())
+                return {"ok": True}
+            except Exception as e:  # noqa: BLE001 单段失败记录后继续其余段
+                _segment_job_failed(cid, e)
+                return {"ok": False, "error": str(e),
+                        "transient": bool(getattr(e, "transient_submit", False)),
+                        "balance": bool(getattr(e, "balance", False))
+                        or provider_errors.is_balance_error(str(e))}
+            finally:
+                with lock:
+                    running.discard(x["index"])
+
+        def _on_outcome(x, outcome):
+            state["done"] += 1
+            if not outcome.get("ok") and not outcome.get("cancelled"):
+                state["errors"].append(
+                    {"index": x["index"], "error": outcome.get("error", "")})
+                JOBS[jid].update(errors=list(state["errors"]))
+            _sync_batch()
+            return ""
+
+        result = video_concurrency.run_batch(
+            todo, _worker,
+            should_stop=lambda: "cancelled"
+            if JOBS[jid].get("cancel_requested") else "",
+            on_outcome=_on_outcome)
+        stopped = result["stopped_reason"]
+        not_started = result["not_started"]
+        if stopped:
+            label = {"cancelled": "批次已取消，未提交未计费",
+                     "balance": "余额不足停批，未提交未计费",
+                     "provider_transient":
+                         "平台连续提交失败熔断停批，未提交未计费"}[stopped]
+            for y in not_started:
+                yc = child_ids[y["index"]]
+                if (JOBS.get(yc) or {}).get("status") == "queued":
+                    JOBS[yc].update(status="cancelled", ok=False,
+                                    error=label, finished=time.time())
+            note = {
+                "cancelled": f"批次已取消：已处理 {state['done']} 段，"
+                             f"剩余 {len(not_started)} 段未提交未计费，可一键续跑",
+                "balance": f"余额不足已停止后续生成：已处理 {state['done']} 段，"
+                           f"剩余 {len(not_started)} 段未生成未计费，"
+                           "充值后重新一键生成",
+                "provider_transient":
+                    f"平台连续 3 段提交失败（404/502）已熔断停批："
+                    f"已处理 {state['done']} 段，剩余 {len(not_started)} "
+                    "段未提交未计费，平台恢复后一键续跑"}[stopped]
+            JOBS[jid].update(stopped_reason=stopped, note=note)
+        _sync_batch()
+        JOBS[jid].update(current=None, running_segments=[], queued_count=0,
+                         status="done", ok=not state["errors"],
+                         finished=time.time())
+    threading.Thread(target=_run_all, daemon=True).start()
+    return JOBS[jid]
+
+
+class SegmentResolveUnknownIn(BaseModel):
+    confirm_checked: bool = False
+
+
+@router.post("/api/projects/{pid}/product-drama/segments/{index}/resolve-unknown")
+def product_drama_segment_resolve_unknown(
+        pid: str, index: int, body: SegmentResolveUnknownIn,
+        ep: str = "EP001"):
+    """已扣费状态不明段：用户去平台核对后人工解除重提拦截（不自动生成）。"""
+    _project(pid)
+    if not body.confirm_checked:
+        raise HTTPException(400, "须先去平台核对任务与余额，再确认解除拦截")
+    by_seg, _batch = _segment_jobs(pid, ep)
+    job = by_seg.get(index)
+    if not job or job.get("charge_state") != "unknown":
+        raise HTTPException(400, f"段{index} 没有待核对的状态不明任务")
+    JOBS[job["id"]].update(
+        status="cancelled", ok=False, phase="resolved_unknown",
+        error="已人工核对平台后解除拦截（原任务状态不明，未自动重新生成）",
+        finished=time.time())
+    return {"ok": True, "job": job["id"], "segment": index}
+
+
+@router.post("/api/projects/{pid}/product-drama/segments/{index}/recover-provider",
+          status_code=202)
+def product_drama_segment_recover_provider(pid: str, index: int,
+                                           ep: str = "EP001"):
+    """按平台任务号恢复下载：只 GET 查询已有任务（不提交、不扣费）。
+
+    success 下载登记新版本（已有选定版不抢选）；failed 触发平台退款
+    并显示退款状态；404/抖动轮询重试后标状态不明，提示同账户/稍后再查。
+    """
+    p = _project(pid)
+    jobs = [j for j in list_app_jobs(
+        pid, kinds=("segment_produce",), limit=300)
+        if j.get("episode") == ep and j.get("segment") == index]
+    active = next((j for j in jobs if j.get("status") in _SEG_ACTIVE), None)
+    if active:
+        raise HTTPException(
+            409, f"段{index} 正在生成/排队中（job {active['id']}），"
+                 "等当前批次结束后再恢复下载，避免与队列重复生成")
+    cand = next((j for j in jobs if j.get("provider_task_id")
+                 and j.get("status") in ("error", "cancelled")), None)
+    if not cand:
+        raise HTTPException(
+            400, f"段{index} 没有可恢复的平台任务号（已扣费失败任务才有），"
+                 "无法按任务号找回")
+    model = cand.get("model") or "seedance-2.5"
+    res = cand.get("resolution") or None
+    try:
+        status = pd_video.segments_status(p, ep, model=model,
+                                               resolution=res)
+        seg = next((x for x in status["segments"] if x["index"] == index),
+                   None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not seg:
+        raise HTTPException(404, f"段{index} 不存在")
+    jid = "SEG-" + uuid.uuid4().hex[:10]
+    JOBS[jid] = {"id": jid, "kind": "segment_produce", "stage": "produce",
+                 "episode": ep, "status": "running", "started": time.time(),
+                 "pid": pid, "segment": index, "model": model,
+                 "resolution": res or status.get("resolution"),
+                 "cost": cand.get("cost"), "phase": "recovering",
+                 "provider_status": "恢复查询中",
+                 "provider_task_id": cand["provider_task_id"]}
+
+    def _run():
+        try:
+            out = pd_video.resume_segment_api(
+                Project(settings.projects_root / pid), ep, index, model=model,
+                provider_task_id=cand["provider_task_id"], resolution=res,
+                select_version=not bool(seg.get("versions")),
+                progress_cb=lambda **kw: JOBS[jid].update(**kw))
+            JOBS[jid].update(status="done", ok=True, result=out,
+                             phase="recovered", finished=time.time())
+        except Exception as e:  # noqa: BLE001
+            _segment_job_failed(jid, e)
+    threading.Thread(target=_run, daemon=True).start()
+    return JOBS[jid]
+
+
+@router.post("/api/projects/{pid}/product-drama/segments/generate-all/cancel")
+def product_drama_segments_generate_all_cancel(pid: str,
+                                               ep: str = "EP001"):
+    """取消一键生成批次：排队未提交段立刻标取消未计费、不再提交；
+    正在提交/轮询的当前段不强杀（已扣费，轮询到终态下载登记或标
+    状态不明）；批次落库刷新一致，取消后可一键续跑剩余。"""
+    _project(pid)
+    _by_seg, batch = _segment_jobs(pid, ep)
+    if not batch or batch["status"] not in _SEG_ACTIVE:
+        raise HTTPException(400, "没有正在进行的一键生成批次可取消")
+    bid = batch["id"]
+    JOBS[bid].update(cancel_requested=True,
+                     note="批次取消中：排队段已取消未计费，当前段已扣费"
+                          "轮询到终态后停止")
+    cancelled = []
+    for j in list_app_jobs(pid, kinds=("segment_produce",), limit=300):
+        if j.get("batch_id") == bid and j.get("episode") == ep \
+                and j.get("status") == "queued":
+            JOBS[j["id"]].update(status="cancelled", ok=False,
+                                 error="批次已取消，未提交未计费",
+                                 finished=time.time())
+            cancelled.append(j.get("segment"))
+    return {"ok": True, "job": bid, "cancelled_segments": sorted(
+        x for x in cancelled if isinstance(x, int)),
+        "note": "排队段已取消未计费；在途段已扣费不强杀，"
+                "轮询到终态下载登记或标状态不明后批次停止，可一键续跑"}
+
+
+class ProductCustomAssetIn(BaseModel):
+    kind: str = "character"
+    name: str = ""
+    file_id: str = ""
+    prompt: str = ""
+    # 双框单张：差异框内容 + 修改意见（后端拼接，预览=提交）；
+    # None=旧全文 prompt 口径
+    prompt_variable: str | None = None
+    instruction: str = ""
+    suite: str | None = None
+    confirm: bool = False
+    provider: str | None = None
+    model: str | None = None
+    scene: str = ""  # studio=商品短剧工作室（生图只留 Seedream/Muse）
+    aspect: str = ""
+    reference_path: str = ""
+    preview: bool = False
+    allow_incomplete: bool = False  # 空提示词二次确认后才放行
+
+
+@router.post("/api/projects/{pid}/product-drama/assets/custom")
+def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Request,
+                               ep: str = "EP001"):
+    """单张设定图生成：预览/产品图同步返回；其余确认后后台生成落 job，
+    卡片显示排队/生成中/失败，刷新可恢复（Muse 建队列任务等待回写）。"""
+    p = _project(pid)
+    suite = node_layer.effective_suite(p, ep, body.suite)
+    if body.kind != "product":
+        _require_studio_image_channel(
+            body.scene, suite, body.provider, body.model)
+    if not body.preview and body.kind != "product" and suite != "muse":
+        _require_paid(request)
+        if not body.confirm:
+            raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+    if body.preview or body.kind == "product":
+        try:
+            out = pd_assets.custom_asset(
+                p, ep, kind=body.kind, name=body.name,
+                file_id=body.file_id, prompt=body.prompt,
+                prompt_variable=body.prompt_variable,
+                instruction=body.instruction, suite=body.suite,
+                confirm=body.confirm, provider=body.provider, model=body.model,
+                aspect=body.aspect, reference_path=body.reference_path,
+                preview=body.preview,
+                allow_incomplete=body.allow_incomplete)
+            if isinstance(out, dict):
+                out.setdefault("paid_allowed", _paid_allowed(_auth_user(request)))
+            return out
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(400, str(e))
+    # 文件名与 custom_asset 同口径清洗，job 按文件挂卡
+    fname = pd_assets._safe_asset_file(body.file_id, body.name)
+    active = _active_asset_job(pid, ep, fname)
+    if active:
+        raise HTTPException(
+            409, f"{fname} 已在生成中（job {active['id']}），不要重复提交以免重复扣费")
+    try:
+        status = pd_assets.assets_status(p, ep)
+    except Exception:  # noqa: BLE001 通道元信息读不出不阻断生成
+        status = {}
+    provider, model, label, price = _asset_channel_meta(
+        status, suite, body.provider, body.model)
+    jid = "AST-" + uuid.uuid4().hex[:10]
+    JOBS[jid] = {"id": jid, "kind": "asset_produce", "stage": "assets",
+                 "episode": ep, "status": "running", "started": time.time(),
+                 "pid": pid, "file": fname, "name": body.name,
+                 "asset_kind": body.kind, "suite": suite,
+                 "provider": provider, "model": model, "model_label": label,
+                 "cost": price, "phase": "generating", "batch_id": ""}
+
+    def _run():
+        try:
+            out = pd_assets.custom_asset(
+                Project(settings.projects_root / pid), ep, kind=body.kind,
+                name=body.name, file_id=body.file_id, prompt=body.prompt,
+                prompt_variable=body.prompt_variable,
+                instruction=body.instruction,
+                suite=body.suite, confirm=body.confirm,
+                provider=body.provider, model=body.model,
+                aspect=body.aspect, reference_path=body.reference_path,
+                preview=False, allow_incomplete=body.allow_incomplete)
+            if out.get("status") == "muse_task":
+                JOBS[jid].update(status="queued", phase="muse_task",
+                                 task_id=out.get("task_id") or "", error="")
+            elif out.get("status") == "download_failed":
+                JOBS[jid].update(status="error", ok=False,
+                                 phase="download_failed",
+                                 error=out.get("error") or "已生成待下载",
+                                 finished=time.time())
+            else:
+                JOBS[jid].update(status="done", ok=True,
+                                 phase=out.get("status") or "generated",
+                                 result={k: out.get(k) for k in
+                                         ("status", "file", "path")},
+                                 finished=time.time(), error="")
+        except Exception as e:  # noqa: BLE001 失败落 job 供卡片重试
+            JOBS[jid].update(status="error", ok=False,
+                             error=f"{type(e).__name__}: {e}",
+                             finished=time.time())
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {**_asset_job_view(JOBS[jid]), "suite": suite, "file": fname,
+            "paid_allowed": _paid_allowed(_auth_user(request))}
+
+
+class ProductAssetRedownloadIn(BaseModel):
+    kind: str = "character"
+    name: str = ""
+    file_id: str = ""
+
+
+@router.post("/api/projects/{pid}/product-drama/assets/redownload")
+def product_drama_asset_redownload(pid: str,
+                                   body: ProductAssetRedownloadIn,
+                                   ep: str = "EP001"):
+    """重新下载已生成待下载的设定图：零生成调用、不重复扣费，
+    付费禁用账号也可用；无待下载记录 400 明示。"""
+    try:
+        return pd_assets.redownload_asset(
+            _project(pid), ep, kind=body.kind, name=body.name,
+            file_id=body.file_id)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/assets/upload", status_code=201)
+async def product_drama_asset_upload(pid: str, file: UploadFile = File(...),
+                                     kind: str = "prop", name: str = "",
+                                     file_id: str = "", ep: str = "EP001"):
+    """节点页④上传/替换设定图（旧图备份历史，登记同源）。"""
+    data = await file.read()
+    try:
+        return pd_assets.upload_custom_asset(
+            _project(pid), ep, data, file.filename or "asset.png",
+            kind=kind, name=name, file_id=file_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class ProductAssetLibraryIn(BaseModel):
+    kind: str = "prop"
+    name: str = ""
+    file_id: str = ""
+    path: str = ""  # 本项目素材库图片相对路径
+
+
+@router.post("/api/projects/{pid}/product-drama/assets/from-library",
+          status_code=201)
+def product_drama_asset_from_library(pid: str,
+                                     body: ProductAssetLibraryIn,
+                                     ep: str = "EP001"):
+    """④从素材库选择设定图：复制落盘为资产文件，等同上传替换
+    （旧图备份历史、登记、消过期），源素材保留。免费不计费。"""
+    try:
+        return pd_assets.pick_asset_from_library(
+            _project(pid), ep, kind=body.kind, name=body.name,
+            file_id=body.file_id, source_path=body.path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class SegmentPromptIn(BaseModel):
+    prompt: str
+
+
+@router.put("/api/projects/{pid}/product-drama/segments/{index}/prompt")
+def product_drama_segment_prompt(pid: str, index: int, body: SegmentPromptIn,
+                                 ep: str = "EP001"):
+    """节点页③⑤页内改单段提示词，写回 视频提示词.md。"""
+    try:
+        return product_drama.update_segment_prompt(_project(pid), ep, index,
+                                                   body.prompt)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/segment-prompts/cleanup-duplicates")
+def product_drama_segment_prompts_cleanup(pid: str, ep: str = "EP001",
+                                          expected_mtime: int | None = None):
+    """③一键清理重复段/占位行（页面确认后）：每段号保留最新版，
+    旧版备份到 历史/；不计费、不触发任何生成。生成中拒绝，避免与
+    阶段引擎并发写同一文档。"""
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再清理")
+    try:
+        return pd_segments.cleanup_duplicate_segments(
+            _project(pid), ep, expected_mtime=expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/segment-prompts/fix-mounts")
+def product_drama_segment_prompts_fix_mounts(pid: str, ep: str = "EP001"):
+    """③一键补挂出镜漏挂（页面确认后）：已知资产追加进段清单+引用句，
+    错造型换正确资产，旧版备份 历史/；超 10 张的低优先级项取舍
+    明示不补。不计费、不触发任何生成；不点则旧文档原样、⑤照常。"""
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再补挂")
+    try:
+        return pd_segments.fix_segment_mounts(_project(pid), ep)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class SyncDurationsIn(BaseModel):
+    confirm: bool = False
+    index: int | None = None
+    expected_mtime: int | None = None
+
+
+@router.post("/api/projects/{pid}/product-drama/segment-prompts/sync-durations")
+def product_drama_segment_prompts_sync_durations(
+        pid: str, body: SyncDurationsIn, ep: str = "EP001"):
+    """③一键同步段头：按分镜最大结束秒改段头秒数+起止、后续段
+    顺延，正文台词不动。confirm=False 只预览（改动段数/总时长
+    变化/超28拆段拦截清单）；confirm=True 备份旧版到历史/后
+    写回。不计费、不触发任何生成；生成中拒绝防并发写文档。"""
+    if body.confirm and _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再同步段头")
+    try:
+        return pd_segments.sync_segment_durations(
+            _project(pid), ep, confirm=body.confirm, index=body.index,
+            expected_mtime=body.expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class RepairSegmentFormatIn(BaseModel):
+    confirm: bool = False
+    expected_mtime: int | None = None
+
+
+@router.post("/api/projects/{pid}/product-drama/segment-prompts/repair-format")
+def product_drama_segment_prompts_repair_format(
+        pid: str, body: RepairSegmentFormatIn, ep: str = "EP001"):
+    """③拆分超限段/重排段号/上传去重：confirm=False 只预览
+    （拆后段数/每段秒数/台词字数不变/总时长/段号映射/受影响
+    选定版/仍拦截项，不写盘不计费）；confirm=True 备份旧③+
+    旧段版本.json 后写回并迁移登记。生成中拒绝防并发写文档。"""
+    if body.confirm and _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再修复段格式")
+    if body.confirm and _active_segment_job(pid, ep):
+        raise HTTPException(409, "有段视频正在生成中，先等生成结束或取消批次后再修复段格式")
+    try:
+        return pd_segments.repair_segment_format(
+            _project(pid), ep, confirm=body.confirm,
+            expected_mtime=body.expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class RewriteSegmentsIn(BaseModel):
+    spec: str = ""
+    suite: str | None = None
+    confirm: bool = False
+    instruction: str = ""
+    candidate_text: str = ""
+    expected_mtime: int | None = None
+
+
+@router.post("/api/projects/{pid}/product-drama/segment-prompts/rewrite")
+def product_drama_rewrite_segments(pid: str, body: RewriteSegmentsIn,
+                                   request: Request, ep: str = "EP001"):
+    """重写指定段·生成候选：Muse ¥0 建队列任务；付费文本 confirm
+    后调用返回候选+台词覆盖/语速校验报告，不直接写回③。"""
+    p = _project(pid)
+    suite = node_layer.effective_suite(p, ep, body.suite)
+    if suite != "muse":
+        _require_paid(request)
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再重写")
+    try:
+        return product_drama.rewrite_segments_preview(
+            p, ep, body.spec, suite=suite, confirm=body.confirm,
+            instruction=body.instruction)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/api/projects/{pid}/product-drama/segment-prompts/rewrite-candidate")
+def product_drama_rewrite_candidate(pid: str, spec: str,
+                                    ep: str = "EP001"):
+    """查看重写候选（Muse 回写后）：只预览校验，不写回。"""
+    try:
+        return product_drama.rewrite_segments_candidate(
+            _project(pid), ep, spec)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/segment-prompts/rewrite-apply")
+def product_drama_rewrite_apply(pid: str, body: RewriteSegmentsIn,
+                                ep: str = "EP001"):
+    """确认写回重写候选：只替换指定段，旧版备份历史/，不计费。"""
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再写回")
+    try:
+        return product_drama.apply_rewrite_segments(
+            _project(pid), ep, body.spec, body.candidate_text,
+            expected_mtime=body.expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class DeleteSegmentsIn(BaseModel):
+    spec: str = ""
+    expected_mtime: int | None = None
+
+
+@router.post("/api/projects/{pid}/product-drama/segment-prompts/delete-preview")
+def product_drama_delete_segments_preview(pid: str,
+                                          body: DeleteSegmentsIn,
+                                          ep: str = "EP001"):
+    """安全删段·预览（不写盘不计费）：删后段数/总时长/台词覆盖
+    变化/受影响选定版/段号映射/拦截项，确认框明示后才执行。"""
+    try:
+        return product_drama.delete_segments_preview(
+            _project(pid), ep, body.spec)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/segment-prompts/delete")
+def product_drama_delete_segments(pid: str, body: DeleteSegmentsIn,
+                                  ep: str = "EP001"):
+    """安全删段·确认执行：备份旧③+旧段版本.json、删段+段号重排+
+    版本登记映射迁移；不删视频文件、不触发生成、不计费。生成中
+    （阶段引擎/段批次）拒绝，避免与在途任务按旧段号回写冲突。"""
+    if _lock_holder(_project_lock_key(pid)):
+        raise HTTPException(409, "有阶段正在生成中，先等生成结束或取消后再删段")
+    if _active_segment_job(pid, ep):
+        raise HTTPException(409, "有段视频正在生成中，先等生成结束或取消批次后再删段")
+    try:
+        return product_drama.delete_segments(
+            _project(pid), ep, body.spec,
+            expected_mtime=body.expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/segment-prompts/preview-upload")
+async def product_drama_segment_prompts_preview_upload(
+        pid: str, file: UploadFile = File(...), ep: str = "EP001"):
+    """③上传视频提示词·预览校验：只解析不落盘（段数/总时长/引用素材/格式问题）。
+    上传导入不计费，付费禁用账号也可用。"""
+    data = await file.read()
+    try:
+        return product_drama.preview_segment_prompt_upload(
+            _project(pid), ep, data, file.filename or "")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/segment-prompts/upload", status_code=201)
+async def product_drama_segment_prompts_upload(
+        pid: str, file: UploadFile = File(...), ep: str = "EP001",
+        expected_mtime: int | None = None):
+    """③上传视频提示词·确认导入：写回 视频提示词.md，旧版备份到 历史/。
+    0 段拒绝不覆盖；不计费、不自动触发任何生成。"""
+    data = await file.read()
+    try:
+        return product_drama.import_segment_prompt_upload(
+            _project(pid), ep, data, file.filename or "",
+            expected_mtime=expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/docs/{stage}/preview-upload")
+async def product_drama_doc_preview_upload(
+        pid: str, stage: str, file: UploadFile = File(...), ep: str = "EP001"):
+    """①②上传剧本文档·预览：只统计不落盘（字数/场次/段落）。
+    stage=script-source 写原剧本.md，product-implant 写剧本.md。
+    上传导入不计费，付费禁用账号也可用。"""
+    data = await file.read()
+    try:
+        return product_drama.preview_doc_upload(
+            _project(pid), ep, stage, data, file.filename or "")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/docs/{stage}/upload",
+          status_code=201)
+async def product_drama_doc_upload(
+        pid: str, stage: str, file: UploadFile = File(...), ep: str = "EP001",
+        expected_mtime: int | None = None):
+    """①②上传剧本文档·确认导入：写回原剧本.md/剧本.md，旧版备份到 历史/，
+    下游已有产物按 mtime 标过期不删除；不计费、不自动触发任何生成。"""
+    data = await file.read()
+    try:
+        return product_drama.import_doc_upload(
+            _project(pid), ep, stage, data, file.filename or "",
+            expected_mtime=expected_mtime)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class SegmentSelectIn(BaseModel):
+    version: int
+
+
+@router.post("/api/projects/{pid}/product-drama/segments/{index}/select")
+def product_drama_segment_select(pid: str, index: int, body: SegmentSelectIn,
+                                 ep: str = "EP001"):
+    try:
+        return pd_video.select_segment_version(_project(pid), ep, index,
+                                                    body.version)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/splice")
+def product_drama_splice(pid: str, ep: str = "EP001"):
+    try:
+        return pd_video.splice_segments(_project(pid), ep)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# ---- 商品短剧五步一键自动化（选跑到哪步/进度持久化/可取消续跑）----
+def _auto_stage_runner(p, ep: str, stage: str, cancel_event) -> dict:
+    """自动化 API 文本阶段：走既有 _run_job（项目锁/JOBS/快照/真取消），同步等完成。"""
+    pid = p.root.name
+    _prune_jobs()
+    jid = uuid.uuid4().hex[:12]
+    _JOB_CANCEL[jid] = cancel_event
+    JOBS[jid] = {"id": jid, "stage": stage, "episode": ep, "status": "running",
+                 "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
+                 "model": settings.text_model_label(), "suite": "api",
+                 "started": time.time(), "pid": pid, "autoflow": True}
+    from .main import _run_job  # 阶段任务运行器仍在 main（6c 随阶段路由搬），延迟 import 避循环
+    _run_job(jid, pid, ep, stage, "")
+    job = JOBS.get(jid) or {}
+    if job.get("status") == "cancelled":
+        raise pd_auto._Cancelled()
+    if job.get("status") != "done" or not job.get("ok"):
+        raise pd_auto.AutoError(job.get("error") or job.get("check_output")
+                                or f"阶段 {stage} 生成失败")
+    return {"turns": job.get("turns"), "tokens": job.get("tokens")}
+
+
+pd_auto.STAGE_API_RUNNER = _auto_stage_runner
+
+
+class ProductAutoIn(BaseModel):
+    target_step: int = 5
+    confirm: bool = False
+
+
+@router.get("/api/projects/{pid}/product-drama/auto/preview")
+def product_drama_auto_preview(pid: str, request: Request, ep: str = "EP001",
+                               target_step: int = 5):
+    try:
+        pv = pd_auto.preview(_project(pid), ep, target_step)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    pv["paid_allowed"] = _paid_allowed(_auth_user(request))
+    if pv.get("suite") != "muse" and pv.get("will_run") and not pv["paid_allowed"]:
+        pv["blockers"] = list(pv.get("blockers") or []) + [PAID_DENIED]
+    return pv
+
+
+@router.get("/api/projects/{pid}/product-drama/auto")
+def product_drama_auto_status(pid: str, ep: str = "EP001"):
+    _project(pid)
+    return {"state": pd_auto.public_state(_project(pid), ep)}
+
+
+@router.post("/api/projects/{pid}/product-drama/auto/start", status_code=202)
+def product_drama_auto_start(pid: str, body: ProductAutoIn, request: Request,
+                             ep: str = "EP001"):
+    """一键自动化启动：confirm=true 为选择框一次性确认（含费用预估与自动确认授权）。"""
+    user = _auth_user(request) or {}
+    p = _project(pid)
+    try:
+        pv = pd_auto.preview(p, ep, body.target_step)
+    except ValueError:
+        pv = None  # 非 drama10 等错误交给 start 统一报
+    if pv and pv.get("suite") != "muse" and pv.get("will_run"):
+        _require_paid(request)  # 付费自动化开始前拦，不跑到一半才失败
+    try:
+        return {"state": pd_auto.start(p, ep, body.target_step,
+                                       confirm=body.confirm,
+                                       owner=user.get("username", ""))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/product-drama/auto/cancel")
+def product_drama_auto_cancel(pid: str, ep: str = "EP001"):
+    _project(pid)
+    return pd_auto.cancel(_project(pid), ep)

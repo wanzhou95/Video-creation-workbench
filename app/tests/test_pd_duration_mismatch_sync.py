@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
-from app import product_drama as pd
+from app import pd_video, product_drama as pd
 from app.project import Project
 from app.tests._adapter_src import adapter_source
 
@@ -232,7 +232,7 @@ def test_batch_skips_mismatch_no_charge(env, monkeypatch):
         ran.append(index)
         return {"version": 1, "cost": 2.16, "path": "x.mp4"}
 
-    monkeypatch.setattr(pd, "run_segment_api", fake_run)
+    monkeypatch.setattr(pd_video, "run_segment_api", fake_run)
     base = "/api/projects/dur_mm/product-drama"
     # 单段硬拦：400 不建 job
     r = env.post(f"{base}/segments/1/generate", json={"confirm": True})

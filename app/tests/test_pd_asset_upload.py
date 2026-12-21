@@ -64,7 +64,7 @@ def test_upload_rejects_bad_format_and_backups_on_replace(tmp_path, monkeypatch)
 
 def test_upload_endpoint_not_paid_gated():
     # 上传不是付费生成：接口不挂 _require_paid，付费禁用账号也能上传
-    main = (Path(__file__).resolve().parent.parent / "app" / "main.py").read_text(encoding="utf-8")
+    main = (Path(__file__).resolve().parent.parent / "app" / "routes_pd.py").read_text(encoding="utf-8")
     seg = main.split('"/api/projects/{pid}/product-drama/assets/upload"')[1][:600]
     assert "_require_paid" not in seg
 
