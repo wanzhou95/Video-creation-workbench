@@ -88,6 +88,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.21-18` | 2026-12-21 | 合并提交（内容 `1ac54d6`） | 新建项目时长默认空、可清空 |
 | `v2026.12.21-19` | 2026-12-21 | 合并提交（内容 `89a0e56`） | 拆分第6d步 routes_nodes 节点/canvas/素材 |
 | `v2026.12.21-20` | 2026-12-21 | 合并提交（内容 `1041087`） | 拆分第6e步 routes_creation/routes_video 入口页 |
+| `v2026.12.21-21` | 2026-12-21 | 合并提交（内容 `e00330a`） | 拆分第6f步 routes_account，第6步完成 |
 
 ---
 
@@ -870,6 +871,20 @@ main.py 降至 374 行，194 条路由守卫一致。6f 未提交改动未包含
 online 合并后增量 2 个测试文件 14 passed。
 发布前备份：`app/data/backup-release-v2026.12.21-20/`。
 回滚点：合并前 main `3662001`（v2026.12.21-19）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.21-21` · 2026-12-21 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `e00330a` refactor(web)：split 6f routes_account, main slimmed to entry
+
+验证：发布前更新快照（2026-12-21 21:21 robocopy，线上无新增），8001 健康 200；冒烟 PASS 63。
+第6步全部完成，main.py 5,125→134 行，194 条路由守卫一致。
+快速发布口径——dev 全量 pytest 830 passed，
+online 合并后增量 2 个测试文件 15 passed。
+发布前备份：`app/data/backup-release-v2026.12.21-21/`。
+回滚点：合并前 main `5ceb224`（v2026.12.21-20）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 
