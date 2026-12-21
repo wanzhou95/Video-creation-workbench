@@ -605,12 +605,21 @@ function bindNodeView() {
           pdResolutionOptions(sd) + '</select></label>' +
           (isMuse ? '<span style="color:var(--txt2);font-size:12px">Muse ¥0 固定档位</span>' : '') +
           '<span style="color:var(--txt2);font-size:12px">模型 ' + esc(sd.model_label) + ' · ' + esc(sd.resolution) +
-          ' · 共 ' + sd.segments.length + ' 段 / ' + sd.total_seconds + 's · 可生成段预览总价 ¥' +
-          sd.preview_total_cost + (sd.price_estimated ? '（估算）' : '') +
+          ' · 共 ' + sd.segments.length + ' 段 / ' + sd.total_seconds + 's · 生成缺失 ' +
+          (sd.missing_count ?? 0) + ' 段预览 ¥' + (sd.preview_missing_cost ?? 0) +
+          (sd.price_estimated ? '（估算）' : '') + ' · 全部可生成段对照 ¥' + sd.preview_total_cost +
           '<span data-seg-batch>' + esc(segBatchText(sd)) + '</span></span>' +
           '<button class="btn btn-primary btn-sm" id="nodeSegGenAll"' +
-          (((sd.running_segments || []).length || (sd.unknown_segments || []).length) ? ' disabled title="已有段在生成中，不要重复提交"' : '') +
-          '>' + ((sd.running_segments || []).length ? '⏳ 生成中…' : '一键生成全部') + '</button>' +
+          ' data-missing-count="' + (sd.missing_count ?? 0) + '" data-missing-cost="' + (sd.preview_missing_cost ?? 0) + '"' +
+          (((sd.running_segments || []).length || (sd.unknown_segments || []).length)
+            ? ' disabled title="已有段在生成中，不要重复提交"'
+            : (sd.segments.length && sd.segments.every(s => (s.versions || []).length)
+              ? ' disabled title="全部段都已有版本，无需生成；单段可点重新生成"' : '')) +
+          '>' + ((sd.running_segments || []).length ? '⏳ 生成中…'
+            : (sd.segments.length && sd.segments.every(s => (s.versions || []).length)
+              ? '全部已生成'
+              : '生成缺失' + (sd.missing_count ?? 0) + '段' +
+                (isMuse ? '（建 Muse 任务）' : '（预览 ¥' + (sd.preview_missing_cost ?? 0) + '）'))) + '</button>' +
           '<button class="btn btn-ghost btn-sm" id="nodeSegSplice">拼接成片</button>' +
           '<button class="btn btn-ghost btn-sm" id="nodeSegDownloadZip" ' +
           'title="打包下载全部已选定版段视频，文件名按段序补零命名，方便剪辑">⬇ 批量下载选定版</button>' +
@@ -805,7 +814,9 @@ function bindNodeView() {
     const suite = segSuiteVal();
     const useMuse = suite === 'muse' || (!suite && (NODE.data || {}).suite === 'muse');
     if (!useMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-      message: 'API 套一键生成全部可生成段，将调用付费模型逐段生成。' }))) return;
+      rows: [{ label: '范围', value: 'API 套生成缺失 ' + (genAllBtn.dataset.missingCount || 0) + ' 段（已生成/缺图/超限段不跑不扣费）' },
+        { label: '预览总价', value: '¥' + (genAllBtn.dataset.missingCost || 0) + '（估算，实际扣费以平台流水为准）', tone: 'cost' }],
+      message: '将调用付费模型逐段生成缺失段。' }))) return;
     genAllBtn.disabled = true;
     try {
       const ep = (NODE.data || {}).episode || 'EP001';

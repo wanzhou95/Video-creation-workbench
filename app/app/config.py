@@ -116,6 +116,10 @@ class Settings:
     def text_configured(self) -> bool:
         return bool(self.text_channels())
 
+    # 运行环境标识：dev=测试环境（8001）/ online=线上（8000）；
+    # 空=按请求端口识别，成本账本标注用（dev 账本与线上不互通）
+    app_env: str = _env("APP_ENV").strip().lower()
+
     # 路径
     projects_root: Path = Path(_env("PROJECTS_ROOT") or (REPO_DIR / "projects"))
     skills_root: Path = REPO_DIR / "vendor" / "drama-skills" / "skills"   # 内置技能库（M0-0.2 核实：可脱离 Agent 独立运行）

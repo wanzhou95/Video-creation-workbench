@@ -568,6 +568,20 @@ def job_stream(jid: str, request: Request):
                                        "X-Accel-Buffering": "no"})
 
 
+def _cost_environment(request: Request) -> str:
+    """成本账本环境：APP_ENV 优先，未设按端口（8001 测试/8000 线上）。"""
+    if settings.app_env in ("dev", "online"):
+        return settings.app_env
+    port = request.url.port
+    return "dev" if port == 8001 else "online" if port == 8000 else ""
+
+
+def _cost_scope_label(title: str, pid: str) -> str:
+    """顶栏成本 label 带 ID，同名项目可区分（团2教训）。"""
+    return f"本项目成本（{title}（{pid}））" if title != pid \
+        else f"本项目成本（{pid}）"
+
+
 @router.get("/api/costs")
 def cost_dashboard(request: Request, pid: str | None = None,
                    days: int | None = None):
@@ -588,20 +602,41 @@ def cost_dashboard(request: Request, pid: str | None = None,
             raise HTTPException(404, "项目不存在")
         pids = {pid}
         title = pid
+        cfg = {}
         try:
             cfg = json.loads(real[pid].config_path.read_text(encoding="utf-8"))
             title = cfg.get("title") or pid
         except Exception:  # noqa: BLE001 标题读不到用 pid，不编造
             pass
         scope = {"type": "project", "pid": pid, "title": title,
-                 "label": f"本项目成本（{title}）"}
+                 "label": _cost_scope_label(title, pid)}
     else:
         pids = set(real) if visible is None else (set(real) & visible)
         scope = {"type": "all", "pid": None, "title": None,
                  "label": "全部项目成本合计"}
     agg = cost_ledger.project_costs(pids, days=days)
-    notes = ["按项目累计（不滚动）；pending 不计入总价；"
+    env = _cost_environment(request)
+    scope["environment"] = env
+    notes = ["账本为提交时估算价，实际扣费以平台流水为准",
+             "按项目累计（不滚动）；pending 不计入总价；"
              "文本按实际 token 估算（方舟 DeepSeek 高峰/空闲价，缓存命中按命中价、与未命中分开计）"]
+    if env == "dev":
+        notes.append("测试环境账本，与线上不互通（快照只同步项目文件，"
+                     "不复制账本；此处数字不是线上成本）")
+    if pid and agg["categories"]["video"]["count"]:
+        # ③坏/0段时视频费是历史累计：明示上下文，不隐藏不清零
+        try:
+            _form = str((cfg.get("creator_authority") or {})
+                        .get("production_profile", {})
+                        .get("choices", {}).get("form") or "")
+            if cfg.get("product_drama") or "商品" in _form:
+                _segs = pd_common.load_segments(
+                    real[pid].root, "EP001")["segments"]
+                if not _segs:
+                    notes.append("现行③解析 0 段：视频费用为历史生成累计"
+                                 "（含已保留/对不上段），不是当前⑤的费用")
+        except Exception:  # noqa: BLE001 段解析失败不阻断成本显示
+            pass
     if agg["categories"]["text"]["count"] == 0:
         notes.append("历史文本未入账（文本入账上线前的①②③费用无记录，不编造）")
     if agg["categories"]["text"]["unknown_price_calls"]:

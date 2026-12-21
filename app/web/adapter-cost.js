@@ -21,8 +21,10 @@ function _costRows(c) {
   html += row('文本（①②③等）',
     `${t.count || 0} 次调用 · 输入 ${t.prompt_tokens || 0}（缓存命中 ${t.cached_tokens || 0} / 未命中 ${Math.max(0,(t.prompt_tokens||0)-(t.cached_tokens||0))}）/ 输出 ${t.completion_tokens || 0} tokens（估算）`
     + (t.unknown_price_calls ? ` · ${t.unknown_price_calls} 次单价未登记未计价` : ''), t.total);
-  html += row('设定图', `${im.count || 0} 张` + (breakdown(im) ? ' · ' + breakdown(im) : ''), im.total);
-  html += row('视频', `${v.count || 0} 段 · ${Math.round(v.seconds || 0)}s`
+  // 设定图 N 是付费生成次数（含重生/失败已扣），不是④当前就绪图数
+  html += row('设定图', `付费生成 ${im.count || 0} 次（含重生/失败已扣）`
+    + (breakdown(im) ? ' · ' + breakdown(im) : ''), im.total);
+  html += row('视频', `${v.count || 0} 段 · ${Math.round(v.seconds || 0)}s · 历史累计生成（含已保留/对不上段）`
     + (breakdown(v, 's') ? ' · ' + breakdown(v, 's') : ''), v.total);
   if (au.count) html += row('音频', `${au.count} 条`, au.total);
   html += row('Muse', `${mu.count || 0} 次`, mu.total);
@@ -32,7 +34,7 @@ function _costRows(c) {
     html += row('失败已扣费（已计入）', `${c.failed_charged.count} 条`, c.failed_charged.total);
   if (c.refunded_total) html += row('退款冲减', '已从总价扣除', -c.refunded_total);
   html += `<div style="display:flex;justify-content:space-between;padding:7px 0 2px">
-             <b>合计</b><b>${money(c.total_cost)}</b></div>`;
+             <b>合计（估算）</b><b>${money(c.total_cost)}</b></div>`;
   (c.notes || []).forEach(n => {
     html += `<div style="color:#7a8393;font-size:12px;margin-top:3px">${esc(n)}</div>`;
   });
@@ -48,7 +50,8 @@ async function syncTopbarCost() {
     if (label) label.textContent = (c.scope && c.scope.label) || '本项目成本';
     el.textContent = '¥' + Number(c.total_cost || 0).toFixed(2);
     const box = document.getElementById('tbCost');
-    if (box) box.title = '点击看文本/设定图/视频成本明细 · 按项目累计';
+    if (box) box.title = '点击看文本/设定图/视频成本明细 · 按项目累计 · 账本为提交时估算，实际扣费以平台流水为准'
+      + ((c.scope && c.scope.environment) === 'dev' ? ' · 测试环境账本，与线上不互通' : '');
     const panel = document.getElementById('costPanel');
     if (panel && panel.style.display !== 'none') _paintCostPanel();
   } catch (e) {}
@@ -599,5 +602,5 @@ async function _renderCostData(body) {
       <b>${esc((all.scope && all.scope.label) || '全部项目成本合计')}</b>
       <div style="margin-top:6px">${_costRows(all)}</div>
     </div>
-    <div class="sub" style="margin-top:6px">按项目累计（不滚动）；pending 不计入总价，文本按 token 估算</div>`;
+    <div class="sub" style="margin-top:6px">账本为提交时估算价，实际扣费以平台流水为准；按项目累计（不滚动）；pending 不计入总价，文本按 token 估算</div>`;
 }

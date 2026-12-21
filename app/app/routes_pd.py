@@ -1267,13 +1267,9 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                                                resolution=res)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    todo = [x for x in status["segments"] if not x["missing"]
-            and not x.get("ref_over_limit")
-            and not x.get("duplicate_body")
-            and not x.get("duplicate_dialogue")
-            and not x.get("duration_out_of_range")
-            and not (x.get("duration_mismatch") or {}).get("blocking")
-            and (not body.only_missing or not x["versions"])]
+    # 与 segments_status 预览价同一 todo 口径（pd_video 单一来源）
+    todo = pd_video.segment_generate_todo(
+        status["segments"], only_missing=body.only_missing)
     skipped = [{"index": x["index"], "missing": x["missing"]}
                for x in status["segments"] if x["missing"]]
     skipped += [{"index": x["index"], "missing": [],

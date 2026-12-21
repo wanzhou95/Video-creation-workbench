@@ -343,6 +343,21 @@ def mount_text_description(seg: dict, ref: dict) -> dict:
             "text_description": "；".join(lines)}
 
 
+def segment_generate_todo(segments, *, only_missing: bool = True):
+    """一键生成实际会跑的段：预览价与提交共用同一口径，防文案虚高。
+
+    缺图/参考超限/正文台词重复/段时长超5–28s/段头不一致拦截段不跑；
+    only_missing 时已有版本段不跑（后端 generate-all 默认口径）。
+    """
+    return [x for x in segments if not x.get("missing")
+            and not x.get("ref_over_limit")
+            and not x.get("duplicate_body")
+            and not x.get("duplicate_dialogue")
+            and not x.get("duration_out_of_range")
+            and not (x.get("duration_mismatch") or {}).get("blocking")
+            and (not only_missing or not x.get("versions"))]
+
+
 def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                     resolution: str | None = None) -> dict:
     """段卡片数据源：提示词/按序图片/缺图/版本/选版/单段与总价预览。"""
@@ -549,6 +564,14 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                       if segments else [],
             "auto_repaired": _auto,
             "preview_total_cost": round(total, 2),
+            # 生成全部实际只跑缺失段：预览价/段数按提交同一 todo 口径，
+            # preview_total_cost 保留作全部可生成段对照，不再作按钮价
+            "preview_missing_cost": round(sum(
+                x["price"]["cost"]
+                for x in segment_generate_todo(segments)), 2),
+            "missing_count": len(segment_generate_todo(segments)),
+            "preview_missing_indices": [
+                x["index"] for x in segment_generate_todo(segments)],
             "price_estimated": spec["price_estimated"],
             "splice": ({"path": splice_file.relative_to(p.root).as_posix(),
                         "download_name": splice_download_name(p, ep)}
