@@ -2,7 +2,7 @@
 
 覆盖：章节界、超15分钟再拆、过短合并、无标题回落、引号对白计数、
 场次打包、/manju 入口、manju10 标识、旧漫剧下线守卫、账号隔离/空账号、
-勾选1-2集持久化与覆盖确认、前端五步壳与②-⑤诚实未开放。零费用。
+勾选1-2集持久化与覆盖确认、前端五步壳（②第1b步开放、③-⑤诚实未开放）。零费用。
 """
 import json
 import sys
@@ -184,9 +184,11 @@ def test_frontend_manju_mode_and_steps():
     assert "items = items.filter(t => t.flow === 'manju10')" in ADAPTER
     assert "FORM_OPTIONS.filter(o => o.form === '漫剧新流程')" in ADAPTER
     assert "还没有漫剧项目" in ADAPTER
-    # 五步步名 + ②-⑤诚实未开放（无假生成按钮）
+    # 五步步名 + ②已开放/③-⑤诚实未开放（无假生成按钮）
     assert "const MANJU_STEPS = ['原著来源', '改编剧本', '段提示词', '设定图', '逐段生成']" in ADAPTER
     assert "本步未开放" in ADAPTER and "不做假生成、不扣费" in ADAPTER
+    assert "function s2ManjuNew(p)" in ADAPTER
+    assert "else if (step === 2) h += s2ManjuNew(p);" in ADAPTER
     assert "保存原文并分集规划（零费用）" in ADAPTER
     assert "一次最多勾选 2 集" in ADAPTER
     # 主页面漫剧入口带 /manju 单独打开链接；旧七步页面已删除

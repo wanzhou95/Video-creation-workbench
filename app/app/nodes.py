@@ -82,6 +82,21 @@ FLOW_PROFILES = {
                   ("shots", "分镜创作"), ("video", "视频创作"), ("materials", "素材库"),
                   ("audio", "音频"), ("drafts", "草稿箱"), ("queue", "🤖 Muse 队列")),
     },
+    # 漫剧新流程（manju10）五步文档：①原著/②逐集改编+共享人物表；
+    # ③④⑤后续步接入再补（不放空文档占位）
+    "manju10": {
+        "studio": "manju", "studio_label": "漫剧工作室",
+        "flow_label": "漫剧五步",
+        "docs": (
+            ("原著.md", "输入/原著.md", "", 1, "原著来源"),
+            ("改编剧本.md", "剧集/{ep}/改编剧本.md", "manju-adapt", 2,
+             "改编剧本"),
+            ("人物表.md", "人物表.md", "", 2, "改编剧本"),
+        ),
+        "views": (("texts", "项目文本 ①②"), ("characters", "人物保存区"),
+                  ("materials", "素材库"), ("audio", "音频"),
+                  ("drafts", "草稿箱"), ("queue", "🤖 Muse 队列")),
+    },
     "product_drama": {
         "studio": "product", "studio_label": "商品短剧工作室", "flow_label": "10分钟植入五步",
         "docs": (
@@ -113,6 +128,11 @@ _CIRCLED = "①②③④⑤⑥⑦⑧⑨"
 
 def flow_key(p: Project) -> str:
     """项目所属工作室流程键：与 _stage_chain 同一判定口径。"""
+    try:
+        if (p.manju_drama() or {}).get("flow") == "manju10":
+            return "manju10"
+    except Exception:  # noqa: BLE001 配置异常走 form 判定
+        pass
     form = ""
     try:
         form = p.form()

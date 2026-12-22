@@ -16,7 +16,7 @@ def test_engine_pipeline_with_mock_llm(tmp_path: Path):
     p = Project.init(tmp_path / "proj", title="管线测试", aspect="9:16", target_seconds=22)
     p.scaffold_episode("EP001", title="管线测试")
     mock = MockLLM()
-    _NO_CHECK = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze", "script-source", "product-implant", "segment-prompts"}
+    _NO_CHECK = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze", "script-source", "product-implant", "segment-prompts", "manju-adapt"}
     _ROOT_TARGETS = {"product-analyze", "novel-analyze", "develop"}  # target_scope="root" 的阶段
     for sid in ORDER:
         r = run_stage(p, "EP001", sid, "mock 简报", client=mock, max_turns=8)

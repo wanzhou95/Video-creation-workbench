@@ -502,7 +502,9 @@ def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""
         brief_file = p.resolve("输入/卖点.md")
         brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
         from .llm import LLMClient as _LLM
-        _prefer = (p.product_drama() or {}).get("text_provider") or None
+        _prefer = ((p.manju_drama() or {}).get("text_provider")
+                   if stage == "manju-adapt"
+                   else (p.product_drama() or {}).get("text_provider")) or None
         r = run_stage(p, ep, stage, brief, marketing=True,
                       client=_LLM.from_settings(settings, prefer=_prefer),
                       duration_range=(settings.video_duration_min, settings.video_duration_max)
@@ -518,6 +520,15 @@ def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""
                            error="已被手动取消：已停止后续生成，已落盘内容保留（未回滚）",
                            log=r.log[-12:], finished=time.time())
         elif job.get("status") == "running":
+            if r.ok and stage == "manju-adapt":
+                # ②完成即合并跨集共享人物表（新增/冲突明示落报告）
+                try:
+                    import re as _re
+                    from . import manju_adapt as _ma
+                    _ma.sync_shared_character_table(
+                        p, int(_re.sub(r"\D", "", ep) or 0))
+                except Exception:  # noqa: BLE001 合并失败不改生成结论，页面可手动合并
+                    pass
             # 只回传最近 12 条日志给前端展示；完整日志在 CLI 模式才落 .engine-<stage>.log
             job.update(status="done", ok=r.ok, turns=r.turns, tokens=r.usage,
                        check_output=r.check_output, log=r.log[-12:],
@@ -666,6 +677,21 @@ def _stage_prereq_error(p: Project, ep: str, stage: str) -> str | None:
         f = p.resolve(rel)
         return f.is_file() and bool(f.read_text(encoding="utf-8", errors="replace").strip())
 
+    if stage == "manju-adapt":
+        if (p.manju_drama() or {}).get("flow") != "manju10":
+            return "该项目不是漫剧新流程项目，②改编剧本只对漫剧新流程开放"
+        import re as _re
+        _episode = int(_re.sub(r"\D", "", ep) or 0)
+        _selected = (p.manju_drama() or {}).get("selected_episodes") or []
+        if _episode not in _selected:
+            return (f"{ep} 未在①勾选（已勾选 {_selected or '无'}）："
+                    "先回①分集清单勾选 1–2 集，再生成②")
+        from . import manju_adapt as _ma
+        try:
+            _ma.prepare_episode(p, _episode)  # 切片落本集目录作生成输入
+        except ValueError as e:
+            return str(e)
+        return None
     if stage == "script-source":
         cfg = p.product_drama() or {}
         ref = p.input_dir() / "参考视频" / "解析.json"
@@ -756,7 +782,12 @@ def run_stage_api(pid: str, stage: str, request: Request, ep: str = "EP001",
     _JOB_CANCEL[jid] = threading.Event()
     JOBS[jid] = {"id": jid, "stage": stage, "episode": ep, "status": "running",
                  "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
-                 "model": settings.text_model_label(), "suite": "api",
+                 "model": settings.text_model_label(
+                     prefer=((p.manju_drama() or {}).get("text_provider")
+                             if stage == "manju-adapt" else
+                             (p.product_drama() or {}).get(
+                                 "text_provider")) or None),
+                 "suite": "api",
                  "started": time.time(), "pid": pid}
     threading.Thread(target=_run_job, args=(jid, pid, ep, stage, instruction), daemon=True).start()
     return JOBS[jid]

@@ -230,6 +230,7 @@
         h += sManjuLegacyRemoved(p);  // 旧漫剧已下线：只给提示，不渲染旧七步
       } else if (manju10) {
         if (step === 1) h += s1ManjuNew(p);
+        else if (step === 2) h += s2ManjuNew(p);
         else h += sManjuPending(p, step);
       } else if (drama10) {
         if (step === 1) h += s1Drama(p);

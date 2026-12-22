@@ -238,6 +238,9 @@ def plan_episodes(text: str) -> dict:
             "end_line": group[-1]["end_line"],
             "source_range": (f"原文第{group[0]['start_line']}–"
                              f"{group[-1]['end_line']}行"),
+            # 本集原文切片（②改编输入；保存分集规划 JSON 时剥离，
+            # 需要时按原文确定性重算，避免规划文件重复存全文）
+            "slice_text": "\n\n".join(u["text"] for u in group),
             "notes": notes,
         })
     total = round(sum(e["estimated_seconds"] for e in out), 1)

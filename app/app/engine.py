@@ -83,7 +83,7 @@ SC005 CTA：主理人对着镜头："搜「厦门环岛海景民宿」订房" ·
 # 图片提示词 / 视频提示词 / novel-analyze / develop / product-analyze — 这五个阶段不开放 run_check；
 # 分镜必须开放：生成后自检本阶段 ERROR 并自动修正，不把格式报错留给用户确认时。
 _NO_CHECK_STAGES = {"image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze",
-                    "script-source", "product-implant", "segment-prompts"}
+                    "script-source", "product-implant", "segment-prompts", "manju-adapt"}
 _NO_CHECK_TOOLS = [t for t in TOOLS if t["function"]["name"] != "run_check"]
 
 # 上下文防护（2026-12-18 羊年垃圾袋③超 1M token 事故）：
@@ -284,6 +284,8 @@ class _Toolkit:
         p = self.project.resolve(path)
         if p == self.target:
             return p
+        if p == (self.project.root / "人物表.md").resolve():
+            return p  # 项目级跨集共享人物表（漫剧②读入沿用）
         if self.ep_dir == p.parent:          # 同集的其它文档（剧本/视觉设定…）
             return p
         dev_dir = (self.project.root / "项目开发").resolve()
@@ -339,7 +341,7 @@ class _Toolkit:
         if mode == "replace_scene":
             # ②时长超支只改超支场：系统确定性替换同号场整块，
             # 达标场/页眉/人物表原样保留，不整篇重写烧 token
-            if self.stage.id not in ("script-source", "product-implant"):
+            if self.stage.id not in ("script-source", "product-implant", "manju-adapt"):
                 return "[拒绝] replace_scene 只用于①②剧本逐场替换"
             if not self.target.is_file():
                 return "[拒绝] 目标文档不存在，replace_scene 无可替换场次"
@@ -361,7 +363,8 @@ class _Toolkit:
             return (f"[已写入 replace_scene] {self.target.name} 场{scene_no} "
                     "已替换，其余场原样保留")
         if self.continue_mode and self.stage.id in (
-                "script-source", "product-implant", "segment-prompts") \
+                "script-source", "product-implant", "segment-prompts",
+                "manju-adapt") \
                 and mode != "append":
             return ("[拒绝] 续写补齐模式禁止 overwrite 整篇，只能用 "
                     "mode=append 只补缺失场次/段落/段号，或 "
@@ -510,13 +513,14 @@ class _Toolkit:
         等同恢复旧版）。首次重新生成的第一批 overwrite 不拦（旧版有
         运行前历史备份）；续写模式或本轮已 overwrite 过再覆盖才拦。"""
         if mode == "append" or self.stage.id not in (
-                "script-source", "product-implant", "segment-prompts") \
+                "script-source", "product-implant", "segment-prompts",
+                "manju-adapt") \
                 or not self.target.is_file():
             return ""
         if not (self.continue_mode or self.wrote_overwrite):
             return ""
         from . import pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
-        if self.stage.id in ("script-source", "product-implant"):
+        if self.stage.id in ("script-source", "product-implant", "manju-adapt"):
             old_n = len(pd_script.script_scene_numbers(
                 self.target.read_text(encoding="utf-8", errors="replace")))
             new_n = len(pd_script.script_scene_numbers(content))
@@ -616,7 +620,7 @@ class _Toolkit:
                         "只写文档里还没有的缺失段号，每批最多 6 段；"
                         "已写段不要重写")
             return ""
-        if self.stage.id in ("script-source", "product-implant") \
+        if self.stage.id in ("script-source", "product-implant", "manju-adapt") \
                 and mode == "append" and self.target.is_file():
             from . import pd_script  # 拆分7a直引（原经product_drama转发）
             new_scenes = pd_script.script_scene_numbers(content)
@@ -664,6 +668,7 @@ _STAGE_TASKS = {
     "script-source": "任务：按简报的剧本来源写出《原剧本.md》：有参考视频解析（输入/参考视频/解析.md）时按解析材料还原完整剧本，目标时长以简报为准；无参考视频时根据灵感原创。约 10 分钟故事性短剧：文件头（剧名/目标时长/人物表/场景表/梗概）+ 场次正文（动作+台词），开场 30 秒立冲突。人物表（硬要求，Markdown 表格五列：人物 | 年龄 | 身份 | 造型 | 性格/功能）：每个出场人物一行。身份写清关系+职业+隐藏信息（如继承人隐瞒身份做普工、丈夫爱赌博、之子农村小学生），决定气质与服装档次；造型写到可直接生成人物图且带生活质感——服装款式颜色材质与状态（起球卫衣/洗得发白的校服/脏球鞋/袖口常卷起）、发型（低马尾/头发盘起）、妆容（几乎素颜/唇色转正红）、鞋、配饰标志物（粗金链/手机壳发黄/黑框眼镜+公文包/挂工牌+围裙袖套/脸蛋冻得通红），禁止「普通服装/日常打扮」空话；多造型分阶段标注场景（如前期（工厂/家里）…；后期（公司）…）每套写完整不混写；性格/功能先性格词再用「；」隔开剧情功能（如唯唯诺诺、老实本分；产品的制作人）。造型只写基础造型常态，场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白/哭花妆/临时披外套等单场状态留给正文与段提示词，否则人物图生成湿漉漉的样子）。人物表是④人物图生成依据，缺造型列视为不合格。简报含商品信息时只做剧情铺垫不写硬广。写完停下即可。",
     "product-implant": "任务：读《原剧本.md》与产品输入，写出植入版《剧本.md》：广告段落全片 60%–70%，前面至少 2 处铺垫，产品是剧情解法；原产品整体替换、介绍台词改写，卖点/价格逐字来自输入不编造；简报的剧本修改意见是最高优先级硬约束（改名全局一致）。文件头必须完整保留原剧本人物表（人物/年龄/身份/造型/性格功能五列，身份含关系与隐藏信息，造型含服装状态/发型/妆容/配饰标志物等生活质感细节，多造型分前期/后期标注场景，性格与剧情功能用「；」分开），不得删除或删减造型列、不得把造型改写成「普通服装」空话，造型只写基础造型常态、场景临时状态不进造型列（淋雨打湿/沾雨渍/头发散乱/唇色苍白等单场状态不写进人物表）；商品植入涉及人物（改名/换造型/新增人物）时同步更新人物表对应行。正文必须用简报【③可识别格式】：幕/场标题带起止时间码、每场**场景**/**人物**两行、段落或镜头标时长且注明③把<5s短镜头合并成5–28s段、对白「**人物名**：（语气）台词」、广告段标【广告植入】铺垫标【铺垫】，③能直接拆段不丢结构。文件头后加植入说明（广告位置/铺垫点/卖点落点/意见落实/关键剧情点逐条去向）。时长按简报【时长预算】逐场预算改写压缩到目标时长：原剧本比目标长时在②就合并场次/精简重复台词/砍支线空镜，禁止保留原时长正文只在页眉自报目标、禁止「同比例压缩交付」、禁止加速语速；系统按正文实测校验，偏差>10%打回只改超支场（replace_scene），页眉由系统实测生成。写完停下即可。",
     "segment-prompts": "任务：读植入版《剧本.md》，按简报注入的目标模型【硬格式·段提示词】写出《视频提示词.md》：文件头英文通用负向词 + 逐段（段头标本段秒数与起止时间码、上传素材清单图N=文件名 + 代码块整体描述/引用/六分镜时间戳台词/音效/风格/每段负向行）。单段时长由台词量+情绪语速决定、严格 5–28 秒内自由拉长/缩短（禁止默认12s锚定：密集段拉长18–28s、稀疏段5–8s），段数与总时长是台词自然结果。台词逐句全覆盖不删不改，语速按情绪分档（平静5.6/喜悦6.2/急促怒斥6.0/口播6.0/悲伤哽咽4.6/迟疑4.8字/秒），禁止为凑总时长拖慢或压缩语速、禁止复制已有段凑数；每镜标注情绪与台词原文。出镜必挂：每段分镜出镜具名人物（含反应/背景/段尾入场）必须挂对应造型阶段设定图，台词仅提及不挂、无名群演不挂，场景/关键道具实物出镜同理；单段参考图≤10 张（视频≤5 条/音频≤5 条）生成时就限制，冲突时优先主出镜人物+场景+产品、反应/小道具取舍或拆段。台词逐字取自剧本，素材文件名全片一致，写完按硬格式自检清单逐段核对出镜名单与挂载再结束。输入清单里的素材库图片只列文件名、不要读内容；上传素材清单的文件名/资产名尽量与素材库已有图片同名或同词干（如素材库有「医院缴费窗口.jpg」就写 s4b_医院缴费窗口.jpg），系统会在④按同名/词干自动关联那张图，匹配不上才需要生成。",
+    "manju-adapt": "任务：按简报【漫剧②改编剧本】把本集原文切片改编为《改编剧本.md》：台词逐句保留原文原句（顺序不变、不删不改不合并），叙述改动作/画面描写，不新增剧情/人物/台词，无商品植入。文件头含五列人物表（人物|年龄|身份|造型|性格/功能，身份含关系+职业+隐藏信息，造型含服装状态/发型/妆容/标志物常态细节、多造型分阶段，禁止普通服装空话）；已有共享人物表同名沿用不改写。正文③可识别格式：场标题带连续时间码、每场**场景**/**人物**两行、段落标【段落N｜Xs｜景别】、对白「**人物名**：（语气）台词」。简报的修改意见是最高优先级硬约束。写完停下即可，系统自动校验台词覆盖与人物表，缺句打回只补缺失。",
     "novel-analyze": "任务：分析小说/原著的改编可行性（triage.md）：给出核心看点、爽点梳理、主要改编难点、建议拆解区间。短篇直接快评，长篇先读前几章再给建议拆解范围。只读输入/ 下的原著文件，不要改写原文。",
     "develop": "任务：根据原著分析（若有）或创意点子，写出《creative-brief.md》：项目定位、核心看点、题材落位、核心冲突引擎、人物关系网、分集创意（每集一句话梗概）。轻量项目可合一简纲直接给方向，长篇连载建议写 episode-map.jsonl。写完停下即可。",
     # --- M1 民宿已有 / M2 漫剧共用 ---
@@ -739,6 +744,20 @@ def _stage_completeness(project: Project, ep: str, stage_id: str,
     """①②③完整性校验：占位行/段数时长/场次覆盖不足返回错误打回续写。"""
     from . import pd_common as _pd  # 拆分7b直引 IO 助手
     from . import pd_duration, pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
+    if stage_id == "manju-adapt":
+        from . import manju_adapt as _ma
+        ep_dir = project.ep_dir(ep)
+        doc = ep_dir / _ma.ADAPT_NAME
+        if not doc.is_file():
+            return [f"目标文档 {_ma.ADAPT_NAME} 不存在"]
+        pd_segments.cleanup_placeholder_doc(project, ep, _ma.ADAPT_NAME)
+        slice_f = ep_dir / _ma.SLICE_NAME
+        source = slice_f.read_text(encoding="utf-8", errors="replace") \
+            if slice_f.is_file() else ""
+        # 切片文件头是系统标注，不算原文台词
+        source = source.split("\n---\n", 1)[-1] if "\n---\n" in source else source
+        text = doc.read_text(encoding="utf-8", errors="replace")
+        return _ma.validate_adapted(source, text)["errors"]
     cfg = project.product_drama() or {}
     if not cfg:
         return []
@@ -873,7 +892,7 @@ def _scaled_turns(project: Project, ep: str, stage_id: str,
     （写+读+校验打回+缺参重试）+18轮固定开销，上限150。
     """
     if stage_id not in ("script-source", "product-implant",
-                        "segment-prompts"):
+                        "segment-prompts", "manju-adapt"):
         return base
     from . import pd_duration, pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
     import math as _math
@@ -884,6 +903,15 @@ def _scaled_turns(project: Project, ep: str, stage_id: str,
         batches = _math.ceil(max(1, _math.ceil(target / 16)) / 6)
     else:
         src = script
+        if stage_id == "manju-adapt":
+            from . import manju_adapt as _ma
+            _sf = project.ep_dir(ep) / _ma.SLICE_NAME
+            src = _sf.read_text(encoding="utf-8", errors="replace") \
+                if _sf.is_file() else ""
+            scenes = max(1, len(src) // 2500)
+            dlg = len(_ma.source_dialogues(src))
+            batches = max(scenes, _math.ceil(dlg / 18), 1)
+            return max(base, min(150, batches * 4 + 18))
         if stage_id == "product-implant":
             orig = project.ep_dir(ep) / "原剧本.md"
             if orig.is_file():
@@ -1286,6 +1314,8 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     chunk 是「本轮做了什么」的简短描述（≤200 字），不是完整回复——避免 SSE 爆流量。
     """
     stage = STAGES[stage_id]
+    if stage_id == "manju-adapt":
+        marketing = False  # 民宿四幕简报不进漫剧改编
     from . import pd_common as _pd  # 拆分7b直引 IO 助手
     from . import pd_duration, pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
     _orig_f = project.ep_dir(ep) / "原剧本.md"
@@ -1296,6 +1326,11 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                    if _orig_f.is_file() else None))
     if _pb:
         brief = (brief.rstrip() + "\n\n" + _pb) if brief.strip() else _pb
+    if stage_id == "manju-adapt":
+        from . import manju_adapt as _ma
+        _mb = _ma.build_brief(project, ep)
+        if _mb:
+            brief = (brief.rstrip() + "\n\n" + _mb) if brief.strip() else _mb
     # 每个阶段启动前都把实景目录 hash 文件名回填到场景登记.md —— 引擎运行看到的永远是最新场景
     sync_scene_registry(project)
     _continue_mode = (user_instruction or "").lstrip().startswith("续写补齐")
@@ -1342,7 +1377,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                    cancel_event=cancel_event,
                    require_overwrite_first=(
                        stage_id in ("script-source", "product-implant",
-                                    "segment-prompts")
+                                    "segment-prompts", "manju-adapt")
                        and not _continue_mode),
                    continue_mode=_continue_mode,
                    segment_plan=_segment_plan,
@@ -1367,7 +1402,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                          "禁止 append 到旧文档后面；之后每批 append 最多 6 段/1 场，"
                          "段号/场号不得与已写重复。"})
     elif _continue_mode and stage_id in ("script-source",
-                                         "product-implant"):
+                                         "product-implant", "manju-adapt"):
         messages.append({"role": "user", "content":
                          "【续写补齐硬约束】只 append 文档里缺失的场次/"
                          "段落，已存在的场号/段落禁止重写/重复追加"
@@ -1461,6 +1496,24 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
     def _progress_snapshot():
         """当前落盘进度 (覆盖句数, 段/场数, 说明, 下一任务卡)。"""
         try:
+            if stage_id == "manju-adapt":
+                from . import manju_adapt as _ma
+                _doc = project.ep_dir(ep) / _ma.ADAPT_NAME
+                _text = _doc.read_text(encoding="utf-8",
+                                       errors="replace") \
+                    if _doc.is_file() else ""
+                _sf = project.ep_dir(ep) / _ma.SLICE_NAME
+                _src = _sf.read_text(encoding="utf-8",
+                                     errors="replace") \
+                    if _sf.is_file() else ""
+                _src = _src.split("\n---\n", 1)[-1] \
+                    if "\n---\n" in _src else _src
+                _cov = _ma.dialogue_coverage(_src, _text)
+                _scenes = pd_script.script_scene_numbers(_text)
+                return (_cov["covered_lines"], len(_scenes),
+                        f"已落盘{len(_scenes)}场、台词覆盖"
+                        f"{_cov['covered_lines']}/{_cov['total_lines']}句",
+                        "")
             if stage_id == "segment-prompts" and _cfg:
                 _script = pd_segments.load_script_text(project.root, ep)
                 _parsed = _pd.load_segments(project.root, ep)
@@ -1521,7 +1574,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                 project, ep, stage_id,
                 strict_duration=not _continue_mode) \
                 if stage_id in ("script-source", "product-implant",
-                                "segment-prompts") else []
+                                "segment-prompts", "manju-adapt") else []
             if (_comp and _auto_extensions < 2
                     and _last_write_turn >= turn - 12
                     and not _cancelled()):
@@ -1698,9 +1751,10 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                 _comp = _stage_completeness(
                     project, ep, stage_id,
                     strict_duration=not _continue_mode) \
-                    if stage_id in ("script-source",
-                                    "product-implant",
-                                    "segment-prompts") and _cfg else []
+                    if (stage_id in ("script-source",
+                                     "product-implant",
+                                     "segment-prompts") and _cfg) \
+                    or stage_id == "manju-adapt" else []
                 if _comp and _stall_recoveries < 2 \
                         and not _cancelled():
                     _stall_recoveries += 1

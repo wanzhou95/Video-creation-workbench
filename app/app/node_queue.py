@@ -699,7 +699,8 @@ STAGE_LABELS = {"product-analyze": "商品剧情分析", "novel-analyze": "原�
                 "storyboard": "分镜", "image-prompts": "图片提示词",
                 "video-prompts": "视频提示词",
                 "script-source": "剧本来源", "product-implant": "商品植入",
-                "segment-prompts": "段视频提示词"}
+                "segment-prompts": "段视频提示词",
+                "manju-adapt": "改编剧本"}
 # 各工作室阶段链：确认后 auto_next 按此建下一阶段任务
 _STAGE_CHAINS = {
     "product": ("product-analyze", "develop", "write", "assets", "storyboard",
@@ -708,11 +709,18 @@ _STAGE_CHAINS = {
     "product_drama": ("script-source", "product-implant", "segment-prompts"),
     "manju": ("novel-analyze", "develop", "write", "assets", "storyboard",
               "image-prompts", "video-prompts"),
+    # 漫剧新流程（manju10）：②已开放，③④⑤后续步接入再延长链
+    "manju10": ("manju-adapt",),
     "minsu": ("write", "assets", "storyboard", "image-prompts", "video-prompts"),
 }
 
 
 def _stage_chain(p: Project) -> tuple[str, ...]:
+    try:
+        if (p.manju_drama() or {}).get("flow") == "manju10":
+            return _STAGE_CHAINS["manju10"]
+    except Exception:  # noqa: BLE001 配置异常走 form 判定
+        pass
     form = ""
     try:
         form = p.form()
@@ -929,6 +937,9 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
             "（涉及登记场景时用场景登记图作首帧）。\n")
     from .checker import instruction_hard_block, split_user_instructions
     product_brief = _product_drama_brief(p, stage)
+    if stage == "manju-adapt":
+        from . import manju_adapt as _ma
+        product_brief = _ma.build_brief(p, ep)
     prompt = (
         instruction_hard_block(user_instruction)
         + f"你是 aivideo 的 Muse 半自动执行者。阶段：{stage}（{label}），项目 {p.root.name}，集 {ep}。\n"
@@ -1036,6 +1047,20 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
                         _text2, _tgt, _orig)
                     if _new2 != _text2:
                         f.write_text(_new2, encoding="utf-8")
+        if stage == "manju-adapt":
+            from . import manju_adapt as _ma
+            _sf = p.ep_dir(ep) / _ma.SLICE_NAME
+            _src = _sf.read_text(encoding="utf-8", errors="replace") \
+                if _sf.is_file() else ""
+            _src = _src.split("\n---\n", 1)[-1] \
+                if "\n---\n" in _src else _src
+            errs = errs + _ma.validate_adapted(
+                _src, f.read_text(encoding="utf-8",
+                                  errors="replace"))["errors"]
+            if not errs:
+                _episode = int(re.sub(r"\D", "", ep) or 0)
+                if _episode:
+                    _ma.sync_shared_character_table(p, _episode)
         if stage == "segment-prompts":
             from . import pd_common as _pd  # 拆分7b直引 IO 助手
             from . import pd_script, pd_segments  # 拆分7a直引（原经product_drama转发）
