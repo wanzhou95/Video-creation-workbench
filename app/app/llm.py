@@ -77,8 +77,11 @@ class LLMClient:
 
     @classmethod
     def from_settings(cls, settings, model_override: str | None = None,
-                      prefer: str | None = None) -> "LLMClient":
-        return cls(channels=settings.text_channels(model_override, prefer=prefer))
+                      prefer: str | None = None,
+                      account: str | None = None) -> "LLMClient":
+        # account=项目主人账号：方舟文本按 key 池指派取 key（见 config）
+        return cls(channels=settings.text_channels(
+            model_override, prefer=prefer, account=account))
 
     def _client_for(self, idx: int):
         if idx not in self._clients:
@@ -153,7 +156,9 @@ class LLMClient:
             from . import costs
             pid, ep, stage = self.cost_context
             costs.record_text(pid, ep, stage, ch.get("provider") or "",
-                              ch.get("model") or "", reply.usage)
+                              ch.get("model") or "", reply.usage,
+                              account=ch.get("account") or "",
+                              key_label=ch.get("key_label") or "global")
         except Exception:  # noqa: BLE001 入账失败不阻塞生成
             pass
 

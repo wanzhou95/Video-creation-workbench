@@ -59,23 +59,41 @@ class Settings:
         return chans
 
     def text_channels(self, model_override: str | None = None,
-                      prefer: str | None = None) -> list[dict]:
+                      prefer: str | None = None,
+                      account: str | None = None) -> list[dict]:
         """文本通道链（主→兜底），只含已配置 key+model 的通道。
-        节点页显式指定 model 时按旧链路走（该模型名是旧通道的）。"""
+        节点页显式指定 model 时按旧链路走（该模型名是旧通道的）。
+        account 非 None 时方舟通道按管理员 key 池指派取 key（项目主人
+        账号）；未指派+回落关/指派已删则方舟通道下线、硅基/智谱全局
+        兜底保留（无兜底时链为空，上层明示未配置，不静默用全局方舟）。
+        account=None 是无账号上下文的全局视图（下拉/标注），行为不变。"""
         if model_override:
             chans = self._legacy_text_channels(model_override)
         elif self.text_provider == "ark":
             thinking = "enabled" if self.ark_text_thinking == "enabled" else "disabled"
             name = ("DeepSeek-V4.1-Flash" if self.ark_text_model.startswith("deepseek-v4-1-flash")
                     else self.ark_text_model)
+            _ark_key, _ark_label, _ark_source = self.ark_api_key, "global", "global"
+            if account is not None:
+                from . import key_pool
+                try:
+                    _rk = key_pool.resolve(account, "ark", self.ark_api_key)
+                    _ark_key, _ark_label, _ark_source = _rk.key, _rk.label, _rk.source
+                except key_pool.KeyPoolError:
+                    _ark_key, _ark_label, _ark_source = "", "", ""
             chans = [{"provider": "ark", "supports_vision": True,
                       "label": f"{name}（火山方舟）",
                       "model": self.ark_text_model, "base_url": self.ark_base_url,
-                      "api_key": self.ark_api_key,
+                      "api_key": _ark_key, "key_label": _ark_label,
+                      "key_source": _ark_source, "account": account or "",
                       "extra_body": {"thinking": {"type": thinking}}}]
             chans += self._legacy_text_channels()
         else:
             chans = self._legacy_text_channels()
+        for c in chans:  # 硅基/智谱兜底保留全局 key，账本标 global
+            c.setdefault("key_label", "global")
+            c.setdefault("key_source", "global")
+            c.setdefault("account", account or "")
         chans = [c for c in chans if c["api_key"] and c["model"]]
         if prefer == "siliconflow":  # 旧选择已下线显示，自动回落火山方舟（硅基仍作后端兜底）
             prefer = "ark"

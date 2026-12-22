@@ -1031,7 +1031,7 @@ def generate_character_prompts(p, ep: str = "EP001", *,
     if client is None:
         from .config import settings
         from .llm import LLMClient
-        client = LLMClient.from_settings(settings)
+        client = LLMClient.from_settings(settings, account=p.owner())
     material = [f"# {f}\n" + fp.read_text(
         encoding="utf-8", errors="replace")[:30000] for f, fp, _r in docs]
     try:

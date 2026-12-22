@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import provider_errors, styles
+from . import key_pool, provider_errors, styles
 from .pricing import (IMAGE_PRICE, MEDIA_PRICE_PER_SECOND, MEDIA_WAN3_PRICE,
                       SPEECH_PRICE_PER_1K, media_price_for)
 from .config import settings
@@ -435,6 +435,8 @@ _NEW_COLS = {
     "task_file": "TEXT",
     "params_json": "TEXT",
     "result_url": "TEXT",  # 生图成功返回的图片URL（下载失败时靠它重新下载）
+    "account": "TEXT",     # 项目主人账号（key池批1账本归属；旧行 NULL）
+    "key_label": "TEXT",   # 实际用哪把key的标签/global（旧行 NULL）
 }
 
 
@@ -1259,7 +1261,8 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
               image_model: str | None = None, shot: str | None = None,
               anchor_label: str | None = None, out_dir: Path | None = None,
               node_type: str = "image", provider: str | None = None,
-              reference_image: str | None = None) -> dict:
+              reference_image: str | None = None,
+              account: str | None = None) -> dict:
     """单张出图（同步 HTTP 返回 url）。
 
     落库仍走 media_jobs（provider="minimax-image", cost=0 — MiniMax Image 按张计费，未登记单价）。
@@ -1279,7 +1282,8 @@ def run_image(prompt: str, *, pid: str, ep: str = "EP001", aspect_ratio: str = "
         return _run_image_volcengine(prompt, pid=pid, ep=ep, aspect_ratio=aspect_ratio,
                                      image_model=image_model, shot=shot,
                                      anchor_label=anchor_label, out_dir=out_dir,
-                                     node_type=node_type, reference_image=reference_image)
+                                     node_type=node_type, reference_image=reference_image,
+                                     account=account)
     if reference_image:
         raise MediaError("MiniMax Image 未确认参考图生图能力，已灰化；请切火山 Seedream、硅基流动 FLUX.1-Kontext-dev 或 Muse 套")
     if not settings.minimax_image_configured:
@@ -1440,7 +1444,8 @@ def _image_connect_failed(e) -> bool:
 
 
 def _run_image_volcengine(prompt, *, pid, ep, aspect_ratio, image_model, shot,
-                          anchor_label, out_dir, node_type, reference_image=None) -> dict:
+                          anchor_label, out_dir, node_type, reference_image=None,
+                          account=None) -> dict:
     """火山方舟 Seedream 生图：文生图/参考图生图，¥0.12/张，输入图免费。
 
     接口 POST {ARK_BASE_URL}/images/generations，Bearer ARK_API_KEY（只读 .env，
@@ -1449,7 +1454,15 @@ def _run_image_volcengine(prompt, *, pid, ep, aspect_ratio, image_model, shot,
     import requests
     if not prompt.strip():
         raise MediaError("prompt 不能为空")
-    if not settings.volcengine_image_configured:
+    # key池批1：按项目主人账号指派取方舟key（无项目场景调用方传 account=
+    # 登录/记录owner）；未指派回落全局标 global，回落关明示拦截不扣费
+    _acct = account if account is not None else key_pool.account_for_pid(pid)
+    _global = settings.ark_api_key if settings.volcengine_image_configured else ""
+    try:
+        _rk = key_pool.resolve(_acct, "ark", _global)
+    except key_pool.KeyPoolError as e:
+        raise MediaError(str(e)) from e
+    if not _rk.key:
         raise MediaError("火山方舟 key 未配置：请在 app/.env 填 ARK_API_KEY 后重启后端")
     model = (image_model or settings.seedream_image_model).strip()
     node_id = shot or anchor_label or "image"
@@ -1460,6 +1473,8 @@ def _run_image_volcengine(prompt, *, pid, ep, aspect_ratio, image_model, shot,
     _record_job(id=run_id, pid=pid, ep=ep, shot=node_id, provider="volcengine-image",
                 model=model, version=version, node_type=node_type, node_id=node_id,
                 seconds=0, price=price, cost=price, status="pending",
+                account=_rk.account, key_label=_rk.label,
+                params_json=json.dumps(_rk.ref(), ensure_ascii=False),
                 output_path=str(out_path), created_at=time.time())
     try:
         payload = {"model": model, "prompt": prompt,
@@ -1483,7 +1498,7 @@ def _run_image_volcengine(prompt, *, pid, ep, aspect_ratio, image_model, shot,
                 r = requests.post(
                     f"{settings.ark_base_url}/images/generations",
                     json=payload,
-                    headers={"Authorization": f"Bearer {settings.ark_api_key}",
+                    headers={"Authorization": f"Bearer {_rk.key}",
                              "Content-Type": "application/json"}, timeout=300)
                 break
             except Exception as _e:  # noqa: BLE001

@@ -1292,7 +1292,9 @@ def _preview(p: Project, *, ep, suite, kind, mode, prompt, node_id, params, refe
 
 def _run_text(prompt: str, params: dict, p=None, ep: str = "EP001") -> str:
     from .llm import LLMClient
-    client = LLMClient.from_settings(settings, params.get("model"))
+    client = LLMClient.from_settings(
+        settings, params.get("model"),
+        account=p.owner() if p is not None else None)
     if p is not None:
         client.cost_context = (p.root.name, ep, "node-text")
     return client.chat([{"role": "user", "content": prompt}], []).text

@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS text_costs (
   cached_tokens INTEGER NOT NULL DEFAULT 0,
   cost REAL,               -- NULL = 单价未登记，只记 token 不计总价
   status TEXT NOT NULL DEFAULT 'succeeded',
+  account TEXT,            -- 项目主人账号（key池批1；旧行 NULL）
+  key_label TEXT,          -- 实际用哪把key的标签/global（旧行 NULL）
   created_at REAL NOT NULL
 );
 """
@@ -88,7 +90,8 @@ def _connect(db_path=None):
 
 
 def record_text(pid: str, ep: str, stage: str, provider: str, model: str,
-                usage: dict | None, *, db_path=None) -> bool:
+                usage: dict | None, *, db_path=None,
+                account: str = "", key_label: str = "") -> bool:
     """文本调用入账（每次 API 调用一行）。pytest 下默认不落真实库，
     显式传 db_path 时才写（测试隔离）。失败不抛错，不阻塞生成。"""
     if not pid:
@@ -113,10 +116,11 @@ def record_text(pid: str, ep: str, stage: str, provider: str, model: str,
                 conn.execute(
                     "INSERT INTO text_costs (id,pid,ep,stage,provider,model,"
                     "prompt_tokens,completion_tokens,cached_tokens,cost,"
-                    "status,created_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "status,account,key_label,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (uuid.uuid4().hex, pid, ep, stage, provider, model,
-                     pt, ct, cached, cost, "succeeded", now))
+                     pt, ct, cached, cost, "succeeded",
+                     account or None, key_label or None, now))
         finally:
             if lock is not None:
                 lock.release()
@@ -133,6 +137,9 @@ def _ensure_cached_column(conn) -> None:
     if cols and "cached_tokens" not in cols:
         conn.execute("ALTER TABLE text_costs ADD COLUMN "
                      "cached_tokens INTEGER NOT NULL DEFAULT 0")
+    for col in ("account", "key_label"):  # key池批1：旧行 NULL=未记录，不编造
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE text_costs ADD COLUMN {col} TEXT")
 
 
 def classify_media(row: dict) -> str:
@@ -170,6 +177,20 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
     failed_uncounted = {"count": 0}
     refunded_total = 0.0
     by_model: dict[str, dict] = {}
+    by_key_label: dict[str, dict] = {}
+
+    def _bump_key(label, account, amount):
+        # 旧账无标签单列「未记录（旧账）」，不冒充 global
+        lab = str(label or "") or "未记录（旧账）"
+        d = by_key_label.setdefault(lab, {"count": 0, "total": 0.0,
+                                          "accounts": {}})
+        d["count"] += 1
+        d["total"] += float(amount or 0)
+        acct = str(account or "") or "未记录"
+        a = d["accounts"].setdefault(acct, {"count": 0, "total": 0.0})
+        a["count"] += 1
+        a["total"] += float(amount or 0)
+
     ok = failed = 0
 
     for r in media_rows:
@@ -196,6 +217,8 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
                 c["count"] += 1
                 c["total"] += net
                 c["seconds"] += float(r.get("seconds") or 0)
+                _bump_key(r.get("key_label") or params.get("key_label"),
+                          r.get("account") or params.get("account"), net)
             else:
                 failed_uncounted["count"] += 1
             continue
@@ -221,6 +244,8 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
         d["seconds"] += float(r.get("seconds") or 0)
         d["cost"] += net
         d["count"] += 1
+        _bump_key(r.get("key_label") or params.get("key_label"),
+                  r.get("account") or params.get("account"), net)
 
     for r in text_rows:
         if (r.get("status") or "succeeded") != "succeeded":
@@ -234,6 +259,8 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
             c["unknown_price_calls"] += 1
         else:
             c["total"] += float(r["cost"])
+        _bump_key(r.get("key_label"), r.get("account"),
+                  float(r["cost"]) if r.get("cost") is not None else 0.0)
 
     for c in cats.values():
         c["total"] = round(c["total"], 4)
@@ -258,6 +285,13 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
         "by_model": {m: {"seconds": round(d["seconds"], 1),
                          "cost": round(d["cost"], 4), "count": d["count"]}
                      for m, d in by_model.items()},
+        # key池批1：按实际用哪把key（标签）汇总，平台流水可对到key
+        "by_key_label": {
+            lab: {"count": d["count"], "total": round(d["total"], 4),
+                  "accounts": {a: {"count": v["count"],
+                                   "total": round(v["total"], 4)}
+                               for a, v in d["accounts"].items()}}
+            for lab, d in by_key_label.items()},
     }
 
 

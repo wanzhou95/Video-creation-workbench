@@ -971,27 +971,55 @@ class CiyuanPollUnknownError(ValueError):
         self.refunded = refunded
 
 
-def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None) -> dict:
+def _call_with_key(fn, *args, _key_kw: dict, **kw):
+    """内部调用兼容垫片：真实函数带 account/key_ref 参数；旧测试 fake
+    签名没有时不传（mock 本就不取 key）。生产路径恒传，取 key 不跳过。"""
+    import inspect
+    try:
+        params = inspect.signature(fn).parameters
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            kw.update(_key_kw)
+        else:
+            kw.update({k: v for k, v in _key_kw.items() if k in params})
+    except (TypeError, ValueError):
+        kw.update(_key_kw)
+    return fn(*args, **kw)
+
+
+def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None,
+                     *, account: str | None = None,
+                     key_ref: dict | None = None) -> dict:
     """Ciyuan 提交→轮询→下载。返回 {task_id, cost_points, remaining_points}。
 
     提交成功即扣积分，失败/被拒自动退——必须轮询到 failed 才触发退款，
     所以失败状态也走完轮询再抛错；429 按 Retry-After 退避重试提交。
     """
     import uuid
+    from . import key_pool
     from .config import settings
     if str(payload.get("model") or "").startswith("FY-"):
         raise ValueError(f"次元型号 {payload.get('model')} 已下线（不在平台可调用列表），提交已拦截不扣费；"
                          "请把 app/.env 的 CIYUANART_SEEDANCE_MODEL 改为 RXMF-seedance2.5-flash 后重启")
-    if not settings.ciyuanart_api_key:
+    # key池批1：按项目主人/记录owner账号指派取次元key；key_ref 给定时
+    # 按引用取同一把（恢复类调用）。未指派回落全局标 global，回落关拦截。
+    try:
+        _rk = (key_pool.resolve_ref(key_ref, "ciyuan", settings.ciyuanart_api_key)
+               if key_ref is not None else
+               key_pool.resolve(account or "", "ciyuan",
+                                settings.ciyuanart_api_key))
+    except key_pool.KeyPoolError as e:
+        raise ValueError(str(e)) from e
+    if not _rk.key:
         raise ValueError("CIYUANART_API_KEY 未配置（填 app/.env 后重启）")
     base = settings.ciyuanart_base_url.rstrip("/")
-    headers = {"Authorization": f"Bearer {settings.ciyuanart_api_key}",
+    headers = {"Authorization": f"Bearer {_rk.key}",
                "Content-Type": "application/json",
                "Idempotency-Key": uuid.uuid4().hex}
     cost_points = remaining = None
     task_id = ""
-    if progress_cb:  # 提交前先落幂等键：崩在提交响应前也有据可查，不盲目重提
-        progress_cb(phase="submitting", idempotency_key=headers["Idempotency-Key"])
+    if progress_cb:  # 提交前先落幂等键+账号/key标签：崩在提交响应前也有据可查
+        progress_cb(phase="submitting", idempotency_key=headers["Idempotency-Key"],
+                    **_rk.ref())
     for attempt in range(4):
         try:
             r = client.post(f"{base}/videos", headers=headers, json=payload)
@@ -1024,13 +1052,15 @@ def run_ciyuan_video(client, payload: dict, out: Path, progress_cb=None) -> dict
                     provider_status="queued", cost_points=cost_points,
                     remaining_points=remaining, charged=True)
     res = poll_ciyuan_video(
-        client, task_id, out, progress_cb=progress_cb,
+        client, task_id, out, progress_cb=progress_cb, key_ref=_rk.ref(),
         first_delay_sec=video_concurrency.CIYUAN_FIRST_POLL_DELAY_SECONDS)
+    res.update(_rk.ref())
     res.update({"cost_points": cost_points, "remaining_points": remaining})
     return res
 
 
 def poll_ciyuan_video(client, task_id: str, out: Path, progress_cb=None, *,
+                      key_ref: dict | None = None,
                       retry_window_sec: float = 600,
                       interval_sec: float = video_concurrency.CIYUAN_POLL_INTERVAL_SECONDS,
                       first_delay_sec: float = 0,
@@ -1050,11 +1080,20 @@ def poll_ciyuan_video(client, task_id: str, out: Path, progress_cb=None, *,
     平台抖动（404/502/断连）有限重试 retry_window_sec（默认 10 分钟，
     404 时交替试等价路径）；窗口内仍查不到标已扣费状态不明拦截重生，
     绝不标可重新生成——2026-12-16 实测任务在后台照常生成完。"""
+    from . import key_pool
     from .config import settings
     sleep = _sleep or time.sleep
     now = _now or time.time
+    # key池批1：轮询必须用提交时同一把key（平台只认提交账号）；
+    # key_ref 空=批1前旧任务（当时只有全局key），用全局不拿当前指派查。
+    # key已删/已换明示报错，不自动重生、不换key。
+    try:
+        _rk = key_pool.resolve_ref(key_ref, "ciyuan",
+                                   settings.ciyuanart_api_key)
+    except key_pool.KeyPoolError as e:
+        raise ValueError(str(e)) from e
     base = settings.ciyuanart_base_url.rstrip("/")
-    headers = {"Authorization": f"Bearer {settings.ciyuanart_api_key}"}
+    headers = {"Authorization": f"Bearer {_rk.key}"}
     deadline = now() + timeout_sec
     if first_delay_sec and first_delay_sec > 0:
         if progress_cb:
@@ -1287,7 +1326,20 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     if _tail_waiting_reason(seg):
         raise ValueError(_tail_waiting_reason(seg))
     spec = model_spec(model)
-    _charged = {"charged": False, "provider_task_id": "", "refunded": None}
+    # key池批1：按项目主人账号解析本段实际用哪把key（管理员代点也用
+    # 主人指派；漫剧 scope 复用本函数同样生效，不改漫剧文件）。
+    from . import key_pool as _kp
+    _channel = {"ciyuan": "ciyuan", "ark": "ark"}.get(spec["provider"])
+    _rk = None
+    if _channel:
+        _global = (settings.ciyuanart_api_key if _channel == "ciyuan"
+                   else settings.ark_api_key)
+        try:
+            _rk = _kp.resolve(p.owner(), _channel, _global)
+        except _kp.KeyPoolError as e:
+            raise ValueError(str(e)) from e
+    _charged = {"charged": False, "provider_task_id": "", "refunded": None,
+                "key_ref": _rk.ref() if _rk else {}}
     _orig_cb = progress_cb
     def progress_cb(**kw):  # noqa: F811 包装：捕获已扣费信号供失败入账
         if kw.get("charged"):
@@ -1300,7 +1352,9 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
         if _orig_cb:
             _orig_cb(**kw)
     if progress_cb:
-        progress_cb(phase="submitting", provider_status="")
+        # 提交前先落账号+key标签到 job（重启恢复靠它用同一把key轮询）
+        progress_cb(phase="submitting", provider_status="",
+                    **(_rk.ref() if _rk else {}))
     from . import styles as _styles
     _style = _styles.project_style(p, ep)
     if spec["provider"] == "minimax":
@@ -1356,7 +1410,7 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
                                      resolution=resolution,
                                      instruction=instruction, client=client,
                                      progress_cb=progress_cb, settings=settings,
-                                     media=media, first_frame=first_frame)
+                                     media=media, first_frame=first_frame, rk=_rk)
     except Exception as exc:  # noqa: BLE001 已扣费失败入账后原样抛出
         refunded = getattr(exc, "refunded", None)
         if refunded in (None, ""):
@@ -1375,9 +1429,12 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
                     status="failed", suite="api", version=version,
                     node_type="segment", node_id=f"SEG-{index:02d}",
                     task_file="",
+                    account=(_charged.get("key_ref") or {}).get("account"),
+                    key_label=(_charged.get("key_ref") or {}).get("key_label"),
                     params_json=json.dumps(
                         {"resolution": resolution, "charged": True,
                          "refunded": refunded,
+                         **(_charged.get("key_ref") or {}),
                          "provider_task_id": (_charged.get("provider_task_id")
                                               or getattr(exc, "task_id", ""))},
                         ensure_ascii=False),
@@ -1390,7 +1447,7 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
 def _run_segment_provider(p, ep, index, *, model, spec, seg, status, prompt,
                           image_paths, ratio, out, version, price, resolution,
                           instruction, client, progress_cb, settings, media,
-                          first_frame=None):
+                          first_frame=None, rk=None):
     if spec["provider"] == "dashscope":
         if not settings.wan3_configured:
             raise ValueError("DASHSCOPE_API_KEY 未配置（填 app/.env 后重启）")
@@ -1423,16 +1480,20 @@ def _run_segment_provider(p, ep, index, *, model, spec, seg, status, prompt,
                                  ratio=ratio, resolution=resolution,
                                  negative=status["negative"],
                                  first_frame=first_frame)
-        res = run_ciyuan_video(client, payload, out, progress_cb=progress_cb)
+        res = _call_with_key(
+            run_ciyuan_video, client, payload, out, progress_cb=progress_cb,
+            _key_kw={"account": rk.account if rk else p.owner(),
+                     "key_ref": rk.ref() if rk else None})
         if res.get("cost_points") not in (None, ""):
             try:
                 price = {**price, "cost": float(res["cost_points"])}
             except (TypeError, ValueError):
                 pass
     else:
-        if not settings.ark_api_key:
+        _ark_key = rk.key if rk else settings.ark_api_key
+        if not _ark_key:
             raise ValueError("ARK_API_KEY 未配置（填 app/.env 后重启）")
-        headers = {"Authorization": f"Bearer {settings.ark_api_key}",
+        headers = {"Authorization": f"Bearer {_ark_key}",
                    "Content-Type": "application/json"}
         payload = seedance_payload(model, prompt, image_paths,
                                    duration=seg["duration"], ratio=ratio,
@@ -1473,9 +1534,13 @@ def _run_segment_provider(p, ep, index, *, model, spec, seg, status, prompt,
                           cost=price["cost"], status="succeeded", suite="api",
                           version=version, node_type="segment",
                           node_id=f"SEG-{index:02d}", task_file="",
-                          params_json=json.dumps({"resolution": resolution,
-                                                  "instruction": instruction},
-                                                 ensure_ascii=False),
+                          account=rk.account if rk else None,
+                          key_label=rk.label if rk else None,
+                          params_json=json.dumps(
+                              {"resolution": resolution,
+                               "instruction": instruction,
+                               **(rk.ref() if rk else {})},
+                              ensure_ascii=False),
                           output_path=str(out), created_at=time.time())
     except Exception:
         pass
@@ -1486,7 +1551,8 @@ def _run_segment_provider(p, ep, index, *, model, spec, seg, status, prompt,
 def resume_segment_api(p, ep: str, index: int, *, model: str,
                        provider_task_id: str, resolution: str | None = None,
                        client=None, progress_cb=None,
-                       select_version: bool = True, scope=None) -> dict:
+                       select_version: bool = True, scope=None,
+                       key_ref: dict | None = None) -> dict:
     """服务重启恢复：只轮询已提交的平台任务并登记版本，绝不重新提交计费。"""
     import httpx
     from . import media
@@ -1508,8 +1574,10 @@ def resume_segment_api(p, ep: str, index: int, *, model: str,
         progress_cb(phase="recovering", provider_task_id=provider_task_id,
                     provider_status="恢复轮询中")
     if spec["provider"] == "ciyuan":
-        res = poll_ciyuan_video(client, provider_task_id, out,
-                                progress_cb=progress_cb)
+        # key_ref=提交时落盘的账号/key标签；空=旧任务用全局key（见 poll）
+        res = _call_with_key(poll_ciyuan_video, client, provider_task_id, out,
+                             progress_cb=progress_cb,
+                             _key_kw={"key_ref": key_ref})
         if res.get("cost_points") not in (None, ""):
             try:
                 price = {**price, "cost": float(res["cost_points"])}
@@ -1525,7 +1593,12 @@ def resume_segment_api(p, ep: str, index: int, *, model: str,
             provider="百炼", progress_cb=progress_cb,
             provider_task_id=provider_task_id)
     elif spec["provider"] == "ark":
-        headers = {"Authorization": f"Bearer {settings.ark_api_key}"}
+        from . import key_pool as _kp
+        try:
+            _rk = _kp.resolve_ref(key_ref, "ark", settings.ark_api_key)
+        except _kp.KeyPoolError as e:
+            raise ValueError(str(e)) from e
+        headers = {"Authorization": f"Bearer {_rk.key}"}
         _poll_and_download(
             client,
             poll_url=f"{settings.ark_base_url.rstrip('/')}/contents/generations/tasks/{provider_task_id}",
@@ -1551,8 +1624,11 @@ def resume_segment_api(p, ep: str, index: int, *, model: str,
                           cost=price["cost"], status="succeeded", suite="api",
                           version=version, node_type="segment",
                           node_id=f"SEG-{index:02d}", task_file="",
+                          account=(key_ref or {}).get("account"),
+                          key_label=(key_ref or {}).get("key_label"),
                           params_json=json.dumps(
                               {"resolution": resolution, "recovered": True,
+                               **(key_ref or {}),
                                "provider_task_id": provider_task_id},
                               ensure_ascii=False),
                           output_path=str(out), created_at=time.time())

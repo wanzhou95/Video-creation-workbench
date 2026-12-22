@@ -1111,6 +1111,11 @@ def _recover_segment_jobs() -> None:
                         provider_task_id=job["provider_task_id"],
                         resolution=job.get("resolution") or None,
                         scope=_scope,
+                        # 提交时落盘的账号/key标签：恢复用同一把key轮询
+                        key_ref={k: job.get(k) for k in
+                                 ("account", "key_label", "key_id",
+                                  "key_source", "key_fingerprint")
+                                 if job.get(k)} or None,
                         progress_cb=lambda **kw: JOBS[jid].update(**kw))
                     JOBS[jid].update(status="done", ok=True, result=res,
                                      phase="recovered", finished=time.time())
@@ -1640,7 +1645,10 @@ def _segment_recover_provider_impl(pid: str, index: int,
                  "resolution": res or status.get("resolution"),
                  "cost": cand.get("cost"), "phase": "recovering",
                  "provider_status": "恢复查询中",
-                 "provider_task_id": cand["provider_task_id"]}
+                 "provider_task_id": cand["provider_task_id"],
+                 **{k: cand[k] for k in ("account", "key_label", "key_id",
+                                         "key_source", "key_fingerprint")
+                    if cand.get(k)}}
 
     def _run():
         try:
@@ -1649,6 +1657,9 @@ def _segment_recover_provider_impl(pid: str, index: int,
                 provider_task_id=cand["provider_task_id"], resolution=res,
                 **({"scope": scope} if scope else {}),
                 select_version=not bool(seg.get("versions")),
+                key_ref={k: cand.get(k) for k in
+                         ("account", "key_label", "key_id", "key_source",
+                          "key_fingerprint") if cand.get(k)} or None,
                 progress_cb=lambda **kw: JOBS[jid].update(**kw))
             JOBS[jid].update(status="done", ok=True, result=out,
                              phase="recovered", finished=time.time())

@@ -238,7 +238,7 @@ def _product_image_blocker(p, ep: str) -> str:
             "上传后再启动自动化")
 
 
-def _model_blockers(model: str) -> list[str]:
+def _model_blockers(model: str, account: str = "") -> list[str]:
     """⑤付费模型未配置提前拦截（不读 .env，只看 settings 就绪标记）。"""
     if model == "happywan":
         out = []
@@ -250,9 +250,13 @@ def _model_blockers(model: str) -> list[str]:
         return out
     if model == "wan3" and not settings.wan3_configured:
         return ["Wan3 未配置：DASHSCOPE_API_KEY 未填（app/.env 填后重启）"]
-    if model == "seedance-2.5" and not settings.ciyuanart_api_key:
-        return ["Seedance 2.5（Ciyuan）未配置：CIYUANART_API_KEY 未填"
-                "（app/.env 填后重启）"]
+    if model == "seedance-2.5":
+        from . import key_pool
+        if not key_pool.configured(account, "ciyuan",
+                                   settings.ciyuanart_api_key):
+            return ["Seedance 2.5（Ciyuan）key 不可用：全局 CIYUANART_API_KEY "
+                    "未填且该账号未指派次元 key（或全局回落已关闭），"
+                    "请联系管理员指派"]
     if model == "seedance" and not settings.ark_api_key:
         return [f"{pd_video.VIDEO_MODELS[model]['label']} 未开通/未配置："
                 "ARK_API_KEY 未填（火山方舟开通后填 app/.env 重启）"]
@@ -332,7 +336,7 @@ def preview(p, ep: str = "EP001", target_step: int = 5) -> dict:
             est_image = round(n * unit, 2)
             notes.append(f"④设定图约 {n} 张，图片预估约 ¥{est_image}（按最高单价估）")
         if 5 in will_steps:
-            blockers += _model_blockers(model)
+            blockers += _model_blockers(model, p.owner())
             res = _resolution(p, model)
             st = pd_video.segments_status(p, ep, model=model, resolution=res)
             rerun5 = next(s["rerun"] for s in steps if s["step"] == 5)
@@ -519,7 +523,8 @@ def _run_text_stage_api(p, ep, stage, cancel_event) -> dict:
     from .llm import LLMClient as _LLM
     _prefer = (p.product_drama() or {}).get("text_provider") or None
     r = run_stage(p, ep, stage, brief, marketing=True, cancel_event=cancel_event,
-                  client=_LLM.from_settings(_s, prefer=_prefer))
+                  client=_LLM.from_settings(_s, prefer=_prefer,
+                                            account=p.owner()))
     if cancel_event.is_set() or getattr(r, "cancelled", False):
         try:
             if snapshot is None:

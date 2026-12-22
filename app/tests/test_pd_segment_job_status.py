@@ -472,7 +472,8 @@ def test_recover_provider_download(env, monkeypatch):
     seen = {}
 
     def fake_resume(p, ep, index, *, model, provider_task_id,
-                    resolution=None, progress_cb=None, select_version=True):
+                    resolution=None, progress_cb=None, select_version=True,
+                    **kw):  # key_ref 等新参数兼容
         seen.update(task=provider_task_id, index=index,
                     select=select_version)
         return {"index": index, "version": 1, "recovered": True}

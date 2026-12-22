@@ -340,7 +340,8 @@ def rewrite_segments_preview(p, ep: str, spec, *, suite: str | None = None,
         from .config import settings
         from .llm import LLMClient
         prefer = (p.product_drama() or {}).get("text_provider") or None
-        client = LLMClient.from_settings(settings, prefer=prefer)
+        client = LLMClient.from_settings(settings, prefer=prefer,
+                                         account=p.owner())
     try:
         client.cost_context = (p.root.name, ep, "rewrite-segments")
     except Exception:  # noqa: BLE001

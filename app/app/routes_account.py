@@ -11,6 +11,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
+from . import key_pool
 from .config import settings
 from .media import active_provider, provider_ready
 from .skills import STAGES
@@ -220,4 +221,87 @@ def admin_set_role(username: str, body: RoleIn, request: Request):
     try:
         return user_store.set_role(username, body.role, actor["username"])
     except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# --- 管理员 key 池（2026-12-21 定版批1后端；UI 批2）---
+# 普通账号一律 403；响应永不含 key 明文/密文，只尾号掩码。
+
+class KeyPoolKeyIn(BaseModel):
+    label: str
+    channel: str
+    secret: str
+
+
+class KeyPoolKeyPatch(BaseModel):
+    label: str | None = None
+    secret: str | None = None
+
+
+class KeyPoolAssignIn(BaseModel):
+    account: str
+    channel: str
+    key_id: str | None = None
+
+
+class KeyPoolFallbackIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/api/admin/key-pool")
+def admin_key_pool_state(request: Request):
+    _require_admin(request)
+    try:
+        return key_pool.public_state()
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/admin/key-pool/keys")
+def admin_key_pool_add(body: KeyPoolKeyIn, request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.add_key(body.label, body.channel, body.secret,
+                                actor=actor["username"])
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.put("/api/admin/key-pool/keys/{key_id}")
+def admin_key_pool_update(key_id: str, body: KeyPoolKeyPatch,
+                          request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.update_key(key_id, label=body.label,
+                                   secret=body.secret,
+                                   actor=actor["username"])
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.delete("/api/admin/key-pool/keys/{key_id}")
+def admin_key_pool_delete(key_id: str, request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.delete_key(key_id, actor=actor["username"])
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.put("/api/admin/key-pool/assignments")
+def admin_key_pool_assign(body: KeyPoolAssignIn, request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.assign(body.account, body.channel, body.key_id,
+                               actor=actor["username"])
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.put("/api/admin/key-pool/fallback")
+def admin_key_pool_fallback(body: KeyPoolFallbackIn, request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.set_fallback(body.enabled, actor=actor["username"])
+    except key_pool.KeyPoolError as e:
         raise HTTPException(400, str(e))

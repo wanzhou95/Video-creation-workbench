@@ -506,7 +506,8 @@ def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""
                    if stage in ("manju-adapt", "manju-segments")
                    else (p.product_drama() or {}).get("text_provider")) or None
         r = run_stage(p, ep, stage, brief, marketing=True,
-                      client=_LLM.from_settings(settings, prefer=_prefer),
+                      client=_LLM.from_settings(settings, prefer=_prefer,
+                                                account=p.owner()),
                       duration_range=(settings.video_duration_min, settings.video_duration_max)
                       if stage == "storyboard" else None,
                       on_turn=_emit, user_instruction=user_instruction,
@@ -1183,8 +1184,14 @@ def produce_image(pid: str, body: ImageIn, request: Request, ep: str = "EP001"):
     if not body.confirm:
         raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
     _img_prov = (body.provider or settings.image_provider or "volcengine").strip().lower()
-    if _img_prov == "volcengine" and not settings.volcengine_image_configured:
-        raise HTTPException(400, "火山方舟 key 未配置：请在 app/.env 填 ARK_API_KEY 后重启后端")
+    if _img_prov == "volcengine":
+        from . import key_pool
+        _global = (settings.ark_api_key
+                   if settings.volcengine_image_configured else "")
+        if not key_pool.configured(p.owner(), "ark", _global):
+            raise HTTPException(400, "火山方舟 key 不可用：全局 ARK_API_KEY 未填"
+                                     "且项目主人未指派方舟 key（或全局回落已关闭），"
+                                     "请联系管理员指派")
     if _img_prov == "minimax" and not settings.minimax_image_configured:
         raise HTTPException(400, "MINIMAX_IMAGE_URL 未配置")
     jid = uuid.uuid4().hex[:12]

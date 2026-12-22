@@ -1513,7 +1513,7 @@ def run_stage(project: Project, ep: str, stage_id: str, brief: str, client: LLMC
                   "供 DeepSeek 还原原剧本")
     if client is None:
         from .config import settings as s
-        client = LLMClient.from_settings(s)
+        client = LLMClient.from_settings(s, account=project.owner())
     try:
         client.cost_context = (project.root.name, ep, stage_id)
     except Exception:  # noqa: BLE001 mock client 无此属性也不阻塞
