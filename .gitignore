@@ -49,3 +49,4 @@ _local/
 tmp_*.py
 *_tmp.py
 *.patch
+*.bak
