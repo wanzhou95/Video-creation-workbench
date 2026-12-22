@@ -2,7 +2,9 @@
 
 新流程标识 manju_drama.flow="manju10"（仿商品短剧 product_drama），
 旧漫剧项目无此标记、原样走旧七步，本步不删旧项目/旧流程。
-①全程系统确定性计算（manju_plan），无模型调用、零费用；
+①含长剧情持续编辑窗口（manju_source）：原文版本历史、逐场 diff
+预览确认写回、纯增量只追加新集、修改已制作集标过期不清勾选/
+不清⑤登记、系统续写（付费文本/Muse ¥0 草稿）只追加尾部。
 账号隔离由 main 中间件按 /api/projects/{pid}/ 统一校验。
 原文落 输入/原著.md，分集规划落 输入/分集规划.json，
 勾选集落 manju_drama.selected_episodes（1–2 集，逐集独立制作）。
@@ -12,17 +14,18 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from .manju_plan import plan_episodes
-from .web_common import _project
+from . import manju_source as _msrc
+from .config import settings as _cfg_settings
+from .web_common import _auth_user, _paid_allowed, _project, _require_paid
 
 router = APIRouter()
 
-SOURCE_REL = "输入/原著.md"
-PLAN_REL = "输入/分集规划.json"
-MAX_SOURCE_CHARS = 2_000_000
+SOURCE_REL = _msrc.SOURCE_REL
+PLAN_REL = _msrc.PLAN_REL
+MAX_SOURCE_CHARS = _msrc.MAX_SOURCE_CHARS
 
 
 def _manju_project(pid: str):
@@ -35,55 +38,73 @@ def _manju_project(pid: str):
 
 
 def _read_source(p) -> str:
-    f = p.resolve(SOURCE_REL)
-    return f.read_text(encoding="utf-8") if f.exists() else ""
+    return _msrc.read_source(p)
 
 
 def _read_plan(p) -> dict | None:
-    f = p.resolve(PLAN_REL)
-    if not f.exists():
-        return None
-    try:
-        val = json.loads(f.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    return val if isinstance(val, dict) else None
+    return _msrc.read_plan(p)
 
 
-def _payload(p) -> dict:
+def _payload(p, request=None) -> dict:
     cfg = p.manju_drama() or {}
     text = _read_source(p)
+    history = _msrc.history_payload(p)
+    src_f = p.resolve(SOURCE_REL)
+    suite = ""
+    try:
+        from . import nodes as _nodes
+        suite = _nodes.effective_suite(p, "EP001")
+    except Exception:
+        pass
     return {
         "flow": "manju10",
         "source_exists": bool(text.strip()),
         "source_chars": len(text),
         "source_filename": cfg.get("source_filename") or "",
         "source_text": text,
+        "source_version": history["current_version"],
+        "source_versions": history["versions"],
+        "source_migrated": history["migrated"],
+        "source_mtime": int(src_f.stat().st_mtime)
+        if src_f.is_file() else 0,
         "plan": _read_plan(p),
         "selected_episodes": cfg.get("selected_episodes") or [],
         "manual_seconds": (cfg.get("target_seconds")
                            if cfg.get("target_seconds_manual") is True
                            else None),
+        # 续写入口状态：模型标注与②③同口径（Ark/智谱/Muse ¥0）
+        "continue_instruction": _msrc.continue_instruction(p),
+        "continue_draft": _msrc.draft_state(p),
+        "text_models": _cfg_settings.text_channel_options(),
+        "text_provider": cfg.get("text_provider") or "ark",
+        "suite": suite,
+        "llm_model": _cfg_settings.text_model_label(
+            prefer=cfg.get("text_provider") or None),
+        "paid_allowed": _paid_allowed(_auth_user(request))
+        if request is not None else True,
     }
 
 
-def _save_plan(p, text: str) -> dict:
-    plan = plan_episodes(text)
-    for e in plan.get("episodes") or []:
-        e.pop("slice_text", None)  # 切片按原文重算，不重复存进规划 JSON
-    plan["planned_at"] = datetime.now().isoformat(timespec="seconds")
-    plan["source_chars"] = len(text)
-    f = p.resolve(PLAN_REL)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n",
-                 encoding="utf-8")
-    return plan
+def _check_expected(p, expected_version, expected_mtime) -> None:
+    """编辑绑定项目+期望版本/mtime 防串写：冲突 409 明示刷新。"""
+    current = _msrc.ensure_history(p)["current_version"]
+    if expected_version is not None and int(expected_version) != current:
+        raise HTTPException(
+            409, f"原文已更新到 v{current}（你编辑的是 "
+                 f"v{expected_version}），请刷新①后重新预览，"
+                 "未覆盖任何内容")
+    src_f = p.resolve(SOURCE_REL)
+    if expected_mtime is not None and src_f.is_file() \
+            and int(src_f.stat().st_mtime) != int(expected_mtime):
+        raise HTTPException(
+            409, "原文已被其它窗口/生成更新，请刷新①后重新预览"
+                 "（未覆盖）")
 
 
 @router.get("/api/projects/{pid}/manju/source")
-def manju_source_get(pid: str):
-    """①状态：原文 + 分集清单 + 已勾选集（未选集不进入后续步骤）。"""
-    return _payload(_manju_project(pid))
+def manju_source_get(pid: str, request: Request):
+    """①状态：原文 + 版本历史 + 分集清单 + 已勾选集 + 续写草稿状态。"""
+    return _payload(_manju_project(pid), request)
 
 
 class ManjuSourceIn(BaseModel):
@@ -93,35 +114,134 @@ class ManjuSourceIn(BaseModel):
 
 
 @router.put("/api/projects/{pid}/manju/source")
-def manju_source_put(pid: str, body: ManjuSourceIn):
-    """保存原文并立即系统分集规划（零费用）。
+def manju_source_put(pid: str, body: ManjuSourceIn, request: Request):
+    """保存原文（兼容旧入口）：走版本化写回，留版本、增量识别。
 
-    已有勾选时覆盖原文会清掉勾选：未带 confirm_overwrite 回 409，
-    前端弹确认后带 true 重发，不静默覆盖已有选择。
+    已有勾选时未带 confirm_overwrite 回 409（旧口径保留）；确认后
+    也不再清勾选——纯增量只追加新集，修改已制作集只标过期。
+    页面主路径是 preview → 确认 → apply，本入口供旧调用兼容。
     """
     p = _manju_project(pid)
-    text = body.text or ""
-    if not text.strip():
-        raise HTTPException(400, "原文为空：请粘贴剧本/小说全文，或上传 txt/md 文件")
-    if len(text) > MAX_SOURCE_CHARS:
-        raise HTTPException(400, f"原文过长（{len(text)} 字，上限 "
-                                 f"{MAX_SOURCE_CHARS} 字），请分卷放入")
     selected = (p.manju_drama() or {}).get("selected_episodes") or []
     if selected and not body.confirm_overwrite:
         raise HTTPException(
-            409, f"已有勾选集 {selected}，覆盖原文将重新分集并清掉勾选；"
-                 "确认后带 confirm_overwrite 重发")
-    f = p.resolve(SOURCE_REL)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(text, encoding="utf-8")
-    plan = _save_plan(p, text)
-    p.set_manju_drama({"source_filename": body.filename or "粘贴文本",
-                       "selected_episodes": []})
-    out = _payload(p)
-    out["plan"] = plan
-    out["message"] = (f"已保存原文 {len(text)} 字，系统分集 "
-                      f"{plan['episode_count']} 集（零费用），请勾选 1–2 集")
-    return out
+            409, f"已有勾选集 {selected}，保存新版原文前请先看 diff "
+                 "与影响预览并确认；确认后勾选保留、受影响集标过期")
+    try:
+        out = _msrc.apply_change(
+            p, body.text or "",
+            "上传新版" if body.filename else "手动编辑",
+            filename=body.filename or "")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    payload = _payload(p, request)
+    payload.update({"message": out["message"], "diff": out["diff"],
+                    "new_episodes": out.get("new_episodes") or [],
+                    "affected_episodes":
+                    out.get("affected_episodes") or []})
+    return payload
+
+
+class ManjuSourcePreviewIn(BaseModel):
+    text: str = ""
+    append_text: str = ""
+    rollback_of: int | None = None
+    expected_version: int | None = None
+    expected_mtime: int | None = None
+
+
+@router.post("/api/projects/{pid}/manju/source/preview")
+def manju_source_preview(pid: str, body: ManjuSourcePreviewIn):
+    """保存前预览（不落盘）：逐场 diff + 影响范围 + 增量新集规划。"""
+    p = _manju_project(pid)
+    _check_expected(p, body.expected_version, body.expected_mtime)
+    try:
+        if body.rollback_of is not None:
+            new_text = _msrc.version_text(p, int(body.rollback_of))
+        elif body.append_text:
+            new_text = _read_source(p).rstrip() + "\n\n" \
+                + body.append_text.strip() + "\n"
+        else:
+            new_text = body.text or ""
+        if not new_text.strip():
+            raise ValueError("原文为空：请粘贴剧本/小说全文，"
+                             "或上传 txt/md 文件")
+        if len(new_text) > MAX_SOURCE_CHARS:
+            raise ValueError(f"原文过长（{len(new_text)} 字，上限 "
+                             f"{MAX_SOURCE_CHARS} 字），请分卷放入")
+        return _msrc.preview_change(p, new_text)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class ManjuSourceApplyIn(BaseModel):
+    text: str = ""
+    append_text: str = ""
+    append_draft: bool = False
+    filename: str = ""
+    source_kind: str = "手动编辑"
+    model_label: str = ""
+    rollback_of: int | None = None
+    expected_version: int | None = None
+    expected_mtime: int | None = None
+    confirm: bool = False
+
+
+@router.post("/api/projects/{pid}/manju/source/apply")
+def manju_source_apply(pid: str, body: ManjuSourceApplyIn,
+                       request: Request):
+    """diff 预览确认后写回：留新版本，勾选/⑤登记永不清除。"""
+    p = _manju_project(pid)
+    if not body.confirm:
+        raise HTTPException(
+            400, "写回闸门：必须先预览 diff 与影响范围并显式 "
+                 "confirm=true，未写入原文")
+    _check_expected(p, body.expected_version, body.expected_mtime)
+    try:
+        if body.append_draft:
+            out = _msrc.apply_draft(p)
+        elif body.rollback_of is not None:
+            out = _msrc.apply_change(
+                p, _msrc.version_text(p, int(body.rollback_of)),
+                f"回滚到 v{int(body.rollback_of)}",
+                rollback_of=int(body.rollback_of))
+        elif body.append_text:
+            source = body.source_kind or "系统续写"
+            if body.model_label:
+                source = f"{source}（{body.model_label}）"
+            new_text = _read_source(p).rstrip() + "\n\n" \
+                + body.append_text.strip() + "\n"
+            out = _msrc.apply_change(p, new_text, source,
+                                     model=body.model_label or "")
+        else:
+            out = _msrc.apply_change(
+                p, body.text or "", body.source_kind or "手动编辑",
+                filename=body.filename or "")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    payload = _payload(p, request)
+    payload.update({"message": out["message"], "diff": out["diff"],
+                    "changed": out["changed"],
+                    "new_episodes": out.get("new_episodes") or [],
+                    "affected_episodes":
+                    out.get("affected_episodes") or []})
+    return payload
+
+
+@router.get("/api/projects/{pid}/manju/source/versions/{version}")
+def manju_source_version_get(pid: str, version: int):
+    """查看任一版全文（不改当前版）。"""
+    p = _manju_project(pid)
+    _msrc.ensure_history(p)
+    try:
+        text = _msrc.version_text(p, version)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    history = _msrc.history_payload(p)
+    meta = next((v for v in history["versions"]
+                 if int(v["version"]) == int(version)), {})
+    return {"version": version, "text": text, "meta": meta,
+            "current_version": history["current_version"]}
 
 
 class ManjuPlanIn(BaseModel):
@@ -129,22 +249,26 @@ class ManjuPlanIn(BaseModel):
 
 
 @router.post("/api/projects/{pid}/manju/plan")
-def manju_plan_post(pid: str, body: ManjuPlanIn):
-    """对已保存原文重新规划；已有勾选时同样需确认覆盖。"""
+def manju_plan_post(pid: str, body: ManjuPlanIn, request: Request):
+    """对当前原文整剧重新规划；已有勾选时需确认（确认后清勾选，
+    与增量写回不同：这是用户显式整剧重排，页面明示）。"""
     p = _manju_project(pid)
-    text = _read_source(p)
-    if not text.strip():
+    if not _read_source(p).strip():
         raise HTTPException(400, "还没有原文：先在①粘贴或上传剧本/小说全文")
     selected = (p.manju_drama() or {}).get("selected_episodes") or []
     if selected and not body.confirm_overwrite:
         raise HTTPException(
-            409, f"已有勾选集 {selected}，重新规划将清掉勾选；"
-                 "确认后带 confirm_overwrite 重发")
-    plan = _save_plan(p, text)
+            409, f"已有勾选集 {selected}，整剧重新规划将清掉勾选；"
+                 "确认后带 confirm_overwrite 重发（增量追加请用"
+                 "保存新版原文，不清勾选）")
+    try:
+        plan = _msrc.replan(p)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     p.set_manju_drama({"selected_episodes": []})
-    out = _payload(p)
+    out = _payload(p, request)
     out["plan"] = plan
-    out["message"] = f"已重新规划 {plan['episode_count']} 集（零费用），请勾选 1–2 集"
+    out["message"] = f"已整剧重新规划 {plan['episode_count']} 集（零费用），请勾选 1–2 集"
     return out
 
 
@@ -153,7 +277,8 @@ class ManjuSelectionIn(BaseModel):
 
 
 @router.put("/api/projects/{pid}/manju/selection")
-def manju_selection_put(pid: str, body: ManjuSelectionIn):
+def manju_selection_put(pid: str, body: ManjuSelectionIn,
+                        request: Request):
     """勾选本次制作的 1–2 集并持久化；未选集不生成段、不显示段。"""
     p = _manju_project(pid)
     plan = _read_plan(p)
@@ -161,16 +286,147 @@ def manju_selection_put(pid: str, body: ManjuSelectionIn):
         raise HTTPException(400, "还没有分集清单：先保存原文生成分集规划")
     eps = sorted(set(int(e) for e in (body.episodes or [])))
     if not 1 <= len(eps) <= 2:
-        raise HTTPException(400, f"一次勾选 1–2 集制作（收到 {len(eps)} 集）")
+        raise HTTPException(
+            400, f"一次勾选 1–2 集制作（收到 {len(eps)} 集）；"
+                 "勾新集前请先取消一集")
     valid = {e["episode"] for e in plan["episodes"]}
     bad = [e for e in eps if e not in valid]
     if bad:
         raise HTTPException(400, f"分集清单里没有第 {bad} 集，未保存勾选")
     p.set_manju_drama({"selected_episodes": eps})
-    out = _payload(p)
+    out = _payload(p, request)
     out["message"] = (f"已勾选第 {'、'.join(str(e) for e in eps)} 集"
                       "（逐集独立制作、人物共享；未选集不进入后续步骤）")
     return out
+
+
+class ManjuInstructionIn(BaseModel):
+    instruction: str = ""
+
+
+# ------------------------------------------------- ①系统续写下一段
+class ManjuContinueIn(BaseModel):
+    target_chars: int | None = None
+    target_episodes: float | None = None
+    instruction: str = ""
+    text_provider: str = ""
+    confirm: bool = False
+    confirm_fuse: bool = False
+
+
+def _continue_provider(p, body: ManjuContinueIn) -> str:
+    provider = (body.text_provider or "").strip().lower()
+    if provider in ("ark", "zhipu", "muse"):
+        return provider
+    try:
+        from . import nodes as _nodes
+        if _nodes.effective_suite(p, "EP001") == "muse":
+            return "muse"
+    except Exception:
+        pass
+    cfg = p.manju_drama() or {}
+    return cfg.get("text_provider") or "ark"
+
+
+@router.put("/api/projects/{pid}/manju/source/continue/instruction")
+def manju_continue_instruction_put(pid: str, body: ManjuInstructionIn):
+    """续写修改意见按项目持久化（页面可见，硬约束注入提示词）。"""
+    p = _manju_project(pid)
+    return {"instruction": _msrc.set_continue_instruction(
+        p, body.instruction)}
+
+
+@router.post("/api/projects/{pid}/manju/source/continue/preview")
+def manju_continue_preview(pid: str, body: ManjuContinueIn,
+                           request: Request):
+    """续写确认框估算（不调用模型、不落盘）：依据版本/目标/费用。"""
+    p = _manju_project(pid)
+    provider = _continue_provider(p, body)
+    try:
+        estimate = _msrc.continue_estimate(
+            p, target_chars=body.target_chars,
+            target_episodes=body.target_episodes)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"provider": provider,
+            "model": "Muse · ¥0（半自动队列）" if provider == "muse"
+            else _cfg_settings.text_model_label(prefer=provider),
+            "estimate": estimate,
+            "instruction": body.instruction
+            or _msrc.continue_instruction(p),
+            "paid_allowed": _paid_allowed(_auth_user(request))}
+
+
+@router.post("/api/projects/{pid}/manju/source/continue/generate")
+def manju_continue_generate(pid: str, body: ManjuContinueIn,
+                            request: Request):
+    """续写下一段剧情：付费直调回草稿 / Muse ¥0 建任务回写草稿。
+
+    产出只追加尾部且先回 diff 预览，确认追加走 source/apply；
+    取消不落盘。付费闸门 403、confirm 闸门、费用熔断明示。"""
+    p = _manju_project(pid)
+    provider = _continue_provider(p, body)
+    instruction = (body.instruction or "").strip() \
+        or _msrc.continue_instruction(p)
+    if body.instruction:
+        _msrc.set_continue_instruction(p, body.instruction)
+    try:
+        estimate = _msrc.continue_estimate(
+            p, target_chars=body.target_chars,
+            target_episodes=body.target_episodes)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if provider == "muse":
+        if not body.confirm:
+            raise HTTPException(
+                400, "建 Muse 续写任务前请先确认（依据版本/目标字数"
+                     "见预览），未建任务")
+        try:
+            return _msrc.create_continuation_task(
+                p, target_chars=estimate["target_chars"],
+                instruction=instruction)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    _require_paid(request)
+    if not body.confirm:
+        raise HTTPException(
+            400, "花钱闸门：付费续写必须显式 confirm=true 才会调用"
+                 "文本模型；先 preview 看模型与费用区间")
+    if estimate["fuse_warning"] and not body.confirm_fuse:
+        raise HTTPException(
+            409, "费用熔断：本次续写估算超¥5或单次输入超20万token"
+                 f"（预估输入 {estimate['prompt_tokens']} token、"
+                 f"费用上限 ¥{estimate['cost_max_yuan']}），"
+                 "确认后带 confirm_fuse=true 重发，未调用模型")
+    try:
+        return _msrc.generate_continuation_paid(
+            p, provider=provider,
+            target_chars=estimate["target_chars"],
+            instruction=instruction)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001 通道错误明示不静默
+        raise HTTPException(400, f"续写生成失败（未写入原文）：{e}")
+
+
+@router.post("/api/projects/{pid}/manju/source/continue/draft/preview")
+def manju_continue_draft_preview(pid: str):
+    """Muse 草稿追加预览（不落盘）：diff + 影响范围。"""
+    p = _manju_project(pid)
+    try:
+        return _msrc.draft_preview(p)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/manju/source/continue/draft/discard")
+def manju_continue_draft_discard(pid: str, request: Request):
+    """放弃 Muse 续写草稿：原文不动。"""
+    p = _manju_project(pid)
+    out = _msrc.discard_draft(p)
+    payload = _payload(p, request)
+    payload["message"] = out["message"]
+    return payload
 
 
 # ------------------------------------------------------------ ②改编剧本
@@ -196,7 +452,14 @@ def _adapt_episode_state(p, episode: int) -> dict:
     except ValueError as e:
         slice_text, slice_err = "", str(e)
     val = _ma.validate_adapted(slice_text, doc) if doc.strip() else None
+    changed_at, changed_version = _msrc.source_changed_at(p, episode)
+    doc_mtime_val = int(doc_f.stat().st_mtime) if doc_f.exists() else 0
+    stale_reason = ""
+    if doc.strip() and changed_at > doc_mtime_val + 1:
+        stale_reason = (f"原文 v{changed_version} 修改了本集，②改编稿"
+                        "是旧原文版本，请重新生成/手动保存②后再进③")
     status = ("missing" if not doc.strip()
+              else "stale" if stale_reason
               else "done" if val and val["ok"] else "incomplete")
     # 确认框估算：输入=切片+简报约数，输出约切片 0.9 倍；费用两档
     # （缓存命中下限/全未命中上限，方舟闲时价口径，平台流水为准）
@@ -226,7 +489,10 @@ def _adapt_episode_state(p, episode: int) -> dict:
         "doc_mtime": int(doc_f.stat().st_mtime) if doc_f.exists() else 0,
         "status": status,
         "status_label": {"missing": "未生成", "done": "已完成（校验通过）",
+                         "stale": "已过期（原文已修改）",
                          "incomplete": "未完成（校验未过）"}[status],
+        "stale_reason": stale_reason,
+        "source_changed_in_version": changed_version,
         "validation": ({"ok": val["ok"], "errors": val["errors"],
                         "scenes": val["scenes"],
                         "coverage": {k: val["coverage"][k] for k in
@@ -331,10 +597,6 @@ def manju_adapt_doc_put(pid: str, episode: int, body: ManjuAdaptDocIn):
                         f"{preview['characters']} 人；"
                         + ("校验通过，已完成" if state["status"] == "done"
                            else "校验未过，状态未完成（缺失见清单）"))}
-
-
-class ManjuInstructionIn(BaseModel):
-    instruction: str = ""
 
 
 @router.put("/api/projects/{pid}/manju/adapt/{episode}/instruction")

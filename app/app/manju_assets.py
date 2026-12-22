@@ -183,7 +183,7 @@ def assets_status(p, episode: int | None = None) -> dict:
             "empty_reason": "还没有勾选集：先回①保存原文、完成分集并"
                             "勾选 1–2 集，再进④设定图",
             "image_provider": "", "image_model": "", "image_price": 0,
-            "image_channels": [],
+            "image_channels": [], "source_stale_reason": "",
         }
     episode = resolve_episode(p, episode)
     scope = build_scope(p, episode)
@@ -191,6 +191,18 @@ def assets_status(p, episode: int | None = None) -> dict:
     out["episode_state"] = episode_segment_state(p, episode)
     out["episode_states"] = [episode_segment_state(p, e)
                              for e in selected]
+    # 原文修改过期：本集原文版本标记晚于③文档 → ④清单/图可能过期
+    from . import manju_source as _msrc
+    changed_at, changed_version = _msrc.source_changed_at(p, episode)
+    seg_f = p.ep_dir(ep_id(episode)) / _ms.DOC_NAME
+    out["source_stale_reason"] = ""
+    if changed_at and seg_f.is_file() \
+            and changed_at > seg_f.stat().st_mtime + 1:
+        out["source_stale_reason"] = (
+            f"原文 v{changed_version} 修改了本集，④设定图清单是旧"
+            "③版本：先回②③更新后再核对设定图，已生成图保留不清除")
+        out["warnings"] = list(out.get("warnings") or []) + [
+            out["source_stale_reason"]]
     if not out["segment_count"]:
         out["empty_reason"] = (
             f"{ep_id(episode)} 还没有③段提示词：设定图清单来自③每段的"

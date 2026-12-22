@@ -437,12 +437,14 @@ def test_api_muse_batch_job_and_cancel(client, monkeypatch):
     r = client.post("/api/projects/manju_a4m/manju/assets/generate?episode=1",
                     json={"scene": "manju", "suite": "muse"})
     assert r.status_code == 202, r.text
-    d = client.get("/api/projects/manju_a4m/manju/assets?episode=2").json()
-    assert d["batch_job"] is not None            # job 跨集可见（MANJU 键）
+    # 先取消再查跨集可见：Muse 批量建任务很快，中间插一次状态查询
+    # 会让批次先跑完、取消变 400（竞态），取消后 job 仍跨集可见
     r = client.post(
         "/api/projects/manju_a4m/manju/assets/generate/cancel?episode=1",
         json={})
     assert r.status_code == 200, r.text
+    d = client.get("/api/projects/manju_a4m/manju/assets?episode=2").json()
+    assert d["batch_job"] is not None            # job 跨集可见（MANJU 键）
 
 
 def test_frontend_guards():

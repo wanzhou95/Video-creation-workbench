@@ -59,6 +59,13 @@ def _stale_info(p, episode: int, out: dict) -> tuple[str, list[dict]]:
                 reasons.append("③段提示词比成片新，成片仍是旧提示词版本")
             if styles.style_changed_at(p) > sp_mtime + 1:
                 reasons.append("画风已切换，成片是旧画风产物")
+            from . import manju_source as _msrc
+            changed_at, changed_version = _msrc.source_changed_at(
+                p, episode)
+            if changed_at > sp_mtime + 1:
+                reasons.append(
+                    f"原文 v{changed_version} 修改了本集，成片是旧"
+                    "原文版本（视频登记保留，不静默覆盖）")
     seg_stale: list[dict] = []
     for seg in out.get("segments") or []:
         sel = next((v for v in seg.get("versions") or []
@@ -78,6 +85,20 @@ def _stale_info(p, episode: int, out: dict) -> tuple[str, list[dict]]:
         if newer:
             seg["stale_refs"] = newer
             seg_stale.append({"index": seg["index"], "files": newer})
+    from . import manju_source as _msrc
+    changed_at, changed_version = _msrc.source_changed_at(p, episode)
+    if changed_at:
+        for seg in out.get("segments") or []:
+            sel = next((v for v in seg.get("versions") or []
+                        if v.get("version") == seg.get("selected")), None)
+            if not sel or not sel.get("path"):
+                continue
+            vf = p.root / sel["path"]
+            if vf.is_file() and changed_at > vf.stat().st_mtime + 1:
+                seg["source_stale"] = True
+                seg["source_stale_reason"] = (
+                    f"原文 v{changed_version} 已修改本集，"
+                    "本段成片是旧原文版本（保留段不清除）")
     return "；".join(reasons), seg_stale
 
 

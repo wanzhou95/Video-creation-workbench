@@ -189,7 +189,7 @@ def test_frontend_manju_mode_and_steps():
     assert "function s5ManjuNew(p)" in ADAPTER and "⑤逐段生成（未开放）" not in ADAPTER
     assert "function s2ManjuNew(p)" in ADAPTER
     assert "else if (step === 2) h += s2ManjuNew(p);" in ADAPTER
-    assert "保存原文并分集规划（零费用）" in ADAPTER
+    assert "预览 diff 后保存原文（零费用）" in ADAPTER
     assert "一次最多勾选 2 集" in ADAPTER
     # 主页面漫剧入口带 /manju 单独打开链接；旧七步页面已删除
     assert 'href="/manju"' in INDEX
@@ -272,4 +272,4 @@ def test_frontend_manju_segments_step3():
     assert "回①勾选集" in ADAPTER
     assert "jump(\\'manju\\',2)" in ADAPTER and "jump(\\'manju\\',4)" in ADAPTER
     assert "_syncManjuSegStepBar" in ADAPTER
-    assert 'src="adapter-manju.js?v=20261222-manju5"' in INDEX
+    assert 'src="adapter-manju.js?v=20261222-manju-inc1"' in INDEX
