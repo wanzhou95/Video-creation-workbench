@@ -357,9 +357,20 @@ def save_text(p: Project, ep: str, name: str, content: str, expected_mtime: int 
     if not content.strip():
         raise NodeError(f"内容为空，已拦截：不要存空文档覆盖 {name}，粘贴正文后再保存")
     _check_mtime(f, expected_mtime)
+    from . import doc_guard, pd_common
+    try:
+        doc_guard.check_episode(ep)
+        doc_guard.check_save(
+            p, name,
+            f.read_text(encoding="utf-8", errors="replace") if f.exists() else "",
+            content)
+    except doc_guard.DocGuardError as e:
+        raise NodeError(str(e))
     f.parent.mkdir(parents=True, exist_ok=True)
+    _backup = pd_common._backup_doc_version(p, f) if f.exists() else ""
     f.write_text(content, encoding="utf-8")
     out = {"ok": True, "name": name, "mtime": int(f.stat().st_mtime),
+           "backup": _backup,
            "placeholder_removed": placeholder_removed}
     if name == "视频提示词.md":
         # ③保存即明示段头/分镜时长不一致（段号+段头秒数+分镜
