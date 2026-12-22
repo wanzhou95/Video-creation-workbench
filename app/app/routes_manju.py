@@ -1237,3 +1237,395 @@ def manju_splice(pid: str, episode: int | None = None):
     """拼接当前集选定版成片（scale+pad 归一不裁剪，缺段不拼残片）。"""
     _p, _no, ep, scope = _video_ctx(pid, episode)
     return _rpd._splice_impl(pid, ep, scope=scope, flow="manju10")
+
+
+# ------------------------------------------------------------ 剧内独立广告
+# 独立区：广告/<AD>/ 段组，不进分集清单、不冒充步骤、不改主线；
+# 文案/段提示词文本通道同②③（Ark/智谱/Muse ¥0、确认/闸门/熔断），
+# 段生成复用⑤机制（pd_video scope unit_dir），费用单独统计。
+from . import manju_ad as _mad  # noqa: E402
+
+
+def _ad_ctx(pid: str, ad_id: str):
+    p = _manju_project(pid)
+    try:
+        meta = _mad.load_meta(p, ad_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    return p, meta
+
+
+def _ad_400(fn):
+    try:
+        return fn()
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/api/projects/{pid}/manju/ads")
+def manju_ads_get(pid: str, request: _Request = None):
+    """广告独立区状态：列表/详情/人物候选/模型标注/空状态引导。"""
+    p = _manju_project(pid)
+    out = _mad.ads_payload(p, request)
+    out["paid_allowed"] = _paid_allowed_assets(
+        _auth_user_assets(request)) if request is not None else True
+    return out
+
+
+class ManjuAdIn(BaseModel):
+    name: str = ""
+    product: str = ""
+    selling_points: str = ""
+    price_text: str = ""
+    target_seconds: float | None = None
+    characters: list = []
+
+
+@router.post("/api/projects/{pid}/manju/ads", status_code=201)
+def manju_ad_create(pid: str, body: ManjuAdIn):
+    p = _manju_project(pid)
+    meta = _ad_400(lambda: _mad.create_ad(
+        p, name=body.name, product=body.product,
+        selling_points=body.selling_points, price_text=body.price_text,
+        target_seconds=body.target_seconds, characters=body.characters))
+    return {"ad": _mad.ad_state(p, meta),
+            "message": f"广告单元 {meta['id']}「{meta['name']}」已建"
+                       "（独立段组，不进分集清单、不改主线）"}
+
+
+@router.put("/api/projects/{pid}/manju/ads/{ad_id}")
+def manju_ad_update(pid: str, ad_id: str, body: ManjuAdIn):
+    p, _meta = _ad_ctx(pid, ad_id)
+    meta = _ad_400(lambda: _mad.update_ad(p, ad_id, {
+        "name": body.name, "product": body.product,
+        "selling_points": body.selling_points,
+        "price_text": body.price_text,
+        "target_seconds": body.target_seconds,
+        "characters": body.characters}))
+    return {"ad": _mad.ad_state(p, meta), "message": "广告设置已保存"}
+
+
+@router.get("/api/projects/{pid}/manju/ads/{ad_id}/delete-impact")
+def manju_ad_delete_impact(pid: str, ad_id: str):
+    p, _meta = _ad_ctx(pid, ad_id)
+    return _ad_400(lambda: _mad.delete_impact(p, ad_id))
+
+
+class ManjuAdDeleteIn(BaseModel):
+    confirm: bool = False
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/delete")
+def manju_ad_delete(pid: str, ad_id: str, body: ManjuAdDeleteIn):
+    p, _meta = _ad_ctx(pid, ad_id)
+    return _ad_400(lambda: _mad.delete_ad(p, ad_id, confirm=body.confirm))
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/image", status_code=201)
+async def manju_ad_image(pid: str, ad_id: str,
+                         file: _UploadFile = _File(...),
+                         kind: str = "product",
+                         confirm_overwrite: bool = False):
+    """产品图/场景图上传原图（包装绝不 AI 重绘，覆盖先备份提醒）。"""
+    p, _meta = _ad_ctx(pid, ad_id)
+    data = await file.read()
+    try:
+        return _mad.upload_image(
+            p, ad_id, data, file.filename or "image.png", kind=kind,
+            confirm_overwrite=confirm_overwrite)
+    except ValueError as e:
+        raise HTTPException(409 if "confirm_overwrite" in str(e) else 400,
+                            str(e))
+
+
+class ManjuAdCopyIn(BaseModel):
+    text: str = ""
+    expected_mtime: int | None = None
+    source: str = "手动编辑"
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/copy/preview")
+def manju_ad_copy_preview(pid: str, ad_id: str, body: ManjuAdCopyIn):
+    _ad_ctx(pid, ad_id)
+    return _mad.copy_preview(body.text or "")
+
+
+@router.put("/api/projects/{pid}/manju/ads/{ad_id}/copy")
+def manju_ad_copy_put(pid: str, ad_id: str, body: ManjuAdCopyIn):
+    p, _meta = _ad_ctx(pid, ad_id)
+    return _ad_400(lambda: _mad.save_copy(
+        p, ad_id, body.text or "", source=body.source or "手动编辑",
+        expected_mtime=body.expected_mtime))
+
+
+class ManjuAdGenIn(BaseModel):
+    inspiration: str = ""
+    text_provider: str = ""
+    confirm: bool = False
+    confirm_fuse: bool = False
+
+
+def _ad_provider(p, body: ManjuAdGenIn) -> str:
+    provider = (body.text_provider or "").strip().lower()
+    if provider in ("ark", "zhipu", "muse"):
+        return provider
+    try:
+        if _nodes_assets.effective_suite(p, "EP001") == "muse":
+            return "muse"
+    except Exception:  # noqa: BLE001
+        pass
+    return (p.manju_drama() or {}).get("text_provider") or "ark"
+
+
+def _ad_gen_gate(request, provider: str, body: ManjuAdGenIn,
+                 estimate: dict, what: str) -> None:
+    if provider == "muse":
+        if not body.confirm:
+            raise HTTPException(
+                400, f"建 Muse {what}任务前请先确认（¥0，巡检回写草稿，"
+                     "回广告区预览确认后才生效），未建任务")
+        return
+    _require_paid(request)
+    if not body.confirm:
+        raise HTTPException(
+            400, f"花钱闸门：付费{what}必须显式 confirm=true 才会调用"
+                 "文本模型；先看确认框模型/输入/费用区间")
+    if estimate.get("fuse_warning") and not body.confirm_fuse:
+        raise HTTPException(
+            409, "费用熔断：本次估算超¥5或单次输入超20万token"
+                 f"（预估输入 {estimate['prompt_tokens']} token、"
+                 f"费用上限 ¥{estimate['cost_max_yuan']}），"
+                 "确认后带 confirm_fuse=true 重发，未调用模型")
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/copy/estimate")
+def manju_ad_copy_estimate(pid: str, ad_id: str, body: ManjuAdGenIn,
+                           request: _Request):
+    p, meta = _ad_ctx(pid, ad_id)
+    provider = _ad_provider(p, body)
+    return {"provider": provider,
+            "model": "Muse · ¥0（半自动队列）" if provider == "muse"
+            else _settings.text_model_label(prefer=provider),
+            "estimate": _mad.copy_estimate(p, meta, body.inspiration),
+            "paid_allowed": _paid_allowed_assets(_auth_user_assets(request))}
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/copy/generate")
+def manju_ad_copy_generate(pid: str, ad_id: str, body: ManjuAdGenIn,
+                           request: _Request):
+    """灵感生成文案：付费直调回草稿 / Muse ¥0 建任务回写草稿。"""
+    p, meta = _ad_ctx(pid, ad_id)
+    provider = _ad_provider(p, body)
+    estimate = _mad.copy_estimate(p, meta, body.inspiration)
+    _ad_gen_gate(request, provider, body, estimate, "广告文案生成")
+    if provider == "muse":
+        return _ad_400(lambda: _mad.create_copy_task(
+            p, ad_id, body.inspiration))
+    try:
+        return _mad.generate_copy_paid(
+            p, ad_id, provider=provider, inspiration=body.inspiration)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001 通道错误明示不静默
+        raise HTTPException(400, f"广告文案生成失败（未落盘）：{e}")
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/segments/preview")
+def manju_ad_segments_preview(pid: str, ad_id: str, body: ManjuAdCopyIn):
+    p, _meta = _ad_ctx(pid, ad_id)
+    return _ad_400(lambda: _mad.segments_preview(p, ad_id, body.text or ""))
+
+
+@router.put("/api/projects/{pid}/manju/ads/{ad_id}/segments/doc")
+def manju_ad_segments_doc_put(pid: str, ad_id: str, body: ManjuAdCopyIn):
+    p, _meta = _ad_ctx(pid, ad_id)
+    preview = _ad_400(lambda: _mad.save_segments(
+        p, ad_id, body.text or "", expected_mtime=body.expected_mtime))
+    return {"preview": preview,
+            "message": f"广告段提示词已保存：{preview['segment_count']} 段、"
+                       f"{preview['total_seconds']:g} 秒；已生成广告段保留"}
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/segments/estimate")
+def manju_ad_segments_estimate(pid: str, ad_id: str, body: ManjuAdGenIn,
+                               request: _Request):
+    p, meta = _ad_ctx(pid, ad_id)
+    provider = _ad_provider(p, body)
+    return {"provider": provider,
+            "model": "Muse · ¥0（半自动队列）" if provider == "muse"
+            else _settings.text_model_label(prefer=provider),
+            "estimate": _ad_400(lambda: _mad.segments_estimate(p, meta)),
+            "paid_allowed": _paid_allowed_assets(_auth_user_assets(request))}
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/segments/generate")
+def manju_ad_segments_generate(pid: str, ad_id: str, body: ManjuAdGenIn,
+                               request: _Request):
+    """生成广告段提示词（系统规划+③校验，草稿确认后保存）。"""
+    p, meta = _ad_ctx(pid, ad_id)
+    provider = _ad_provider(p, body)
+    estimate = _ad_400(lambda: _mad.segments_estimate(p, meta))
+    _ad_gen_gate(request, provider, body, estimate, "广告段提示词生成")
+    if provider == "muse":
+        return _ad_400(lambda: _mad.create_segments_task(p, ad_id))
+    try:
+        return _mad.generate_segments_paid(p, ad_id, provider=provider)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"广告段提示词生成失败（未落盘）：{e}")
+
+
+class ManjuAdDraftIn(BaseModel):
+    kind: str = "copy"
+    confirm: bool = False
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/draft/apply")
+def manju_ad_draft_apply(pid: str, ad_id: str, body: ManjuAdDraftIn):
+    """Muse 草稿确认生效：校验通过才保存，不自确认。"""
+    p, _meta = _ad_ctx(pid, ad_id)
+    if not body.confirm:
+        raise HTTPException(400, "草稿生效闸门：预览确认后带 confirm=true")
+    draft = _mad.draft_state(p, ad_id, body.kind)
+    if not draft["exists"]:
+        raise HTTPException(400, "草稿还没有回写：等 Muse 巡检生成后刷新")
+    if body.kind == "copy":
+        return _ad_400(lambda: _mad.save_copy(
+            p, ad_id, draft["text"], source="Muse · ¥0"))
+    return _ad_400(lambda: {
+        "preview": _mad.save_segments(p, ad_id, draft["text"]),
+        "message": "Muse 段提示词草稿已确认保存"})
+
+
+@router.get("/api/projects/{pid}/manju/ads/{ad_id}/muse-tasks")
+def manju_ad_muse_tasks(pid: str, ad_id: str):
+    p, _meta = _ad_ctx(pid, ad_id)
+    return _nodes_assets.sync_muse_tasks(
+        p, ad_id, unit_dir=str(_mad.ad_dir(p, ad_id)))
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/muse-tasks/{task_id}/{action}")
+def manju_ad_muse_task_action(pid: str, ad_id: str, task_id: str,
+                              action: str):
+    p, _meta = _ad_ctx(pid, ad_id)
+    try:
+        return _nodes_assets.muse_task_action(
+            p, ad_id, task_id, action,
+            unit_dir=str(_mad.ad_dir(p, ad_id)))
+    except Exception as e:  # noqa: BLE001 NodeError 明示
+        raise HTTPException(400, str(e))
+
+
+def _ad_video_ctx(pid: str, ad_id: str):
+    p, _meta = _ad_ctx(pid, ad_id)
+    return p, _mad.build_scope(p, ad_id)
+
+
+@router.get("/api/projects/{pid}/manju/ads/{ad_id}/video/segments")
+def manju_ad_segments_get(pid: str, ad_id: str, request: _Request = None):
+    """广告段卡：生成缺失预览=todo、job/状态不明排除同⑤，费用广告口径。"""
+    p, scope = _ad_video_ctx(pid, ad_id)
+    out = _mad.segments_status(p, ad_id)
+    out = _rpd._segments_status_impl(
+        pid, ad_id, scope=scope, flow="manju-ad", status_override=out)
+    out["paid_allowed"] = _paid_allowed_assets(
+        _auth_user_assets(request)) if request is not None else True
+    out["cost_scope"] = "广告段（单独统计，不混正剧；估算，平台流水为准）"
+    return out
+
+
+@router.get("/api/projects/{pid}/manju/ads/{ad_id}/video/segments/download-zip")
+def manju_ad_segments_download_zip(pid: str, ad_id: str):
+    _p, scope = _ad_video_ctx(pid, ad_id)
+    return _rpd._segments_download_zip_impl(
+        pid, ad_id, scope=scope, flow="manju-ad")
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/video/segments/{index}/generate",
+             status_code=202)
+def manju_ad_segment_generate(pid: str, ad_id: str, index: int,
+                              body: _rpd.SegmentGenerateIn,
+                              request: _Request):
+    _p, scope = _ad_video_ctx(pid, ad_id)
+    return _rpd._segment_generate_impl(
+        pid, index, body, request, ad_id, scope=scope, flow="manju-ad")
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/video/segments/generate-all",
+             status_code=202)
+def manju_ad_segments_generate_all(pid: str, ad_id: str,
+                                   body: _rpd.SegmentGenerateIn,
+                                   request: _Request):
+    _p, scope = _ad_video_ctx(pid, ad_id)
+    return _rpd._segments_generate_all_impl(
+        pid, body, request, ad_id, scope=scope, flow="manju-ad")
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/video/segments/generate-all/cancel")
+def manju_ad_segments_generate_all_cancel(pid: str, ad_id: str):
+    _p, scope = _ad_video_ctx(pid, ad_id)
+    return _rpd._segments_generate_all_cancel_impl(
+        pid, ad_id, scope=scope, flow="manju-ad")
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/video/segments/{index}/resolve-unknown")
+def manju_ad_segment_resolve_unknown(pid: str, ad_id: str, index: int,
+                                     body: _rpd.SegmentResolveUnknownIn):
+    _p, scope = _ad_video_ctx(pid, ad_id)
+    return _rpd._segment_resolve_unknown_impl(
+        pid, index, body, ad_id, scope=scope, flow="manju-ad")
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/video/segments/{index}/recover-provider",
+             status_code=202)
+def manju_ad_segment_recover_provider(pid: str, ad_id: str, index: int):
+    _p, scope = _ad_video_ctx(pid, ad_id)
+    return _rpd._segment_recover_provider_impl(
+        pid, index, ad_id, scope=scope, flow="manju-ad")
+
+
+@router.put("/api/projects/{pid}/manju/ads/{ad_id}/video/segments/{index}/mount-optional")
+def manju_ad_segment_mount_optional(pid: str, ad_id: str, index: int,
+                                    body: _rpd.SegmentMountOptionalIn):
+    _p, scope = _ad_video_ctx(pid, ad_id)
+    return _rpd._segment_mount_optional_impl(
+        pid, index, body, ad_id, scope=scope, flow="manju-ad")
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/video/segments/{index}/select")
+def manju_ad_segment_select(pid: str, ad_id: str, index: int,
+                            body: _rpd.SegmentSelectIn):
+    _p, scope = _ad_video_ctx(pid, ad_id)
+    return _rpd._segment_select_impl(
+        pid, index, body, ad_id, scope=scope, flow="manju-ad")
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/video/splice")
+def manju_ad_splice(pid: str, ad_id: str):
+    """单独导出广告成片（不含正剧）。"""
+    _p, scope = _ad_video_ctx(pid, ad_id)
+    out = _rpd._splice_impl(pid, ad_id, scope=scope, flow="manju-ad")
+    out["message"] = "广告成片已单独导出（不含正剧）"
+    return out
+
+
+class ManjuAdInsertIn(BaseModel):
+    episode: int | None = None
+    after_segment: int | None = None
+
+
+@router.put("/api/projects/{pid}/manju/ads/{ad_id}/insert")
+def manju_ad_insert_put(pid: str, ad_id: str, body: ManjuAdInsertIn):
+    p, _meta = _ad_ctx(pid, ad_id)
+    return _ad_400(lambda: _mad.set_insert(
+        p, ad_id, body.episode, body.after_segment))
+
+
+@router.post("/api/projects/{pid}/manju/ads/{ad_id}/splice-with-ad")
+def manju_ad_splice_with_ad(pid: str, ad_id: str):
+    """含广告成片单独文件（明示含广告版，不覆盖正剧成片）。"""
+    p, _meta = _ad_ctx(pid, ad_id)
+    return _ad_400(lambda: _mad.splice_with_ad(p, ad_id))

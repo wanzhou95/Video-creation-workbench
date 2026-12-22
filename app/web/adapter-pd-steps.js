@@ -1143,7 +1143,7 @@ function paintPdSegmentsBox(box, d, opts) {
         ? '\n⚠ 段' + unknownSegs.join('、') +
           ' 状态不明（可能已扣费），本批排除不提交；先去平台核对并在段卡解除拦截' : '');
     if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-      rows: [{ label: '范围', value: 'API 套生成缺失 ' + (d.missing_count ?? 0) + ' 段' +
+      rows: [{ label: '范围', value: (opts.scopeLabel ? opts.scopeLabel + ' · ' : '') + 'API 套生成缺失 ' + (d.missing_count ?? 0) + ' 段' +
           (skippedN ? '（其余 ' + skippedN + ' 段已生成/缺图/超限/段时长超限/时长不一致/尾帧等待/状态不明，不跑不扣费）' : '') },
         { label: '模型', value: d.model_label + ' · ' + d.resolution },
         { label: '预览总价', value: '¥' + (d.preview_missing_cost ?? 0) + '（估算，实际扣费以平台流水为准）', tone: 'cost' }],

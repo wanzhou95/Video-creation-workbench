@@ -1119,7 +1119,7 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
              params: dict | None = None, references: list[dict] | None = None,
              fragments: list[str] | None = None, confirm: bool = False,
              category: str = "character", name: str = "", character: str = "", look: str = "",
-             preview: bool = False, slot: str = "") -> dict:
+             preview: bool = False, slot: str = "", unit_dir=None) -> dict:
     """节点生成统一入口（第二期）：image/video/voice/text × api/muse，preview 不计费。
 
     params: provider/model 覆盖、duration/ratio/resolution、first_frame/last_frame、
@@ -1188,7 +1188,8 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
         return _create_muse_task(p, ep=ep, kind=kind, mode=mode, prompt=prompt,
                                  node_type=node_type, node_id=node_id, label=label,
                                  params=params, references=references or [],
-                                 category=category, name=name, character=character, look=look, slot=slot)
+                                 category=category, name=name, character=character, look=look, slot=slot,
+                                 unit_dir=unit_dir)
     if not confirm:
         raise NodeError("A 套生成需 confirm=true（计费闸门）；先 preview 看估价")
     if kind == "image":

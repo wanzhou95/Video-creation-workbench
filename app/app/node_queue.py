@@ -26,7 +26,10 @@ from .skills import MANJU_CHECKLIST, MANJU_STAGE_RULES, STAGES
 
 def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str, node_type: str,
                       node_id: str, label: str, params: dict, references: list[dict],
-                      category: str, name: str, character: str, look: str, slot: str = "") -> dict:
+                      category: str, name: str, character: str, look: str, slot: str = "",
+                      unit_dir=None) -> dict:
+    # 广告单元 unit_dir=广告/<AD>：任务/成片落广告目录，不建剧集/<AD>
+    _unit = Path(unit_dir) if unit_dir else p.ep_dir(ep)
     from .nodes import _REF_PREFIX, _apply_first_frame_policy, _video_reference_instruction, asset_dir, list_assets, project_aspect
     references = [dict(r) if isinstance(r, dict) else {"path": str(r)} for r in (references or [])]
     generation_instruction = ""
@@ -112,7 +115,8 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
         # 锚点任务以 IMG 标签命名，避免同人物多槽位（三视图/表情/特写）目标文件互相覆盖
         base = node_id if node_id.startswith("IMG-") else nid
         target, version = media.versioned_output_path(d, base, ext)
-        used = {(t.get("target") or {}).get("path") for t in list_muse_tasks(p, ep)
+        used = {(t.get("target") or {}).get("path")
+                for t in list_muse_tasks(p, ep, unit_dir=unit_dir)
                 if t.get("status") not in ("cancelled", "failed")}
         while target.relative_to(p.root).as_posix() in used:
             version += 1
@@ -120,17 +124,18 @@ def _create_muse_task(p: Project, *, ep: str, kind: str, mode: str, prompt: str,
         target_rel, node_id = target.relative_to(p.root).as_posix(), node_id or nid
     else:
         sub = {"video": "制作成果/视频", "image": "制作成果/图片", "voice": "制作成果/语音"}.get(kind, "制作成果")
-        d = p.ep_dir(ep) / sub
+        d = _unit / sub
         base = node_id or task_id
         target, version = media.versioned_output_path(d, base, ext)
         # 进行中任务的目标文件尚未落盘，版本递增避开已占用目标，防重生覆盖/串版
-        used = {(t.get("target") or {}).get("path") for t in list_muse_tasks(p, ep)
+        used = {(t.get("target") or {}).get("path")
+                for t in list_muse_tasks(p, ep, unit_dir=unit_dir)
                 if t.get("status") not in ("cancelled", "failed")}
         while target.relative_to(p.root).as_posix() in used:
             version += 1
             target = d / f"{base}_v{version}{ext}"
         target_rel = target.relative_to(p.root).as_posix()
-    task_dir = p.ep_dir(ep) / ".muse-tasks"
+    task_dir = _unit / ".muse-tasks"
     task_dir.mkdir(parents=True, exist_ok=True)
     manifest = {
         "task_id": task_id, "suite": "muse", "kind": kind, "mode": mode,
@@ -181,8 +186,8 @@ def _is_autofill_like(t: dict) -> bool:
     return _is_scene_autofill(t) or _is_style_detect(t)
 
 
-def list_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
-    d = p.ep_dir(ep) / ".muse-tasks"
+def list_muse_tasks(p: Project, ep: str = "EP001", unit_dir=None) -> list[dict]:
+    d = (Path(unit_dir) if unit_dir else p.ep_dir(ep)) / ".muse-tasks"
     if not d.exists():
         return []
     out = []
@@ -454,34 +459,35 @@ TASK_STATES = ("pending", "claimed", "generating", "written_back",
                "awaiting_confirm", "done", "failed", "cancelled")
 
 
-def _task_file(p: Project, ep: str, task_id: str) -> Path:
-    return p.ep_dir(ep) / ".muse-tasks" / f"{task_id}.json"
+def _task_file(p: Project, ep: str, task_id: str, unit_dir=None) -> Path:
+    base = Path(unit_dir) if unit_dir else p.ep_dir(ep)
+    return base / ".muse-tasks" / f"{task_id}.json"
 
 
-def _save_task(p: Project, ep: str, task: dict) -> dict:
-    f = _task_file(p, ep, task["task_id"])
+def _save_task(p: Project, ep: str, task: dict, unit_dir=None) -> dict:
+    f = _task_file(p, ep, task["task_id"], unit_dir)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(task, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return task
 
 
-def _blocked_by(p: Project, ep: str, chain_prev: str) -> str:
+def _blocked_by(p: Project, ep: str, chain_prev: str, unit_dir=None) -> str:
     """链依赖：上一镜有未 done 的 Muse 任务时，本任务 blocked_by 它（串行）。"""
     if not chain_prev:
         return ""
-    for t in list_muse_tasks(p, ep):
+    for t in list_muse_tasks(p, ep, unit_dir=unit_dir):
         if (t.get("node") or {}).get("id") == chain_prev and t.get("status") not in ("done", "cancelled"):
             return t["task_id"]
     return ""
 
 
-def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
+def sync_muse_tasks(p: Project, ep: str = "EP001", unit_dir=None) -> list[dict]:
     """扫描任务清单同步状态：目标文件已回写 → awaiting_confirm（视频抽尾帧）。
 
     claimable 计算：pending 且 blocked_by 任务已 done（或无依赖）。
     """
     from .nodes import _selected_tail_frame, _video_reference_instruction
-    tasks = list_muse_tasks(p, ep)
+    tasks = list_muse_tasks(p, ep, unit_dir=unit_dir)
     by_id = {t["task_id"]: t for t in tasks}
     for t in tasks:
         target = (t.get("target") or {}).get("path", "")
@@ -513,7 +519,7 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
                  "note": "看图任务回写即完成，无需确认"})
             t["status"] = "done"
             t["result"] = {"path": target, "version": (t.get("target") or {}).get("version")}
-            _save_task(p, ep, t)
+            _save_task(p, ep, t, unit_dir)
         elif t.get("status") in ("pending", "claimed", "generating", "written_back") and written:
             t["status"] = "awaiting_confirm"
             t["result"] = {"path": target, "version": (t.get("target") or {}).get("version")}
@@ -521,7 +527,7 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
                 tail = media.extract_tail_frame(p.root / target)
                 if tail:
                     t["result"]["tail_frame"] = tail.relative_to(p.root).as_posix()
-            _save_task(p, ep, t)
+            _save_task(p, ep, t, unit_dir)
             try:
                 media._update_job(t["task_id"], status="awaiting_confirm",
                                   output_path=str(p.root / target))
@@ -546,7 +552,7 @@ def sync_muse_tasks(p: Project, ep: str = "EP001") -> list[dict]:
                 t["generation_instruction"] = instr
                 if instr not in (t.get("prompt") or ""):
                     t["prompt"] = instr + "\n\n" + (t.get("prompt") or "")
-                _save_task(p, ep, t)
+                _save_task(p, ep, t, unit_dir)
         dep = by_id.get(t.get("blocked_by") or "")
         t["claimable"] = (t.get("status") == "pending"
                           and not str(t.get("blocked_by") or "").startswith("chain:")
@@ -581,10 +587,11 @@ def _restore_missing_media_target(p: Project, t: dict) -> bool:
 
 
 def muse_task_action(p: Project, ep: str, task_id: str, action: str,
-                     regen_downstream: bool | None = None) -> dict:
+                     regen_downstream: bool | None = None,
+                     unit_dir=None) -> dict:
     """队列动作：claim/release/retry/cancel/fail/confirm（选定版本+下游 stale）。"""
     from .nodes import NodeError, _register_muse_video, effective_suite, register_asset
-    tasks = {t["task_id"]: t for t in sync_muse_tasks(p, ep)}
+    tasks = {t["task_id"]: t for t in sync_muse_tasks(p, ep, unit_dir=unit_dir)}
     t = tasks.get(task_id)
     if not t:
         raise NodeError(f"Muse 任务不存在: {task_id}")
@@ -593,7 +600,7 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str,
         t.setdefault("history", []).append(
             {"from": st, "to": new, "at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")})
         t["status"] = new
-        return _save_task(p, ep, t)
+        return _save_task(p, ep, t, unit_dir)
     if action == "claim":
         if st != "pending":
             raise NodeError(f"任务状态 {st} 不可认领")
@@ -663,13 +670,14 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str,
                 t["next_task"] = {"stage": nxt, "stage_label": STAGE_LABELS.get(nxt, nxt),
                                   "task_id": created["task"]["task_id"],
                                   "created": created["created"]}
-                _save_task(p, ep, t)
+                _save_task(p, ep, t, unit_dir)
         try:
             media._update_job(task_id, status="succeeded", selected=1)
         except Exception:  # noqa: BLE001
             pass
         if t.get("kind") == "video":
-            _register_muse_video(p, ep, t)
+            if not (t.get("params") or {}).get("manju_ad"):
+                _register_muse_video(p, ep, t)
             # 五步（商品/漫剧）段视频确认后登记进段版本表，段卡/
             # 选版/拼接/批量下载才认 Muse 版（节点视频树登记不够）；
             # register 按路径去重，重复确认幂等。
@@ -687,7 +695,9 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str,
                     p, ep, int(_m.group(1)), _path, model="muse",
                     cost=0, source="muse",
                     tail_frame=(_tail.relative_to(p.root).as_posix()
-                                if _tail.is_file() else ""))
+                                if _tail.is_file() else ""),
+                    scope=({"unit_dir": str(unit_dir)}
+                           if unit_dir else None))
         asset = t.get("asset")
         if asset and t.get("kind") == "image":
             register_asset(p, category=asset["category"], name=asset["name"],
@@ -700,7 +710,7 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str,
         for other in tasks.values():
             if other.get("chain_prev") == node_id and other.get("status") not in ("done", "cancelled"):
                 other["stale"] = True
-                _save_task(p, ep, other)
+                _save_task(p, ep, other, unit_dir)
         return t
     raise NodeError(f"未知队列动作: {action}")
 

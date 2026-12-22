@@ -184,12 +184,33 @@ def segment_price(model: str, duration: float,
 
 
 # ------------------------------------------------------------ ⑤ 段生产
-def _seg_registry_path(project_root: Path, ep: str) -> Path:
+def _seg_registry_path(project_root: Path, ep: str, scope=None) -> Path:
+    # 广告单元 scope unit_dir=广告/<AD>/：段版本登记独立，不进剧集/
+    if scope and scope.get("unit_dir"):
+        return Path(scope["unit_dir"]) / "段版本.json"
     return project_root / "剧集" / ep / "段版本.json"
 
 
-def _load_seg_registry(project_root: Path, ep: str) -> dict:
-    f = _seg_registry_path(project_root, ep)
+def _unit_dir(p, ep: str, scope=None) -> Path:
+    """段单元目录：默认剧集/<ep>；广告 scope 指向广告/<AD>。"""
+    if scope and scope.get("unit_dir"):
+        return Path(scope["unit_dir"])
+    return p.ep_dir(ep)
+
+
+def _load_parsed(p, ep: str, scope=None) -> dict:
+    if scope and scope.get("unit_dir"):
+        f = Path(scope["unit_dir"]) / "视频提示词.md"
+        if not f.is_file():
+            return {"negative": "", "segments": [], "total_seconds": 0.0}
+        from .pd_segments import parse_segment_prompts
+        return parse_segment_prompts(
+            f.read_text(encoding="utf-8", errors="replace"))
+    return load_segments(p.root, ep)
+
+
+def _load_seg_registry(project_root: Path, ep: str, scope=None) -> dict:
+    f = _seg_registry_path(project_root, ep, scope)
     if not f.is_file():
         return {}
     try:
@@ -199,8 +220,9 @@ def _load_seg_registry(project_root: Path, ep: str) -> dict:
         return {}
 
 
-def _save_seg_registry(project_root: Path, ep: str, reg: dict) -> None:
-    f = _seg_registry_path(project_root, ep)
+def _save_seg_registry(project_root: Path, ep: str, reg: dict,
+                       scope=None) -> None:
+    f = _seg_registry_path(project_root, ep, scope)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -212,12 +234,12 @@ def register_segment_version(p, ep: str, index: int, path: Path, *,
                              model: str = "", cost: float = 0.0,
                              source: str = "api", select: bool = True,
                              prompt: str = "", instruction: str = "",
-                             tail_frame: str = "") -> dict:
+                             tail_frame: str = "", scope=None) -> dict:
     with _SEG_REGISTRY_LOCK:
         return _register_segment_version_locked(
             p, ep, index, path, model=model, cost=cost,
             source=source, select=select, prompt=prompt,
-            instruction=instruction, tail_frame=tail_frame)
+            instruction=instruction, tail_frame=tail_frame, scope=scope)
 
 
 def _register_segment_version_locked(p, ep: str, index: int, path: Path, *,
@@ -225,8 +247,9 @@ def _register_segment_version_locked(p, ep: str, index: int, path: Path, *,
                                      source: str = "api",
                                      select: bool = True, prompt: str = "",
                                      instruction: str = "",
-                                     tail_frame: str = "") -> dict:
-    reg = _load_seg_registry(p.root, ep)
+                                     tail_frame: str = "",
+                                     scope=None) -> dict:
+    reg = _load_seg_registry(p.root, ep, scope)
     key = str(index)
     entry = reg.setdefault(key, {"versions": [], "selected": 0})
     rel = path.relative_to(p.root).as_posix()
@@ -239,18 +262,19 @@ def _register_segment_version_locked(p, ep: str, index: int, path: Path, *,
                                   "created_at": time.strftime("%Y-%m-%d %H:%M:%S")})
         if select or not entry.get("selected"):
             entry["selected"] = version
-    _save_seg_registry(p.root, ep, reg)
+    _save_seg_registry(p.root, ep, reg, scope)
     return entry
 
 
-def select_segment_version(p, ep: str, index: int, version: int) -> dict:
+def select_segment_version(p, ep: str, index: int, version: int,
+                           scope=None) -> dict:
     with _SEG_REGISTRY_LOCK:
-        return _select_segment_version_locked(p, ep, index, version)
+        return _select_segment_version_locked(p, ep, index, version, scope)
 
 
 def _select_segment_version_locked(p, ep: str, index: int,
-                                   version: int) -> dict:
-    reg = _load_seg_registry(p.root, ep)
+                                   version: int, scope=None) -> dict:
+    reg = _load_seg_registry(p.root, ep, scope)
     entry = reg.get(str(index))
     # 选版只认版本登记，不要求现行③里还有此段——③变更后保留段
     # 仍可手动选版；但版本文件必须真实存在，防止选到空登记。
@@ -261,7 +285,7 @@ def _select_segment_version_locked(p, ep: str, index: int,
     if not ver.get("path") or not (p.root / str(ver["path"])).is_file():
         raise ValueError(f"段{index} 版本 v{version} 文件不存在，不能选定")
     entry["selected"] = version
-    _save_seg_registry(p.root, ep, reg)
+    _save_seg_registry(p.root, ep, reg, scope)
     return entry
 
 
@@ -373,21 +397,26 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
     exclude_kinds=产品类排除、tail_frame=同场连续段尾帧衔接。
     """
     _scope = scope or {}
-    _auto = auto_repair_deterministic(
-        p, ep, characters=_scope.get("characters"))
+    # 广告插入校验只读正剧状态：no_auto_repair 时绝不写主线文档
+    _auto = ({"repaired": False, "changes": []}
+             if _scope.get("no_auto_repair") else
+             auto_repair_deterministic(
+                 p, ep, characters=_scope.get("characters"), scope=_scope))
     cfg = _scope["cfg"] if _scope.get("cfg") is not None \
         else (p.product_drama() or {})
     model = "seedance-2.5"  # 五步固定：旧 target 回退
     spec = model_spec(model)
     resolution = "480P"  # 五步固定档位，旧 720P 回退
-    parsed = load_segments(p.root, ep)
+    parsed = _load_parsed(p, ep, _scope)
     home = Path(_scope["home"]) if _scope.get("home") \
         else asset_home(p.root, ep)
-    reg = _load_seg_registry(p.root, ep)
+    _extra_homes = [Path(x) for x in (_scope.get("extra_homes") or [])]
+    reg = _load_seg_registry(p.root, ep, _scope)
     # Muse 任务状态（段视频任务 node_id=SEG-NN）
     from . import nodes
     task_by_seg: dict[int, dict] = {}
-    for t in nodes.list_muse_tasks(p, ep):
+    for t in nodes.list_muse_tasks(
+            p, ep, unit_dir=_scope.get("unit_dir")):
         nid = str((t.get("node") or {}).get("id") or "")
         m = re.match(r"SEG-(\d+)$", nid)
         if m and t.get("kind") == "video" and int(m.group(1)) not in task_by_seg:
@@ -420,6 +449,12 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
         uploads = []
         for u in s["uploads"]:
             f = resolve_asset_path(home, u["file"])
+            if not f.is_file():
+                for _eh in _extra_homes:
+                    _cand = resolve_asset_path(_eh, u["file"])
+                    if _cand.is_file():
+                        f = _cand
+                        break
             uploads.append({**u, "file": f.name if f.is_file() else u["file"],
                             "exists": f.is_file(),
                             "path": f.relative_to(p.root).as_posix() if f.is_file() else ""})
@@ -429,12 +464,14 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
         resolved = _looks.resolve_segment_refs(
             s, home=home, project_root=p.root, characters=characters,
             asset_kind_fn=asset_kind,
-            max_refs=limits["image"] if model != "h3" else 0)
+            max_refs=limits["image"] if model != "h3" else 0,
+            extra_homes=_extra_homes)
         # 可选挂载降级：手动移除/④不生成/道具缺图默认降级为文字
         # 描述由视频模型自行生成，不阻断；人物/场景/产品缺图仍
         # 阻断（手动移除需前端风险确认）。移除后 refs 重编号，
         # prompt_submit 里被移除图号换成资产名文字，保留描述。
-        _opt_manual = set(optional_mounts(p, ep).get(
+        _opt_manual = set(optional_mounts(
+            p, ep, _scope.get("assets_scope") or _scope).get(
             str(s["index"]), []))
         _skip_files = asset_skip_files(p, ep, _scope.get("assets_scope"))
         _excluded_kinds = set(_scope.get("exclude_kinds") or ())
@@ -601,7 +638,7 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                     # Muse 回写确认登记在节点段目录（视频/SEG-NN/v*.mp4
                     # + _尾帧.png），选定版尾帧同样可衔接
                     _tails = sorted(
-                        (p.ep_dir(ep) / "视频"
+                        (_unit_dir(p, ep, _scope) / "视频"
                          / f"SEG-{_prev['index']:02d}").glob("*_尾帧.png"),
                         key=lambda f: f.stat().st_mtime)
                     if _tails:
@@ -619,8 +656,9 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                            (f"与段{_prev['index']}同场连续：首帧用上一段"
                             "选定版尾帧衔接" if _cont else "")),
             }
-    splice_file = (p.ep_dir(ep) / "制作成果" / "成片"
-                   / f"{p.root.name}_{ep}_成片.mp4")
+    splice_file = (_unit_dir(p, ep, _scope) / "制作成果" / "成片"
+                   / (_scope.get("splice_name")
+                      or f"{p.root.name}_{ep}_成片.mp4"))
     return {"model": model, "model_label": spec["label"], "resolution": resolution,
             "negative": parsed["negative"], "segments": segments,
             "total_seconds": parsed["total_seconds"],
@@ -646,7 +684,8 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
                 x["index"] for x in segment_generate_todo(segments)],
             "price_estimated": spec["price_estimated"],
             "splice": ({"path": splice_file.relative_to(p.root).as_posix(),
-                        "download_name": splice_download_name(p, ep)}
+                        "download_name": _scope.get("splice_download_name")
+                        or splice_download_name(p, ep)}
                        if splice_file.is_file() else None),
             "orphan_segments": orphan_segments,
             "orphan_warning": (
@@ -814,28 +853,15 @@ def build_assets_zip(p, ep: str = "EP001") -> tuple[Path, str, dict]:
     return tmp_path, zip_name, plan
 
 
-def splice_segments(p, ep: str = "EP001", *, runner=None,
-                    scope=None) -> dict:
-    """按段序拼接选定版成片（统一转码归一化画幅，缺段报错不拼残片）。"""
+def splice_clips(p, clips: list, out: Path, *, runner=None) -> dict:
+    """任意选定版清单按序拼接（正剧/广告/含广告版共用，归一化不裁剪）。"""
     from . import nodes
     run = runner or _run
-    status = segments_status(p, ep, scope=scope)
-    if not status["segments"]:
-        raise ValueError("还缺③段提示词：先去③生成段提示词，再拼接成片")
-    clips = []
-    for s in status["segments"]:
-        sel = next((v for v in s["versions"] if v["version"] == s["selected"]), None)
-        if not sel:
-            raise ValueError(f"段{s['index']} 还没有选定版视频：先在⑤视频生成生成并选版，再拼接")
-        f = p.root / sel["path"]
-        if not f.is_file():
-            raise ValueError(f"段{s['index']} 选定版文件不存在: {sel['path']}")
-        clips.append(f)
+    if not clips:
+        raise ValueError("没有可拼接的选定版视频")
     aspect = nodes.project_aspect(p)
     w, h = (720, 1280) if aspect == "9:16" else (1280, 720)
-    out_dir = p.ep_dir(ep) / "制作成果" / "成片"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"{p.root.name}_{ep}_成片.mp4"
+    out.parent.mkdir(parents=True, exist_ok=True)
     inputs: list[str] = []
     filters = []
     for i, c in enumerate(clips):
@@ -854,6 +880,27 @@ def splice_segments(p, ep: str = "EP001", *, runner=None,
         raise ValueError(f"拼接失败: {(r.stderr or '')[-400:]}")
     return {"path": out.relative_to(p.root).as_posix(), "segments": len(clips),
             "size": out.stat().st_size}
+
+
+def splice_segments(p, ep: str = "EP001", *, runner=None,
+                    scope=None) -> dict:
+    """按段序拼接选定版成片（统一转码归一化画幅，缺段报错不拼残片）。"""
+    status = segments_status(p, ep, scope=scope)
+    if not status["segments"]:
+        raise ValueError("还缺③段提示词：先去③生成段提示词，再拼接成片")
+    clips = []
+    for s in status["segments"]:
+        sel = next((v for v in s["versions"] if v["version"] == s["selected"]), None)
+        if not sel:
+            raise ValueError(f"段{s['index']} 还没有选定版视频：先在⑤视频生成生成并选版，再拼接")
+        f = p.root / sel["path"]
+        if not f.is_file():
+            raise ValueError(f"段{s['index']} 选定版文件不存在: {sel['path']}")
+        clips.append(f)
+    _scope = scope or {}
+    out = (_unit_dir(p, ep, _scope) / "制作成果" / "成片"
+           / (_scope.get("splice_name") or f"{p.root.name}_{ep}_成片.mp4"))
+    return splice_clips(p, clips, out, runner=runner)
 
 
 # ------------------------------------------------------------ ⑤ 段生产
@@ -1302,7 +1349,8 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
     # 重生改提示词：校验通过后才落盘为当前提示词（旧版备份+历史），
     # 再按新提示词重算挂载/缺图/超限，确认框素材口径不变
     if _apply_segment_prompt_override(p, ep, index, prompt_override,
-                                      instruction, seg.get("prompt") or ""):
+                                      instruction, seg.get("prompt") or "",
+                                      scope=scope):
         status = segments_status(p, ep, model=model, resolution=resolution,
                                  scope=scope)
         seg = next((x for x in status["segments"] if x["index"] == index), None)
@@ -1376,7 +1424,7 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
         entry = register_segment_version(
             p, ep, index, out_h3, model=job.get("model") or spec["model_id"],
             cost=job.get("cost") or segment_price(model, seg["duration"], resolution)["cost"],
-            source="api")
+            source="api", scope=scope)
         ver = entry["versions"][-1]["version"] if entry["versions"] else 1
         return {"index": index, "path": out_h3.relative_to(p.root).as_posix(),
                 "version": ver, "cost": job.get("cost"), "entry": entry}
@@ -1398,7 +1446,7 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
                   "同场连续，以随附首帧（上一段选定版尾帧）为视频第一帧"
                   "衔接生成，人物/场景/光线保持连续。\n" + prompt)
     ratio = nodes.project_aspect(p)
-    out_dir = p.ep_dir(ep) / "制作成果" / "视频"
+    out_dir = _unit_dir(p, ep, scope) / "制作成果" / "视频"
     out, version = media.versioned_output_path(out_dir, f"SEG-{index:02d}", ".mp4")
     price = segment_price(model, seg["duration"], resolution)
     client = client or httpx.Client(timeout=120)
@@ -1410,7 +1458,8 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
                                      resolution=resolution,
                                      instruction=instruction, client=client,
                                      progress_cb=progress_cb, settings=settings,
-                                     media=media, first_frame=first_frame, rk=_rk)
+                                     media=media, first_frame=first_frame, rk=_rk,
+                                     scope=scope)
     except Exception as exc:  # noqa: BLE001 已扣费失败入账后原样抛出
         refunded = getattr(exc, "refunded", None)
         if refunded in (None, ""):
@@ -1433,6 +1482,7 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
                     key_label=(_charged.get("key_ref") or {}).get("key_label"),
                     params_json=json.dumps(
                         {"resolution": resolution, "charged": True,
+                         **((scope or {}).get("ledger") or {}),
                          "refunded": refunded,
                          **(_charged.get("key_ref") or {}),
                          "provider_task_id": (_charged.get("provider_task_id")
@@ -1447,7 +1497,7 @@ def run_segment_api(p, ep: str, index: int, *, model: str,
 def _run_segment_provider(p, ep, index, *, model, spec, seg, status, prompt,
                           image_paths, ratio, out, version, price, resolution,
                           instruction, client, progress_cb, settings, media,
-                          first_frame=None, rk=None):
+                          first_frame=None, rk=None, scope=None):
     if spec["provider"] == "dashscope":
         if not settings.wan3_configured:
             raise ValueError("DASHSCOPE_API_KEY 未配置（填 app/.env 后重启）")
@@ -1525,7 +1575,7 @@ def _run_segment_provider(p, ep, index, *, model, spec, seg, status, prompt,
         p, ep, index, out, model=actual_model,
         cost=price["cost"], source="api",
         prompt=seg.get("prompt") or "", instruction=instruction,
-        tail_frame=_extract_tail_rel(p, out))
+        tail_frame=_extract_tail_rel(p, out), scope=scope)
     try:
         media._record_job(id=f"SEG-{index:02d}-v{version}-{int(time.time())}",
                           pid=p.root.name, ep=ep, shot=f"SEG-{index:02d}",
@@ -1539,6 +1589,7 @@ def _run_segment_provider(p, ep, index, *, model, spec, seg, status, prompt,
                           params_json=json.dumps(
                               {"resolution": resolution,
                                "instruction": instruction,
+                               **((scope or {}).get("ledger") or {}),
                                **(rk.ref() if rk else {})},
                               ensure_ascii=False),
                           output_path=str(out), created_at=time.time())
@@ -1566,7 +1617,7 @@ def resume_segment_api(p, ep: str, index: int, *, model: str,
     if not seg:
         raise ValueError(f"段{index} 不存在，无法登记恢复的视频")
     spec = model_spec(model)
-    out_dir = p.ep_dir(ep) / "制作成果" / "视频"
+    out_dir = _unit_dir(p, ep, scope) / "制作成果" / "视频"
     out, version = media.versioned_output_path(out_dir, f"SEG-{index:02d}", ".mp4")
     price = segment_price(model, seg["duration"], resolution)
     client = client or httpx.Client(timeout=120)
@@ -1614,7 +1665,7 @@ def resume_segment_api(p, ep: str, index: int, *, model: str,
     entry = register_segment_version(
         p, ep, index, out, model=actual_model,
         cost=price["cost"], source="api", select=select_version,
-        tail_frame=_extract_tail_rel(p, out))
+        tail_frame=_extract_tail_rel(p, out), scope=scope)
     try:
         media._record_job(id=f"SEG-{index:02d}-v{version}-{int(time.time())}",
                           pid=p.root.name, ep=ep, shot=f"SEG-{index:02d}",
@@ -1628,6 +1679,7 @@ def resume_segment_api(p, ep: str, index: int, *, model: str,
                           key_label=(key_ref or {}).get("key_label"),
                           params_json=json.dumps(
                               {"resolution": resolution, "recovered": True,
+                               **((scope or {}).get("ledger") or {}),
                                **(key_ref or {}),
                                "provider_task_id": provider_task_id},
                               ensure_ascii=False),
@@ -1665,7 +1717,8 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
     if seg["missing"]:
         raise ValueError(f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     if _apply_segment_prompt_override(p, ep, index, prompt_override,
-                                      instruction, seg.get("prompt") or ""):
+                                      instruction, seg.get("prompt") or "",
+                                      scope=scope):
         status = segments_status(p, ep, scope=scope)
         seg = next((x for x in status["segments"] if x["index"] == index), None)
         if not seg or seg["missing"] or seg.get("ref_over_limit"):
@@ -1693,7 +1746,8 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
     _params = {"duration": int(platform_seconds("seedance-2.5", seg["duration"])),
                "user_instruction": instruction,
                "prompt_edited": prompt_override is not None,
-               "segment_prompt": seg["prompt"]}
+               "segment_prompt": seg["prompt"],
+               **((scope or {}).get("ledger") or {})}
     if _tf.get("available") and _tf.get("path"):
         refs.insert(0, {"path": _tf["path"], "role": "first_frame",
                         "label": f"段{_tf.get('prev_index')}选定版尾帧",
@@ -1707,4 +1761,5 @@ def create_segment_muse_task(p, ep: str, index: int, *, instruction: str = "",
                           node_type="segment", node_id=f"SEG-{index:02d}",
                           label=f"段{index} {seg['title']}",
                           params=_params,
-                          references=refs)
+                          references=refs,
+                          unit_dir=(scope or {}).get("unit_dir"))

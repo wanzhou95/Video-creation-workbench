@@ -178,6 +178,47 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
     refunded_total = 0.0
     by_model: dict[str, dict] = {}
     by_key_label: dict[str, dict] = {}
+    # 广告 vs 正剧：media params.source=manju_ad / text stage manju-ad-*
+    # 或 ep=AD### 记广告，其余正剧；旧账无标记归正剧不编造
+    by_source = {k: {"count": 0, "total": 0.0, "seconds": 0.0,
+                     "text_count": 0, "text_total": 0.0,
+                     "video_count": 0, "video_total": 0.0,
+                     "by_ad": {}}
+                 for k in ("drama", "ad")}
+
+    def _src_of(params, ep="", stage=""):
+        if (params or {}).get("source") == "manju_ad" \
+                or str(stage or "").startswith("manju-ad-") \
+                or str(ep or "").startswith("AD"):
+            return "ad", str((params or {}).get("ad_id") or ep or "")
+        return "drama", ""
+
+    def _bump_source(params, ep, stage, amount, seconds=0.0, kind=""):
+        src, ad_id = _src_of(params, ep, stage)
+        d = by_source[src]
+        d["count"] += 1
+        d["total"] += float(amount or 0)
+        d["seconds"] += float(seconds or 0)
+        if kind == "text":
+            d["text_count"] += 1
+            d["text_total"] += float(amount or 0)
+        elif kind == "video":
+            d["video_count"] += 1
+            d["video_total"] += float(amount or 0)
+        if src == "ad" and ad_id:
+            a = d["by_ad"].setdefault(
+                ad_id, {"count": 0, "total": 0.0, "seconds": 0.0,
+                        "text_count": 0, "text_total": 0.0,
+                        "video_count": 0, "video_total": 0.0})
+            a["count"] += 1
+            a["total"] += float(amount or 0)
+            a["seconds"] += float(seconds or 0)
+            if kind == "text":
+                a["text_count"] += 1
+                a["text_total"] += float(amount or 0)
+            elif kind == "video":
+                a["video_count"] += 1
+                a["video_total"] += float(amount or 0)
 
     def _bump_key(label, account, amount):
         # 旧账无标签单列「未记录（旧账）」，不冒充 global
@@ -219,6 +260,9 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
                 c["seconds"] += float(r.get("seconds") or 0)
                 _bump_key(r.get("key_label") or params.get("key_label"),
                           r.get("account") or params.get("account"), net)
+                _bump_source(params, r.get("ep"), "", net,
+                             float(r.get("seconds") or 0),
+                             "video" if cat == "video" else cat)
             else:
                 failed_uncounted["count"] += 1
             continue
@@ -246,6 +290,9 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
         d["count"] += 1
         _bump_key(r.get("key_label") or params.get("key_label"),
                   r.get("account") or params.get("account"), net)
+        _bump_source(params, r.get("ep"), "", net,
+                     float(r.get("seconds") or 0),
+                     "video" if cat == "video" else cat)
 
     for r in text_rows:
         if (r.get("status") or "succeeded") != "succeeded":
@@ -261,6 +308,9 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
             c["total"] += float(r["cost"])
         _bump_key(r.get("key_label"), r.get("account"),
                   float(r["cost"]) if r.get("cost") is not None else 0.0)
+        _bump_source({}, r.get("ep"), r.get("stage"),
+                     float(r["cost"]) if r.get("cost") is not None else 0.0,
+                     0.0, "text")
 
     for c in cats.values():
         c["total"] = round(c["total"], 4)
@@ -285,6 +335,29 @@ def aggregate(media_rows: list[dict], text_rows: list[dict]) -> dict:
         "by_model": {m: {"seconds": round(d["seconds"], 1),
                          "cost": round(d["cost"], 4), "count": d["count"]}
                      for m, d in by_model.items()},
+        # 广告/正剧分开标注（数量×总价，估算口径同总价）
+        "by_source": dict({
+            k: {"count": d["count"], "total": round(d["total"], 4),
+                "seconds": round(d["seconds"], 1),
+                "text_count": d["text_count"],
+                "text_total": round(d["text_total"], 4),
+                "video_count": d["video_count"],
+                "video_total": round(d["video_total"], 4),
+                "by_ad": {aid: {"count": a["count"],
+                                "total": round(a["total"], 4),
+                                "seconds": round(a["seconds"], 1),
+                                "text_count": a["text_count"],
+                                "text_total": round(a["text_total"], 4),
+                                "video_count": a["video_count"],
+                                "video_total": round(a["video_total"], 4)}
+                          for aid, a in d["by_ad"].items()}}
+            for k, d in by_source.items()},
+            by_ad={aid: {"ad_id": aid, "count": a["count"],
+                         "total": round(a["total"], 4),
+                         "seconds": round(a["seconds"], 1),
+                         "text_count": a["text_count"],
+                         "video_count": a["video_count"]}
+                   for aid, a in by_source["ad"]["by_ad"].items()}),
         # key池批1：按实际用哪把key（标签）汇总，平台流水可对到key
         "by_key_label": {
             lab: {"count": d["count"], "total": round(d["total"], 4),

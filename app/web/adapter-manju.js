@@ -599,6 +599,7 @@ function sManjuPending(p, step) {
   if (step === 3) return s3ManjuNew(p);   // ③已开放（adapter-init 路由未改，经此分发）
   if (step === 4) return s4ManjuNew(p);   // ④已开放（共享设定图）
   if (step === 5) return s5ManjuNew(p);   // ⑤已开放（逐集段卡+共享挂载+尾帧）
+  if (step === 6) return sManjuAds(p);    // 剧内独立广告（独立区，不占五步条）
   return s5ManjuNew(p);
 }
 /* 旧漫剧（无 manju10 标记）下线提示页：不渲染旧七步，只说明并给去向。 */
@@ -1617,6 +1618,7 @@ function s5ManjuNew(p) {
     '通道只 Muse ¥0 与 Seedance 2.5 480P（RXMF-seedance2.5-flash，0.17积分/s 为估算口径、' +
     '实际扣费以平台流水为准；720P/旧模型拦截不收费），顶部模型选择器全步同步。' +
     '改③不清空⑤：对不上段保留显示并手动处理。</div>' +
+    '<div class="btn-row" style="margin-bottom:8px"><button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',6)">📺 剧内独立广告（独立区，不占五步）</button></div>' +
     '<div id="manjuVideoBox"><div class="hint">加载⑤段卡…</div></div>' +
     '</div></div></div>';
 }
@@ -1697,4 +1699,479 @@ function _paintManjuVideo(box, d) {
         btn.onclick = () => _loadManjuVideo(Number(btn.dataset.manjuVideoEp)));
     },
   });
+}
+
+// ------------------------------------------------ 剧内独立广告单元
+// 独立区（内部 step=6，不进五步条/分集清单）：广告段组独立存在，
+// 不改主线剧本/分集/已制作集；费用单独统计（广告 vs 正剧）。
+let _manjuAds = { pid: '', data: null, adId: '', edits: {} };
+
+function _adApi(path) {
+  return '/api/projects/' + encodeURIComponent(_manjuAds.pid) + '/manju/ads' + path;
+}
+function _adCur() {
+  const d = _manjuAds.data;
+  if (!d || !d.ads.length) return null;
+  return d.ads.find(a => a.id === _manjuAds.adId) || d.ads[0];
+}
+function _adEditKey(adId, doc) { return _manjuAds.pid + '|' + adId + '|' + doc; }
+
+function sManjuAds(p) {
+  const pid = p.id;
+  _manjuAds = { pid, data: null, adId: _manjuAds.pid === pid ? _manjuAds.adId : '', edits: _manjuAds.edits || {} };
+  setTimeout(() => _adLoad(), 0);
+  return '<div class="ws"><div class="ws-main"><div id="manjuAdsRoot">' +
+    '<div class="card"><h3>📺 剧内独立广告</h3>' +
+    '<div class="hint">加载广告单元…</div></div></div></div></div>';
+}
+
+async function _adLoad(keepAdId) {
+  const pid = _manjuAds.pid;
+  try {
+    const data = await api(_adApi(''));
+    if (PID !== pid) return;
+    _manjuAds.data = data;
+    if (keepAdId) _manjuAds.adId = keepAdId;
+    if (!_adCur() && data.ads.length) _manjuAds.adId = data.ads[0].id;
+    _adPaint();
+  } catch (e) {
+    const root = document.getElementById('manjuAdsRoot');
+    if (root) root.innerHTML = '<div class="card"><h3>📺 剧内独立广告</h3>' +
+      '<div class="hint" style="color:#ff9d94">广告区加载失败：' + esc(e.message) +
+      '</div><div class="btn-row"><button class="btn btn-ghost btn-sm" ' +
+      'onclick="jump(\'manju\',6)">重试</button></div></div>';
+  }
+}
+
+function _adPaint() {
+  const root = document.getElementById('manjuAdsRoot');
+  if (!root || !_manjuAds.data) return;
+  const d = _manjuAds.data, ad = _adCur();
+  const list = d.ads.map(a =>
+    '<button class="btn btn-sm ' + (ad && a.id === ad.id ? 'btn-primary' : 'btn-ghost') +
+    '" data-ad-pick="' + a.id + '">' + a.id + '「' + esc(a.name) + '」' +
+    (a.segments.exists ? ' · ' + a.segments.segment_count + '段' : ' · 未出段') +
+    (a.insert ? ' · 插入EP' + String(a.insert.episode).padStart(3, '0') +
+      '段' + a.insert.after_segment + '后' : '') + '</button>').join(' ');
+  let html = '<div class="card"><h3>📺 剧内独立广告（独立区，不占五步）</h3>' +
+    '<div class="hint">广告段组独立存在：不改主线剧本/分集/已制作集，不进分集清单；' +
+    '可指定插入某集某段之后（拼接生成单独含广告成片）或单独导出。' +
+    '产品包装用上传原图绝不 AI 重绘；出镜人物复用共享人物表/④设定图保同脸；' +
+    '费用单独统计（成本板分「广告」与「正剧」，估算、平台流水为准）。' +
+    '文本模型：' + esc(d.text_model_label || '') + '；视频：Muse ¥0 / Seedance 2.5 · 480P。</div>' +
+    '<div class="btn-row" style="flex-wrap:wrap">' + list +
+    '<button class="btn btn-primary btn-sm" id="adNewBtn">＋ 新建广告单元</button>' +
+    '<button class="btn btn-ghost btn-sm" id="adBack5">← 回⑤逐段生成</button></div>' +
+    '<div id="adNewBox"></div>' +
+    (d.ads.length ? '' : '<div class="hint" style="margin-top:8px">' +
+      esc(d.empty_reason || '') + '</div>') + '</div>';
+  if (ad) html += _adDetailHtml(ad, d);
+  root.innerHTML = html;
+  _adBind(ad, d);
+}
+
+function _adDetailHtml(ad, d) {
+  const chars = (d.character_options || []).map(c => {
+    const sel = (ad.characters || []).find(x => x.name === c.name);
+    const looks = (c.looks || []).map(l =>
+      '<option value="' + esc(l.look || '') + '"' +
+      (sel && (sel.look || '') === (l.look || '') ? ' selected' : '') + '>' +
+      esc(l.look || '默认造型') + (l.exists ? '' : '（缺设定图）') + '</option>').join('');
+    return '<label style="display:inline-flex;gap:4px;align-items:center;margin:2px 10px 2px 0">' +
+      '<input type="checkbox" data-ad-char="' + esc(c.name) + '"' + (sel ? ' checked' : '') + '> ' +
+      esc(c.name) + (c.looks && c.looks.length > 1
+        ? ' <select class="select" data-ad-look="' + esc(c.name) + '">' + looks + '</select>' : '') +
+      (c.exists ? '' : ' <span style="color:#ffb86b">缺设定图，去④补齐</span>') + '</label>';
+  }).join('') || '<span class="hint">共享人物表还没有人物：先到②确认人物表、④生成设定图，再回来选出镜人物（不静默替代）</span>';
+  const dur = ad.duration || {};
+  const imgState = (label, im) => '<div class="hint">' + label + '：' +
+    (im && im.exists ? esc(im.file) + '（上传原图，sha256 ' +
+      esc((im.sha256 || '').slice(0, 12)) + '…）' : '<span style="color:#ffb86b">未上传</span>') + '</div>';
+  const draftBtn = (kind, label) => {
+    const dr = (ad.drafts || {})[kind] || {};
+    return dr.exists
+      ? '<button class="btn btn-primary btn-sm" data-ad-draft="' + kind + '">' +
+        label + '草稿已回写：预览确认生效</button>'
+      : (dr.task ? '<span class="hint">' + label + ' Muse 任务 ' +
+          esc(dr.task.id) + '（' + esc(dr.task.status) + '），巡检回写后刷新</span>' : '');
+  };
+  const copyEdit = _manjuAds.edits[_adEditKey(ad.id, 'copy')];
+  const segEdit = _manjuAds.edits[_adEditKey(ad.id, 'segments')];
+  return '<div class="card"><h3>' + ad.id + '「' + esc(ad.name) + '」</h3>' +
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">' +
+    '<label>广告名称<input class="input" id="adName" value="' + esc(ad.name) + '"></label>' +
+    '<label>产品<input class="input" id="adProduct" value="' + esc(ad.product) + '" placeholder="如 丝瓜抹布"></label>' +
+    '<label>卖点<input class="input" id="adSelling" value="' + esc(ad.selling_points) + '" placeholder="如 去油不伤手"></label>' +
+    '<label>价格口径<input class="input" id="adPrice" value="' + esc(ad.price_text) + '" placeholder="如 9.9元3片（照此口径不改价）"></label>' +
+    '<label>目标时长（秒，默认空）<input class="input" id="adTarget" type="number" min="1" value="' +
+      (ad.target_seconds == null ? '' : ad.target_seconds) + '" placeholder="空=按文案实际"></label></div>' +
+    '<div class="hint">时长来源：' + esc(dur.source_label || '') +
+      (dur.warning ? ' <span style="color:#ffb86b">⚠ ' + esc(dur.warning) + '</span>' : '') + '</div>' +
+    '<div style="margin:6px 0"><b>出镜人物</b>（共享人物表/设定图，造型可选）<br>' + chars + '</div>' +
+    ((ad.character_state || []).filter(c => !c.exists).map(c =>
+      '<div class="hint" style="color:#ffb86b">⚠ ' + esc(c.name) + (c.look || '') +
+      ' 缺设定图（' + esc(c.file) + '）：<button class="btn btn-ghost btn-sm" data-ad-go4="1">去④补齐</button> 不静默替代造型</div>').join('')) +
+    '<div class="btn-row"><button class="btn btn-primary btn-sm" id="adSaveBtn">保存广告设置</button>' +
+    '<button class="btn btn-ghost btn-sm" id="adDeleteBtn" style="color:#ff9d94">删除广告单元…</button></div>' +
+    '<hr><b>产品图 / 场景图（上传原图）</b>' +
+    imgState('产品原图（包装锚点，绝不 AI 重绘）', ad.product_image) +
+    imgState('广告场景图（段挂载场景）', ad.scene_image) +
+    '<div class="btn-row"><button class="btn btn-ghost btn-sm" data-ad-upload="product">上传产品原图</button>' +
+    '<button class="btn btn-ghost btn-sm" data-ad-upload="scene">上传广告场景图</button></div>' +
+    '<hr><b>广告文案</b> <span class="hint">两路：灵感生成（' + esc(d.text_model_label || '') +
+    '）或粘贴/上传文案解析预览；格式：#### 第1场｜场景名 + **人物**：（语气）台词</span>' +
+    '<div class="btn-row"><input class="input" id="adInspiration" style="flex:1;min-width:200px" placeholder="灵感/要求（可选）：如 厨房去油对比，婆婆夸好用">' +
+    '<select class="select" id="adTextProvider">' +
+    (d.text_providers || []).map(pr => '<option value="' + pr.value + '"' +
+      (pr.value === d.text_provider ? ' selected' : '') + '>' + esc(pr.label) + '</option>').join('') +
+    '</select><button class="btn btn-primary btn-sm" id="adCopyGenBtn">灵感生成文案</button>' +
+    draftBtn('copy', '文案') + '</div>' +
+    '<textarea class="input" id="adCopyText" rows="8" style="width:100%" placeholder="粘贴广告文案（场标题+台词格式）">' +
+    esc(copyEdit != null ? copyEdit : (ad.copy.text || '')) + '</textarea>' +
+    '<div class="hint" id="adCopyState">' + (ad.copy.exists
+      ? '已保存文案：' + ad.copy.preview.dialogue_count + ' 句台词、估算 ' +
+        ad.copy.preview.estimated_seconds + ' 秒 / 约 ' + ad.copy.preview.planned_segments + ' 段（来源：' +
+        esc(ad.copy.source || '') + '）' : '还没有文案') + '</div>' +
+    '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="adCopyPreviewBtn">解析预览</button>' +
+    '<button class="btn btn-primary btn-sm" id="adCopySaveBtn">保存文案</button>' +
+    '<button class="btn btn-ghost btn-sm" id="adCopyUploadBtn">上传文案文件</button></div>' +
+    '<hr><b>广告段提示词</b> <span class="hint">复用③格式与校验：段长5–28秒跟台词量+情绪语速、台词逐句覆盖、每段必挂出镜人物造型+产品原图、图≤10/视频≤5/音频≤5；系统规划段分配，模型只填分镜</span>' +
+    '<div class="btn-row"><button class="btn btn-primary btn-sm" id="adSegGenBtn">生成段提示词（' +
+    esc(d.text_model_label || '') + '）</button>' + draftBtn('segments', '段提示词') + '</div>' +
+    '<textarea class="input" id="adSegText" rows="8" style="width:100%" placeholder="段提示词（③格式，手动编辑/粘贴后解析预览再保存）">' +
+    esc(segEdit != null ? segEdit : (ad.segments.text || '')) + '</textarea>' +
+    '<div class="hint" id="adSegState">' + (ad.segments.exists
+      ? '已保存：' + ad.segments.segment_count + ' 段 / ' + ad.segments.total_seconds + ' 秒' +
+        ((ad.segments.errors || []).length ? '；⚠ ' + esc(ad.segments.errors.slice(0, 3).join('；')) : '；校验通过')
+      : '还没有段提示词') + '</div>' +
+    '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="adSegPreviewBtn">解析预览</button>' +
+    '<button class="btn btn-primary btn-sm" id="adSegSaveBtn">保存段提示词</button></div>' +
+    '<hr><b>广告段生成</b> <span class="hint">复用⑤机制：Muse ¥0 / Seedance 2.5 · 480P，确认框明示广告段数/费用单独统计不混正剧</span>' +
+    '<div id="adSegBox"><div class="hint">加载广告段卡…</div></div>' +
+    '<hr><b>插入与导出</b>' +
+    '<div class="hint">' + (ad.insert
+      ? '插入点：EP' + String(ad.insert.episode).padStart(3, '0') + ' 段' +
+        ad.insert.after_segment + ' 之后（仅记录，拼接时按序拼入）'
+      : '未设插入点：可单独导出广告成片，或指定插入某集某段之后') +
+      (ad.with_ad_splice ? '；含广告成片：' + esc(ad.with_ad_splice.path) : '') + '</div>' +
+    '<div class="btn-row"><label>集 <input class="input" id="adInsEp" type="number" min="1" style="width:70px" value="' +
+      (ad.insert ? ad.insert.episode : '') + '"></label>' +
+    '<label>段后 <input class="input" id="adInsSeg" type="number" min="1" style="width:70px" value="' +
+      (ad.insert ? ad.insert.after_segment : '') + '"></label>' +
+    '<button class="btn btn-ghost btn-sm" id="adInsSaveBtn">保存插入点</button>' +
+    '<button class="btn btn-ghost btn-sm" id="adInsClearBtn">清除插入点</button>' +
+    '<button class="btn btn-primary btn-sm" id="adSpliceWithBtn">拼接含广告成片（单独文件）</button></div>' +
+    '<div class="hint">单独导出广告成片/批量下载在上方段卡「拼接成片 / 批量下载选定版」（顺序命名）；含广告成片明示含广告版，不覆盖正剧成片。</div>' +
+    '</div>';
+}
+
+function _adCollectChars(root) {
+  const out = [];
+  root.querySelectorAll('[data-ad-char]').forEach(cb => {
+    if (!cb.checked) return;
+    const look = root.querySelector('[data-ad-look="' + cb.dataset.adChar + '"]');
+    out.push({ name: cb.dataset.adChar, look: look ? look.value : '' });
+  });
+  return out;
+}
+
+function _adBind(ad, d) {
+  const root = document.getElementById('manjuAdsRoot');
+  root.querySelectorAll('[data-ad-pick]').forEach(b => b.onclick = () => {
+    _manjuAds.adId = b.dataset.adPick; _adPaint();
+  });
+  const back = root.querySelector('#adBack5');
+  if (back) back.onclick = () => jump('manju', 5);
+  const nb = root.querySelector('#adNewBtn');
+  if (nb) nb.onclick = async () => {
+    nb.disabled = true;
+    try {
+      const r = await api(_adApi(''), { method: 'POST', body: JSON.stringify({}) });
+      notify(r.message);
+      await _adLoad(r.ad.id);
+    } catch (e) { notify('新建广告失败：' + e.message); nb.disabled = false; }
+  };
+  if (!ad) return;
+  const adId = ad.id;
+  const saveBtn = root.querySelector('#adSaveBtn');
+  if (saveBtn) saveBtn.onclick = async () => {
+    saveBtn.disabled = true;
+    try {
+      const target = root.querySelector('#adTarget').value.trim();
+      const r = await api(_adApi('/' + adId), { method: 'PUT', body: JSON.stringify({
+        name: root.querySelector('#adName').value,
+        product: root.querySelector('#adProduct').value,
+        selling_points: root.querySelector('#adSelling').value,
+        price_text: root.querySelector('#adPrice').value,
+        target_seconds: target === '' ? null : Number(target),
+        characters: _adCollectChars(root) }) });
+      notify(r.message);
+      await _adLoad(adId);
+    } catch (e) { notify('保存失败：' + e.message); saveBtn.disabled = false; }
+  };
+  root.querySelectorAll('[data-ad-go4]').forEach(b => b.onclick = () => jump('manju', 4));
+  const delBtn = root.querySelector('#adDeleteBtn');
+  if (delBtn) delBtn.onclick = async () => {
+    try {
+      const imp = await api(_adApi('/' + adId + '/delete-impact'));
+      const ok = await appConfirm({ icon: '🗑', title: '删除广告单元 ' + adId,
+        message: imp.message, okText: '确认删除', danger: true });
+      if (!ok) { notify('已取消删除'); return; }
+      const r = await api(_adApi('/' + adId + '/delete'),
+        { method: 'POST', body: JSON.stringify({ confirm: true }) });
+      notify(r.message);
+      _manjuAds.adId = '';
+      await _adLoad();
+    } catch (e) { notify('删除失败：' + e.message); }
+  };
+  root.querySelectorAll('[data-ad-upload]').forEach(b => b.onclick = () => {
+    const kind = b.dataset.adUpload;
+    pickFiles('image/*', false, async (files) => {
+      if (!files || !files.length) return;
+      const send = (confirmOverwrite) => {
+        const fd = new FormData();
+        fd.append('file', files[0], files[0].name);
+        return api(_adApi('/' + adId + '/image?kind=' + kind +
+          '&confirm_overwrite=' + (confirmOverwrite ? 'true' : 'false')),
+          { method: 'POST', body: fd, headers: {} });
+      };
+      try {
+        const r = await send(false);
+        notify(r.message); await _adLoad(adId);
+      } catch (e) {
+        if (/confirm_overwrite/.test(e.message)) {
+          const ok = await appConfirm({ icon: '⚠️', title: '覆盖已有图片',
+            message: e.message, okText: '备份旧图并覆盖' });
+          if (!ok) { notify('已取消覆盖，旧图保留'); return; }
+          try {
+            const r = await send(true);
+            notify(r.message); await _adLoad(adId);
+          } catch (e2) { notify('上传失败：' + e2.message); }
+        } else notify('上传失败：' + e.message);
+      }
+    });
+  });
+  const copyTa = root.querySelector('#adCopyText');
+  if (copyTa) copyTa.oninput = () => {
+    _manjuAds.edits[_adEditKey(adId, 'copy')] = copyTa.value;
+  };
+  const segTa = root.querySelector('#adSegText');
+  if (segTa) segTa.oninput = () => {
+    _manjuAds.edits[_adEditKey(adId, 'segments')] = segTa.value;
+  };
+  const provider = () => (root.querySelector('#adTextProvider') || {}).value || '';
+  const genConfirm = async (what, estimatePath, body) => {
+    const pre = await api(_adApi('/' + adId + estimatePath),
+      { method: 'POST', body: JSON.stringify(body) });
+    const est = pre.estimate || {}, isMuse = pre.provider === 'muse';
+    const lines = ['模型：' + pre.model,
+      isMuse ? '费用：¥0，建 Muse 任务巡检回写草稿，回广告区预览确认后才生效'
+        : '预计费用 ¥' + Number(est.cost_min_yuan || 0).toFixed(2) + '–' +
+          Number(est.cost_max_yuan || 0).toFixed(2) + '（输入 ' + est.prompt_tokens +
+          ' token、输出 ' + est.completion_tokens + ' token，估算，平台流水为准；广告单独统计不混正剧）',
+      '产出先预览，取消不落盘；不改主线剧本/分集'];
+    if (est.fuse_warning) lines.push('⚠ 费用熔断：估算超 ¥5 或单次输入超 20 万 token，确认即同意继续');
+    if (!isMuse && pre.paid_allowed === false)
+      lines.push('⚠ 当前账号付费功能已禁用，确认后将被拦截不产生费用，可改选 Muse ¥0');
+    const ok = await appConfirm({ icon: isMuse ? '🟣' : '✨', title: what,
+      message: lines.join('\\n'), okText: isMuse ? '建 Muse 任务' : '确认生成',
+      cancelText: '先不生成' });
+    return ok ? { pre, isMuse, est } : null;
+  };
+  const copyGen = root.querySelector('#adCopyGenBtn');
+  if (copyGen) copyGen.onclick = async () => {
+    copyGen.disabled = true;
+    try {
+      const body = { inspiration: root.querySelector('#adInspiration').value,
+        text_provider: provider() };
+      const g = await genConfirm('灵感生成广告文案', '/copy/estimate', body);
+      if (!g) { notify('已取消，未触发生成'); copyGen.disabled = false; return; }
+      const out = await api(_adApi('/' + adId + '/copy/generate'),
+        { method: 'POST', body: JSON.stringify({ ...body, confirm: true,
+          confirm_fuse: !!g.est.fuse_warning }) });
+      if (g.isMuse) {
+        notify(out.message); await _adLoad(adId);
+      } else {
+        copyTa.value = out.draft_text;
+        _manjuAds.edits[_adEditKey(adId, 'copy')] = out.draft_text;
+        root.querySelector('#adCopyState').textContent =
+          '草稿已生成（' + out.model + '）：' + out.preview.dialogue_count +
+          ' 句台词、估算 ' + out.preview.estimated_seconds + ' 秒，核对后点「保存文案」生效';
+        notify('文案草稿已生成，未保存；核对后保存');
+        copyGen.disabled = false;
+      }
+    } catch (e) { notify('生成文案失败：' + e.message); copyGen.disabled = false; }
+  };
+  const copyPv = root.querySelector('#adCopyPreviewBtn');
+  if (copyPv) copyPv.onclick = async () => {
+    copyPv.disabled = true;
+    try {
+      const pv = await api(_adApi('/' + adId + '/copy/preview'),
+        { method: 'POST', body: JSON.stringify({ text: copyTa.value }) });
+      root.querySelector('#adCopyState').textContent = pv.ok
+        ? '解析预览：' + pv.dialogue_count + ' 句台词（' + pv.speakers.join('、') +
+          '）、' + pv.scene_count + ' 场、估算 ' + pv.estimated_seconds +
+          ' 秒 / 约 ' + pv.planned_segments + ' 段' +
+          ((pv.warnings || []).length ? '；⚠ ' + pv.warnings.join('；') : '')
+        : '解析不到台词：' + (pv.errors || []).join('；');
+      notify(pv.ok ? '文案解析预览完成' : '文案解析失败，见下方说明');
+    } catch (e) { notify('解析预览失败：' + e.message); }
+    copyPv.disabled = false;
+  };
+  const copySave = root.querySelector('#adCopySaveBtn');
+  if (copySave) copySave.onclick = async () => {
+    copySave.disabled = true;
+    try {
+      const r = await api(_adApi('/' + adId + '/copy'),
+        { method: 'PUT', body: JSON.stringify({ text: copyTa.value,
+          expected_mtime: ad.copy.mtime || null, source: '手动编辑/粘贴' }) });
+      delete _manjuAds.edits[_adEditKey(adId, 'copy')];
+      notify(r.message); await _adLoad(adId);
+    } catch (e) { notify('保存文案失败：' + e.message); copySave.disabled = false; }
+  };
+  const copyUp = root.querySelector('#adCopyUploadBtn');
+  if (copyUp) copyUp.onclick = () => pickFiles('.md,.txt,text/*', false, async (files) => {
+    if (!files || !files.length) return;
+    copyTa.value = await files[0].text();
+    _manjuAds.edits[_adEditKey(adId, 'copy')] = copyTa.value;
+    notify('已读入文案文件，点「解析预览」核对后保存');
+    copyPv && copyPv.click();
+  });
+  const segGen = root.querySelector('#adSegGenBtn');
+  if (segGen) segGen.onclick = async () => {
+    segGen.disabled = true;
+    try {
+      const body = { text_provider: provider() };
+      const g = await genConfirm('生成广告段提示词', '/segments/estimate', body);
+      if (!g) { notify('已取消，未触发生成'); segGen.disabled = false; return; }
+      const out = await api(_adApi('/' + adId + '/segments/generate'),
+        { method: 'POST', body: JSON.stringify({ ...body, confirm: true,
+          confirm_fuse: !!g.est.fuse_warning }) });
+      if (g.isMuse) {
+        notify(out.message); await _adLoad(adId);
+      } else {
+        segTa.value = out.draft_text;
+        _manjuAds.edits[_adEditKey(adId, 'segments')] = out.draft_text;
+        root.querySelector('#adSegState').textContent =
+          '草稿已生成（' + out.model + '）：' + out.preview.segment_count + ' 段 / ' +
+          out.preview.total_seconds + ' 秒' +
+          ((out.preview.errors || []).length
+            ? '；⚠ ' + out.preview.errors.slice(0, 3).join('；') : '；校验通过') +
+          '，核对后点「保存段提示词」生效';
+        notify('段提示词草稿已生成，未保存；核对后保存');
+        segGen.disabled = false;
+      }
+    } catch (e) { notify('生成段提示词失败：' + e.message); segGen.disabled = false; }
+  };
+  const segPv = root.querySelector('#adSegPreviewBtn');
+  if (segPv) segPv.onclick = async () => {
+    segPv.disabled = true;
+    try {
+      const pv = await api(_adApi('/' + adId + '/segments/preview'),
+        { method: 'POST', body: JSON.stringify({ text: segTa.value }) });
+      root.querySelector('#adSegState').textContent =
+        '解析预览：' + pv.segment_count + ' 段 / ' + pv.total_seconds + ' 秒' +
+        ((pv.errors || []).length ? '；⛔ ' + pv.errors.slice(0, 4).join('；') : '；校验通过') +
+        ((pv.warnings || []).length ? '；⚠ ' + pv.warnings.slice(0, 2).join('；') : '');
+      notify(pv.can_save ? '段提示词解析预览完成' : '段提示词有校验问题，见下方说明');
+    } catch (e) { notify('解析预览失败：' + e.message); }
+    segPv.disabled = false;
+  };
+  const segSave = root.querySelector('#adSegSaveBtn');
+  if (segSave) segSave.onclick = async () => {
+    segSave.disabled = true;
+    try {
+      const r = await api(_adApi('/' + adId + '/segments/doc'),
+        { method: 'PUT', body: JSON.stringify({ text: segTa.value,
+          expected_mtime: ad.segments.mtime || null }) });
+      delete _manjuAds.edits[_adEditKey(adId, 'segments')];
+      notify(r.message); await _adLoad(adId);
+    } catch (e) { notify('保存段提示词失败：' + e.message); segSave.disabled = false; }
+  };
+  root.querySelectorAll('[data-ad-draft]').forEach(b => b.onclick = async () => {
+    const kind = b.dataset.adDraft;
+    const dr = (ad.drafts || {})[kind] || {};
+    const ok = await appConfirm({ icon: '🟣',
+      title: (kind === 'copy' ? '文案' : '段提示词') + ' Muse 草稿确认生效',
+      message: '草稿预览（前 800 字）：\\n' + (dr.text || '').slice(0, 800) +
+        '\\n确认后保存生效（校验不通过会拒绝并说明），不改主线。',
+      okText: '确认保存草稿' });
+    if (!ok) { notify('已取消，草稿保留'); return; }
+    b.disabled = true;
+    try {
+      const r = await api(_adApi('/' + adId + '/draft/apply'),
+        { method: 'POST', body: JSON.stringify({ kind, confirm: true }) });
+      notify(r.message || '草稿已确认保存');
+      await _adLoad(adId);
+    } catch (e) { notify('草稿生效失败：' + e.message); b.disabled = false; }
+  });
+  const insSave = root.querySelector('#adInsSaveBtn');
+  if (insSave) insSave.onclick = async () => {
+    insSave.disabled = true;
+    try {
+      const r = await api(_adApi('/' + adId + '/insert'),
+        { method: 'PUT', body: JSON.stringify({
+          episode: Number(root.querySelector('#adInsEp').value) || null,
+          after_segment: Number(root.querySelector('#adInsSeg').value) || null }) });
+      notify(r.message); await _adLoad(adId);
+    } catch (e) { notify('保存插入点失败：' + e.message); insSave.disabled = false; }
+  };
+  const insClear = root.querySelector('#adInsClearBtn');
+  if (insClear) insClear.onclick = async () => {
+    insClear.disabled = true;
+    try {
+      const r = await api(_adApi('/' + adId + '/insert'),
+        { method: 'PUT', body: JSON.stringify({ episode: null, after_segment: null }) });
+      notify(r.message); await _adLoad(adId);
+    } catch (e) { notify('清除插入点失败：' + e.message); insClear.disabled = false; }
+  };
+  const spliceWith = root.querySelector('#adSpliceWithBtn');
+  if (spliceWith) spliceWith.onclick = async () => {
+    const ok = await appConfirm({ icon: '🎬', title: '拼接含广告成片',
+      message: '按插入点把广告段拼入正剧，生成单独含广告成片文件（明示含广告版），' +
+        '不覆盖正剧成片、不改主线登记。确认拼接？', okText: '确认拼接' });
+    if (!ok) { notify('已取消拼接'); return; }
+    spliceWith.disabled = true;
+    try {
+      const r = await api(_adApi('/' + adId + '/splice-with-ad'),
+        { method: 'POST', body: '{}' });
+      notify(r.message); await _adLoad(adId);
+    } catch (e) { notify('含广告拼接失败：' + e.message); spliceWith.disabled = false; }
+  };
+  _adLoadSegBox(ad);
+}
+
+async function _adLoadSegBox(ad) {
+  const box = document.getElementById('adSegBox');
+  if (!box) return;
+  const pid = _manjuAds.pid, adId = ad.id;
+  try {
+    const d = await api(_adApi('/' + adId + '/video/segments'));
+    if (PID !== pid || !_adCur() || _adCur().id !== adId) return;
+    if (typeof paintPdSegmentsBox !== 'function') {
+      box.innerHTML = '<div class="hint">段卡组件未加载，刷新页面重试</div>';
+      return;
+    }
+    paintPdSegmentsBox(box, d, {
+      ep: adId, studio: 'manju',
+      apiBase: '/manju/ads/' + adId + '/video', apiQs: '',
+      hideResolution: true, repairFormat: false, syncDurations: false,
+      scopeLabel: '广告段 ' + adId + '「' + ad.name + '」（单独统计不混正剧）',
+      emptyHtml: '<div class="hint">还没有广告段：先在上方保存广告文案并生成/保存段提示词，' +
+        '段卡会出现在这里逐段生成（产品原图+人物设定图挂载）。</div>',
+      reload: () => _adLoadSegBox(_adCur() || ad),
+      fetchFresh: () => api(_adApi('/' + adId + '/video/segments')),
+      onGoStep: (n) => {
+        if (n === 4) jump('manju', 4);
+        else {
+          const ta = document.getElementById('adSegText');
+          if (ta) { ta.scrollIntoView({ behavior: 'smooth' }); ta.focus(); }
+          notify('广告段提示词在本页上方编辑（复用③格式校验）');
+        }
+      },
+    });
+  } catch (e) {
+    box.innerHTML = '<div class="hint" style="color:#ff9d94">广告段卡加载失败：' +
+      esc(e.message) + '</div>';
+  }
 }

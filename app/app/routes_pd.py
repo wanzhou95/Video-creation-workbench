@@ -668,7 +668,8 @@ def _segment_mount_optional_impl(
     """⑤段卡移除/恢复挂载：移除后不被缺图拦截，文字描述生成。免费。"""
     try:
         return pd_assets.set_segment_mount_optional(
-            _project(pid), ep, index, body.file, body.optional)
+            _project(pid), ep, index, body.file, body.optional,
+            scope=(scope or {}).get("assets_scope") or scope)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -1107,6 +1108,11 @@ def _recover_segment_jobs() -> None:
                         from . import manju_video as _mv
                         _epn = int(str(job.get("episode") or "EP001")[2:])
                         _scope = _mv.build_scope(_proj, _epn)
+                    elif job.get("flow") == "manju-ad":
+                        # 广告段重启恢复：只轮询已提交任务不重提
+                        from . import manju_ad as _mad
+                        _scope = _mad.build_scope(
+                            _proj, str(job.get("episode") or ""))
                     res = pd_video.resume_segment_api(
                         _proj, job.get("episode") or "EP001", job["segment"],
                         model=job.get("model") or "seedance-2.5",
@@ -2129,7 +2135,7 @@ def _segment_select_impl(pid: str, index: int, body: SegmentSelectIn,
                                  ep: str = "EP001", scope=None, flow: str = ""):
     try:
         return pd_video.select_segment_version(_project(pid), ep, index,
-                                                    body.version)
+                                                    body.version, scope=scope)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

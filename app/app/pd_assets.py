@@ -1188,21 +1188,21 @@ def set_asset_skip(p, ep: str, file: str, skip: bool, scope=None) -> dict:
                      if skip else "已恢复生成：回到缺图/批量生成清单")}
 
 
-def optional_mounts(p, ep: str = "EP001") -> dict:
+def optional_mounts(p, ep: str = "EP001", scope=None) -> dict:
     """⑤手动移除挂载清单 {段号: [文件名]}，可恢复重新挂载。"""
     out = {}
-    for k, v in _ep_state_json(p, ep, _OPTIONAL_MOUNTS_FILE).items():
+    for k, v in _ep_state_json(p, ep, _OPTIONAL_MOUNTS_FILE, scope).items():
         if isinstance(v, list):
             out[str(k)] = [str(x) for x in v]
     return out
 
 
 def set_segment_mount_optional(p, ep: str, index: int, file: str,
-                               optional: bool) -> dict:
+                               optional: bool, scope=None) -> dict:
     file = Path(str(file or "")).name
     if not file:
         raise ValueError("缺文件名")
-    data = optional_mounts(p, ep)
+    data = optional_mounts(p, ep, scope)
     cur = data.get(str(index), [])
     if optional and file not in cur:
         cur.append(file)
@@ -1212,7 +1212,7 @@ def set_segment_mount_optional(p, ep: str, index: int, file: str,
         data[str(index)] = cur
     else:
         data.pop(str(index), None)
-    _write_ep_state_json(p, ep, _OPTIONAL_MOUNTS_FILE, data)
+    _write_ep_state_json(p, ep, _OPTIONAL_MOUNTS_FILE, data, scope)
     return {"index": index, "file": file, "optional": bool(optional),
             "note": ("已移除挂载：本段不再等这张图，提示词保留文字描述"
                      "由视频模型自行生成，图号已同步，可恢复挂载"
@@ -1220,14 +1220,17 @@ def set_segment_mount_optional(p, ep: str, index: int, file: str,
 
 
 def auto_repair_deterministic(p, ep: str = "EP001",
-                              characters: dict | None = None) -> dict:
+                              characters: dict | None = None,
+                              scope=None) -> dict:
     """确定性格式问题识别即自动修复落盘备份，不等用户点按钮。
 
     只自动修：重复挂载去重、参考行重复、占位时间码、未引用
     补参考句、漏挂补挂、段头同步。拆分/重排/删段/改台词仍
     需用户确认（手动按钮预览）。返回已自动修复清单供横幅报告。
     """
-    f = _prompts_path(p.root, ep)
+    f = (Path(scope["unit_dir"]) / "视频提示词.md"
+         if scope and scope.get("unit_dir")
+         else _prompts_path(p.root, ep))
     if not f.is_file():
         return {"changed": False, "items": []}
     text = f.read_text(encoding="utf-8", errors="replace")
