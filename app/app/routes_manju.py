@@ -468,6 +468,7 @@ def manju_continue_draft_discard(pid: str, request: Request):
 from fastapi import Request as _Request  # noqa: E402
 
 from . import manju_adapt as _ma  # noqa: E402
+from . import manju_rewrite as _mr  # noqa: E402
 from . import styles as _styles  # noqa: E402
 from .config import settings as _settings  # noqa: E402
 from .web_common import _require_paid  # noqa: E402
@@ -536,11 +537,19 @@ def _adapt_episode_state(p, episode: int) -> dict:
                         "missing": val["coverage"]["missing"][:20]}
                        if val else None),
         "instruction": (cfg.get("instructions") or {}).get(ep, ""),
+        # 灵活改写：场清单（局部想法/指定场选择）+ 草稿状态 +
+        # ②版本历史（手动/AI 统一）+ 写回影响计数
+        "scenes": [{"scene": b["scene"], "title": b["title"]}
+                   for b in _mr.scene_blocks(doc)],
+        "ideas": _ma.idea_for(p, episode),
+        "rewrite_draft": _mr.draft_state(p, episode),
+        "adapt_versions": _mr.history_payload(p, episode),
+        "impact": _mr.impact(p, episode),
     }
 
 
 @router.get("/api/projects/{pid}/manju/adapt")
-def manju_adapt_get(pid: str):
+def manju_adapt_get(pid: str, request: Request):
     """②状态：选中集逐集状态/校验/估算 + 画风推荐与定版 + 文本模型
     + 跨集共享人物表。未选集时 episodes 空，前端引导回①。"""
     p = _manju_project(pid)
@@ -571,6 +580,10 @@ def manju_adapt_get(pid: str):
         "llm_model": _settings.text_model_label(
             prefer=cfg.get("text_provider") or None),
         "character_table": _ma.shared_character_table(p),
+        # 想法两级（全局可见可清）+ 续写下一集草稿状态（①同通道）
+        "ideas": _ma.ideas_state(p),
+        "continue_draft": _msrc.draft_state(p),
+        "paid_allowed": _paid_allowed(_auth_user(request)),
     }
 
 
@@ -617,16 +630,12 @@ def manju_adapt_doc_put(pid: str, episode: int, body: ManjuAdaptDocIn):
             and int(doc_f.stat().st_mtime) != body.expected_mtime:
         raise HTTPException(409, "文档已被其它窗口/生成更新，请刷新后再保存"
                                  "（未覆盖）")
-    doc_f.parent.mkdir(parents=True, exist_ok=True)
-    if doc_f.exists():
-        from . import pd_common as _pd
-        _pd._backup_doc_version(p, doc_f)
-    doc_f.write_text(text if text.endswith("\n") else text + "\n",
-                     encoding="utf-8")
-    merge = _ma.sync_shared_character_table(p, episode)
+    # 手动编辑与 AI 改动统一版本：同一 save_adapt_doc 留版本
+    saved = _mr.save_adapt_doc(p, episode, text, "手动编辑")
     state = _adapt_episode_state(p, episode)
     return {"episode_state": state, "preview": preview,
-            "character_merge": merge.get("report") or {},
+            "version": saved["version"],
+            "character_merge": saved["character_merge"],
             "message": (f"{ep} 改编剧本已保存：{preview['scenes']} 场、"
                         f"台词 {preview['dialogue_lines']} 句、人物 "
                         f"{preview['characters']} 人；"
@@ -645,6 +654,222 @@ def manju_adapt_instruction_put(pid: str, episode: int,
     p.set_manju_drama({"instructions": instructions})
     return {"episode": episode, "ep_id": _ma.ep_id(episode),
             "instruction": instructions[_ma.ep_id(episode)]}
+
+
+
+# ------------------------------------------------- ②剧本灵活改写
+class ManjuIdeaIn(BaseModel):
+    scope: str = "global"          # global / episode / scene
+    episode: int | None = None
+    scene: int | None = None
+    text: str = ""
+
+
+@router.put("/api/projects/{pid}/manju/ideas")
+def manju_idea_put(pid: str, body: ManjuIdeaIn):
+    """想法两级保存/清空：全局（全剧）与局部（指定集/场），
+    持久化页面可见，空文本=清空并明示不再注入。"""
+    p = _manju_project(pid)
+    try:
+        return _ma.set_idea(p, body.scope, body.text,
+                            episode=body.episode, scene=body.scene)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class ManjuRewriteIn(BaseModel):
+    mode: str = "episode"          # episode/scene/local/continue
+    scene: int | None = None
+    text_provider: str = ""
+    target_chars: int | None = None
+    confirm: bool = False
+    confirm_fuse: bool = False
+    append_text: str = ""          # 续写付费草稿确认追加时回传
+    model_label: str = ""
+
+
+def _rewrite_selected(p, episode: int) -> None:
+    selected = (p.manju_drama() or {}).get("selected_episodes") or []
+    if episode not in selected:
+        raise HTTPException(400, f"第 {episode} 集未在①勾选，"
+                                 "先回①勾选再灵活改写")
+
+
+def _rewrite_gate(request, provider: str, body: ManjuRewriteIn,
+                  estimate: dict) -> None:
+    if provider == "muse":
+        if not body.confirm:
+            raise HTTPException(
+                400, "建 Muse 改写任务前请先确认（¥0，巡检回写草稿，"
+                     "回②预览确认后才写回），未建任务")
+        return
+    _require_paid(request)
+    if not body.confirm:
+        raise HTTPException(
+            400, "花钱闸门：付费改写必须显式 confirm=true 才会调用"
+                 "文本模型；先看确认框模型/输入/费用区间")
+    if estimate.get("fuse_warning") and not body.confirm_fuse:
+        raise HTTPException(
+            409, "费用熔断：本次改写估算超¥5或单次输入超20万token"
+                 f"（预估输入 {estimate['prompt_tokens']} token、"
+                 f"费用上限 ¥{estimate['cost_max_yuan']}），"
+                 "确认后带 confirm_fuse=true 重发，未调用模型")
+
+
+@router.post("/api/projects/{pid}/manju/adapt/{episode}/rewrite/estimate")
+def manju_rewrite_estimate(pid: str, episode: int, body: ManjuRewriteIn,
+                           request: Request):
+    """改写确认框估算（不调用模型、不落盘）：范围/输入/模型/费用。"""
+    p = _manju_project(pid)
+    _rewrite_selected(p, episode)
+    provider = _continue_provider(p, body)
+    try:
+        estimate = _mr.estimate(p, episode, body.mode, body.scene,
+                                target_chars=body.target_chars)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"provider": provider,
+            "model": "Muse · ¥0（半自动队列）" if provider == "muse"
+            else _settings.text_model_label(prefer=provider),
+            "estimate": estimate,
+            "mode": body.mode,
+            "mode_label": _mr.MODES.get(body.mode, body.mode),
+            "scope": estimate.get("scope") or "",
+            "ideas": _ma.idea_for(p, episode, body.scene),
+            "paid_allowed": _paid_allowed(_auth_user(request))}
+
+
+@router.post("/api/projects/{pid}/manju/adapt/{episode}/rewrite/generate")
+def manju_rewrite_generate(pid: str, episode: int, body: ManjuRewriteIn,
+                           request: Request):
+    """四种改动生成草稿：整集/指定场/局部走改写草稿通道，
+    续写下一集走长剧情增量追加通道（只追加尾部）。
+    产出只回草稿+diff 预览，确认写回走 draft/apply，取消不落盘。"""
+    p = _manju_project(pid)
+    _rewrite_selected(p, episode)
+    provider = _continue_provider(p, body)
+    try:
+        estimate = _mr.estimate(p, episode, body.mode, body.scene,
+                                target_chars=body.target_chars)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _rewrite_gate(request, provider, body, estimate)
+    try:
+        if body.mode == "continue":
+            instruction = _mr.continue_instruction_text(p, episode)
+            if provider == "muse":
+                out = _msrc.create_continuation_task(
+                    p, target_chars=estimate["target_chars"],
+                    instruction=instruction)
+            else:
+                out = _msrc.generate_continuation_paid(
+                    p, provider=provider,
+                    target_chars=estimate["target_chars"],
+                    instruction=instruction)
+            return {**out, "mode": "continue",
+                    "mode_label": _mr.MODES["continue"]}
+        if provider == "muse":
+            out = _mr.create_task(p, episode, body.mode, body.scene)
+        else:
+            out = _mr.generate_paid(p, episode, body.mode, body.scene,
+                                    provider=provider)
+        return {**out, "mode": body.mode,
+                "mode_label": _mr.MODES[body.mode]}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001 通道错误明示不静默
+        raise HTTPException(400, f"改写生成失败（未写回）：{e}")
+
+
+@router.post("/api/projects/{pid}/manju/adapt/{episode}/rewrite/draft/preview")
+def manju_rewrite_draft_preview(pid: str, episode: int,
+                                body: ManjuRewriteIn):
+    """草稿 diff 预览（不落盘）：新增/修改/删除场与台词句数+影响。"""
+    p = _manju_project(pid)
+    _rewrite_selected(p, episode)
+    try:
+        if body.mode == "continue":
+            out = _msrc.draft_preview(p)
+            return {"mode": "continue",
+                    "mode_label": _mr.MODES["continue"],
+                    "draft_text": out["draft_text"],
+                    "draft": out["draft"], "preview": out["preview"]}
+        return _mr.draft_preview(p, episode)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/manju/adapt/{episode}/rewrite/draft/apply")
+def manju_rewrite_draft_apply(pid: str, episode: int,
+                              body: ManjuRewriteIn):
+    """确认写回草稿并留版本（不自确认）：场级系统拼接、范围外
+    逐字保留；续写走增量追加留原文新版本。"""
+    p = _manju_project(pid)
+    _rewrite_selected(p, episode)
+    if not body.confirm:
+        raise HTTPException(400, "草稿写回闸门：预览 diff 确认后带 "
+                                 "confirm=true，未写回")
+    try:
+        if body.mode == "continue":
+            if body.append_text.strip():
+                new_text = _msrc.read_source(p).rstrip() + "\n\n" \
+                    + body.append_text.strip() + "\n"
+                out = _msrc.apply_change(
+                    p, new_text, "灵活改写·续写下一集",
+                    model=body.model_label or "")
+            else:
+                out = _msrc.apply_draft(p)
+            return {"mode": "continue", "source": out,
+                    "message": out.get("message") or "续写已追加"}
+        out = _mr.apply_draft(p, episode)
+        out["episode_state"] = _adapt_episode_state(p, episode)
+        return out
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/manju/adapt/{episode}/rewrite/draft/discard")
+def manju_rewrite_draft_discard(pid: str, episode: int,
+                                body: ManjuRewriteIn):
+    """放弃草稿：②/原文与版本历史不动。"""
+    p = _manju_project(pid)
+    _rewrite_selected(p, episode)
+    if body.mode == "continue":
+        return _msrc.discard_draft(p)
+    return _mr.discard_draft(p, episode)
+
+
+@router.get("/api/projects/{pid}/manju/adapt/{episode}/versions/{version}")
+def manju_adapt_version_get(pid: str, episode: int, version: int):
+    """②改编稿版本全文（只读查看，手动/AI 统一历史）。"""
+    p = _manju_project(pid)
+    try:
+        return {"episode": episode, "ep_id": _ma.ep_id(episode),
+                "version": version,
+                "text": _mr.version_text(p, episode, version)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class ManjuRollbackIn(BaseModel):
+    confirm: bool = False
+
+
+@router.post("/api/projects/{pid}/manju/adapt/{episode}/versions/{version}/rollback")
+def manju_adapt_version_rollback(pid: str, episode: int, version: int,
+                                 body: ManjuRollbackIn):
+    """回滚②到任一版本：确认后写回为新版本，历史不丢、影响明示。"""
+    p = _manju_project(pid)
+    _rewrite_selected(p, episode)
+    if not body.confirm:
+        raise HTTPException(400, "回滚闸门：确认影响后带 confirm=true，"
+                                 "未写回")
+    try:
+        out = _mr.rollback(p, episode, version)
+        out["episode_state"] = _adapt_episode_state(p, episode)
+        return out
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 class ManjuStyleIn(BaseModel):

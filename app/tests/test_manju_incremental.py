@@ -489,4 +489,4 @@ def test_frontend_incremental_guards():
                  "/manju/source/continue/draft/preview",
                  "change_label"):
         assert text in ADAPTER, text
-    assert 'src="adapter-manju.js?v=20261222-manju-inc1"' in INDEX
+    assert 'src="adapter-manju.js?v=20261222-manju-rewrite1"' in INDEX

@@ -385,5 +385,91 @@ def build_brief(p, ep: str) -> str:
         + pd_script.CHARACTER_TABLE_RULE.replace(
             "功能关联产品植入", "功能关联剧情推进")
         + shared_note
-        + "\n修改意见（若简报上方有）是最高优先级硬约束，"
-          "与台词逐句保留冲突时以修改意见为准并在文件头注明。")
+        + ("\n" + idea_prompt_block(p, episode)
+           if idea_prompt_block(p, episode) else "")
+        + "\n修改意见（若简报上方有）与想法（全局/局部）是最高优先级"
+          "硬约束，与台词逐句保留冲突时以修改意见/想法为准并在文件头注明。")
+
+
+# ------------------------------------------------------------ 想法两级
+# 剧本灵活改写：全局想法（全剧走向/人物关系/结局）与局部想法
+# （指定集/指定场）按项目持久化在 manju_drama.rewrite_ideas，
+# 页面可见、可编辑/清空（清空明示），生成时最高优先级硬约束注入
+# ②简报与灵活改写提示词（同一注入源，不复制两份）。
+IDEA_MAX_CHARS = 20000
+
+
+def ideas_state(p) -> dict:
+    cfg = p.manju_drama() or {}
+    raw = cfg.get("rewrite_ideas") or {}
+    local = raw.get("local") or {}
+    return {"global": str(raw.get("global") or ""),
+            "local": {str(k): str(v) for k, v in local.items()
+                      if str(v or "").strip()}}
+
+
+def _idea_key(scope: str, episode=None, scene=None) -> str:
+    if scope == "global":
+        return "global"
+    if scope not in ("episode", "scene"):
+        raise ValueError(f"未知想法范围: {scope}（可用 global/episode/scene）")
+    if not episode:
+        raise ValueError("局部想法须指定集（episode），未保存")
+    if scope == "scene":
+        if not scene:
+            raise ValueError("局部想法指定场时须给场号（scene），未保存")
+        return f"{ep_id(int(episode))}:{int(scene)}"
+    return ep_id(int(episode))
+
+
+def set_idea(p, scope: str, text: str, episode=None, scene=None) -> dict:
+    """保存/清空一档想法。空文本=清空，明示已清空且不再注入。"""
+    key = _idea_key(scope, episode, scene)
+    value = (text or "").strip()
+    if len(value) > IDEA_MAX_CHARS:
+        raise ValueError(f"想法过长（{len(value)} 字，上限 "
+                         f"{IDEA_MAX_CHARS} 字），未保存")
+    state = ideas_state(p)
+    label = {"global": "全局想法（全剧走向/人物关系/结局）"}.get(key) or (
+        f"局部想法（{key.replace(':', ' 第')}场）" if ":" in key
+        else f"局部想法（{key} 本集）")
+    if key == "global":
+        state["global"] = value
+    elif value:
+        state["local"][key] = value
+    else:
+        state["local"].pop(key, None)
+    p.set_manju_drama({"rewrite_ideas": state})
+    return {"ideas": state, "scope": scope, "key": key,
+            "cleared": not value,
+            "message": (f"{label}已清空，后续改写不再注入这一档想法"
+                        if not value else
+                        f"{label}已保存，改写时最高优先级硬约束注入")}
+
+
+def idea_for(p, episode=None, scene=None) -> dict:
+    state = ideas_state(p)
+    local_ep = local_scene = ""
+    if episode:
+        local_ep = state["local"].get(ep_id(int(episode)), "")
+        if scene:
+            local_scene = state["local"].get(
+                f"{ep_id(int(episode))}:{int(scene)}", "")
+    return {"global": state["global"], "local_episode": local_ep,
+            "local_scene": local_scene}
+
+
+def idea_prompt_block(p, episode=None, scene=None) -> str:
+    """两级想法注入块（最高优先级硬约束，范围逐档明示）。"""
+    got = idea_for(p, episode, scene)
+    lines = []
+    if got["global"]:
+        lines.append("【全局想法（全剧走向/人物关系/结局，最高优先级"
+                     "硬约束）】\n" + got["global"])
+    if got["local_episode"]:
+        lines.append(f"【局部想法（{ep_id(int(episode))} 本集，最高"
+                     "优先级硬约束）】\n" + got["local_episode"])
+    if got["local_scene"]:
+        lines.append(f"【局部想法（{ep_id(int(episode))} 第{int(scene)}场，"
+                     "最高优先级硬约束）】\n" + got["local_scene"])
+    return "\n\n".join(lines)

@@ -272,4 +272,4 @@ def test_frontend_manju_segments_step3():
     assert "回①勾选集" in ADAPTER
     assert "jump(\\'manju\\',2)" in ADAPTER and "jump(\\'manju\\',4)" in ADAPTER
     assert "_syncManjuSegStepBar" in ADAPTER
-    assert 'src="adapter-manju.js?v=20261222-manju-inc1"' in INDEX
+    assert 'src="adapter-manju.js?v=20261222-manju-rewrite1"' in INDEX
