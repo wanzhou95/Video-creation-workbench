@@ -670,6 +670,24 @@ def muse_task_action(p: Project, ep: str, task_id: str, action: str,
             pass
         if t.get("kind") == "video":
             _register_muse_video(p, ep, t)
+            # 五步（商品/漫剧）段视频确认后登记进段版本表，段卡/
+            # 选版/拼接/批量下载才认 Muse 版（节点视频树登记不够）；
+            # register 按路径去重，重复确认幂等。
+            _nid = str((t.get("node") or {}).get("id") or "")
+            _m = re.match(r"SEG-(\d+)$", _nid)
+            _five = ((p.manju_drama() or {}).get("flow") == "manju10"
+                     or (p.product_drama() or {}).get("flow") == "drama10")
+            _sv_path = (t.get("segment_version") or {}).get("path") or \
+                (t.get("target") or {}).get("path") or ""
+            if _m and _five and _sv_path and (p.root / _sv_path).is_file():
+                from . import pd_video as _pdv
+                _path = p.root / _sv_path
+                _tail = _path.with_name(_path.stem + "_尾帧.png")
+                _pdv.register_segment_version(
+                    p, ep, int(_m.group(1)), _path, model="muse",
+                    cost=0, source="muse",
+                    tail_frame=(_tail.relative_to(p.root).as_posix()
+                                if _tail.is_file() else ""))
         asset = t.get("asset")
         if asset and t.get("kind") == "image":
             register_asset(p, category=asset["category"], name=asset["name"],

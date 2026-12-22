@@ -390,7 +390,8 @@ def segments_status(p, ep: str = "EP001", *, model: str | None = None,
     for t in nodes.list_muse_tasks(p, ep):
         nid = str((t.get("node") or {}).get("id") or "")
         m = re.match(r"SEG-(\d+)$", nid)
-        if m and t.get("kind") == "video":
+        if m and t.get("kind") == "video" and int(m.group(1)) not in task_by_seg:
+            # list_muse_tasks 新→旧：每段只取最新任务状态
             task_by_seg[int(m.group(1))] = {"task_id": t.get("task_id"),
                                             "status": t.get("status")}
     segments, total = [], 0.0

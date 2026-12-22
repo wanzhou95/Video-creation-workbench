@@ -388,3 +388,32 @@ def test_frontend_guards():
         assert token in src, token
     assert "⑤逐段生成（未开放）" not in src
     assert "⑤尚未开放" not in src
+
+
+def test_muse_confirm_registers_segment_version(tmp_path, monkeypatch):
+    """Muse 回写确认后登记进段版本表：段卡选版/拼接认 Muse 版，
+    下一连续段尾帧就绪；重复确认不重复登记。"""
+    from app import node_queue
+    ep1 = EP1.replace("、图片 4 = `_ref_product.jpg`（产品包装）", "")
+    p = _proj(tmp_path, monkeypatch, suite="muse", ep1=ep1)
+    _ready(p)
+    out = pd_video.create_segment_muse_task(
+        p, "EP001", 1, scope=mv.build_scope(p, 1))
+    task = out["task"]
+    target = p.root / task["target"]["path"]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"fake-mp4")
+
+    def fake_tail(path):
+        tail = Path(str(path).replace(".mp4", "_尾帧.png"))
+        tail.write_bytes(b"png")
+        return tail
+    monkeypatch.setattr(media, "extract_tail_frame", fake_tail)
+    node_queue.muse_task_action(p, "EP001", task["task_id"], "written_back")
+    node_queue.muse_task_action(p, "EP001", task["task_id"], "confirm")
+    d = mv.segments_status(p, 1)
+    s1, s2 = d["segments"]
+    assert s1["selected"] == 1
+    assert s1["versions"][0]["source"] == "muse"
+    assert s1["versions"][0]["cost"] == 0
+    assert s2["tail_frame"]["available"] is True
