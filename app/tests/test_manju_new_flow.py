@@ -2,7 +2,7 @@
 
 覆盖：章节界、超15分钟再拆、过短合并、无标题回落、引号对白计数、
 场次打包、/manju 入口、manju10 标识、旧漫剧下线守卫、账号隔离/空账号、
-勾选1-2集持久化与覆盖确认、前端五步壳（②第1b步/③段提示词开放、④⑤诚实未开放）。零费用。
+勾选1-2集持久化与覆盖确认、前端五步壳（②第1b步/③段提示词/④设定图开放、⑤诚实未开放）。零费用。
 """
 import json
 import sys
@@ -184,12 +184,12 @@ def test_frontend_manju_mode_and_steps():
     assert "items = items.filter(t => t.flow === 'manju10')" in ADAPTER
     assert "FORM_OPTIONS.filter(o => o.form === '漫剧新流程')" in ADAPTER
     assert "还没有漫剧项目" in ADAPTER
-    # 五步步名 + ②③已开放/④⑤诚实未开放（无假生成按钮）
+    # 五步步名 + ②③④⑤已开放
     assert "const MANJU_STEPS = ['原著来源', '改编剧本', '段提示词', '设定图', '逐段生成']" in ADAPTER
-    assert "本步未开放" in ADAPTER and "不做假生成、不扣费" in ADAPTER
+    assert "function s5ManjuNew(p)" in ADAPTER and "⑤逐段生成（未开放）" not in ADAPTER
     assert "function s2ManjuNew(p)" in ADAPTER
     assert "else if (step === 2) h += s2ManjuNew(p);" in ADAPTER
-    assert "保存原文并分集规划（零费用）" in ADAPTER
+    assert "预览 diff 后保存原文（零费用）" in ADAPTER
     assert "一次最多勾选 2 集" in ADAPTER
     # 主页面漫剧入口带 /manju 单独打开链接；旧七步页面已删除
     assert 'href="/manju"' in INDEX
@@ -212,12 +212,14 @@ def test_frontend_manju_mode_and_steps():
 
 def test_frontend_manju_segments_step3():
     """③段提示词前端守卫：逐集tab/状态/②未完成禁用/生成续写/警告恢复/
-    手动预览保存/契约字段引用；③未开放文案移除，④仍诚实未开放。"""
+    手动预览保存/契约字段引用；③④未开放文案移除，⑤仍诚实未开放。"""
     assert "function s3ManjuNew(p)" in ADAPTER
     assert "if (step === 3) return s3ManjuNew(p);" in ADAPTER
     assert "③段提示词（未开放）" not in ADAPTER
     assert "③段提示词 →" in ADAPTER
-    assert "④设定图（未开放）→" in ADAPTER
+    assert "④设定图（未开放）" not in ADAPTER
+    assert "④设定图 →" in ADAPTER
+    assert "function s4ManjuNew(p)" in ADAPTER
     # 契约端点与字段
     assert "/manju/segments" in ADAPTER
     assert "/manju/segments/' + ep.episode + '/preview'" in ADAPTER
@@ -270,4 +272,4 @@ def test_frontend_manju_segments_step3():
     assert "回①勾选集" in ADAPTER
     assert "jump(\\'manju\\',2)" in ADAPTER and "jump(\\'manju\\',4)" in ADAPTER
     assert "_syncManjuSegStepBar" in ADAPTER
-    assert 'src="adapter-manju.js?v=20261222-manju1c"' in INDEX
+    assert 'src="adapter-manju.js?v=20261222-manju-inc1"' in INDEX

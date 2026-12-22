@@ -75,11 +75,22 @@ SKILL_REFS = {
 }
 
 
-def _image_ready(model: str) -> tuple[bool, str]:
+def _pool_ready(account: str | None, channel: str, global_key: str) -> bool:
+    """key 池就绪：account 给定时按指派判断（全局空已指派可用、
+    回落关未指派不可用）；account=None 保持全局口径。"""
+    if account is None:
+        return bool(global_key)
+    from . import key_pool
+    return key_pool.configured(account, channel, global_key)
+
+
+def _image_ready(model: str, account: str | None = None) -> tuple[bool, str]:
     if model == "muse":
         return True, "建队列任务，巡检自动生成回写"
-    if model == "volcengine" and not settings.volcengine_image_configured:
-        return False, "ARK_API_KEY 未配置（填 app/.env 后重启）"
+    if model == "volcengine" and not _pool_ready(
+            account, "ark", settings.ark_api_key):
+        return False, ("Seedream key 未就绪：管理员未给该账号指派方舟 key，"
+                       "且全局 ARK_API_KEY 未配置/回落已关闭，请联系管理员")
     if model.startswith("siliconflow") and not settings.siliconflow_api_key:
         return False, "硅基流动 key 未配置（SILICONFLOW_API_KEY / LLM_API_KEY）"
     if model == "minimax" and not settings.minimax_image_configured:
@@ -87,10 +98,10 @@ def _image_ready(model: str) -> tuple[bool, str]:
     return True, ""
 
 
-def image_models_payload() -> dict:
+def image_models_payload(account: str | None = None) -> dict:
     out = {}
     for k, s in CREATE_IMAGE_MODELS.items():
-        ready, hint = _image_ready(k)
+        ready, hint = _image_ready(k, account)
         out[k] = {**s, "ready": ready, "hint": hint}
     return {"models": out, "aspects": ASPECTS}
 
@@ -112,34 +123,39 @@ def validate_image(*, prompt: str, model: str, mode: str, aspect: str,
     return {"model": model, "mode": mode, "aspect": aspect, "image_count": image_count}
 
 
-def preview_image(**kw) -> dict:
+def preview_image(account: str | None = None, **kw) -> dict:
     v = validate_image(allow_empty_prompt=True, **kw)
     spec = CREATE_IMAGE_MODELS[v["model"]]
-    ready, hint = _image_ready(v["model"])
+    ready, hint = _image_ready(v["model"], account)
     return {**v, "label": spec["label"], "estimated_cost": spec["price"],
             "unit_price": spec["price"], "price_estimated": False,
             "ready": ready, "hint": hint, "skill_refs": SKILL_REFS["image"]}
 
 
-def models_payload() -> dict:
+def models_payload(account: str | None = None) -> dict:
     out = {}
     for k, s in CREATE_MODELS.items():
-        ready, hint = _ready(k)
+        ready, hint = _ready(k, account)
         out[k] = {**s, "ready": ready, "hint": hint}
     return {"models": out, "aspects": ASPECTS}
 
 
-def _ready(model: str) -> tuple[bool, str]:
+def _ready(model: str, account: str | None = None) -> tuple[bool, str]:
     if model == "muse":
         return True, "建队列任务，巡检自动生成回写（约 10 秒/条）"
     if model == "happywan" and not settings.dashscope_workspace_id:
         return False, "HappyWan 需在 app/.env 填 DASHSCOPE_WORKSPACE_ID（百炼业务空间 ID）后重启"
     if model in ("wan3", "happywan") and not settings.wan3_configured:
         return False, "DASHSCOPE_API_KEY 未配置（填 app/.env 后重启）"
-    if model == "seedance-2.5" and not settings.ciyuanart_api_key:
-        return False, "CIYUANART_API_KEY 未配置（填 app/.env 后重启）"
-    if model == "seedance" and not settings.ark_api_key:
-        return False, "ARK_API_KEY 未配置（填 app/.env 后重启）"
+    if model == "seedance-2.5" and not _pool_ready(
+            account, "ciyuan", settings.ciyuanart_api_key):
+        return False, ("Seedance 2.5 key 未就绪：管理员未给该账号指派 "
+                       "Ciyuan key，且全局 CIYUANART_API_KEY 未配置/回落已关闭，"
+                       "请联系管理员")
+    if model == "seedance" and not _pool_ready(
+            account, "ark", settings.ark_api_key):
+        return False, ("Seedance key 未就绪：管理员未给该账号指派方舟 key，"
+                       "且全局 ARK_API_KEY 未配置/回落已关闭，请联系管理员")
     if model == "minimax-h3" and not (settings.minimax_configured and settings.minimax_video_model):
         return False, "MINIMAX_API_KEY / MINIMAX_VIDEO_MODEL 未配置（填 app/.env 后重启）"
     return True, ""
@@ -187,7 +203,7 @@ def validate(*, prompt: str, model: str, mode: str, duration: float,
             "resolution": res, "image_count": image_count}
 
 
-def preview(**kw) -> dict:
+def preview(account: str | None = None, **kw) -> dict:
     v = validate(allow_empty_prompt=True, **kw)  # 预览只估价，空提示词也能看价
     spec = _spec(v["model"])
     if v["model"] == "minimax-h3":
@@ -195,7 +211,7 @@ def preview(**kw) -> dict:
         unit = price_for(settings.minimax_video_model or "MiniMax-H3", v["resolution"])
     else:
         unit = spec["price_per_second"].get(v["resolution"], 0.0)
-    ready, hint = _ready(v["model"])
+    ready, hint = _ready(v["model"], account)
     return {**v, "label": spec["label"], "unit_price_per_second": unit,
             "estimated_cost": round(unit * v["duration"], 2),
             "price_estimated": spec["price_estimated"],
@@ -299,6 +315,14 @@ def _update(rid: str, **fields) -> dict:
     raise ValueError("创作记录不存在")
 
 
+def _update_quiet(rid: str, **fields) -> None:
+    """key标签落盘容错：记录不存在（测试直调等）不阻断生成主流程。"""
+    try:
+        _update(rid, **fields)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def create_record(user: dict, *, prompt: str, model: str, mode: str,
                   duration: float, aspect: str, resolution: str,
                   images: list[tuple[str, bytes]]) -> dict:
@@ -337,8 +361,10 @@ def confirm_record(user: dict, rid: str) -> dict:
     rec = get_record(user, rid)
     if rec["status"] in ("generating", "succeeded"):
         return rec
-    ready, hint = (_image_ready(rec["model"]) if rec.get("kind") == "image"
-                   else _ready(rec["model"]))
+    _acct = (user or {}).get("username") or rec.get("owner") or ""
+    ready, hint = (_image_ready(rec["model"], _acct)
+                   if rec.get("kind") == "image"
+                   else _ready(rec["model"], _acct))
     if not ready:
         raise ValueError(hint)
     if rec["model"] == "muse":
@@ -522,7 +548,13 @@ def run_paid(rec: dict, client=None) -> str:
         payload = pd_video.ciyuan_payload(
             _effective_prompt(rec), refs, duration=rec["duration"], ratio=rec["aspect"],
             resolution=rec["resolution"], first_frame=first, last_frame=last)
-        pd_video.run_ciyuan_video(client, payload, out)
+        pd_video.run_ciyuan_video(
+            client, payload, out, account=rec.get("owner") or "",
+            progress_cb=lambda **kw: _update_quiet(
+                rec["id"],
+                **{k: kw[k] for k in ("account", "key_label", "key_id",
+                                      "key_source", "key_fingerprint")
+                   if kw.get(k)}))
     else:
         payload = pd_video.seedance_payload(
             rec["model"], _effective_prompt(rec), image_paths, duration=rec["duration"],
@@ -531,8 +563,17 @@ def run_paid(rec: dict, client=None) -> str:
             item["role"] = role
         if rec["model"] == "seedance" and settings.seedance_model:
             payload["model"] = settings.seedance_model
+        from . import key_pool
+        try:
+            _rk = key_pool.resolve(rec.get("owner") or "", "ark",
+                                   settings.ark_api_key)
+        except key_pool.KeyPoolError as e:
+            raise ValueError(str(e)) from e
+        if not _rk.key:
+            raise ValueError("ARK_API_KEY 未配置（填 app/.env 后重启）")
+        _update_quiet(rec["id"], **_rk.ref())
         base = settings.ark_base_url.rstrip("/")
-        headers = {"Authorization": f"Bearer {settings.ark_api_key}",
+        headers = {"Authorization": f"Bearer {_rk.key}",
                    "Content-Type": "application/json"}
         r = client.post(f"{base}/contents/generations/tasks", headers=headers, json=payload)
         r.raise_for_status()
@@ -621,7 +662,11 @@ def run_paid_image(rec: dict) -> str:
                           aspect_ratio=rec["aspect"], image_model=spec["model"],
                           shot="output", out_dir=home / rec["id"],
                           node_type="create_image", provider=spec["provider"],
-                          reference_image=ref)
+                          reference_image=ref,
+                          account=rec.get("owner") or "")
+    if job.get("key_label"):
+        _update_quiet(rec["id"], account=job.get("account") or "",
+                      key_label=job.get("key_label") or "")
     src = Path(job["output_path"])
     out = home / rec["id"] / f"output{src.suffix.lower()}"
     if src.resolve() != out.resolve():

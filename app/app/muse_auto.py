@@ -82,7 +82,8 @@ def scan_queue(visible_pids: set[str] | None) -> dict:
     for proj in sorted(root.iterdir()):
         if not proj.is_dir() or (visible_pids is not None and proj.name not in visible_pids):
             continue
-        for f in proj.glob("剧集/*/.muse-tasks/*.json"):
+        for f in list(proj.glob("剧集/*/.muse-tasks/*.json")) + \
+                list(proj.glob("广告/*/.muse-tasks/*.json")):
             try:
                 t = json.loads(f.read_text(encoding="utf-8"))
             except (ValueError, OSError):

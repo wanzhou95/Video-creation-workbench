@@ -81,7 +81,7 @@ def test_pick_rejects_outside_and_non_image(tmp_path, monkeypatch):
 def test_frontend_library_pick_wiring():
     adapter = adapter_source()
     for token in ("从素材库选择", "data-pd-library", "pdLibSearch",
-                  "pdLibFilter", "assets/from-library", "确认覆盖设定图"):
+                  "pdLibFilter", "/from-library", "pdAssetEndpoint", "确认覆盖设定图"):
         assert token in adapter, token
 
 

@@ -11,6 +11,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
+from . import key_pool
 from .config import settings
 from .media import active_provider, provider_ready
 from .skills import STAGES
@@ -22,11 +23,21 @@ router = APIRouter()
 
 
 @router.get("/api/health")
-def health():
-    """自检：给前端/CLI 看配置是否齐、阶段清单、视频适配就绪度。不触碰任何密钥明文。"""
+def health(request: Request):
+    """自检：给前端/CLI 看配置是否齐、阶段清单、视频适配就绪度。不触碰任何密钥明文。
+    已登录时 ark/ciyuan 就绪按该账号 key 池指派判断（全局空但已指派不误报未配置，
+    回落关且未指派不误报已配置）；未登录保持全局口径。"""
+    _user = _current_user(request)
+    _acct = _user["username"] if _user else None
+    _ark_ready = (key_pool.configured(_acct, "ark", settings.ark_api_key)
+                  if _acct else settings.volcengine_image_configured)
+    _ciyuan_ready = (key_pool.configured(_acct, "ciyuan",
+                                         settings.ciyuanart_api_key)
+                     if _acct else settings.ciyuanart_configured)
     return {
         "ok": True,
-        "llm_configured": settings.text_configured(),
+        "llm_configured": (bool(settings.text_channels(account=_acct))
+                           if _acct else settings.text_configured()),
         "llm_model": settings.text_model_label(),
         "llm_fallback_model": settings.text_fallback_label(),
         "skills_root_exists": settings.skills_root.exists(),
@@ -53,7 +64,7 @@ def health():
                 "provider": "ciyuan",
                 "model": settings.ciyuanart_seedance_model,
                 "base_url": settings.ciyuanart_base_url,
-                "key_configured": settings.ciyuanart_configured,
+                "key_configured": _ciyuan_ready,
             },
             "wan3": {
                 "model": settings.wan3_model,
@@ -75,7 +86,7 @@ def health():
             "provider": settings.image_provider,
             "volcengine": {
                 "model": settings.seedream_image_model,
-                "enabled": settings.volcengine_image_configured,
+                "enabled": _ark_ready,
                 "price_per_image": 0.12,
             },
             "siliconflow": {
@@ -220,4 +231,112 @@ def admin_set_role(username: str, body: RoleIn, request: Request):
     try:
         return user_store.set_role(username, body.role, actor["username"])
     except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# --- 管理员 key 池（2026-12-21 定版批1后端；UI 批2）---
+# 普通账号一律 403；响应永不含 key 明文/密文，只尾号掩码。
+
+class KeyPoolKeyIn(BaseModel):
+    label: str
+    channel: str
+    secret: str
+
+
+class KeyPoolKeyPatch(BaseModel):
+    label: str | None = None
+    secret: str | None = None
+
+
+class KeyPoolAssignIn(BaseModel):
+    account: str
+    channel: str
+    key_id: str | None = None
+
+
+class KeyPoolFallbackIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/api/admin/key-pool")
+def admin_key_pool_state(request: Request):
+    _require_admin(request)
+    try:
+        return key_pool.public_state()
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/admin/key-pool/keys")
+def admin_key_pool_add(body: KeyPoolKeyIn, request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.add_key(body.label, body.channel, body.secret,
+                                actor=actor["username"])
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.put("/api/admin/key-pool/keys/{key_id}")
+def admin_key_pool_update(key_id: str, body: KeyPoolKeyPatch,
+                          request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.update_key(key_id, label=body.label,
+                                   secret=body.secret,
+                                   actor=actor["username"])
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.delete("/api/admin/key-pool/keys/{key_id}")
+def admin_key_pool_delete(key_id: str, request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.delete_key(key_id, actor=actor["username"])
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.put("/api/admin/key-pool/assignments")
+def admin_key_pool_assign(body: KeyPoolAssignIn, request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.assign(body.account, body.channel, body.key_id,
+                               actor=actor["username"])
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.put("/api/admin/key-pool/fallback")
+def admin_key_pool_fallback(body: KeyPoolFallbackIn, request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.set_fallback(body.enabled, actor=actor["username"])
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+class KeyPoolProbeIn(BaseModel):
+    channel: str
+    secret: str
+
+
+@router.post("/api/admin/key-pool/probe")
+def admin_key_pool_probe_secret(body: KeyPoolProbeIn, request: Request):
+    """保存前可选探活：明文只用于本次零费用 GET /models，不落盘不回显。"""
+    actor = _require_admin(request)
+    try:
+        return key_pool.probe_secret(body.channel, body.secret,
+                                     actor=actor["username"])
+    except key_pool.KeyPoolError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/admin/key-pool/keys/{key_id}/probe")
+def admin_key_pool_probe_key(key_id: str, request: Request):
+    actor = _require_admin(request)
+    try:
+        return key_pool.probe_key(key_id, actor=actor["username"])
+    except key_pool.KeyPoolError as e:
         raise HTTPException(400, str(e))

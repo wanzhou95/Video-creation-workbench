@@ -33,6 +33,16 @@ function _costRows(c) {
   if (c.failed_charged && c.failed_charged.count)
     html += row('失败已扣费（已计入）', `${c.failed_charged.count} 条`, c.failed_charged.total);
   if (c.refunded_total) html += row('退款冲减', '已从总价扣除', -c.refunded_total);
+  // 漫剧广告单独统计：正剧 vs 广告（数量×总价，估算/平台流水为准）
+  const bs = c.by_source || {};
+  if (bs.ad && (bs.ad.count || bs.ad.total)) {
+    const srcDetail = s => `视频 ${s.video_count || 0} 段/${Math.round(s.seconds || 0)}s · 文本 ${s.text_count || 0} 次 · 共 ${s.count || 0} 条`;
+    html += row('其中：正剧', srcDetail(bs.drama || {}), (bs.drama || {}).total);
+    html += row('其中：广告（单独统计，不混正剧）', srcDetail(bs.ad), bs.ad.total);
+    Object.values(bs.by_ad || {}).forEach(a => {
+      html += row('　广告 ' + esc(a.ad_id), srcDetail(a), a.total);
+    });
+  }
   html += `<div style="display:flex;justify-content:space-between;padding:7px 0 2px">
              <b>合计（估算）</b><b>${money(c.total_cost)}</b></div>`;
   (c.notes || []).forEach(n => {

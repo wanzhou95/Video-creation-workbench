@@ -402,7 +402,8 @@ def preview(user: dict, pid: str, *, prompt: str, model: str,
     price = pd_video.segment_price(model, dur, res)
     unit, cost, estimated = (price["unit_price_per_second"],
                              price["cost"], price["estimated"])
-    ready, hint = create_video._ready(model)
+    ready, hint = create_video._ready(
+        model, meta.get("owner") or (user or {}).get("username") or "")
     return {"model": model, "label": spec["label"], "duration": dur,
             "resolution": res, "aspect": aspect, "refs": refs,
             "missing": matched["missing"], "warnings": warnings,
@@ -629,6 +630,10 @@ def _progress(pid: str, sid: str):
             fields["provider_status"] = str(kw["provider_status"])
         if kw.get("charged"):
             fields["charged"] = True
+        for _k in ("account", "key_label", "key_id", "key_source",
+                   "key_fingerprint"):
+            if kw.get(_k):
+                fields[_k] = str(kw[_k])
         if kw.get("cost_points") not in (None, ""):
             try:
                 fields["estimated_cost"] = float(kw["cost_points"])
@@ -712,17 +717,26 @@ def _run_paid(pid: str, seg: dict, out: Path, client=None) -> None:
         payload = pd_video.ciyuan_payload(
             seg["prompt"], image_paths, duration=seg["duration"],
             ratio=seg["aspect"], resolution=seg["resolution"])
-        pd_video.run_ciyuan_video(client, payload, out, progress_cb=cb)
+        pd_video.run_ciyuan_video(
+            client, payload, out, progress_cb=cb,
+            account=(_meta(pid) or {}).get("owner") or "")
     else:  # ark Seedance 2.0
-        if not settings.ark_api_key:
+        from . import key_pool
+        try:
+            _rk = key_pool.resolve((_meta(pid) or {}).get("owner") or "",
+                                   "ark", settings.ark_api_key)
+        except key_pool.KeyPoolError as e:
+            raise ValueError(str(e)) from e
+        if not _rk.key:
             raise ValueError("ARK_API_KEY 未配置（填 app/.env 后重启）")
+        cb(**_rk.ref())
         payload = pd_video.seedance_payload(
             model, seg["prompt"], image_paths, duration=seg["duration"],
             ratio=seg["aspect"], resolution=seg["resolution"])
         if settings.seedance_model:
             payload["model"] = settings.seedance_model
         base = settings.ark_base_url.rstrip("/")
-        headers = {"Authorization": f"Bearer {settings.ark_api_key}",
+        headers = {"Authorization": f"Bearer {_rk.key}",
                    "Content-Type": "application/json"}
         r = client.post(f"{base}/contents/generations/tasks",
                         headers=headers, json=payload)
@@ -754,8 +768,13 @@ def _resume_paid(pid: str, seg: dict, out: Path, client=None) -> None:
     import httpx
     client = client or httpx.Client(timeout=120)
     spec = pd_video.model_spec(model)
+    # 提交时落盘的账号/key标签：恢复用同一把key；旧段无记录=全局key
+    _key_ref = {k: seg.get(k) for k in ("account", "key_label", "key_id",
+                                        "key_source", "key_fingerprint")
+                if seg.get(k)} or None
     if spec["provider"] == "ciyuan":
-        pd_video.poll_ciyuan_video(client, task_id, out, progress_cb=cb)
+        pd_video.poll_ciyuan_video(client, task_id, out, progress_cb=cb,
+                                   key_ref=_key_ref)
     elif spec["provider"] == "dashscope":
         headers = {"Authorization": f"Bearer {settings.dashscope_api_key}"}
         pd_video._poll_and_download(
@@ -766,7 +785,12 @@ def _resume_paid(pid: str, seg: dict, out: Path, client=None) -> None:
                                    (d.get("output") or {}).get("video_url")),
             provider="百炼", progress_cb=cb, provider_task_id=task_id)
     elif spec["provider"] == "ark":
-        headers = {"Authorization": f"Bearer {settings.ark_api_key}"}
+        from . import key_pool
+        try:
+            _rk = key_pool.resolve_ref(_key_ref, "ark", settings.ark_api_key)
+        except key_pool.KeyPoolError as e:
+            raise ValueError(str(e)) from e
+        headers = {"Authorization": f"Bearer {_rk.key}"}
         base = settings.ark_base_url.rstrip("/")
         pd_video._poll_and_download(
             client, poll_url=f"{base}/contents/generations/tasks/{task_id}",

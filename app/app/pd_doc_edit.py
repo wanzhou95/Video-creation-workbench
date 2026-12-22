@@ -41,11 +41,12 @@ from .pd_video import (
 
 def _record_segment_prompt_history(p, ep: str, index: int, prompt: str,
                                    instruction: str = "",
-                                   source: str = "regen") -> list:
+                                   source: str = "regen",
+                                   scope=None) -> list:
     """段提示词版本记录进段版本.json：每次改提示词/带修改意见重生留痕，
     旧提示词可查不丢失（文档旧版另备份 历史/视频提示词_vN.md）。"""
     with _SEG_REGISTRY_LOCK:
-        reg = _load_seg_registry(p.root, ep)
+        reg = _load_seg_registry(p.root, ep, scope)
         entry = reg.setdefault(str(index), {"versions": [], "selected": 0})
         hist = entry.setdefault("prompt_history", [])
         item = {"prompt": prompt, "instruction": (instruction or "").strip(),
@@ -56,16 +57,18 @@ def _record_segment_prompt_history(p, ep: str, index: int, prompt: str,
             return hist
         hist.append(item)
         del hist[:-50]
-        _save_seg_registry(p.root, ep, reg)
+        _save_seg_registry(p.root, ep, reg, scope)
         return hist
 
 
 def update_segment_prompt(p, ep: str, index: int, prompt: str, *,
                           instruction: str = "",
-                          source: str = "edit") -> dict:
+                          source: str = "edit", scope=None) -> dict:
     """改单段提示词：只替换该段代码块写回 视频提示词.md（上传素材清单不动）；
     改动前旧文档备份 历史/，新旧提示词进段版本.json 历史。未改动不备份。"""
-    f = _prompts_path(p.root, ep)
+    f = (Path(scope["unit_dir"]) / "视频提示词.md"
+         if scope and scope.get("unit_dir")
+         else _prompts_path(p.root, ep))
     if not f.is_file():
         raise ValueError("还没有视频提示词.md，先在节点页生成段提示词")
     prompt = str(prompt or "").strip()
@@ -84,8 +87,8 @@ def update_segment_prompt(p, ep: str, index: int, prompt: str, *,
         old_prompt = m.group(1).strip() if m else ""
         if old_prompt == prompt:
             _record_segment_prompt_history(p, ep, index, prompt,
-                                           instruction, source)
-            segs = segments_status(p, ep)["segments"]
+                                           instruction, source, scope=scope)
+            segs = segments_status(p, ep, scope=scope)["segments"]
             return {"index": index, "prompt": prompt, "changed": False,
                     "backup": "", "segments": segs,
                     "duration_mismatch": _seg_mismatch_of(segs, index)}
@@ -97,10 +100,10 @@ def update_segment_prompt(p, ep: str, index: int, prompt: str, *,
         f.write_text(text[:start] + body + text[end:], encoding="utf-8")
         if old_prompt:
             _record_segment_prompt_history(p, ep, index, old_prompt, "",
-                                           "previous")
+                                           "previous", scope=scope)
         _record_segment_prompt_history(p, ep, index, prompt,
-                                       instruction, source)
-        segs = segments_status(p, ep)["segments"]
+                                       instruction, source, scope=scope)
+        segs = segments_status(p, ep, scope=scope)["segments"]
         return {"index": index, "prompt": prompt, "changed": True,
                 "backup": backup, "segments": segs,
                 "duration_mismatch": _seg_mismatch_of(segs, index)}
@@ -109,23 +112,25 @@ def update_segment_prompt(p, ep: str, index: int, prompt: str, *,
 
 def _apply_segment_prompt_override(p, ep: str, index: int,
                                    prompt_override, instruction: str = "",
-                                   current_prompt: str = "") -> bool:
+                                   current_prompt: str = "",
+                                   scope=None) -> bool:
     """重生确认框改的提示词落盘为该段当前提示词；None=不改（旧调用兼容），
     空串明确报错不静默按旧提示词生成。只填修改意见也留历史。"""
     if prompt_override is None:
         if (instruction or "").strip() and current_prompt:
             _record_segment_prompt_history(p, ep, index, current_prompt,
-                                           instruction, "regen")
+                                           instruction, "regen", scope=scope)
         return False
     prompt = str(prompt_override or "").strip()
     if not prompt:
         raise ValueError("段提示词不能为空（取消重生则原提示词不变）")
     if current_prompt and prompt == current_prompt.strip():
         _record_segment_prompt_history(p, ep, index, prompt,
-                                       instruction, "regen")
+                                       instruction, "regen", scope=scope)
         return False
     out = update_segment_prompt(p, ep, index, prompt,
-                                instruction=instruction, source="regen")
+                                instruction=instruction, source="regen",
+                                scope=scope)
     return bool(out.get("changed"))
 
 
@@ -340,7 +345,8 @@ def rewrite_segments_preview(p, ep: str, spec, *, suite: str | None = None,
         from .config import settings
         from .llm import LLMClient
         prefer = (p.product_drama() or {}).get("text_provider") or None
-        client = LLMClient.from_settings(settings, prefer=prefer)
+        client = LLMClient.from_settings(settings, prefer=prefer,
+                                         account=p.owner())
     try:
         client.cost_context = (p.root.name, ep, "rewrite-segments")
     except Exception:  # noqa: BLE001

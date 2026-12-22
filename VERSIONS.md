@@ -95,6 +95,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.22-1` | 2026-12-22 | 合并提交（内容 `0e8c7df`+`3f27f26`） | 漫剧1a地基+①拆集删旧漫剧，费用口径修复 |
 | `v2026.12.22-2` | 2026-12-22 | 合并提交（内容 `a7a1c04`） | 漫剧1b ②改编剧本 |
 | `v2026.12.22-3` | 2026-12-22 | 合并提交（内容 `2ac81d0`+`50ce53a`+`981cbc9`） | 漫剧③段提示词，仓库整理 _local |
+| `v2026.12.22-4` | 2026-12-22 | 合并提交（内容 `275913b`…`a51de86` 共9批） | 漫剧④⑤+长剧情+第二季+广告，key池批1+2，mock哨兵 |
 
 ---
 
@@ -984,6 +985,28 @@ online 合并后增量 2 个测试文件 29 passed。
 online 合并后增量 2 个测试文件 19 passed。
 发布前备份：`app/data/backup-release-v2026.12.22-3/`。
 回滚点：合并前 main `d2a61e9`（v2026.12.22-2）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.22-4` · 2026-12-22 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `275913b` feat(manju)：step4 shared setting assets reusing pd_assets
+- `517ffe7` feat(manju)：step5 segment generation reusing pd_video
+- `2f74ecc` fix(manju)：register muse segment version on confirm
+- `fd4554d` feat(manju)：long-story incremental source editing with versions and continuation
+- `958fc46` feat(keypool)：admin key pool storage assignment injection
+- `543cfe8` feat(manju)：season linking inheriting shared assets into new project
+- `de31042` feat(keypool)：admin UI, probe and account-aware readiness
+- `6f5e457` feat(manju)：in-drama standalone ad unit with separate costs and insert splice
+- `a51de86` test：global no-network sentinel and clear ark key in missing-key tests
+
+验证：发布前更新快照（2026-12-22 13:57 robocopy，线上无新增），8001 健康 200；冒烟 PASS 66。
+漫剧五步收官+长剧情/第二季/广告；管理员 key 池批1+2；零费用哨兵。真实付费生成未跑。
+快速发布口径——dev 全量 pytest 919 passed（key池批2口径），
+online 合并后增量 5 个测试文件 32 passed。
+发布前备份：`app/data/backup-release-v2026.12.22-4/`。
+回滚点：合并前 main `4026d14`（v2026.12.22-3）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 

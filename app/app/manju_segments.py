@@ -49,6 +49,15 @@ def adapt_status(p, episode: int) -> tuple[str, list[str]]:
     except ValueError:
         source = ""
     val = _ma.validate_adapted(source, text)
+    # 原文版本标记：本集原文在②之后被修改 → ②过期，③生成闸门拦截
+    from . import manju_source as _msrc
+    changed_at, changed_version = _msrc.source_changed_at(p, episode)
+    adapt_f = p.ep_dir(ep) / _ma.ADAPT_NAME
+    if changed_at and adapt_f.is_file() \
+            and changed_at > adapt_f.stat().st_mtime + 1:
+        return "stale", [f"原文 v{changed_version} 修改了本集，"
+                         "②改编稿是旧原文版本，先回②重新改编"] \
+            + val["errors"]
     return ("done" if val["ok"] else "incomplete"), val["errors"]
 
 
@@ -65,6 +74,10 @@ def adapt_gate_error(p, episode: int) -> str | None:
     if status == "missing":
         return (f"还缺{ep_id(episode)}②改编剧本：先去②生成/保存改编剧本"
                 "（台词逐句覆盖校验通过），再生成③段提示词")
+    if status == "stale":
+        return (f"{ep_id(episode)}②改编剧本已过期（原文已修改）："
+                + "；".join(errors[:3])
+                + "。先回②按新原文重新改编，再生成③")
     if status != "done":
         return (f"{ep_id(episode)}②改编剧本未完成（校验未过）："
                 + "；".join(errors[:3])
@@ -421,6 +434,12 @@ def episode_state(p, episode: int) -> dict:
     if mtime is not None and style_at > mtime + 1:
         stale_reasons.append(
             "画风在③之后切换，③风格描述是旧画风，请重新生成③")
+    from . import manju_source as _msrc
+    changed_at, changed_version = _msrc.source_changed_at(p, episode)
+    if mtime is not None and changed_at > mtime + 1:
+        stale_reasons.append(
+            f"原文 v{changed_version} 修改了本集，③是旧原文版本，"
+            "请先回②重新改编再重新生成③（已有段与视频登记保留）")
     if stale_reasons:
         status = "stale"
     elif val["ok"] and adapt_st == "done":

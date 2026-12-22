@@ -55,7 +55,7 @@ def test_missing_summary_and_go_step4():
     assert "esc('缺设定图：' + s.missing.join('、'))" in ADAPTER
     assert "segMissingHtml(s, '<button class=\"btn btn-ghost btn-sm pdGoStep4Card\">去④补齐</button>')" in ADAPTER
     assert "segMissingHtml(sg, '<button class=\"btn btn-ghost btn-sm\" data-node-go-assets=\"1\">去④补齐</button>')" in ADAPTER
-    assert "jump('product', 4)" in ADAPTER
+    assert "onGoStep: n => jump('product', n)" in ADAPTER
     assert "NODE.view = 'assets'; renderNodeWorkbench();" in ADAPTER
 
 

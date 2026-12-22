@@ -43,6 +43,56 @@ _ASSET_IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 _VERSION_STEM = re.compile(r"(.+)_v(\d+)$")
 
 
+# -------------------------------------------------- 资产作用域（漫剧共享④）
+# scope=None 时全部走商品短剧默认（剧集/<ep>/设定图、ep 下文档），
+# 行为零变化；漫剧④传 scope 覆盖：home=项目级共享 设定图/、
+# state_dir=状态 json 落点、parsed=选中集③合并解析（段带 episode
+# 标注）、characters/char_table/ct_view=共享人物表、cfg={}、
+# exclude_kinds={product,product_use}、current_episode 主列表口径、
+# diff_docs/diff_target_rel=差异化源文档、ledger_eps/muse_ep。
+def _scope_home(p, ep: str, scope) -> Path:
+    return Path(scope["home"]) if scope and scope.get("home") \
+        else asset_home(p.root, ep)
+
+
+def _scope_state_dir(p, ep: str, scope) -> Path:
+    if scope and scope.get("state_dir"):
+        return Path(scope["state_dir"])
+    return p.root / "剧集" / ep
+
+
+def _scope_parsed(p, ep: str, scope) -> dict:
+    if scope and scope.get("parsed") is not None:
+        return scope["parsed"]
+    return load_segments(p.root, ep)
+
+
+def _scope_characters(p, ep: str, scope):
+    if scope and scope.get("characters") is not None:
+        return (scope["characters"], scope.get("char_table") or
+                {"found": bool(scope["characters"]), "sources": []},
+                scope.get("ct_view") or {})
+    char_table = load_character_table(p.root, ep)
+    return char_table["characters"], char_table, character_table_view(p, ep)
+
+
+def _scope_cfg(p, scope) -> dict:
+    if scope and scope.get("cfg") is not None:
+        return scope["cfg"]
+    return p.product_drama() or {}
+
+
+def _scope_excluded(scope) -> set:
+    return set((scope or {}).get("exclude_kinds") or ())
+
+
+def _check_kind_allowed(kind: str, scope) -> None:
+    if kind in _scope_excluded(scope):
+        raise ValueError(
+            f"漫剧④无产品图/产品使用图：{kind} 类资产已被排除，"
+            "请回③把该素材改成人物/场景/道具，或删掉该挂载")
+
+
 def _scan_unreferenced_assets(home: Path, known_files: set,
                               project_root: Path) -> list[dict]:
     """设定图目录里未被当前③引用的图片，按素材分组（正图+_vN 版本）。
@@ -102,11 +152,12 @@ def _scan_unreferenced_assets(home: Path, known_files: set,
 
 def cleanup_unreferenced_assets(p, ep: str = "EP001", *,
                                 files: list[str] | None = None,
-                                cleanup_all: bool = False) -> dict:
+                                cleanup_all: bool = False,
+                                scope=None) -> dict:
     """清理未引用旧图：整组（正图+_vN 版本）移到 设定图/历史/
     未引用清理_<时间>/，不直接抹除，可找回。只动当前③未引用组；
     传入被引用文件名明确报错，绝不误删在用图。删除免费。"""
-    status = assets_status(p, ep)
+    status = assets_status(p, ep, **({"scope": scope} if scope else {}))
     orphans = status.get("unreferenced") or []
     if cleanup_all:
         targets = orphans
@@ -126,7 +177,7 @@ def cleanup_unreferenced_assets(p, ep: str = "EP001", *,
             raise ValueError(
                 "这些图不在未引用旧图里（可能正被当前③引用），已拒绝清理："
                 + "、".join(unknown))
-    home = asset_home(p.root, ep)
+    home = _scope_home(p, ep, scope)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     dest_dir = home / "历史" / f"未引用清理_{stamp}"
     moved = []
@@ -150,7 +201,9 @@ def cleanup_unreferenced_assets(p, ep: str = "EP001", *,
             "remaining_unreferenced": len(orphans) - len(targets)}
 
 
-def _asset_prompt_state_path(project_root: Path, ep: str) -> Path:
+def _asset_prompt_state_path(project_root: Path, ep: str, scope=None) -> Path:
+    if scope and scope.get("state_dir"):
+        return Path(scope["state_dir"]) / ".asset-prompt-state.json"
     return project_root / "剧集" / ep / ".asset-prompt-state.json"
 
 
@@ -161,14 +214,15 @@ def _prompt_hash(raw: str) -> str:
 def _record_asset_prompt(p, ep: str, file: str, raw: str, *,
                          image_mtime: float = 0,
                          pending: bool = False,
-                         summary_raw: str | None = None) -> None:
+                         summary_raw: str | None = None,
+                         scope=None) -> None:
     """记录设定图生成时③总结提示词的指纹：③/人物表内容变化后，
     已有图与当前总结不一致即标过期提醒重新生成（不自动重生）。
     指纹按③总结（summary_raw）记，不按用户在确认框改过的生成提示词，
     免得改过提示词的图永远误标过期。Muse 任务建时 pending 记录，
     旧图 mtime 未更新前仍标过期，巡检回写新图后自动消。"""
     try:
-        path = _asset_prompt_state_path(p.root, ep)
+        path = _asset_prompt_state_path(p.root, ep, scope)
         state = {}
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
@@ -218,39 +272,42 @@ def _asset_prompt_stale(state: dict, a: dict, raw: str, f: Path,
 # 组装只在后端做（固定在前、差异在后，段落内容不增删、语义
 # 不变），不增加模型调用。用户改差异框后手动锁定落盘，系统
 # 重新汇总（人物表/③/差异化）不静默覆盖，可一键恢复汇总。
-def _manual_prompt_path(project_root: Path, ep: str) -> Path:
+def _manual_prompt_path(project_root: Path, ep: str, scope=None) -> Path:
+    if scope and scope.get("state_dir"):
+        return Path(scope["state_dir"]) / ".asset-prompt-manual.json"
     return project_root / "剧集" / ep / ".asset-prompt-manual.json"
 
 
-def _load_manual_prompts(project_root: Path, ep: str) -> dict:
+def _load_manual_prompts(project_root: Path, ep: str, scope=None) -> dict:
     try:
         data = json.loads(_manual_prompt_path(
-            project_root, ep).read_text(encoding="utf-8"))
+            project_root, ep, scope).read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except Exception:  # noqa: BLE001 无锁定记录=全走系统汇总
         return {}
 
 
-def _write_manual_prompts(p, ep: str, data: dict) -> None:
-    path = _manual_prompt_path(p.root, ep)
+def _write_manual_prompts(p, ep: str, data: dict, scope=None) -> None:
+    path = _manual_prompt_path(p.root, ep, scope)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2),
                     encoding="utf-8")
 
 
-def _set_manual_prompt(p, ep: str, file: str, variable: str) -> None:
-    data = _load_manual_prompts(p.root, ep)
+def _set_manual_prompt(p, ep: str, file: str, variable: str,
+                       scope=None) -> None:
+    data = _load_manual_prompts(p.root, ep, scope)
     data[file] = {"variable": str(variable or "").strip(),
                   "locked": True, "ts": time.time()}
-    _write_manual_prompts(p, ep, data)
+    _write_manual_prompts(p, ep, data, scope)
 
 
-def _clear_manual_prompt(p, ep: str, file: str) -> bool:
-    data = _load_manual_prompts(p.root, ep)
+def _clear_manual_prompt(p, ep: str, file: str, scope=None) -> bool:
+    data = _load_manual_prompts(p.root, ep, scope)
     if file not in data:
         return False
     data.pop(file, None)
-    _write_manual_prompts(p, ep, data)
+    _write_manual_prompts(p, ep, data, scope)
     return True
 
 
@@ -393,29 +450,33 @@ def _legacy_full_variable(text: str, kind: str = "") -> str | None:
     return variable
 
 
+def _status_all_assets(status: dict) -> list:
+    return status.get("all_assets") or status.get("assets") or []
+
+
 def save_manual_asset_prompt(p, ep: str, file: str,
-                             variable: str) -> dict:
+                             variable: str, scope=None) -> dict:
     """卡片提示词编辑保存：差异框内容手动锁定落盘（免费）。"""
     var = str(variable or "").strip()
     if not var:
         raise ValueError("差异框不能为空：请填写本图的具体内容，"
                          "或点「恢复系统汇总」回到系统提示词")
-    asset = next((a for a in assets_status(p, ep)["assets"]
-                  if a["file"] == file), None)
+    asset = next((a for a in _status_all_assets(
+        assets_status(p, ep, **({"scope": scope} if scope else {}))) if a["file"] == file), None)
     if asset is None:
         raise ValueError(f"设定图清单里没有 {file}，无法保存提示词")
     if asset["kind"] == "product":
         raise ValueError("产品图用上传原图，不 AI 重画，没有提示词可改")
-    _set_manual_prompt(p, ep, file, var)
-    return next(a for a in assets_status(p, ep)["assets"]
-                if a["file"] == file)
+    _set_manual_prompt(p, ep, file, var, scope)
+    return next(a for a in _status_all_assets(
+        assets_status(p, ep, **({"scope": scope} if scope else {}))) if a["file"] == file)
 
 
-def clear_manual_asset_prompt(p, ep: str, file: str) -> dict:
+def clear_manual_asset_prompt(p, ep: str, file: str, scope=None) -> dict:
     """恢复系统汇总：清除手动锁定，差异框回到当前系统汇总。"""
-    cleared = _clear_manual_prompt(p, ep, file)
-    asset = next((a for a in assets_status(p, ep)["assets"]
-                  if a["file"] == file), None)
+    cleared = _clear_manual_prompt(p, ep, file, scope)
+    asset = next((a for a in _status_all_assets(
+        assets_status(p, ep, **({"scope": scope} if scope else {}))) if a["file"] == file), None)
     return {"ok": True, "file": file, "cleared": cleared,
             "manual_locked": False, "asset": asset}
 
@@ -455,14 +516,16 @@ def _heal_missing_asset(home: Path, fname: str,
 # 出来后系统按文件名/资产名/词干把素材库图片自动关联到④对应
 # 资产（等同从素材库选择落盘就绪），匹配不上/多候选明示待选
 # 不乱配。只补缺图，已有图绝不被自动关联覆盖（旧图不丢）。
-def _library_link_state_path(project_root: Path, ep: str) -> Path:
+def _library_link_state_path(project_root: Path, ep: str, scope=None) -> Path:
+    if scope and scope.get("state_dir"):
+        return Path(scope["state_dir"]) / ".asset-library-links.json"
     return project_root / "剧集" / ep / ".asset-library-links.json"
 
 
-def _load_library_links(project_root: Path, ep: str) -> dict:
+def _load_library_links(project_root: Path, ep: str, scope=None) -> dict:
     try:
         data = json.loads(_library_link_state_path(
-            project_root, ep).read_text(encoding="utf-8"))
+            project_root, ep, scope).read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except Exception:  # noqa: BLE001 无记录=还没自动关联过
         return {}
@@ -555,7 +618,7 @@ def _match_library_image(a: dict, candidates: list[dict],
 
 
 def _auto_link_library_assets(p, ep: str, expanded: list[dict],
-                              home: Path) -> dict:
+                              home: Path, scope=None) -> dict:
     """③清单资产缺图时自动关联素材库图片落盘就绪（免费、不扣费）。
 
     返回 {资产file: {match, source_path, matched_by, candidates}}；
@@ -563,7 +626,7 @@ def _auto_link_library_assets(p, ep: str, expanded: list[dict],
     被重生/替换过不再冒充）。落盘等同从素材库选择：复制为资产
     文件、登记资产表、源文件保留；只补缺图不覆盖已有图。"""
     from . import media as _media, nodes as _nodes
-    links = _load_library_links(p.root, ep)
+    links = _load_library_links(p.root, ep, scope)
     candidates = _library_image_candidates(p)
     product_imgs = _media.product_images(p.root)
     product_first = product_imgs[0] if product_imgs else ""
@@ -625,7 +688,7 @@ def _auto_link_library_assets(p, ep: str, expanded: list[dict],
                       "just_linked": True}
     if changed:
         try:
-            path = _library_link_state_path(p.root, ep)
+            path = _library_link_state_path(p.root, ep, scope)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(links, ensure_ascii=False, indent=2),
                             encoding="utf-8")
@@ -644,11 +707,20 @@ _ANTI_SAMENESS = ("不要网红脸、不要精修磨皮感、不要与同剧其�
                   "不要统一妆容发型、不要影楼定妆照感")
 
 
-def _character_prompt_path(project_root: Path, ep: str) -> Path:
+def _character_prompt_path(project_root: Path, ep: str, scope=None) -> Path:
+    if scope and scope.get("state_dir"):
+        return Path(scope["state_dir"]) / _CHARACTER_PROMPT_FILE
     return project_root / "剧集" / ep / _CHARACTER_PROMPT_FILE
 
 
-def _character_prompt_source_hash(project_root: Path, ep: str) -> str:
+def _diff_target_rel(ep: str, scope) -> str:
+    if scope and scope.get("diff_target_rel"):
+        return scope["diff_target_rel"]
+    return f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}"
+
+
+def _character_prompt_source_hash(project_root: Path, ep: str,
+                                  scope=None) -> str:
     """差异化源指纹：只认影响人物差异的内容。
 
     ③的上传清单/时间码/负向行/挂载修复不改变人物差异，旧口径
@@ -656,12 +728,16 @@ def _character_prompt_source_hash(project_root: Path, ep: str) -> str:
     这些易变行与空白，剧本/人物表/分镜画面真变才过期。"""
     h = hashlib.sha256()
     ep_dir = project_root / "剧集" / ep
-    for fname in ("原剧本.md", "剧本.md", "视频提示词.md", "人物表.md"):
-        f = ep_dir / fname
+    if scope and scope.get("diff_docs"):
+        docs = [(label, Path(path)) for label, path in scope["diff_docs"]]
+    else:
+        docs = [(fname, ep_dir / fname) for fname in
+                ("原剧本.md", "剧本.md", "视频提示词.md", "人物表.md")]
+    for fname, f in docs:
         h.update(fname.encode())
         if f.is_file():
             text = f.read_text(encoding="utf-8", errors="replace")
-            if fname == "视频提示词.md":
+            if fname.endswith("视频提示词.md"):
                 keep = []
                 for line in text.splitlines():
                     t = line.strip()
@@ -684,10 +760,10 @@ def _character_prompt_source_hash(project_root: Path, ep: str) -> str:
 _CHARACTER_PROMPT_CONSENT_FILE = ".character-prompts-consent.json"
 
 
-def _character_prompt_consent(p, ep: str) -> dict:
+def _character_prompt_consent(p, ep: str, scope=None) -> dict:
     """差异化付费确认的长期授权：用户确认过一次后同项目自动
     刷新不再弹确认（默认自动口径），费用口径变化才需再确认。"""
-    path = p.root / "剧集" / ep / _CHARACTER_PROMPT_CONSENT_FILE
+    path = _scope_state_dir(p, ep, scope) / _CHARACTER_PROMPT_CONSENT_FILE
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
@@ -695,8 +771,9 @@ def _character_prompt_consent(p, ep: str) -> dict:
         return {}
 
 
-def _record_character_prompt_consent(p, ep: str, model: str = "") -> None:
-    path = p.root / "剧集" / ep / _CHARACTER_PROMPT_CONSENT_FILE
+def _record_character_prompt_consent(p, ep: str, model: str = "",
+                                     scope=None) -> None:
+    path = _scope_state_dir(p, ep, scope) / _CHARACTER_PROMPT_CONSENT_FILE
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(
@@ -708,13 +785,13 @@ def _record_character_prompt_consent(p, ep: str, model: str = "") -> None:
         pass
 
 
-def character_prompt_cache(p, ep: str = "EP001") -> dict:
+def character_prompt_cache(p, ep: str = "EP001", scope=None) -> dict:
     """差异化提示词缓存状态：missing/fresh/stale/invalid 明示。"""
-    path = _character_prompt_path(p.root, ep)
-    cur = _character_prompt_source_hash(p.root, ep)
+    path = _character_prompt_path(p.root, ep, scope)
+    cur = _character_prompt_source_hash(p.root, ep, scope)
     base = {"status": "missing", "style_dna": {}, "prompts": {},
             "source_hash": cur, "generated_by": "", "updated_at": "",
-            "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}",
+            "target": _diff_target_rel(ep, scope),
             "note": "差异化提示词将自动生成（默认开启，无需手动点）；"
                     "生成完成前人物图暂回落固定模板，完成后按全剧"
                     "风格+人物差异+剧情状态组装"}
@@ -809,12 +886,12 @@ def _current_asset_raw(a: dict, parsed, cfg, style, characters,
 
 
 def save_character_prompts(p, ep: str = "EP001", *, style_dna=None,
-                           prompts: dict | None = None) -> dict:
+                           prompts: dict | None = None, scope=None) -> dict:
     """查看/编辑后保存差异化提示词（免费）；保存即按当前剧本生效。"""
     if prompts is not None and not isinstance(prompts, dict):
         raise ValueError("prompts 必须是 {文件名: {difference,state,negative}}")
-    cur = character_prompt_cache(p, ep)
-    data = {"source_hash": _character_prompt_source_hash(p.root, ep),
+    cur = character_prompt_cache(p, ep, scope)
+    data = {"source_hash": _character_prompt_source_hash(p.root, ep, scope),
             "style_dna": style_dna if style_dna is not None
             else cur.get("style_dna") or {},
             "prompts": prompts if prompts is not None
@@ -822,7 +899,7 @@ def save_character_prompts(p, ep: str = "EP001", *, style_dna=None,
             "generated_by": "manual_edit",
             "updated_at": datetime.now(timezone.utc).astimezone()
             .isoformat(timespec="seconds")}
-    path = _character_prompt_path(p.root, ep)
+    path = _character_prompt_path(p.root, ep, scope)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_file():
         hist = path.parent / "历史"
@@ -831,12 +908,12 @@ def save_character_prompts(p, ep: str = "EP001", *, style_dna=None,
         shutil.copyfile(path, hist / f"人物差异化提示词_v{n}.json")
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8")
-    return character_prompt_cache(p, ep)
+    return character_prompt_cache(p, ep, scope)
 
 
-def _character_asset_files(p, ep: str) -> list[dict]:
-    parsed = load_segments(p.root, ep)
-    characters = load_character_table(p.root, ep)["characters"]
+def _character_asset_files(p, ep: str, scope=None) -> list[dict]:
+    parsed = _scope_parsed(p, ep, scope)
+    characters = _scope_characters(p, ep, scope)[0]
     from . import pd_looks as _looks
     out = []
     for a in extract_assets(parsed):
@@ -848,7 +925,8 @@ def _character_asset_files(p, ep: str) -> list[dict]:
 def generate_character_prompts(p, ep: str = "EP001", *,
                                suite: str | None = None,
                                confirm: bool = False,
-                               preview: bool = False, client=None) -> dict:
+                               preview: bool = False, client=None,
+                               scope=None) -> dict:
     """文本模型批量产出三层差异化提示词并缓存；Muse¥0队列/付费确认。
 
     生成失败/解析失败明示报错且不写缓存，④继续回落固定模板并标注。
@@ -856,17 +934,24 @@ def generate_character_prompts(p, ep: str = "EP001", *,
     from . import nodes
     suite = nodes.effective_suite(p, ep, suite)
     ep_dir = p.root / "剧集" / ep
-    docs = [(f, ep_dir / f) for f in
-            ("原剧本.md", "剧本.md", "视频提示词.md", "人物表.md")
-            if (ep_dir / f).is_file() and (ep_dir / f).stat().st_size > 0]
-    assets = _character_asset_files(p, ep)
+    if scope and scope.get("diff_docs"):
+        docs = [(label, Path(path),
+                 Path(path).relative_to(p.root).as_posix())
+                for label, path in scope["diff_docs"]
+                if Path(path).is_file() and Path(path).stat().st_size > 0]
+    else:
+        docs = [(f, ep_dir / f, f"剧集/{ep}/{f}") for f in
+                ("原剧本.md", "剧本.md", "视频提示词.md", "人物表.md")
+                if (ep_dir / f).is_file() and (ep_dir / f).stat().st_size > 0]
+    assets = _character_asset_files(p, ep, scope)
     if not docs or not assets:
         raise ValueError("还没有剧本/③人物清单，先生成剧本与③段提示词，"
                          "再生成差异化提示词")
-    files = [a["file"] for a in assets]
-    source_hash = _character_prompt_source_hash(p.root, ep)
+    files = list(dict.fromkeys(a["file"] for a in assets))
+    source_hash = _character_prompt_source_hash(p.root, ep, scope)
+    _studio = (scope or {}).get("studio_label") or "商品短剧"
     instruction = (
-        "为商品短剧④人物设定图批量产出差异化提示词，只输出 JSON，"
+        f"为{_studio}④人物设定图批量产出差异化提示词，只输出 JSON，"
         "不要解释、不要代码围栏。结构：{\"source_hash\": \""
         + source_hash + "\", \"style_dna\": {\"era\":\"\",\"region\":\"\","
         "\"class_atmosphere\":\"\",\"tone\":\"\",\"lighting\":\"\","
@@ -890,7 +975,7 @@ def generate_character_prompts(p, ep: str = "EP001", *,
         "state 按该造型在剧情中的处境写常态生活痕迹与情绪气质"
         "（落魄/翻身/前期/后期），临时雨淋/脏污/泪痕/单场状态不写。\n"
         "必须覆盖全部文件，键名逐字一致：" + "、".join(files) + "\n"
-        "输入文档：" + "、".join(f"剧集/{ep}/{f}" for f, _ in docs))
+        "输入文档：" + "、".join(rel for _f, _p, rel in docs))
     if preview:
         return {"preview": True, "suite": suite,
                 "model": "Muse 队列" if suite == "muse"
@@ -902,9 +987,9 @@ def generate_character_prompts(p, ep: str = "EP001", *,
                 "闲时），一份差异化提示词预计几分钱；确认后才调用",
                 "characters": files,
                 "auto_approved": bool(
-                    _character_prompt_consent(p, ep).get("approved")),
-                "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}",
-                "cache": character_prompt_cache(p, ep)}
+                    _character_prompt_consent(p, ep, scope).get("approved")),
+                "target": _diff_target_rel(ep, scope),
+                "cache": character_prompt_cache(p, ep, scope)}
     if suite == "muse":
         task_id = f"MT-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
         manifest = {
@@ -915,38 +1000,40 @@ def generate_character_prompts(p, ep: str = "EP001", *,
                      "label": "生成差异化提示词"},
             "asset": None, "prompt": instruction, "negative_prompt": "",
             "params": {"character_prompts": True},
-            "inputs": [{"path": f"剧集/{ep}/{f}", "role": "script",
-                        "label": f} for f, _ in docs],
+            "inputs": [{"path": rel, "role": "script",
+                        "label": f} for f, _p, rel in docs],
             "references": [], "dialogue_voice": True, "chain_prev": "",
             "blocked_by": "", "stale": False, "history": [],
-            "target": {"path": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}",
+            "target": {"path": _diff_target_rel(ep, scope),
                        "version": 1},
             "status": "pending",
             "created_at": datetime.now(timezone.utc).astimezone()
             .isoformat(timespec="seconds"),
             "result": None}
-        task_dir = ep_dir / ".muse-tasks"
+        task_dir = p.root / "剧集" / ((scope or {}).get("muse_ep") or ep) \
+            / ".muse-tasks"
         task_dir.mkdir(parents=True, exist_ok=True)
         (task_dir / f"{task_id}.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8")
         return {"suite": "muse", "status": "muse_task",
                 "task_id": task_id,
-                "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}"}
-    if not confirm and not _character_prompt_consent(p, ep).get("approved"):
+                "target": _diff_target_rel(ep, scope)}
+    if not confirm and not _character_prompt_consent(
+            p, ep, scope).get("approved"):
         raise ValueError("付费文本生成差异化提示词需 confirm=true"
                          "（计费闸门）；先 preview 看模型与费用口径")
     if confirm:
         # 首次确认即长期授权：之后同项目自动刷新不再弹确认，
         # 生成失败重试也不重复弹（费用口径不变）
         _record_character_prompt_consent(
-            p, ep, "DeepSeek-V4.1-Flash（火山方舟）")
+            p, ep, "DeepSeek-V4.1-Flash（火山方舟）", scope)
     if client is None:
         from .config import settings
         from .llm import LLMClient
-        client = LLMClient.from_settings(settings)
+        client = LLMClient.from_settings(settings, account=p.owner())
     material = [f"# {f}\n" + fp.read_text(
-        encoding="utf-8", errors="replace")[:30000] for f, fp in docs]
+        encoding="utf-8", errors="replace")[:30000] for f, fp, _r in docs]
     try:
         client.cost_context = (p.root.name, ep, "character-prompts")
     except Exception:  # noqa: BLE001
@@ -972,9 +1059,10 @@ def generate_character_prompts(p, ep: str = "EP001", *,
         raise ValueError("差异化提示词覆盖不全，缺：" + "、".join(missing)
                          + "；未写入缓存，④继续回落固定模板，可重试")
     out = save_character_prompts(p, ep, style_dna=data.get("style_dna") or {},
-                                 prompts={f: prompts[f] for f in files})
+                                 prompts={f: prompts[f] for f in files},
+                                 scope=scope)
     # save 标 manual_edit，纠正来源为文本模型
-    path = _character_prompt_path(p.root, ep)
+    path = _character_prompt_path(p.root, ep, scope)
     saved = json.loads(path.read_text(encoding="utf-8"))
     saved["generated_by"] = getattr(client, "used_label", "") or "api_text"
     path.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n",
@@ -982,13 +1070,16 @@ def generate_character_prompts(p, ep: str = "EP001", *,
     return {"suite": "api", "status": "generated",
             "model": saved["generated_by"],
             "usage": getattr(reply, "usage", {}),
-            "target": f"剧集/{ep}/{_CHARACTER_PROMPT_FILE}",
-            "characters": files, "cache": character_prompt_cache(p, ep)}
+            "target": _diff_target_rel(ep, scope),
+            "characters": files,
+            "cache": character_prompt_cache(p, ep, scope)}
 
 
-def _pending_character_prompt_task(p, ep: str, source_hash: str):
+def _pending_character_prompt_task(p, ep: str, source_hash: str,
+                                   scope=None):
     """已有同源 Muse 差异化任务在排队/生成中则复用，不重复建。"""
-    task_dir = p.root / "剧集" / ep / ".muse-tasks"
+    task_dir = p.root / "剧集" / ((scope or {}).get("muse_ep") or ep) \
+        / ".muse-tasks"
     if not task_dir.is_dir():
         return None
     for f in sorted(task_dir.glob("*.json"), reverse=True):
@@ -1004,7 +1095,8 @@ def _pending_character_prompt_task(p, ep: str, source_hash: str):
 
 
 def ensure_character_prompts(p, ep: str = "EP001", *, suite: str | None = None,
-                             confirm: bool = False, client=None) -> dict:
+                             confirm: bool = False, client=None,
+                             scope=None) -> dict:
     """默认自动差异化：缓存 fresh 零调用；缺失/过期自动生成。
 
     Muse 套自动建 ¥0 队列任务（同源去重）；付费套必须 confirm
@@ -1013,19 +1105,21 @@ def ensure_character_prompts(p, ep: str = "EP001", *, suite: str | None = None,
     返回 fallback 明示回落固定模板，不阻塞场景/道具/⑤。
     """
     from . import nodes
-    cache = character_prompt_cache(p, ep)
+    cache = character_prompt_cache(p, ep, scope)
     if cache["status"] == "fresh":
         return {"status": "fresh", "cache": cache, "auto": True,
                 "note": "差异化提示词缓存有效，零调用"}
     suite = nodes.effective_suite(p, ep, suite)
     if suite == "muse":
-        pending = _pending_character_prompt_task(p, ep, cache["source_hash"])
+        pending = _pending_character_prompt_task(
+            p, ep, cache["source_hash"], scope)
         if pending:
             return {"status": "muse_task", "task_id": pending, "auto": True,
                     "cache": cache,
                     "note": "差异化提示词 Muse 任务已在排队，巡检回写后"
                             "自动生效；完成前人物图暂回落固定模板"}
-    elif not confirm and not _character_prompt_consent(p, ep).get("approved"):
+    elif not confirm and not _character_prompt_consent(
+            p, ep, scope).get("approved"):
         return {"status": "needs_confirm", "auto": True, "cache": cache,
                 "note": "付费文本自动生成差异化提示词需确认（含文本费"
                         "约几分钱，缓存后不再收）；未确认前回落固定模板"}
@@ -1033,11 +1127,11 @@ def ensure_character_prompts(p, ep: str = "EP001", *, suite: str | None = None,
         out = generate_character_prompts(
             p, ep, suite=suite,
             confirm=confirm or bool(
-                _character_prompt_consent(p, ep).get("approved")),
-            client=client)
+                _character_prompt_consent(p, ep, scope).get("approved")),
+            client=client, scope=scope)
     except Exception as e:  # noqa: BLE001 失败明示回落，不阻塞其他图
         return {"status": "fallback", "auto": True,
-                "cache": character_prompt_cache(p, ep),
+                "cache": character_prompt_cache(p, ep, scope),
                 "error": str(e),
                 "note": f"差异化提示词自动生成失败（{e}），人物图回落"
                         "固定模板（易同风格同脸），可点刷新重试；"
@@ -1055,59 +1149,60 @@ _ASSET_SKIP_FILE = ".asset-skip.json"
 _OPTIONAL_MOUNTS_FILE = ".optional-mounts.json"
 
 
-def _ep_state_json(p, ep: str, fname: str) -> dict:
+def _ep_state_json(p, ep: str, fname: str, scope=None) -> dict:
     try:
-        data = json.loads((p.ep_dir(ep) / fname).read_text(
+        data = json.loads((_scope_state_dir(p, ep, scope) / fname).read_text(
             encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def _write_ep_state_json(p, ep: str, fname: str, data: dict) -> None:
-    d = p.ep_dir(ep)
+def _write_ep_state_json(p, ep: str, fname: str, data: dict,
+                         scope=None) -> None:
+    d = _scope_state_dir(p, ep, scope)
     d.mkdir(parents=True, exist_ok=True)
     (d / fname).write_text(json.dumps(data, ensure_ascii=False, indent=1),
                            encoding="utf-8")
 
 
-def asset_skip_files(p, ep: str = "EP001") -> set:
+def asset_skip_files(p, ep: str = "EP001", scope=None) -> set:
     """④「不生成」清单：批量跳过不扣费、⑤挂载降级文字描述。"""
     return {str(k) for k, v in _ep_state_json(
-        p, ep, _ASSET_SKIP_FILE).items() if v}
+        p, ep, _ASSET_SKIP_FILE, scope).items() if v}
 
 
-def set_asset_skip(p, ep: str, file: str, skip: bool) -> dict:
+def set_asset_skip(p, ep: str, file: str, skip: bool, scope=None) -> dict:
     file = Path(str(file or "")).name
     if not file:
         raise ValueError("缺文件名")
-    data = _ep_state_json(p, ep, _ASSET_SKIP_FILE)
+    data = _ep_state_json(p, ep, _ASSET_SKIP_FILE, scope)
     if skip:
         data[file] = True
     else:
         data.pop(file, None)
-    _write_ep_state_json(p, ep, _ASSET_SKIP_FILE, data)
+    _write_ep_state_json(p, ep, _ASSET_SKIP_FILE, data, scope)
     return {"file": file, "skip_generate": bool(skip),
             "note": ("已标记不生成：批量生成跳过不扣费，⑤引用段降级为"
                      "文字描述由视频模型自行生成，可恢复生成"
                      if skip else "已恢复生成：回到缺图/批量生成清单")}
 
 
-def optional_mounts(p, ep: str = "EP001") -> dict:
+def optional_mounts(p, ep: str = "EP001", scope=None) -> dict:
     """⑤手动移除挂载清单 {段号: [文件名]}，可恢复重新挂载。"""
     out = {}
-    for k, v in _ep_state_json(p, ep, _OPTIONAL_MOUNTS_FILE).items():
+    for k, v in _ep_state_json(p, ep, _OPTIONAL_MOUNTS_FILE, scope).items():
         if isinstance(v, list):
             out[str(k)] = [str(x) for x in v]
     return out
 
 
 def set_segment_mount_optional(p, ep: str, index: int, file: str,
-                               optional: bool) -> dict:
+                               optional: bool, scope=None) -> dict:
     file = Path(str(file or "")).name
     if not file:
         raise ValueError("缺文件名")
-    data = optional_mounts(p, ep)
+    data = optional_mounts(p, ep, scope)
     cur = data.get(str(index), [])
     if optional and file not in cur:
         cur.append(file)
@@ -1117,21 +1212,25 @@ def set_segment_mount_optional(p, ep: str, index: int, file: str,
         data[str(index)] = cur
     else:
         data.pop(str(index), None)
-    _write_ep_state_json(p, ep, _OPTIONAL_MOUNTS_FILE, data)
+    _write_ep_state_json(p, ep, _OPTIONAL_MOUNTS_FILE, data, scope)
     return {"index": index, "file": file, "optional": bool(optional),
             "note": ("已移除挂载：本段不再等这张图，提示词保留文字描述"
                      "由视频模型自行生成，图号已同步，可恢复挂载"
                      if optional else "已恢复挂载：本段重新引用这张设定图")}
 
 
-def auto_repair_deterministic(p, ep: str = "EP001") -> dict:
+def auto_repair_deterministic(p, ep: str = "EP001",
+                              characters: dict | None = None,
+                              scope=None) -> dict:
     """确定性格式问题识别即自动修复落盘备份，不等用户点按钮。
 
     只自动修：重复挂载去重、参考行重复、占位时间码、未引用
     补参考句、漏挂补挂、段头同步。拆分/重排/删段/改台词仍
     需用户确认（手动按钮预览）。返回已自动修复清单供横幅报告。
     """
-    f = _prompts_path(p.root, ep)
+    f = (Path(scope["unit_dir"]) / "视频提示词.md"
+         if scope and scope.get("unit_dir")
+         else _prompts_path(p.root, ep))
     if not f.is_file():
         return {"changed": False, "items": []}
     text = f.read_text(encoding="utf-8", errors="replace")
@@ -1141,7 +1240,8 @@ def auto_repair_deterministic(p, ep: str = "EP001") -> dict:
         return {"changed": False, "items": []}
     new_text, plan = repair_segment_format_text(
         text, renumber=False,
-        characters=load_character_table(p.root, ep)["characters"])
+        characters=characters if characters is not None
+        else load_character_table(p.root, ep)["characters"])
     if not plan["changed"] or plan["splits"] or plan["order_sorted"] \
             or plan["renumbered"] or plan["blocked"]:
         return {"changed": False, "items": [],
@@ -1162,13 +1262,13 @@ def auto_repair_deterministic(p, ep: str = "EP001") -> dict:
     return {"changed": True, "items": items, "backup": backup}
 
 
-def delete_asset_image(p, ep: str, fname: str) -> dict:
+def delete_asset_image(p, ep: str, fname: str, scope=None) -> dict:
     """④删除/取消选定图片：移入设定图/历史/删除_<时间>/可恢复，
     卡片回到缺图待选；⑤引用该图的段变为缺图（道具降级文字，
     人物/场景/产品阻断生成），不改③挂载清单。免费。"""
     import shutil as _sh
     from datetime import datetime as _dt
-    home = asset_home(p.root, ep)
+    home = _scope_home(p, ep, scope)
     src = resolve_asset_path(home, fname)
     if not src.is_file():
         raise ValueError(f"图片不存在：{fname}（已是缺图待选状态）")
@@ -1177,48 +1277,68 @@ def delete_asset_image(p, ep: str, fname: str) -> dict:
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / src.name
     _sh.move(str(src), str(dest))
-    parsed = load_segments(p.root, ep)
-    affected = [s["label"] for s in parsed["segments"]
+    parsed = _scope_parsed(p, ep, scope)
+    affected = [((s.get("ep_id") + " ") if s.get("ep_id") else "")
+                + s["label"] for s in parsed["segments"]
                 if any(Path(u["file"]).stem == src.stem
                        for u in s.get("uploads") or [])]
+    _who = "人物/场景" if _scope_excluded(scope) else "人物/场景/产品"
     return {"ok": True, "file": src.name,
             "backup": dest.relative_to(p.root).as_posix(),
             "affected_segments": affected,
             "note": "已移入备份可恢复，卡片回到缺图待选；⑤引用段"
                     + ("、".join(affected) if affected else "无")
                     + "变为缺图（道具自动降级文字描述，"
-                      "人物/场景/产品需补图后才能生成）"}
+                      f"{_who}需补图后才能生成）"}
 
 
-def assets_status(p, ep: str = "EP001") -> dict:
-    """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。"""
-    parsed = load_segments(p.root, ep)
-    char_table = load_character_table(p.root, ep)
-    characters = char_table["characters"]
-    ct_view = character_table_view(p, ep)
+def _owner_for_assets(p) -> str:
+    """③通道就绪按项目主人账号判断（key 池指派）；无 owner 存量项目
+    返回空串，configured 按回落规则判定（回落开走全局、关则灰化明示）。"""
+    from . import key_pool as _kp
+    try:
+        return _kp.account_for_pid(p.root.name)
+    except Exception:  # noqa: BLE001 就绪提示不因读配置失败整页报错
+        return ""
+
+
+def assets_status(p, ep: str = "EP001", scope=None) -> dict:
+    """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。
+
+    scope（漫剧共享④）：parsed=选中集③合并、characters=共享人物表、
+    home=项目级共享设定图目录、exclude_kinds 排除产品类并明示警告、
+    current_episode 决定主列表（只显本集引用，其他选中集引用折叠
+    单列不计数、未引用按全部选中集判定防误删共享图）。
+    """
+    parsed = _scope_parsed(p, ep, scope)
+    characters, char_table, ct_view = _scope_characters(p, ep, scope)
     # 人物表保存后变更人物已有图 → 过期提醒（图重新生成后 mtime 更新自动消）
     ct_state = {}
-    try:
-        ct_state = json.loads(_character_stale_state_path(
-            p.root, ep).read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 无状态文件=没编辑过人物表
-        ct_state = {}
+    if not scope:
+        try:
+            ct_state = json.loads(_character_stale_state_path(
+                p.root, ep).read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 无状态文件=没编辑过人物表
+            ct_state = {}
     prompt_state = {}
     try:
         prompt_state = json.loads(_asset_prompt_state_path(
-            p.root, ep).read_text(encoding="utf-8"))
+            p.root, ep, scope).read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 无指纹记录=旧图待核对
         prompt_state = {}
-    home = asset_home(p.root, ep)
+    home = _scope_home(p, ep, scope)
     # 已生成待下载：最新生图记录 download_failed 的卡片明示可
     # 重新下载（不重新生成不重复扣费），区别于生成失败
     try:
         from . import media as _media_dl
-        _dl_failed = _media_dl.latest_download_failed(p.root.name, ep)
+        _dl_failed = {}
+        for _lep in ((scope or {}).get("ledger_eps") or [ep]):
+            _dl_failed.update(
+                _media_dl.latest_download_failed(p.root.name, _lep))
     except Exception:  # noqa: BLE001 账本读不出不阻断清单
         _dl_failed = {}
-    prompt_cache = character_prompt_cache(p, ep)
-    cfg = p.product_drama() or {}
+    prompt_cache = character_prompt_cache(p, ep, scope)
+    cfg = _scope_cfg(p, scope)
     from . import styles as _styles
     style_changed = _styles.style_changed_at(p)
     _style = _styles.project_style(p, ep)
@@ -1226,6 +1346,11 @@ def assets_status(p, ep: str = "EP001") -> dict:
     from . import pd_looks as _looks
     expanded = []
     _extracted = extract_assets(parsed)
+    _excluded = _scope_excluded(scope)
+    excluded_assets = [a for a in _extracted if a["kind"] in _excluded]
+    if excluded_assets:
+        _extracted = [a for a in _extracted
+                      if a["kind"] not in _excluded]
     # 商品图映射：外部③把商品写成 p1_<商品名>.jpg 等道具编码、
     # 括号名只写商品名时，按项目产品名识别为产品图，用上传原图
     # 不 AI 重绘包装（既有口径）。只认名称归一后互含且足够长、
@@ -1272,8 +1397,8 @@ def assets_status(p, ep: str = "EP001") -> dict:
     _looks.assign_look_segments(expanded, parsed["segments"], characters)
     # 图片只进素材库：③清单缺图先按文件名/资产名/词干自动关联
     # 素材库图片落盘就绪（免费），匹配不上/多候选卡面明示待选
-    library_links = _auto_link_library_assets(p, ep, expanded, home)
-    manual_prompts = _load_manual_prompts(p.root, ep)
+    library_links = _auto_link_library_assets(p, ep, expanded, home, scope)
+    manual_prompts = _load_manual_prompts(p.root, ep, scope)
     expanded_files = {x["file"] for x in expanded}
     for a in expanded:
         f = resolve_asset_path(home, a["file"])
@@ -1316,7 +1441,7 @@ def assets_status(p, ep: str = "EP001") -> dict:
             # 素材库自动关联图视为用户确认图，记指纹消过期（同上传替换）
             prompt_stale = False
             _record_asset_prompt(p, ep, f.name, raw,
-                                 image_mtime=f.stat().st_mtime)
+                                 image_mtime=f.stat().st_mtime, scope=scope)
         assets.append({**a, "prompt_file": a["file"],
                        "file": f.name if f.is_file() else a["file"],
                        "exists": f.is_file(),
@@ -1415,21 +1540,70 @@ def assets_status(p, ep: str = "EP001") -> dict:
                     "疑似描述丢失，请核对③引用段")
             a["prompt_note"] = (a["prompt_note"] + "；"
                                 if a.get("prompt_note") else "") + warn
+    # 跨集引用标注（漫剧共享④）：每卡标引用集与引用段数（单位明示），
+    # 同一文件跨集一张卡；过期原因双向明示，完整当前不假过期。
+    _seg_by_index = {seg["index"]: seg for seg in parsed["segments"]}
+    _current_episode = (scope or {}).get("current_episode")
+    for a in assets:
+        _refs: dict = {}
+        for _idx in a.get("segments") or []:
+            _seg = _seg_by_index.get(_idx) or {}
+            _ep_no = _seg.get("episode")
+            if _ep_no is None:
+                continue
+            _r = _refs.setdefault(_ep_no, {
+                "episode": _ep_no, "ep_id": _seg.get("ep_id") or "",
+                "segments": []})
+            _r["segments"].append(_seg.get("original_index") or _idx)
+        a["reference_episodes"] = [
+            {**_refs[k], "segment_count": len(_refs[k]["segments"])}
+            for k in sorted(_refs)]
+        a["reference_segment_count"] = sum(
+            r["segment_count"] for r in a["reference_episodes"])
+        a["shared_across_episodes"] = len(a["reference_episodes"]) > 1
+        a["current_episode_referenced"] = (
+            _current_episode is None or _current_episode in _refs)
+        a["segment_count"] = len(
+            (_refs.get(_current_episode) or {}).get("segments") or [])
+        _reasons = []
+        if a.get("style_stale"):
+            _reasons.append("画风已切换，本图为旧画风生成，已过期")
+        if a.get("prompt_stale"):
+            _reasons.append("③段提示词/人物表已变更，本图提示词已过期")
+        if a.get("reference_stale"):
+            _reasons.append("首套造型图已更新，本套需按新首套重生保同脸")
+        a["stale_reasons"] = _reasons
+        a["stale"] = bool(_reasons)
     # 未被当前③引用的旧图（换剧本/换③遗留）不进主列表、不计
     # 缺图统计，归入 unreferenced 折叠区；还没有③时节点页独立
-    # 生成的自定义图仍在主列表（无清单可引用，不算孤儿）
+    # 生成的自定义图仍在主列表（无清单可引用，不算孤儿）。
+    # 漫剧口径：未引用按全部选中集③判定，其他选中集在用的共享图
+    # 绝不进可清理区；被排除的产品类文件同样不算孤儿。
     known = {a["file"] for a in assets}
     known |= {a["prompt_file"] for a in assets if a.get("prompt_file")}
     known |= {a["base_file"] for a in assets if a.get("base_file")}
+    known |= {a["file"] for a in excluded_assets}
     orphans = _scan_unreferenced_assets(home, known, p.root)
     if parsed["segments"]:
         unreferenced = orphans
     else:
         assets.extend(orphans)
         unreferenced = []
-    _skip = asset_skip_files(p, ep)
+    _skip = asset_skip_files(p, ep, scope)
     for a in assets:
         a["skip_generate"] = a["file"] in _skip
+    # 主列表只显当前集③引用；其他选中集引用折叠单列不计数
+    all_assets = assets
+    if _current_episode is not None and parsed["segments"]:
+        assets = [a for a in all_assets
+                  if a.get("current_episode_referenced")
+                  or a.get("unreferenced")]
+        other_episode_assets = [
+            a for a in all_assets
+            if not a.get("current_episode_referenced")
+            and not a.get("unreferenced")]
+    else:
+        other_episode_assets = []
     missing = [a for a in assets
                if not a["exists"] and not a.get("skip_generate")]
     skipped_missing = [a for a in assets
@@ -1448,14 +1622,41 @@ def assets_status(p, ep: str = "EP001") -> dict:
              else _settings.minimax_image_model)
     from . import pd_looks as _looks2
     char_assets = []
-    for a in assets:
+    for a in all_assets:
         if a["kind"] != "character" or a.get("unreferenced"):
             continue
         _base, _tag = _looks2.normalize_character_name(
             a.get("character") or a["name"], a["file"])
         char_assets.append((_base, a.get("look_tag") or _tag))
     gaps = character_table_gaps(characters, char_assets)
-    return {"assets": assets, "missing": missing,
+    _ep_seg_counts: dict = {}
+    for _seg in parsed["segments"]:
+        if _seg.get("episode") is not None:
+            _ep_seg_counts[_seg["episode"]] = \
+                _ep_seg_counts.get(_seg["episode"], 0) + 1
+    _warnings = []
+    if excluded_assets:
+        _warnings.append(
+            "③引用了产品图/产品使用图（"
+            + "、".join(a["file"] for a in excluded_assets)
+            + "）：漫剧④无产品图/产品使用图，已排除不生成；"
+              "请回③改成人物/场景/道具或删掉该挂载")
+    return {"assets": assets, "all_assets": all_assets,
+            "other_episode_assets": other_episode_assets,
+            "other_episode_count": len(other_episode_assets),
+            "other_episode_missing_count": sum(
+                1 for a in other_episode_assets if not a["exists"]),
+            "excluded_assets": excluded_assets,
+            "warnings": _warnings,
+            "shared_assets": bool(scope),
+            "asset_home": home.relative_to(p.root).as_posix()
+            if home.is_relative_to(p.root) else str(home),
+            "current_episode": _current_episode,
+            "selected_episodes": (scope or {}).get("selected_episodes")
+            or [],
+            "episode_segment_counts": _ep_seg_counts,
+            "total_segment_count": len(parsed["segments"]),
+            "missing": missing,
             "missing_generatable": missing_generatable,
             "missing_incomplete": missing_incomplete,
             "skipped_missing": skipped_missing,
@@ -1465,20 +1666,23 @@ def assets_status(p, ep: str = "EP001") -> dict:
                 a.get("file_count", 1) for a in unreferenced),
             "character_table": {
                 "found": char_table["found"],
-                "count": ct_view["count"],
-                "source": ct_view["source"],
-                "source_label": ct_view["source_label"],
-                "parse_ok": ct_view["parse_ok"],
+                "count": ct_view.get("count") or 0,
+                "source": ct_view.get("source") or "",
+                "source_label": ct_view.get("source_label") or "",
+                "parse_ok": ct_view.get("parse_ok", True),
                 "sources": char_table["sources"],
                 "names": sorted({(v.get("name") or k)
                                   for k, v in characters.items()}),
                 **gaps},
             "character_prompts": prompt_cache,
             "ready": bool(assets) and not missing,
-            "segment_count": len(parsed["segments"]),
+            "segment_count": (_ep_seg_counts.get(_current_episode, 0)
+                              if _current_episode is not None
+                              else len(parsed["segments"])),
             "image_provider": prov, "image_model": model,
             "image_price": _media.IMAGE_PRICE.get(model, 0),
-            "image_channels": _media.image_channels()}
+            "image_channels": _media.image_channels(
+                _owner_for_assets(p))}
 
 
 def _asset_image_provider(provider: str | None = None) -> str:
@@ -1490,13 +1694,14 @@ def _asset_image_provider(provider: str | None = None) -> str:
 
 
 def _final_asset_prompt(p, ep: str, a: dict, cfg: dict,
-                        parsed: dict | None = None) -> str:
+                        parsed: dict | None = None, scope=None) -> str:
     """确认框展示 = 实际发出的最终提示词（画风硬约束已注入）。"""
     from . import styles as _styles
     _style = _styles.project_style(p, ep)
     raw = a.get("prompt_raw") or summarize_asset_prompt(
-        a, parsed, cfg, _style,
-        characters=load_character_table(p.root, ep)["characters"])[0]
+        a, parsed if parsed is not None else _scope_parsed(p, ep, scope),
+        cfg, _style,
+        characters=_scope_characters(p, ep, scope)[0])[0]
     return _styles.apply_style_to_prompt(raw, _style)
 
 
@@ -1995,7 +2200,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                     model: str | None = None,
                     prompt_overrides: dict | None = None,
                     prompt_variable_overrides: dict | None = None,
-                    character_prompts_auto: bool = True) -> dict:
+                    character_prompts_auto: bool = True,
+                    scope=None) -> dict:
     """缺图生成：产品图直接复制上传原图登记；其余 Muse 建任务 / API 生图（confirm 门禁）。
 
     API 生图产物复制归位到 设定图/<素材文件名> 并登记资产表；
@@ -2004,9 +2210,9 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     设定图/历史/；产品图仍复制上传原图，无上传但已有产品图时保留现有图。
     """
     from . import media, nodes
-    status = assets_status(p, ep)
-    cfg = p.product_drama() or {}
-    home = asset_home(p.root, ep)
+    status = assets_status(p, ep, **({"scope": scope} if scope else {}))
+    cfg = _scope_cfg(p, scope)
+    home = _scope_home(p, ep, scope)
     pool = status["assets"] if force else status["missing"]
     todo = _dedupe_assets_by_file(
         [a for a in pool if not a.get("skip_generate")
@@ -2044,9 +2250,10 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     cp_auto = None
     if character_prompts_auto and char_todo and \
             status.get("character_prompts", {}).get("status") != "fresh":
-        cp_auto = ensure_character_prompts(p, ep, suite=suite, confirm=confirm)
+        cp_auto = ensure_character_prompts(
+            p, ep, suite=suite, confirm=confirm, scope=scope)
         if cp_auto.get("status") == "generated":
-            status = assets_status(p, ep)
+            status = assets_status(p, ep, **({"scope": scope} if scope else {}))
             pool = status["assets"] if force else status["missing"]
             todo = _dedupe_assets_by_file(
                 [a for a in pool if not a.get("skip_generate")
@@ -2123,10 +2330,9 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
         _parts = a.get("prompt_parts") or {}
         if not _parts.get("fixed"):
             _raw_fb = a.get("prompt_raw") or summarize_asset_prompt(
-                a, load_segments(p.root, ep), cfg,
+                a, _scope_parsed(p, ep, scope), cfg,
                 _styles2.project_style(p, ep),
-                characters=load_character_table(
-                    p.root, ep)["characters"])[0]
+                characters=_scope_characters(p, ep, scope)[0])[0]
             _parts = _prompt_parts(a["kind"], _raw_fb,
                                    _styles2.project_style(p, ep))
         _variable = None
@@ -2142,10 +2348,10 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             summary_raw = a.get("prompt_raw") or prompt
         else:
             if _variable == (_parts.get("system_variable") or ""):
-                _clear_manual_prompt(p, ep, a["file"])
+                _clear_manual_prompt(p, ep, a["file"], scope)
                 a = {**a, "prompt_manual_locked": False}
             elif _variable:
-                _set_manual_prompt(p, ep, a["file"], _variable)
+                _set_manual_prompt(p, ep, a["file"], _variable, scope)
                 a = {**a, "prompt_manual_locked": True,
                      "prompt_variable": _variable}
             prompt = _assemble_asset_prompt(_parts.get("fixed") or "",
@@ -2176,7 +2382,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                      and r.get("status") == "muse_task"), "")
                 _first_in_list = any(
                     x.get("file") == gen_ref["file"]
-                    for x in status["assets"])
+                    for x in _status_all_assets(status))
                 if suite == "muse" and _first_task:
                     refs = [{"path": gen_ref["path"],
                              "role": "reference_image",
@@ -2206,7 +2412,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                                          "Muse ¥0 通道"})
                 continue
         if suite == "muse":
-            out = nodes.generate(p, ep=ep, suite="muse", kind="image",
+            _muse_ep = (scope or {}).get("muse_ep") or ep
+            out = nodes.generate(p, ep=_muse_ep, suite="muse", kind="image",
                                  mode="image_to_image" if refs else "text_to_image",
                                  prompt=prompt, node_type="asset",
                                  node_id=Path(a["file"]).stem, label=a["name"],
@@ -2228,12 +2435,12 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
             if a.get("_blocked_by_task"):
                 # 后套等首套回写落盘后再认领，巡检不乱序无参考生成
                 task["blocked_by"] = a["_blocked_by_task"]
-            nodes._save_task(p, ep, task)
+            nodes._save_task(p, _muse_ep, task)
             _record_asset_prompt(
                 p, ep, a["file"], prompt, pending=True,
                 summary_raw=summary_raw or prompt,
                 image_mtime=(home / a["file"]).stat().st_mtime
-                if (home / a["file"]).is_file() else 0)
+                if (home / a["file"]).is_file() else 0, scope=scope)
             results.append({**a, "status": "muse_task",
                             "task_id": task["task_id"],
                             "submitted_prompt": prompt,
@@ -2247,7 +2454,8 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 # prompt 已是双框拼接全文（含画风硬约束头），
                 # 直接提交与确认框预览逐字一致，不再二次注入
                 res = media.run_image(prompt,
-                                      pid=p.root.name, ep=ep,
+                                      pid=p.root.name,
+                                      ep=(scope or {}).get("ledger_ep") or ep,
                                       provider=provider, image_model=model,
                                       aspect_ratio=(_character_aspect(
                                           _styles.project_style(p, ep),
@@ -2308,13 +2516,14 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
                 if a["kind"] == "character" else "")
             _record_asset_prompt(p, ep, a["file"], prompt,
                                  summary_raw=summary_raw or prompt,
-                                 image_mtime=dst.stat().st_mtime)
+                                 image_mtime=dst.stat().st_mtime, scope=scope)
             results.append({**a, "status": "generated", "job": res,
                             "asset": entry, "submitted_prompt": prompt})
     out = {"suite": suite, "character_prompts_auto": cp_auto,
            "provider": provider if suite != "muse" else "muse",
            "model": model if suite != "muse" else "", "results": results,
-           "remaining_missing": [a["file"] for a in assets_status(p, ep)["missing"]]}
+           "remaining_missing": [a["file"] for a in
+                                 assets_status(p, ep, **({"scope": scope} if scope else {}))["missing"]]}
     if stopped:
         out["stopped"] = stopped
     return out
@@ -2363,18 +2572,19 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                  provider: str | None = None, model: str | None = None,
                  aspect: str = "", reference_path: str = "",
                  preview: bool = False,
-                 allow_incomplete: bool = False) -> dict:
+                 allow_incomplete: bool = False, scope=None) -> dict:
     """节点页④独立传提示词生成设定图：落 设定图/<素材ID> 并登记资产表，
     与工作室④同源。产品图复制上传原图不重画；Muse 建任务 ¥0；
     API 需 confirm，preview 只估价不生成。"""
     from . import media, nodes
     if kind not in _ASSET_KINDS:
         raise ValueError(f"未知设定图类别: {kind}（可用: {', '.join(_ASSET_KINDS)}）")
+    _check_kind_allowed(kind, scope)
     name = str(name or "").strip()
     if not name:
         raise ValueError("设定图名称不能为空")
     fname = _safe_asset_file(file_id, name)
-    home = asset_home(p.root, ep)
+    home = _scope_home(p, ep, scope)
     home.mkdir(parents=True, exist_ok=True)
     dst = home / fname
     category = _KIND_CATEGORY[kind]
@@ -2397,12 +2607,12 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     # （场景空镜/人物外貌），不要只按文件名套模板生成错图
     prompt_note = ""
     from . import pd_looks as _looks
-    characters = load_character_table(p.root, ep)["characters"]
+    characters = _scope_characters(p, ep, scope)[0]
     hit = {"file": fname, "name": name, "kind": kind}
     if kind == "character":
         # 单张生成造型资产：从清单展开命中（含造型/角色），提示词与
         # 保脸参考都按本套造型走，不再套默认第一套
-        parsed0 = load_segments(p.root, ep)
+        parsed0 = _scope_parsed(p, ep, scope)
         for x in extract_assets(parsed0):
             if x["kind"] != "character":
                 continue
@@ -2410,13 +2620,13 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                 if ex["file"] == fname:
                     hit = ex
     if not str(prompt or "").strip():
-        parsed = load_segments(p.root, ep)
+        parsed = _scope_parsed(p, ep, scope)
         if hit["file"] != fname or "asset_role" not in hit:
             hit = next((x for x in extract_assets(parsed)
                         if x["file"] == fname), hit)
         from . import styles as _styles3
         prompt, prompt_note = summarize_asset_prompt(
-            hit, parsed, p.product_drama() or {},
+            hit, parsed, _scope_cfg(p, scope),
             _styles3.project_style(p, ep), characters=characters)
     # 双框单张：prompt_variable=差异框内容，后端按固定框+差异框
     # (+修改意见) 拼接，预览=提交逐字一致；改过差异手动锁定
@@ -2428,8 +2638,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     _pending_lock = None
     _cur_asset = None
     try:
-        _cur_asset = next((x for x in assets_status(p, ep)["assets"]
-                           if x["file"] == fname), None)
+        _cur_asset = next((x for x in _status_all_assets(
+            assets_status(p, ep, **({"scope": scope} if scope else {}))) if x["file"] == fname), None)
     except Exception:  # noqa: BLE001 状态读不出走总结兜底
         _cur_asset = None
     if prompt_variable is not None or (
@@ -2439,7 +2649,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         if not _parts.get("fixed"):
             _parts = _prompt_parts(
                 kind, prompt, _styles5.project_style(p, ep),
-                _load_manual_prompts(p.root, ep).get(fname))
+                _load_manual_prompts(p.root, ep, scope).get(fname))
         _variable = None
         if prompt_variable is not None:
             _variable = str(prompt_variable or "").strip()
@@ -2480,7 +2690,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         elif cur and cur.get("prompt_raw"):
             summary_raw = cur["prompt_raw"]
         else:
-            parsed_s = load_segments(p.root, ep)
+            parsed_s = _scope_parsed(p, ep, scope)
             hit_s = hit
             for x in extract_assets(parsed_s):
                 cands = (_looks.expand_character_asset(x, characters)
@@ -2490,9 +2700,9 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                         hit_s = ex
             from . import styles as _styles4
             summary_raw = _current_asset_raw(
-                hit_s, parsed_s, p.product_drama() or {},
+                hit_s, parsed_s, _scope_cfg(p, scope),
                 _styles4.project_style(p, ep), characters,
-                character_prompt_cache(p, ep))[0] or prompt
+                character_prompt_cache(p, ep, scope))[0] or prompt
     except Exception:  # noqa: BLE001 指纹总结失败退回生成提示词
         summary_raw = _dual_summary if _dual_summary is not None else prompt
     refs = []
@@ -2520,7 +2730,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         elif gen_ref:
             _first_in_list = any(
                 x.get("file") == gen_ref["file"]
-                for x in assets_status(p, ep)["assets"])
+                for x in _status_all_assets(
+                    assets_status(p, ep, **({"scope": scope} if scope else {}))))
             if _first_in_list and not preview:
                 raise ValueError(
                     f"保脸参考图 {gen_ref['file']} 还没生成：后套造型"
@@ -2554,8 +2765,9 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
               "aspect_ratio": aspect or None, "target_file": fname,
               "asset_kind": kind,
               **({"style_already_applied": True} if _assembled else {})}
+    _muse_ep = (scope or {}).get("muse_ep") or ep
     if preview:
-        out = nodes.generate(p, ep=ep, suite=suite, kind="image", mode=mode,
+        out = nodes.generate(p, ep=_muse_ep, suite=suite, kind="image", mode=mode,
                              prompt=prompt, node_type="asset",
                              node_id=Path(fname).stem, label=name, params=params,
                              references=refs, category=category, name=name,
@@ -2576,12 +2788,12 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     if _pending_lock is not None:
         _var_lock, _sys_var = _pending_lock
         if _var_lock == _sys_var:
-            _clear_manual_prompt(p, ep, fname)
+            _clear_manual_prompt(p, ep, fname, scope)
         elif _var_lock:
-            _set_manual_prompt(p, ep, fname, _var_lock)
+            _set_manual_prompt(p, ep, fname, _var_lock, scope)
     if suite == "muse":
         _backup_asset_file(home, fname)
-        out = nodes.generate(p, ep=ep, suite="muse", kind="image", mode=mode,
+        out = nodes.generate(p, ep=_muse_ep, suite="muse", kind="image", mode=mode,
                              prompt=prompt, node_type="asset",
                              node_id=Path(fname).stem, label=name, params=params,
                              references=refs, category=category, name=name,
@@ -2594,10 +2806,11 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         # 巡检真正回写新图（内容变化）才转 awaiting_confirm
         task["baseline"] = nodes._target_baseline(
             p, task["target"]["path"])
-        nodes._save_task(p, ep, task)
+        nodes._save_task(p, _muse_ep, task)
         _record_asset_prompt(
             p, ep, fname, prompt, pending=True, summary_raw=summary_raw,
-            image_mtime=dst.stat().st_mtime if dst.is_file() else 0)
+            image_mtime=dst.stat().st_mtime if dst.is_file() else 0,
+            scope=scope)
         return {"suite": "muse", "status": "muse_task", "file": fname,
                 "task_id": task["task_id"], "task": task,
                 "submitted_prompt": prompt,
@@ -2611,7 +2824,8 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
         res = media.run_image(
             prompt if _assembled else _styles.apply_style_to_prompt(
                 prompt, _styles.project_style(p, ep)),
-                          pid=p.root.name, ep=ep,
+                          pid=p.root.name,
+                          ep=(scope or {}).get("ledger_ep") or ep,
                               aspect_ratio=(aspect if aspect and aspect != "3:2"
                                             else _character_aspect(
                                                 _styles.project_style(p, ep),
@@ -2640,7 +2854,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
                                  slot=(hit.get("asset_role") or "sheet")
                                  if kind == "character" else "")
     _record_asset_prompt(p, ep, fname, prompt, summary_raw=summary_raw,
-                         image_mtime=dst.stat().st_mtime)
+                         image_mtime=dst.stat().st_mtime, scope=scope)
     return {"suite": "api", "status": "generated", "file": fname,
             "path": dst.relative_to(p.root).as_posix(), "job": res,
             "asset": entry, "submitted_prompt": prompt,
@@ -2650,21 +2864,24 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
 
 
 def redownload_asset(p, ep: str = "EP001", *, kind: str, name: str,
-                     file_id: str = "") -> dict:
+                     file_id: str = "", scope=None) -> dict:
     """重新下载已生成但下载失败的设定图：按 media_jobs 保存的
     URL 下载落位登记，零生成调用、不重复扣费（URL 约24h有效）。"""
     from . import media, nodes
     if kind not in _ASSET_KINDS:
         raise ValueError(f"未知设定图类别: {kind}")
+    _check_kind_allowed(kind, scope)
     fname = _safe_asset_file(file_id, name)
     stem = Path(fname).stem
-    failed = media.latest_download_failed(p.root.name, ep)
+    failed = {}
+    for _lep in ((scope or {}).get("ledger_eps") or [ep]):
+        failed.update(media.latest_download_failed(p.root.name, _lep))
     job = failed.get(stem)
     if not job:
         raise ValueError(f"{fname} 没有已生成待下载的记录（可能已下载"
                          "成功或URL已过期）；如需新图再重新生成")
     res = media.redownload_image_job(job["id"])
-    home = asset_home(p.root, ep)
+    home = _scope_home(p, ep, scope)
     home.mkdir(parents=True, exist_ok=True)
     dst = home / fname
     src = Path(res["output_path"])
@@ -2676,11 +2893,11 @@ def redownload_asset(p, ep: str = "EP001", *, kind: str, name: str,
         version=_next_asset_version(p, _KIND_CATEGORY[kind], name),
         source="api")
     try:
-        cur = next((x for x in assets_status(p, ep)["assets"]
-                    if x["file"] == fname), None)
+        cur = next((x for x in _status_all_assets(
+            assets_status(p, ep, **({"scope": scope} if scope else {}))) if x["file"] == fname), None)
         if cur:
             _record_asset_prompt(p, ep, fname, cur.get("prompt_raw") or "",
-                                 image_mtime=dst.stat().st_mtime)
+                                 image_mtime=dst.stat().st_mtime, scope=scope)
     except Exception:  # noqa: BLE001 指纹失败不阻断落位
         pass
     return {"status": "redownloaded", "file": fname,
@@ -2690,7 +2907,7 @@ def redownload_asset(p, ep: str = "EP001", *, kind: str, name: str,
 
 
 def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
-                        name: str, file_id: str = "") -> dict:
+                        name: str, file_id: str = "", scope=None) -> dict:
     """④上传/替换设定图：任意文件名都按③资产名落盘对应。
 
     file_id 是提示词里的资产文件名，用户选的图片叫什么都行，
@@ -2700,6 +2917,7 @@ def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
     from . import nodes
     if kind not in _ASSET_KINDS:
         raise ValueError(f"未知设定图类别: {kind}")
+    _check_kind_allowed(kind, scope)
     if Path(filename or "").suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
         raise ValueError(f"不支持的图片格式: {filename}")
     if len(data) > 30 * 1024 * 1024:
@@ -2707,7 +2925,7 @@ def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
     name = str(name or "").strip() or Path(filename).stem
     stem = Path(_safe_asset_file(file_id or filename, name)).stem
     fname = stem + Path(filename).suffix.lower()
-    home = asset_home(p.root, ep)
+    home = _scope_home(p, ep, scope)
     home.mkdir(parents=True, exist_ok=True)
     for ext in _IMG_EXTS:
         old = home / (stem + ext)
@@ -2723,11 +2941,11 @@ def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
                                  source="upload", locked=(kind == "product"))
     # 用户上传图视为按当前造型确认，记录当前提示词指纹消过期标记
     try:
-        cur = next((x for x in assets_status(p, ep)["assets"]
-                    if x["file"] == fname), None)
+        cur = next((x for x in _status_all_assets(
+            assets_status(p, ep, **({"scope": scope} if scope else {}))) if x["file"] == fname), None)
         if cur:
             _record_asset_prompt(p, ep, fname, cur.get("prompt_raw") or "",
-                                 image_mtime=dst.stat().st_mtime)
+                                 image_mtime=dst.stat().st_mtime, scope=scope)
     except Exception:  # noqa: BLE001 指纹失败不阻断上传
         pass
     return {"status": "uploaded", "file": fname,
@@ -2736,7 +2954,7 @@ def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
 
 def pick_asset_from_library(p, ep: str, *, kind: str, name: str,
                             file_id: str = "",
-                            source_path: str = "") -> dict:
+                            source_path: str = "", scope=None) -> dict:
     """④从素材库选择：把本项目素材库图片用作该设定图。
 
     等同上传替换：复制落盘为资产文件（扩展名按源图）、旧图备份
@@ -2748,7 +2966,8 @@ def pick_asset_from_library(p, ep: str, *, kind: str, name: str,
     if src.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
         raise ValueError(f"素材不是图片: {source_path}")
     out = upload_custom_asset(p, ep, src.read_bytes(), src.name,
-                              kind=kind, name=name, file_id=file_id)
+                              kind=kind, name=name, file_id=file_id,
+                              scope=scope)
     return {**out, "status": "picked_from_library",
             "source_path": src.relative_to(p.root).as_posix()}
 

@@ -35,6 +35,14 @@ const ensureSegGridStyle = () => {
   document.head.appendChild(st);
 };
 const segJobUnknown = s => s.job && s.job.charge_state === 'unknown';
+/* ⑤接口口径：商品默认 /product-drama?ep=EP001；漫剧⑤传
+   scope._segApiOpts={base:'/manju',qs:'?episode=1'}，段卡/选版/
+   恢复/解除/挂载/轮询/批量下载共用，商品行为零变化。 */
+const segApiBase = scope => (scope && scope._segApiOpts && scope._segApiOpts.base) || '/product-drama';
+const segApiQs = scope => (scope && scope._segApiOpts && scope._segApiOpts.qs) ||
+  ('?ep=' + encodeURIComponent((scope && scope._segEp) || 'EP001'));
+const segApiUrl = (scope, path) => '/api/projects/' + encodeURIComponent(PID) +
+  segApiBase(scope) + path + segApiQs(scope);
 /* 恢复下载只在真需要时出现，与后端 recover-provider 口径对齐：
    最新 job 已成功下载选定时不显示（点了也只会 400 或重复登记）；
    失败/取消/状态不明且有平台任务号、或更早失败任务留有
@@ -287,9 +295,7 @@ const segSelectVersion = async (scope, s, version) => {
     String(b.dataset.nodeSegSel || '').split('|')[1]) === version);
   if (clicked) clicked.textContent = '选定中…';
   try {
-    await api('/api/projects/' + encodeURIComponent(PID) +
-      '/product-drama/segments/' + s.index + '/select?ep=' +
-      encodeURIComponent((scope && scope._segEp) || 'EP001'),
+    await api(segApiUrl(scope, '/segments/' + s.index + '/select'),
       { method: 'POST', body: JSON.stringify({ version }) });
     s.selected = version;
     segSyncCard(scope, s);
@@ -320,6 +326,7 @@ const segBatchText = d => {
 const segRegenForm = async (seg, opts) => {
   const o = opts || {};
   const mounts = (seg.uploads || []).map(u => '图' + u.n + ' ' + u.name).join('、');
+  const tf = seg.tail_frame || {};
   const hist = (seg.prompt_history || []).length;
   /* 段头/分镜时长一致性：确认框实时算编辑后分镜最大结束秒，
      超段头硬拦不扣费；左下「同步段头到分镜秒数」保存提示词
@@ -373,6 +380,12 @@ const segRegenForm = async (seg, opts) => {
         : seg.duplicate_body ? [{ label: '提示', value:
         '⛔ 本段正文与其它段完全重复（疑似复制凑时长），生成会被拦截；回③删段或重写指定段' }] : []),
       { label: '挂载素材', value: mounts ? mounts + '（不变）' : '无（不变）' },
+      ...(tf.continuous ? [{ label: '首帧衔接', value: tf.available
+        ? '段' + tf.prev_index + '选定版尾帧作首帧（同场连续）'
+        : '⏳ 等待段' + tf.prev_index + '选定版尾帧，生成会被拦截不扣费' }] : []),
+      ...((seg.stale_refs || []).length ? [{ label: '提示', value:
+        '设定图已更新（' + seg.stale_refs.join('、') +
+        '），本次生成用新图' }] : []),
       ...(o.extraWarn ? [{ label: '提示', value: String(o.extraWarn).replace(/^\s*[·⚠]\s*/, '') }] : []),
     ];
   };
@@ -390,7 +403,7 @@ const segRegenForm = async (seg, opts) => {
         type: 'textarea', value: o.instruction || '',
         placeholder: '如：镜头再慢一点 / 不要有人物 / 招牌文字保持清晰\n留空 = 只按上面提示词生成',
         hint: '意见作为最高优先级硬约束拼在生成提示词顶部，Muse 队列卡上可核对' }],
-    extraAction: { label: '同步段头到分镜秒数', onClick: async h => {
+    extraAction: o.syncDurations === false ? undefined : { label: '同步段头到分镜秒数', onClick: async h => {
       const v = h.collect();
       const shot = shotMaxOf(v.prompt);
       const header = headerSeconds();
@@ -426,13 +439,16 @@ const segRegenForm = async (seg, opts) => {
       if (header != null && shot > header + 0.5)
         return '⛔ 分镜最大结束' + shot + 's 超段头' + header +
           's：按段头提交会压缩/丢弃后半分镜，已拦截不扣费。' +
-          '点左下「同步段头到分镜秒数」同步后核对新费用再确认，或改短分镜到' +
-          header + 's 内。';
+          (o.syncDurations === false
+            ? '改短分镜到' + header + 's 内，或回③调整段时长后再生成。'
+            : '点左下「同步段头到分镜秒数」同步后核对新费用再确认，或改短分镜到' +
+              header + 's 内。');
       const mm = seg.duration_mismatch;
       if (syncedSeconds == null && mm && mm.blocking &&
           (mm.kinds || []).includes('span'))
         return '⛔ ' + mm.message +
-          '（点左下「同步段头到分镜秒数」可重排起止）';
+          (o.syncDurations === false ? '（回③调整段头/分镜后再生成）'
+            : '（点左下「同步段头到分镜秒数」可重排起止）');
       return '';
     } });
   if (!v) return null;
@@ -640,8 +656,7 @@ const segPollIfRunning = (data, refresh, fetchFresh, scope, ep) => {
 const segStartPoll = scope => {
   if (!scope) return;
   const ep = scope._segEp || 'EP001';
-  const fetchFresh = () => api('/api/projects/' + encodeURIComponent(PID) +
-    '/product-drama/segments?ep=' + encodeURIComponent(ep));
+  const fetchFresh = () => api(segApiUrl(scope, '/segments'));
   const refresh = scope._segRefresh || (() => {});
   fetchFresh().then(fresh => {
     const needsRefresh = segPatchInPlace(fresh, scope, ep, refresh);
@@ -666,6 +681,22 @@ const segMarkRunning = (scope, s, phase) => {
   }
   segRefreshCounts(scope);
   segStartPoll(scope);
+};
+/* 尾帧衔接/设定图更新标注（漫剧⑤；商品段无 tail_frame 不显示） */
+const segTailHtml = s => {
+  const tf = s.tail_frame || {};
+  let html = '';
+  if (tf.continuous && tf.available)
+    html += '<div style="font-size:12px;color:#8ab4ff">🎞 首帧：段' +
+      tf.prev_index + '选定版尾帧衔接（同场连续）</div>';
+  else if (tf.waiting)
+    html += '<div style="font-size:12px;color:#e8c476">⏳ 尾帧等待：与段' +
+      tf.prev_index + '同场连续，先生成上一段并选定版（抽尾帧作本段首帧），' +
+      '再生成本段；不进生成缺失口径</div>';
+  if ((s.stale_refs || []).length)
+    html += '<div style="font-size:12px;color:#e8c476">⚠ 设定图已更新（' +
+      esc(s.stale_refs.join('、')) + '），选定版成片是旧图版本，需要时单段重新生成</div>';
+  return html;
 };
 const segMissingHtml = (s, btnHtml) => {
   const mountWarn = (s.mount_missing || []).length
@@ -805,9 +836,8 @@ const bindSegToolbar = scope => {
         }
         optBtn.disabled = true;
         try {
-          const r = await api('/api/projects/' + encodeURIComponent(PID) +
-            '/product-drama/segments/' + idx + '/mount-optional?ep=' +
-            encodeURIComponent(scope._segEp || 'EP001'),
+          const r = await api(segApiUrl(scope,
+            '/segments/' + idx + '/mount-optional'),
             { method: 'PUT', body: JSON.stringify({ file, optional: opt === '1' }) });
           notify(r.note || file);
           if (scope._segRefresh) await scope._segRefresh();
@@ -833,9 +863,8 @@ const bindSegToolbar = scope => {
           message: '段' + idx + ' 只查询已提交的平台任务（不重新提交、不扣费）：已完成则下载登记新版本，失败则触发平台退款，查不到（404）可能是平台抖动或任务不属于当前账户，可稍后再查。' }))) return;
         recBtn.disabled = true;
         try {
-          const r = await api('/api/projects/' + encodeURIComponent(PID) +
-            '/product-drama/segments/' + idx + '/recover-provider?ep=' +
-            encodeURIComponent(scope._segEp || 'EP001'),
+          const r = await api(segApiUrl(scope,
+            '/segments/' + idx + '/recover-provider'),
             { method: 'POST', body: '{}' });
           notify('段' + idx + ' 已开始恢复查询（job ' + r.id + '），段卡自动更新，不要重复点');
           segMarkRunning(scope, findSeg(idx), 'recovering');
@@ -851,9 +880,8 @@ const bindSegToolbar = scope => {
           message: '段' + idx + ' 上次提交状态不明。解除前请确认已去平台核对：任务是否完成、积分是否已扣/已退。解除后不会自动生成，再点生成会重新扣费。' }))) return;
         resBtn.disabled = true;
         try {
-          await api('/api/projects/' + encodeURIComponent(PID) +
-            '/product-drama/segments/' + idx + '/resolve-unknown?ep=' +
-            encodeURIComponent(scope._segEp || 'EP001'),
+          await api(segApiUrl(scope,
+            '/segments/' + idx + '/resolve-unknown'),
             { method: 'POST', body: JSON.stringify({ confirm_checked: true }) });
           const seg = findSeg(idx);
           if (seg) {
@@ -873,7 +901,7 @@ const bindSegToolbar = scope => {
 };
 /* 批量下载选定版段视频 zip：文件名按段序补零，解压后按名称排序即播放顺序。
    无选定版明确提示先选版；部分缺段先弹窗说明只打包已选定的。下载不计费。 */
-const downloadSelectedSegs = async (segments, ep) => {
+const downloadSelectedSegs = async (segments, ep, apiOpts) => {
   const sel = segments.filter(s => s.versions.some(v => v.version === s.selected));
   const missing = segments.filter(s => !s.versions.some(v => v.version === s.selected))
     .map(s => s.index);
@@ -892,5 +920,7 @@ const downloadSelectedSegs = async (segments, ep) => {
     if (!ok) return;
   }
   window.location.href = '/api/projects/' + encodeURIComponent(PID) +
-    '/product-drama/segments/download-zip?ep=' + encodeURIComponent(ep);
+    ((apiOpts && apiOpts.base) || '/product-drama') +
+    '/segments/download-zip' +
+    ((apiOpts && apiOpts.qs) || ('?ep=' + encodeURIComponent(ep)));
 };

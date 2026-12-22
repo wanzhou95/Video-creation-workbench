@@ -62,6 +62,24 @@ def episode_slice(p, episode: int) -> dict:
                   if e.get("episode") == int(episode)), None)
     if saved is None:
         raise ValueError(f"分集清单里没有第 {episode} 集")
+    if plan.get("source_version"):
+        # 版本化规划（增量新集/修改重映射）：按规划行范围切原文，
+        # 不用整剧重算覆盖增量集号；原文与当前版不一致才报错。
+        from . import manju_source as _msrc
+        state = _msrc.ensure_history(p)
+        if int(plan["source_version"]) != state["current_version"]:
+            raise ValueError("原文与分集规划对不上（原文改过未更新规划）："
+                             "先回①保存新版原文完成增量识别，再生成②")
+        start = int(saved.get("start_line") or 0)
+        end = int(saved.get("end_line") or 0)
+        lines = text.splitlines()
+        slice_text = "\n".join(lines[start - 1:end]) \
+            if 1 <= start <= end else ""
+        if not slice_text.strip():
+            raise ValueError(
+                f"第 {episode} 集原文已被删除/回滚移除（集号与产物保留）："
+                "先回①查看版本历史，恢复原文或改勾其它集")
+        return {**saved, "slice_text": slice_text}
     fresh = plan_episodes(text)
     cur = next((e for e in fresh["episodes"]
                 if e.get("episode") == int(episode)), None)

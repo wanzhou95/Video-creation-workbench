@@ -73,6 +73,9 @@ def test_explicit_provider_still_honored():
 def test_missing_ark_key_errors_not_silent_minimax(proj, monkeypatch):
     monkeypatch.setattr(settings, "image_provider", "volcengine")
     monkeypatch.setattr(settings, "volcengine_image_configured", False)
+    # 真 key 必须一并清空：只关 configured 标志曾真发 Ark（欠费未扣费）；
+    # conftest 网络哨兵兜底，触网即 AssertionError 而非计费请求
+    monkeypatch.setattr(settings, "ark_api_key", "")
     with pytest.raises(media.MediaError, match="ARK_API_KEY"):
         media.run_image("一只猫", pid="demo")  # 未指定 provider
     with pytest.raises(media.MediaError, match="未知生图供应商"):

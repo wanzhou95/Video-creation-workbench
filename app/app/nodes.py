@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import media
+from . import key_pool, media
 from .config import settings
 from . import styles
 from .project import Project, parse_scene_registry, scene_registry_brief
@@ -333,7 +333,8 @@ def aggregate(p: Project, ep: str = "EP001") -> dict:
             "characters": list_characters(p),
             "style": styles.style_payload(p, ep),
             "manju_checklist": MANJU_CHECKLIST,
-            "capabilities": media.capabilities(),
+            "capabilities": media.capabilities(
+                key_pool.account_for_pid(p.root.name)),
             "fragments": NODE_TEMPLATE_FRAGMENTS}
 
 
@@ -1118,7 +1119,7 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
              params: dict | None = None, references: list[dict] | None = None,
              fragments: list[str] | None = None, confirm: bool = False,
              category: str = "character", name: str = "", character: str = "", look: str = "",
-             preview: bool = False, slot: str = "") -> dict:
+             preview: bool = False, slot: str = "", unit_dir=None) -> dict:
     """节点生成统一入口（第二期）：image/video/voice/text × api/muse，preview 不计费。
 
     params: provider/model 覆盖、duration/ratio/resolution、first_frame/last_frame、
@@ -1187,7 +1188,8 @@ def generate(p: Project, *, ep: str, suite: str | None, kind: str, mode: str, pr
         return _create_muse_task(p, ep=ep, kind=kind, mode=mode, prompt=prompt,
                                  node_type=node_type, node_id=node_id, label=label,
                                  params=params, references=references or [],
-                                 category=category, name=name, character=character, look=look, slot=slot)
+                                 category=category, name=name, character=character, look=look, slot=slot,
+                                 unit_dir=unit_dir)
     if not confirm:
         raise NodeError("A 套生成需 confirm=true（计费闸门）；先 preview 看估价")
     if kind == "image":
@@ -1292,7 +1294,9 @@ def _preview(p: Project, *, ep, suite, kind, mode, prompt, node_id, params, refe
 
 def _run_text(prompt: str, params: dict, p=None, ep: str = "EP001") -> str:
     from .llm import LLMClient
-    client = LLMClient.from_settings(settings, params.get("model"))
+    client = LLMClient.from_settings(
+        settings, params.get("model"),
+        account=p.owner() if p is not None else None)
     if p is not None:
         client.cost_context = (p.root.name, ep, "node-text")
     return client.chat([{"role": "user", "content": prompt}], []).text

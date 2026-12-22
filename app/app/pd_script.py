@@ -1927,7 +1927,7 @@ def generate_character_table(p, ep: str = "EP001", *, suite: str | None = None,
     if client is None:
         from .config import settings
         from .llm import LLMClient
-        client = LLMClient.from_settings(settings)
+        client = LLMClient.from_settings(settings, account=p.owner())
     material = []
     for fname, f in docs:
         material.append(f"# {fname}\n"

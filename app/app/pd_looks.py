@@ -390,7 +390,7 @@ def assign_look_segments(assets: list[dict], segments: list[dict],
 
 def resolve_segment_refs(seg: dict, *, home: Path, project_root: Path,
                          characters: dict | None, asset_kind_fn,
-                         max_refs: int) -> dict:
+                         max_refs: int, extra_homes=()) -> dict:
     """段上传清单 → 实际传入参考图：人物换成对应造型一张人物图。
 
     返回 refs（按原清单位置排序、带新图号）、missing、dropped
@@ -461,6 +461,21 @@ def resolve_segment_refs(seg: dict, *, home: Path, project_root: Path,
         if not f.is_file() and home.is_dir():
             for ext in (".png", ".jpg", ".jpeg", ".webp"):
                 cand = home / (f.stem + ext)
+                if cand.is_file():
+                    f = cand
+                    break
+        if not f.is_file():
+            # 广告单元产品原图等额外挂载目录（scope extra_homes）：
+            # 同名同口径解析，商品/正剧默认空零变化
+            for eh in extra_homes or ():
+                eh = Path(eh)
+                cand = eh / Path(str(r["file"])).name
+                if not cand.is_file() and eh.is_dir():
+                    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                        c2 = eh / (cand.stem + ext)
+                        if c2.is_file():
+                            cand = c2
+                            break
                 if cand.is_file():
                     f = cand
                     break

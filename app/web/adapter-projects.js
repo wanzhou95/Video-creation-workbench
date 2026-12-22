@@ -72,7 +72,7 @@ function _projectCardHTML(p, isLast) {
     <div style="display:flex;align-items:center;gap:10px">
       <div style="width:36px;height:36px;background:rgba(110,240,194,.12);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:16px">📽️</div>
       <div style="flex:1;min-width:0">
-        <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${lastTag}</div>
+        <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${_seasonTag(p)} ${lastTag}</div>
         <div class="muted" style="font-size:11px;margin-top:3px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${(p.seconds || p.target_seconds) ? (p.seconds || p.target_seconds) + 's' : '未设时长'} · ${esc(p.episode || 'EP001')}</div>
         ${p.note ? `<div class="muted" style="font-size:11px;margin-top:3px;opacity:.85">📝 ${esc(p.note)}</div>` : ''}
       </div>
@@ -111,6 +111,26 @@ function studioOfForm(form) {
 const isLegacyManjuForm = form => /二维动态漫|国漫二次元|Q版|Q 版|动态漫|motion_comic|2d_dynamic_comic|guoman|comic|anime/.test(String(form || ''));
 window.__isLegacyManjuForm = isLegacyManjuForm;
 const STUDIO_LABEL = { minsu: '🏠 民宿工作室', manju: '🎭 漫剧工作室', product: '🛒 商品短剧工作室' };
+/** 第二季标签：第N季·关联自 名称（ID）（后端 season_label 优先，旧缓存按 manju_drama 推导）。 */
+function _seasonLabel(p) {
+  if (!p) return '';
+  if (p.season_label) return p.season_label;
+  const m = p.manju_drama || {}, src = m.season_source || {};
+  if (!src.project_id) return '';
+  return '第' + (m.season || 2) + '季·关联自 ' + (src.title || src.project_id) + '（' + src.project_id + '）';
+}
+function _seasonTag(p) {
+  const t = _seasonLabel(p);
+  return t ? `<span style="background:rgba(255,208,138,.14);color:#ffd08a;padding:2px 8px;border-radius:4px;font-size:11px">🎬 ${esc(t)}</span>` : '';
+}
+/** 删除原项目影响文案（关联季清单；继承副本独立，删原不影响已继承资产）。 */
+function _seasonDeleteImpact(children) {
+  if (!children || !children.length) return '';
+  const names = children.map(c => '第' + (c.season || '?') + '季 ' + (c.title || c.id) + '（' + c.id + '）').join('、');
+  return '⚠️ 已有 ' + children.length + ' 个关联季项目：' + names +
+    '。继承时已复制人物表/设定图/画风等资产到各季项目，副本独立演进，' +
+    '删除原项目不影响已继承资产，各季项目仍可继续制作；只是之后不能再从原项目新建关联季。';
+}
 window.__studioOfForm__ = studioOfForm;
 
 /** 首页输入框 → 保存卖点到 输入/卖点.md（真实落盘，不再是内存里的假项目）。 */
@@ -183,7 +203,7 @@ async function _paintProjects() {
       <div style="display:flex;align-items:center;gap:12px">
         <div style="width:40px;height:40px;background:rgba(110,240,194,.12);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px">📽️</div>
         <div style="flex:1;min-width:0">
-          <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${ownerTag}</div>
+          <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:8px">${esc(p.title || p.id)} ${formTag} ${_seasonTag(p)} ${ownerTag}</div>
           <div class="muted" style="font-size:11px;margin-top:2px">${esc(p.id)} · ${esc(p.aspect || '9:16')} · ${(p.seconds || p.target_seconds) ? (p.seconds || p.target_seconds) + 's' : '未设时长'} · ${esc(p.episode || 'EP001')} · ${p.shot_count || 0} 镜</div>
         </div>
       </div>
@@ -241,10 +261,20 @@ async function _paintProjects() {
   wrap.querySelectorAll('[data-del]').forEach(btn => btn.onclick = async () => {
     const p = list.find(x => x.id === btn.dataset.del);
     if (!p) return;
+    // 删除前明示关联季影响：先查后端关联清单，失败按列表本地推导
+    let _impact = '';
+    try {
+      const links = await api('/api/projects/' + encodeURIComponent(p.id) + '/manju/season-links');
+      _impact = (links && links.delete_impact) || _seasonDeleteImpact(links && links.linked_seasons);
+    } catch (e) {
+      _impact = _seasonDeleteImpact(list.filter(x => x.manju_drama && x.manju_drama.season_source &&
+        x.manju_drama.season_source.project_id === p.id)
+        .map(x => ({ id: x.id, title: x.title, season: x.manju_drama.season })));
+    }
     const v = await appForm({ title: '删除项目', icon: '🗑️', okText: '移入回收站',
-      sub: `${p.title || p.id}（${p.id}）— 软删除进回收站，可恢复，不会直接删文件`,
+      sub: `${p.title || p.id}（${p.id}）— 软删除进回收站，可恢复，不会直接删文件` + (_impact ? '\n' + _impact : ''),
       fields: [{ key: 'confirm_id', label: `输入项目 ID「${p.id}」确认删除`,
-                 placeholder: p.id, hint: '删除后可在本页下方「项目回收站」恢复或彻底删除' }],
+                 placeholder: p.id, hint: '删除后可在本页下方「项目回收站」恢复或彻底删除' + (_impact ? '；' + _impact : '') }],
       validate: x => x.confirm_id === p.id ? '' : '输入的 ID 与项目 ID 不一致，未删除' });
     if (!v) return;
     if (PID === p.id && !(await _confirmLeavePdDocEdit(null, '删除项目'))) return;
@@ -314,8 +344,15 @@ async function _paintProjectTrash() {
   box.querySelectorAll('[data-purge]').forEach(btn => btn.onclick = async () => {
     const t = items.find(x => x.trash_id === btn.dataset.purge);
     if (!t) return;
+    let _pImpact = '';
+    try {
+      const _all = (await api('/api/projects')) || [];
+      _pImpact = _seasonDeleteImpact(_all.filter(x => x.manju_drama && x.manju_drama.season_source &&
+        x.manju_drama.season_source.project_id === t.id)
+        .map(x => ({ id: x.id, title: x.title, season: x.manju_drama.season })));
+    } catch (e) { /* 查不到关联清单不阻断彻底删除确认 */ }
     const v = await appForm({ title: '彻底删除项目', icon: '⚠️', okText: '彻底删除',
-      sub: `${t.title || t.id}（${t.id}）— 彻底删除后不可恢复！`,
+      sub: `${t.title || t.id}（${t.id}）— 彻底删除后不可恢复！` + (_pImpact ? '\n' + _pImpact : ''),
       fields: [{ key: 'confirm_id', label: `输入项目 ID「${t.id}」确认彻底删除`,
                  placeholder: t.id, hint: '这一步会真正删掉项目文件，无法找回' }],
       validate: x => x.confirm_id === t.id ? '' : '输入的 ID 与项目 ID 不一致，未删除' });
@@ -366,6 +403,12 @@ function _openProjectForm(proj, presetStudio) {
         <div class="muted" style="font-size:11.5px;margin-bottom:4px">工作室类型（决定进入哪个工作室与阶段管线）</div>
         <select id="pfForm" style="${FIELD_CSS}">${formSel}</select>
       </div>
+      ${isEdit ? (proj.season_label || _seasonLabel(proj) ? `<div class="muted" style="font-size:11.5px">🎬 ${esc(proj.season_label || _seasonLabel(proj))}（继承副本独立演进，不回写原项目）</div>` : '')
+        : `<div id="pfInheritWrap" style="display:${curForm === '漫剧新流程' ? 'block' : 'none'}">
+        <div class="muted" style="font-size:11.5px;margin-bottom:4px">关联原项目（第二季，可选；仅自己的漫剧项目）</div>
+        <select id="pfInherit" style="${FIELD_CSS}"><option value="">不关联 · 普通新建</option></select>
+        <div class="muted" id="pfInheritHint" style="font-size:11.5px;margin-top:4px">选择后继承复制人物表、共享设定图（人物/场景/道具）、画风与世界观/设定文档，季数自动 +1；新项目原文版本窗口空起步，默认不带剧本，分集/②–⑤/费用独立，之后改人物表/新增造型不回写原项目。不选就是普通新建。</div>
+      </div>`}
       <div style="display:flex;gap:8px">
         <div style="flex:1">
           <div class="muted" style="font-size:11.5px;margin-bottom:4px">画幅</div>
@@ -402,6 +445,8 @@ function _openProjectForm(proj, presetStudio) {
     sec.placeholder = isPd ? '留空=实际时长' : '留空=未设时长';
     const v = parseInt(sec.value, 10);
     if (v && v > Number(sec.max)) sec.value = sec.max;
+    const iw = q('pfInheritWrap');
+    if (iw) iw.style.display = q('pfForm').value === '漫剧新流程' ? 'block' : 'none';
   };
   q('pfForm').addEventListener('change', syncSecondsField);
   if (!isEdit) {
@@ -425,6 +470,17 @@ function _openProjectForm(proj, presetStudio) {
     pidInput.addEventListener('input', () => { delete pidInput.dataset.auto; pfErr(''); });
     q('pfForm').addEventListener('change', () => { if (pidInput.dataset.auto) fillId(); });
     fillId();
+    // 关联原项目选项：后端只列同账号自己的 manju10（名称（ID）+季数）
+    const inh = q('pfInherit');
+    if (inh) {
+      api('/api/manju/season-sources').then(r => {
+        const items = (r && r.items) || [];
+        inh.innerHTML = '<option value="">不关联 · 普通新建</option>' + items.map(x =>
+          `<option value="${esc(x.id)}">${esc(x.label || ((x.title || x.id) + '（' + x.id + '）·第' + (x.season || 1) + '季'))} → 新建第${(x.season || 1) + 1}季</option>`).join('');
+        if (!items.length) q('pfInheritHint').textContent =
+          '当前账号还没有可关联的漫剧项目（关联只列自己的漫剧新流程项目）；不选就是普通新建。';
+      }).catch(e => { q('pfInheritHint').textContent = '关联原项目列表加载失败：' + e.message + '（不选仍可普通新建）'; });
+    }
   }
   (isEdit ? q('pfTitle') : q('pfTitle')).focus();
   q('pfOk').onclick = async () => {
@@ -444,8 +500,11 @@ function _openProjectForm(proj, presetStudio) {
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(pid)) { pfErr('⚠️ 项目 ID 只能用英文/数字/下划线/短横线，且不能以符号开头'); q('pfPid').focus(); return; }
         if ((_PROJECTS_CACHE || []).some(x => x.id === pid)) { pfErr('⚠️ 项目 ID「' + pid + '」已存在，换一个'); q('pfPid').focus(); return; }
         if (!body.title) body.title = pid;
-        await api('/api/projects', { method: 'POST', body: JSON.stringify(Object.assign({ id: pid }, body)) });
+        const inhEl = q('pfInherit');
+        if (body.form === '漫剧新流程' && inhEl && inhEl.value) body.inherit_from_project_id = inhEl.value;
+        const created = await api('/api/projects', { method: 'POST', body: JSON.stringify(Object.assign({ id: pid }, body)) });
         createdPid = pid;
+        if (created && created.season_label) body._seasonLabel = created.season_label;
       }
       closeGate();
       if (createdPid) {
@@ -453,7 +512,7 @@ function _openProjectForm(proj, presetStudio) {
         const studio = studioOfForm(body.form);
         if (typeof state !== 'undefined' && state.step) state.step[studio] = 1;
         await window.__openProject(createdPid, body.form);
-        notify('项目已创建，已进入' + (STUDIO_LABEL[studio] || '工作室'));
+        notify('项目已创建' + (body._seasonLabel ? '（🎬 ' + body._seasonLabel + '，已继承人物表/设定图/画风，原文空起步默认不带剧本）' : '') + '，已进入' + (STUDIO_LABEL[studio] || '工作室'));
       } else {
         showPage('projects');
       }
