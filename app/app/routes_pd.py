@@ -660,16 +660,19 @@ class SegmentMountOptionalIn(BaseModel):
     optional: bool = True
 
 
-@router.put("/api/projects/{pid}/product-drama/segments/{index}/mount-optional")
-def product_drama_segment_mount_optional(
+def _segment_mount_optional_impl(
         pid: str, index: int, body: SegmentMountOptionalIn,
-        ep: str = "EP001"):
+        ep: str = "EP001", scope=None, flow: str = ""):
     """⑤段卡移除/恢复挂载：移除后不被缺图拦截，文字描述生成。免费。"""
     try:
         return pd_assets.set_segment_mount_optional(
             _project(pid), ep, index, body.file, body.optional)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+@router.put("/api/projects/{pid}/product-drama/segments/{index}/mount-optional")
+def product_drama_segment_mount_optional(pid: str, index: int, body: SegmentMountOptionalIn, ep: str = "EP001"):
+    return _segment_mount_optional_impl(pid, index, body, ep)
 
 
 @router.post("/api/projects/{pid}/product-drama/assets/delete")
@@ -975,7 +978,8 @@ def _segment_job_view(job: dict) -> dict:
             "charge_state": _segment_charge_state(job),
             "cancel_requested": bool(job.get("cancel_requested")),
             "recoverable_task_id": job.get("recoverable_task_id") or "",
-            "batch_id": job.get("batch_id") or ""}
+            "batch_id": job.get("batch_id") or "",
+            "flow": job.get("flow") or ""}
 
 
 def _segment_jobs(pid: str, ep: str) -> tuple[dict, dict | None]:
@@ -1095,12 +1099,18 @@ def _recover_segment_jobs() -> None:
                 try:
                     JOBS[jid].update(phase="recovering",
                                      provider_status="恢复轮询中")
+                    _proj = Project(settings.projects_root / job["pid"])
+                    _scope = None
+                    if job.get("flow") == "manju10":
+                        from . import manju_video as _mv
+                        _epn = int(str(job.get("episode") or "EP001")[2:])
+                        _scope = _mv.build_scope(_proj, _epn)
                     res = pd_video.resume_segment_api(
-                        Project(settings.projects_root / job["pid"]),
-                        job.get("episode") or "EP001", job["segment"],
+                        _proj, job.get("episode") or "EP001", job["segment"],
                         model=job.get("model") or "seedance-2.5",
                         provider_task_id=job["provider_task_id"],
                         resolution=job.get("resolution") or None,
+                        scope=_scope,
                         progress_cb=lambda **kw: JOBS[jid].update(**kw))
                     JOBS[jid].update(status="done", ok=True, result=res,
                                      phase="recovered", finished=time.time())
@@ -1137,19 +1147,21 @@ if "pytest" not in sys.modules:   # 测试导入不触发真实平台轮询
     threading.Thread(target=_recover_segment_jobs, daemon=True).start()
 
 
-@router.get("/api/projects/{pid}/product-drama/segments")
-def product_drama_segments(pid: str, ep: str = "EP001",
+def _segments_status_impl(pid: str, ep: str = "EP001",
                            model: str | None = None,
-                           resolution: str | None = None):
+                           resolution: str | None = None, scope=None, flow: str = "", status_override=None):
     """⑤段卡数据源：分辨率缺省取项目已存档位；附档位清单与各档单价，
     前端选择器/段价/总价据此联动（单价不前端写死）。"""
     p = _project(pid)
-    cfg = p.product_drama() or {}
+    cfg = (scope or {}).get("cfg")
+    if cfg is None:
+        cfg = p.product_drama() or {}
     eff_model = model or PD_MODEL
     try:
         res = _pd_resolution(eff_model, resolution, cfg)
-        out = pd_video.segments_status(p, ep, model=eff_model,
-                                            resolution=res)
+        out = status_override if status_override is not None else \
+            pd_video.segments_status(p, ep, model=eff_model,
+                                     resolution=res, **({"scope": scope} if scope else {}))
     except ValueError as e:
         raise HTTPException(400, str(e))
     out["resolutions"] = [PD_RESOLUTION]
@@ -1164,11 +1176,25 @@ def product_drama_segments(pid: str, ep: str = "EP001",
         i for i, j in by_seg.items() if j["status"] in _SEG_ACTIVE)
     out["unknown_segments"] = sorted(
         i for i, j in by_seg.items() if j.get("charge_state") == "unknown")
+    if out["unknown_segments"]:
+        # 状态不明段（可能已扣费）不进生成缺失预览口径，段卡明示排除
+        _unk = set(out["unknown_segments"])
+        out["preview_missing_indices"] = [
+            i for i in out.get("preview_missing_indices") or []
+            if i not in _unk]
+        out["missing_count"] = len(out["preview_missing_indices"])
+        _price = {s["index"]: (s.get("price") or {}).get("cost") or 0
+                  for s in out["segments"]}
+        out["preview_missing_cost"] = round(
+            sum(_price.get(i, 0) for i in out["preview_missing_indices"]), 2)
     return out
 
+@router.get("/api/projects/{pid}/product-drama/segments")
+def product_drama_segments(pid: str, ep: str = "EP001", model: str | None = None, resolution: str | None = None):
+    return _segments_status_impl(pid, ep, model, resolution)
 
-@router.get("/api/projects/{pid}/product-drama/segments/download-zip")
-def product_drama_segments_download_zip(pid: str, ep: str = "EP001"):
+
+def _segments_download_zip_impl(pid: str, ep: str = "EP001", scope=None, flow: str = ""):
     """批量下载全部已选定版段视频 zip（顺序命名+顺序清单，方便剪辑）。
 
     下载不计费，付费禁用账号也可用；无选定版 400 明确提示先选版。
@@ -1176,20 +1202,25 @@ def product_drama_segments_download_zip(pid: str, ep: str = "EP001"):
     """
     try:
         tmp_path, zip_name, _plan = pd_video.build_selected_zip(
-            _project(pid), ep)
+            _project(pid), ep, **({"scope": scope} if scope else {}))
     except ValueError as e:
         raise HTTPException(400, str(e))
     return FileResponse(
         tmp_path, media_type="application/zip", filename=zip_name,
         background=BackgroundTask(lambda: tmp_path.unlink(missing_ok=True)))
 
+@router.get("/api/projects/{pid}/product-drama/segments/download-zip")
+def product_drama_segments_download_zip(pid: str, ep: str = "EP001"):
+    return _segments_download_zip_impl(pid, ep)
 
-@router.post("/api/projects/{pid}/product-drama/segments/{index}/generate", status_code=202)
-def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn,
-                                   request: Request, ep: str = "EP001"):
+
+def _segment_generate_impl(pid: str, index: int, body: SegmentGenerateIn,
+                                   request: Request, ep: str = "EP001", scope=None, flow: str = ""):
     """单段生成：Muse 套建队列任务；API 套 confirm 后后台生成（计费闸门）。"""
     p = _project(pid)
-    cfg = p.product_drama() or {}
+    cfg = (scope or {}).get("cfg")
+    if cfg is None:
+        cfg = p.product_drama() or {}
     model = body.model or PD_MODEL
     suite = node_layer.effective_suite(p, ep, body.suite)
     try:
@@ -1197,13 +1228,13 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
         if suite == "muse":
             out = pd_video.create_segment_muse_task(
                 p, ep, index, instruction=body.instruction,
-                prompt_override=body.prompt_override)
+                prompt_override=body.prompt_override, **({"scope": scope} if scope else {}))
             return {"suite": "muse", "task": out["task"]}
         _require_paid(request)
         if not body.confirm:
             raise HTTPException(400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
         status = pd_video.segments_status(p, ep, model=model,
-                                               resolution=seg_res)
+                                          resolution=seg_res, **({"scope": scope} if scope else {}))
         seg = next((x for x in status["segments"] if x["index"] == index), None)
         if not seg:
             raise HTTPException(404, f"段{index} 不存在")
@@ -1227,6 +1258,11 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
             # 段头/分镜不一致：不建 job 不扣费（改了提示词的
             # 由 run_segment_api 落稿后复检同口径拦截）
             raise HTTPException(400, _mm["message"])
+        if (seg.get("tail_frame") or {}).get("waiting"):
+            raise HTTPException(
+                400, f"段{index} 与段{seg['tail_frame'].get('prev_index')}"
+                     "同场连续，尾帧衔接等待上一段选定版：先生成上一段"
+                     "并选定（抽尾帧作本段首帧），再生成本段，未提交不扣费")
         if seg["missing"]:
             raise HTTPException(400, f"段{index} 缺设定图 {seg['missing']}，先去④设定图补齐")
     except ValueError as e:
@@ -1244,7 +1280,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
     jid = "SEG-" + uuid.uuid4().hex[:10]
     JOBS[jid] = {"id": jid, "kind": "segment_produce", "stage": "produce",
                  "episode": ep, "status": "running", "started": time.time(),
-                 "pid": pid, "segment": index, "model": model,
+                 "pid": pid, "flow": flow, "segment": index, "model": model,
                  "resolution": seg_res, "cost": seg["price"]["cost"],
                  "instruction": body.instruction,
                  "prompt_edited": body.prompt_override is not None,
@@ -1255,7 +1291,7 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
             res = pd_video.run_segment_api(
                 Project(settings.projects_root / pid), ep, index, model=model,
                 resolution=seg_res, instruction=body.instruction,
-                prompt_override=body.prompt_override,
+                prompt_override=body.prompt_override, **({"scope": scope} if scope else {}),
                 progress_cb=lambda **kw: JOBS[jid].update(**kw))
             JOBS[jid].update(status="done", ok=True, result=res,
                              finished=time.time())
@@ -1264,29 +1300,50 @@ def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn
     threading.Thread(target=_run, daemon=True).start()
     return JOBS[jid]
 
+@router.post("/api/projects/{pid}/product-drama/segments/{index}/generate", status_code=202)
+def product_drama_segment_generate(pid: str, index: int, body: SegmentGenerateIn, request: Request, ep: str = "EP001"):
+    return _segment_generate_impl(pid, index, body, request, ep)
 
-@router.post("/api/projects/{pid}/product-drama/segments/generate-all", status_code=202)
-def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
-                                        request: Request, ep: str = "EP001"):
+
+def _segments_generate_all_impl(pid: str, body: SegmentGenerateIn,
+                                        request: Request, ep: str = "EP001", scope=None, flow: str = ""):
     """一键生成全部：Muse 套逐段建任务；API 套 confirm 后后台并发10生成。"""
     if body.prompt_override is not None:
         raise HTTPException(400, "一键生成全部不支持单段改提示词："
                                  "逐段点「重新生成本段」改，或只填统一修改意见")
     p = _project(pid)
-    cfg = p.product_drama() or {}
+    cfg = (scope or {}).get("cfg")
+    if cfg is None:
+        cfg = p.product_drama() or {}
     model = body.model or PD_MODEL
     suite = node_layer.effective_suite(p, ep, body.suite)
     try:
         res = _pd_resolution(model, body.resolution, cfg)
         status = pd_video.segments_status(p, ep, model=model,
-                                               resolution=res)
+                                          resolution=res, **({"scope": scope} if scope else {}))
     except ValueError as e:
         raise HTTPException(400, str(e))
     # 与 segments_status 预览价同一 todo 口径（pd_video 单一来源）
     todo = pd_video.segment_generate_todo(
         status["segments"], only_missing=body.only_missing)
+    # 状态不明段（可能已扣费）排除并明示，不进批次防二次扣费
+    _by_seg0, _batch0 = _segment_jobs(pid, ep)
+    _unknown = {i for i, j in _by_seg0.items()
+                if j.get("charge_state") == "unknown"}
+    if _unknown:
+        todo = [x for x in todo if x["index"] not in _unknown]
     skipped = [{"index": x["index"], "missing": x["missing"]}
                for x in status["segments"] if x["missing"]]
+    skipped += [{"index": x["index"], "missing": [],
+                 "reason": "状态不明（可能已扣费），已排除不提交："
+                           "先去平台核对并在段卡解除拦截"}
+                for x in status["segments"] if x["index"] in _unknown]
+    skipped += [{"index": x["index"], "missing": [],
+                 "reason": f"与段{(x.get('tail_frame') or {}).get('prev_index')}"
+                           "同场连续，尾帧衔接等待上一段选定版："
+                           "先生成上一段并选定后再一键生成本段"}
+                for x in status["segments"]
+                if (x.get("tail_frame") or {}).get("waiting")]
     skipped += [{"index": x["index"], "missing": [],
                  "reason": "正文与其它段完全重复（疑似复制凑时长），"
                            "已拦截不提交不扣费，回③删段或重写指定段"}
@@ -1347,6 +1404,20 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                      "（图片≤10/视频≤5/音频≤5），提交已拦截不扣费："
                      "回③拆段或减挂（优先主出镜人物+场景+产品，"
                      "反应/小道具先取舍）后再一键生成")
+        _tail_only = [x for x in skipped
+                      if "尾帧衔接等待" in (x.get("reason") or "")]
+        _unk_only = [x for x in skipped
+                     if "状态不明" in (x.get("reason") or "")]
+        if _tail_only and not miss and not dup and not mm_segs \
+                and not oor_segs and not over:
+            raise HTTPException(
+                400, "；".join(x["reason"] for x in _tail_only[:5])
+                + "。尾帧就绪后一键生成会包含这些段")
+        if _unk_only and not miss and not dup and not mm_segs \
+                and not oor_segs and not over and not _tail_only:
+            raise HTTPException(
+                400, "；".join(
+                    f"段{x['index']} " + x["reason"] for x in _unk_only[:5]))
         raise HTTPException(
             400, f"所有段都缺设定图（{'、'.join(miss)}）：先去④设定图补齐，再一键生成")
     if not todo:
@@ -1355,7 +1426,8 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
         created = []
         for x in todo:
             out = pd_video.create_segment_muse_task(
-                p, ep, x["index"], instruction=body.instruction)
+                p, ep, x["index"], instruction=body.instruction,
+                **({"scope": scope} if scope else {}))
             created.append(out["task"]["task_id"])
         return {"suite": "muse", "created": created, "skipped": skipped,
                 "total_cost": 0}
@@ -1371,7 +1443,8 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
     jid = "SEGB-" + uuid.uuid4().hex[:10]
     JOBS[jid] = {"id": jid, "kind": "segment_batch", "stage": "produce",
                  "episode": ep, "status": "running", "started": time.time(),
-                 "pid": pid, "total": len(todo), "done": 0, "current": None,
+                 "pid": pid, "flow": flow, "total": len(todo), "done": 0,
+                 "current": None,
                  "concurrency": video_concurrency.VIDEO_CONCURRENCY,
                  "running_segments": [], "queued_count": len(todo),
                  "model": model, "resolution": res,
@@ -1384,7 +1457,8 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
         child_ids[x["index"]] = cid
         JOBS[cid] = {"id": cid, "kind": "segment_produce", "stage": "produce",
                      "episode": ep, "status": "queued", "started": time.time(),
-                     "pid": pid, "segment": x["index"], "model": model,
+                     "pid": pid, "flow": flow, "segment": x["index"],
+                     "model": model,
                      "resolution": res, "cost": x["price"]["cost"],
                      "phase": "queued", "provider_status": "",
                      "batch_id": jid}
@@ -1415,7 +1489,7 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
                 # 排队期间该段已被「恢复下载」登记版本：跳过不重复扣费
                 try:
                     fresh = pd_video.segments_status(
-                        proj, ep, model=model, resolution=res)
+                        proj, ep, model=model, resolution=res, **({"scope": scope} if scope else {}))
                     fseg = next((z for z in fresh["segments"]
                                  if z["index"] == x["index"]), None)
                 except Exception:  # noqa: BLE001 查不到不阻断正常生成
@@ -1434,7 +1508,7 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
             try:
                 res_seg = pd_video.run_segment_api(
                     proj, ep, x["index"], model=model,
-                    resolution=res, instruction=body.instruction,
+                    resolution=res, instruction=body.instruction, **({"scope": scope} if scope else {}),
                     progress_cb=lambda _cid=cid, **kw: JOBS[_cid].update(**kw))
                 JOBS[cid].update(status="done", ok=True, result=res_seg,
                                  finished=time.time())
@@ -1493,15 +1567,18 @@ def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn,
     threading.Thread(target=_run_all, daemon=True).start()
     return JOBS[jid]
 
+@router.post("/api/projects/{pid}/product-drama/segments/generate-all", status_code=202)
+def product_drama_segments_generate_all(pid: str, body: SegmentGenerateIn, request: Request, ep: str = "EP001"):
+    return _segments_generate_all_impl(pid, body, request, ep)
+
 
 class SegmentResolveUnknownIn(BaseModel):
     confirm_checked: bool = False
 
 
-@router.post("/api/projects/{pid}/product-drama/segments/{index}/resolve-unknown")
-def product_drama_segment_resolve_unknown(
+def _segment_resolve_unknown_impl(
         pid: str, index: int, body: SegmentResolveUnknownIn,
-        ep: str = "EP001"):
+        ep: str = "EP001", scope=None, flow: str = ""):
     """已扣费状态不明段：用户去平台核对后人工解除重提拦截（不自动生成）。"""
     _project(pid)
     if not body.confirm_checked:
@@ -1516,11 +1593,15 @@ def product_drama_segment_resolve_unknown(
         finished=time.time())
     return {"ok": True, "job": job["id"], "segment": index}
 
+@router.post("/api/projects/{pid}/product-drama/segments/{index}/resolve-unknown")
+def product_drama_segment_resolve_unknown(pid: str, index: int, body: SegmentResolveUnknownIn, ep: str = "EP001"):
+    return _segment_resolve_unknown_impl(pid, index, body, ep)
+
 
 @router.post("/api/projects/{pid}/product-drama/segments/{index}/recover-provider",
           status_code=202)
-def product_drama_segment_recover_provider(pid: str, index: int,
-                                           ep: str = "EP001"):
+def _segment_recover_provider_impl(pid: str, index: int,
+                                           ep: str = "EP001", scope=None, flow: str = ""):
     """按平台任务号恢复下载：只 GET 查询已有任务（不提交、不扣费）。
 
     success 下载登记新版本（已有选定版不抢选）；failed 触发平台退款
@@ -1545,7 +1626,7 @@ def product_drama_segment_recover_provider(pid: str, index: int,
     res = cand.get("resolution") or None
     try:
         status = pd_video.segments_status(p, ep, model=model,
-                                               resolution=res)
+                                          resolution=res, **({"scope": scope} if scope else {}))
         seg = next((x for x in status["segments"] if x["index"] == index),
                    None)
     except ValueError as e:
@@ -1555,7 +1636,7 @@ def product_drama_segment_recover_provider(pid: str, index: int,
     jid = "SEG-" + uuid.uuid4().hex[:10]
     JOBS[jid] = {"id": jid, "kind": "segment_produce", "stage": "produce",
                  "episode": ep, "status": "running", "started": time.time(),
-                 "pid": pid, "segment": index, "model": model,
+                 "pid": pid, "flow": flow, "segment": index, "model": model,
                  "resolution": res or status.get("resolution"),
                  "cost": cand.get("cost"), "phase": "recovering",
                  "provider_status": "恢复查询中",
@@ -1566,6 +1647,7 @@ def product_drama_segment_recover_provider(pid: str, index: int,
             out = pd_video.resume_segment_api(
                 Project(settings.projects_root / pid), ep, index, model=model,
                 provider_task_id=cand["provider_task_id"], resolution=res,
+                **({"scope": scope} if scope else {}),
                 select_version=not bool(seg.get("versions")),
                 progress_cb=lambda **kw: JOBS[jid].update(**kw))
             JOBS[jid].update(status="done", ok=True, result=out,
@@ -1575,10 +1657,12 @@ def product_drama_segment_recover_provider(pid: str, index: int,
     threading.Thread(target=_run, daemon=True).start()
     return JOBS[jid]
 
+def product_drama_segment_recover_provider(pid: str, index: int, ep: str = "EP001"):
+    return _segment_recover_provider_impl(pid, index, ep)
 
-@router.post("/api/projects/{pid}/product-drama/segments/generate-all/cancel")
-def product_drama_segments_generate_all_cancel(pid: str,
-                                               ep: str = "EP001"):
+
+def _segments_generate_all_cancel_impl(pid: str,
+                                               ep: str = "EP001", scope=None, flow: str = ""):
     """取消一键生成批次：排队未提交段立刻标取消未计费、不再提交；
     正在提交/轮询的当前段不强杀（已扣费，轮询到终态下载登记或标
     状态不明）；批次落库刷新一致，取消后可一键续跑剩余。"""
@@ -1602,6 +1686,10 @@ def product_drama_segments_generate_all_cancel(pid: str,
         x for x in cancelled if isinstance(x, int)),
         "note": "排队段已取消未计费；在途段已扣费不强杀，"
                 "轮询到终态下载登记或标状态不明后批次停止，可一键续跑"}
+
+@router.post("/api/projects/{pid}/product-drama/segments/generate-all/cancel")
+def product_drama_segments_generate_all_cancel(pid: str, ep: str = "EP001"):
+    return _segments_generate_all_cancel_impl(pid, ep)
 
 
 class ProductCustomAssetIn(BaseModel):
@@ -2024,25 +2112,33 @@ class SegmentSelectIn(BaseModel):
     version: int
 
 
-@router.post("/api/projects/{pid}/product-drama/segments/{index}/select")
-def product_drama_segment_select(pid: str, index: int, body: SegmentSelectIn,
-                                 ep: str = "EP001"):
+def _segment_select_impl(pid: str, index: int, body: SegmentSelectIn,
+                                 ep: str = "EP001", scope=None, flow: str = ""):
     try:
         return pd_video.select_segment_version(_project(pid), ep, index,
                                                     body.version)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
+@router.post("/api/projects/{pid}/product-drama/segments/{index}/select")
+def product_drama_segment_select(pid: str, index: int, body: SegmentSelectIn, ep: str = "EP001"):
+    return _segment_select_impl(pid, index, body, ep)
 
-@router.post("/api/projects/{pid}/product-drama/splice")
-def product_drama_splice(pid: str, ep: str = "EP001"):
+
+def _splice_impl(pid: str, ep: str = "EP001", scope=None, flow: str = ""):
     try:
-        return pd_video.splice_segments(_project(pid), ep)
+        return pd_video.splice_segments(_project(pid), ep, **({"scope": scope} if scope else {}))
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
 # ---- 商品短剧五步一键自动化（选跑到哪步/进度持久化/可取消续跑）----
+
+@router.post("/api/projects/{pid}/product-drama/splice")
+def product_drama_splice(pid: str, ep: str = "EP001"):
+    return _splice_impl(pid, ep)
+
+
 def _auto_stage_runner(p, ep: str, stage: str, cancel_event) -> dict:
     """自动化 API 文本阶段：走既有 _run_job（项目锁/JOBS/快照/真取消），同步等完成。"""
     pid = p.root.name

@@ -844,8 +844,9 @@ const MODELS = {
    语义：选 Muse=全流程建任务巡检生成¥0；选付费视频模型=③⑤走该模型，
    ①②③文本阶段走原配置文本模型（meta.llm_model），不是视频模型写剧本。 */
 function studioModelOptions(k){
-  const drama10 = k==='product' && isDrama10();
-  // 商品短剧只留 Muse ¥0 与 Seedance 2.5 480P（2026-12-17 用户定版）；
+  const drama10 = (k==='product' && isDrama10()) ||
+    (k==='manju' && typeof isManju10==='function' && isManju10());
+  // 五步（商品短剧/漫剧）只留 Muse ¥0 与 Seedance 2.5 480P；
   // 其它工作室不变。旧选择不在选项内时回退显示 Seedance 2.5。
   const keys = drama10 ? ['muse','seedance-2.5'] : ['muse','h3','wan3'];
   if (drama10 && !keys.includes(state.model)) state.model = 'seedance-2.5';
@@ -1879,15 +1880,15 @@ window.P = P; window.state = state; window.PROJ = PROJ; window.MODELS = MODELS;
 <script src="adapter-creation.js?v=20261221-cost1"></script>
 <script src="adapter-cost.js?v=20261221-cost1"></script>
 <script src="adapter-video.js?v=20261221-cost1"></script>
-<script src="adapter-pd-segcards.js?v=20261221-cost1"></script>
+<script src="adapter-pd-segcards.js?v=20261222-manju5"></script>
 <script src="adapter-pd-assets.js?v=20261222-manju4"></script>
 <script src="adapter-muse-queue.js?v=20261221-cost1"></script>
 <script src="adapter-nodes.js?v=20261221-cost1"></script>
 <script src="adapter-studio-common.js?v=20261221-cost1"></script>
-<script src="adapter-pd-steps.js?v=20261222-manju4"></script>
+<script src="adapter-pd-steps.js?v=20261222-manju5"></script>
 <script src="adapter-parse-load.js?v=20261221-cost1"></script>
 <script src="adapter-scenes-boot.js?v=20261221-cost1"></script>
-<script src="adapter-manju.js?v=20261222-manju4"></script>
+<script src="adapter-manju.js?v=20261222-manju5"></script>
 <script src="adapter-init.js?v=20261222-manju1b"></script>
 <script src="canvas3.js?v=20261221-cost1"></script>
 </body>

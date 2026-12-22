@@ -859,6 +859,327 @@ if (!window.__pdDocDelegated) {
 }
 
 /* ---------------- 第二刀：bindProductDrama 五步接线 + step1 商品图（逐字搬出，去一层缩进） ---------------- */
+/* ⑤段卡整页渲染（商品⑤/漫剧⑤共用，仿 paintPdAssetsBox）：
+   opts: ep/studio/apiBase/apiQs/reload/fetchFresh/headerHtml/
+   footerHtml/emptyHtml/hideResolution/repairFormat/syncDurations/
+   onGoStep/onRepairDone/onPaint。商品默认口径零变化；漫剧传
+   apiBase='/manju'、apiQs='?episode=N'、固定480P、无③修复按钮。 */
+function paintPdSegmentsBox(box, d, opts) {
+  opts = opts || {};
+  const ep = opts.ep || 'EP001';
+  const reload = opts.reload || (() => {});
+  const apiBase = opts.apiBase || '/product-drama';
+  const apiQs = opts.apiQs || ('?ep=' + encodeURIComponent(ep));
+  const segUrl = path => '/api/projects/' + encodeURIComponent(PID) +
+    apiBase + path + apiQs;
+  const goStep = n => { if (opts.onGoStep) opts.onGoStep(n);
+    else jump(opts.studio || 'product', n); };
+  // ③变更后对不上段：已生成视频保留显示+手动处理提醒，不消失。
+  // 网格样式原本只随 segToolbarHtml 注入，③为0段时工具条不渲染，
+  // 保留卡片会无样式通栏大图；渲染保留段前必须先注入样式。
+  ensureSegGridStyle();
+  const orphanHtml = (d.orphan_segments || []).length
+    ? '<div class="hint" style="color:#ffb86b;border:1px solid #ffb86b;border-radius:8px;padding:10px 12px;margin:8px 0">⚠ ' +
+      esc(d.orphan_warning || '③已变更，部分已生成视频与现行③对不上，已保留显示') +
+      ' <button class="btn btn-ghost btn-sm" id="pdOrphanGo3">去③检查</button></div>' +
+      '<div class="seg-grid">' + d.orphan_segments.map(s => {
+        const sel = s.versions.find(v => v.version === s.selected) || s.versions[s.versions.length - 1];
+        const video = sel ? `<video controls preload="metadata" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
+        const dl = sel ? `<a class="btn btn-ghost btn-sm seg-dl-btn" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}&download=1&dl_name=${encodeURIComponent(sel.download_name || '')}" download>下载</a>` : '';
+        return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" data-seg-orphan="1" style="outline:1px dashed #ffb86b">` +
+          `<div class="seg-title"><b>段${s.index}｜${esc(s.title || '已生成视频')}</b><span class="seg-meta">${s.duration ? s.duration + 's' : ''}</span></div>` +
+          `<div style="color:#ffb86b;font-size:12px">⚠ 与现行③对不上，已保留显示；核对③后手动处理</div>` +
+          video +
+          `<div class="seg-actions"><div class="seg-act-row seg-act-main"><button class="btn btn-ghost btn-sm" disabled title="与现行③对不上，禁用重新生成，避免按错误提示词扣费">重新生成已禁用</button>${dl}</div>` +
+          `<div class="seg-act-row seg-act-sub"><span class="seg-ver-chips">${segChipsHtml(s, false, ep)}</span></div></div></div>`;
+      }).join('') + '</div>'
+    : '';
+  const bindOrphan = () => {
+    const b = box.querySelector('#pdOrphanGo3');
+    if (b) b.onclick = () => goStep(3);
+  };
+  if (!d.segments.length && orphanHtml) {
+    box.innerHTML = (opts.headerHtml || '') + orphanHtml + (opts.footerHtml || '');
+    box._segments = [];
+    box._orphanSegments = d.orphan_segments || [];
+    box._segEp = ep;
+    box._segNode = false;
+    bindOrphan();
+    bindSegToolbar(box);
+    if (opts.onPaint) opts.onPaint(box);
+    return;
+  }
+  if (!d.segments.length) {
+    box.innerHTML = (opts.headerHtml || '') + (opts.emptyHtml ||
+      ('<div class="hint">还没有段：段卡片来自③段提示词，生成视频还需要④设定图。' +
+      '先去③生成段提示词，再去④补齐设定图，回来逐段生成。</div>' +
+      '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③生成段提示词</button>' +
+      '<button class="btn btn-ghost btn-sm" id="pdGoStep4">去④设定图</button></div>')) +
+      (opts.footerHtml || '');
+    const go3 = box.querySelector('#pdGoStep3');
+    if (go3) go3.onclick = () => goStep(3);
+    const go4 = box.querySelector('#pdGoStep4');
+    if (go4) go4.onclick = () => goStep(4);
+    if (opts.onPaint) opts.onPaint(box);
+    return;
+  }
+  const isMuse = META.generation_suite === 'muse';
+  box.innerHTML = (opts.headerHtml || '') +
+    ((d.warnings || []).map(w => '<div class="hint" style="color:#e8c476;margin:6px 0;line-height:1.6">⚠ ' + esc(w) + '</div>').join('')) +
+    (d.paid_allowed === false && !isMuse
+      ? '<div class="hint" style="color:#f0a0a0;margin:6px 0">⛔ 本账号付费功能已被管理员禁止：Seedance 生成会被服务端拦截，Muse ¥0 可用（顶部模型切 Muse）。</div>' : '') +
+    `<div class="hint">${isMuse ? 'Muse 半自动 ¥0（目标模型 ' + esc(d.model_label) + ' 仅作段提示词规格）' : '模型 ' + esc(d.model_label)} · ${d.resolution} · 共 ${d.segments.length} 段 / ${d.total_seconds}s · ` +
+    (isMuse ? '建任务巡检生成，不计费' : `生成缺失 ${d.missing_count ?? 0} 段预览 ¥${d.preview_missing_cost ?? 0}${d.price_estimated ? '（估算）' : ''} · 全部可生成段对照 ¥${d.preview_total_cost}`) +
+    '<span data-seg-batch>' + esc(segBatchText(d)) + '</span>' +
+    (d.errors && d.errors.length ? `<br><span style="color:#ff8a8e">格式问题（来源③视频提示词.md，共 ${d.segments.length} 段/${d.total_seconds}s，与③横幅同源）：${esc(d.errors.slice(0, 5).join('；'))}</span>` + (opts.repairFormat === false ? ' 回③检查段标题格式。' : ' <button class="btn btn-ghost btn-sm" id="pdRepairFormat5">一键修复格式（去重/摘未引用/重排）</button>') : '') + '</div>' +
+    segToolbarHtml(d.segments,
+      '<span style="flex-basis:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      (opts.hideResolution
+        ? '<span class="hint">固定 480P（720P/旧模型已移除，提交拦截不收费）</span>'
+        : '<label style="font-size:13px">分辨率 <select class="select" id="pdResolution" ' +
+          (isMuse ? 'disabled title="Muse ¥0 固定档位，不可选分辨率；切付费模型后可选"' : 'title="切换分辨率，段价与总价实时联动"') +
+          '>' + pdResolutionOptions(d) + '</select></label>' +
+          (isMuse ? '<span class="hint">Muse ¥0 固定档位</span>' : '')) +
+      '<button class="btn btn-primary btn-sm" id="pdGenAll"' +
+      ((d.running_segments || []).length
+        ? ' disabled title="已有段在生成中，不要重复提交"'
+        : (d.segments.length && d.segments.every(s => (s.versions || []).length)
+          ? ' disabled title="全部段都已有版本，无需生成；单段可点重新生成"' : '')) +
+      '>' + ((d.running_segments || []).length ? '⏳ 生成中…'
+        : (d.segments.length && d.segments.every(s => (s.versions || []).length)
+          ? '全部已生成'
+          : `生成缺失${d.missing_count ?? 0}段` +
+            (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_missing_cost ?? 0}）`))) + '</button>' +
+      ((d.batch_job && ['queued', 'running'].includes(d.batch_job.status))
+        ? '<button class="btn btn-ghost btn-sm" id="pdCancelBatch"' +
+          (d.batch_job.cancel_requested ? ' disabled title="取消中：当前段轮询到终态后批次停止"' : '') +
+          '>' + (d.batch_job.cancel_requested ? '取消中…当前段完成后停' : '取消批次') + '</button>' : '') +
+      '<button class="btn btn-ghost btn-sm" id="pdSplice">拼接成片</button>' +
+      '<button class="btn btn-ghost btn-sm" id="pdDownloadZip" ' +
+      'title="打包下载全部已选定版段视频，文件名按段序补零命名，方便剪辑">⬇ 批量下载选定版</button>' +
+      (d.splice ? `<a class="btn btn-ghost btn-sm" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(d.splice.path)}&download=1&dl_name=${encodeURIComponent(d.splice.download_name)}" download>⬇ 下载成片</a>` : '') +
+      '<input class="input" id="pdSegInstruction" placeholder="统一修改意见（可选，应用于生成）" style="flex:1;min-width:180px"></span>') +
+    '<div class="seg-grid">' + d.segments.map(s => {
+      const thumbs = s.uploads.map(u => u.exists
+        ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" target="_blank" title="图${u.n} ${esc(u.name)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" style="width:54px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px;display:block"></a>`
+        : missingThumbBox(u)).join('');
+      const vers = segChipsHtml(s, false, ep);
+      const sel = s.versions.find(v => v.version === s.selected);
+      const video = sel
+        ? `<video controls preload="metadata" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
+      const dl = sel
+        ? `<a class="btn btn-ghost btn-sm seg-dl-btn" href="${segDlHref(sel, s, ep)}" download title="下载选定版 v${sel.version}">下载</a>` : '';
+      const sub = vers + segRecoverHtml(s, 'pdRecoverSeg', 'data-seg="' + s.index + '"') +
+        segResolveHtml(s, 'pdResolveUnknown', 'data-seg="' + s.index + '"');
+      return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" data-seg-tags="${segTags(s)}">` +
+        `<div class="seg-title"><b title="${esc(s.label || ('段' + s.index))}｜${esc(s.title)}">${esc(s.label || ('段' + s.index))}｜${esc(s.title)}</b>` +
+        `<span class="seg-meta">${segDurationText(s)}</span></div>` +
+        `<div style="display:flex;gap:5px;flex-wrap:wrap">${thumbs}</div>` +
+        `<div data-seg-status="${s.index}" style="color:var(--txt2);font-size:12px">${esc(segStatusText(s))}</div>` +
+        segMissingHtml(s, '<button class="btn btn-ghost btn-sm pdGoStep4Card">去④补齐</button>') +
+      segTailHtml(s) +
+        `<details><summary class="hint" style="cursor:pointer">提示词${(s.prompt_history || []).length ? ' · 历史 ' + s.prompt_history.length + ' 版' : ''}</summary><pre style="white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto">${esc(s.prompt)}</pre>` +
+        ((s.prompt_history || []).length
+          ? `<div class="hint">提示词历史：${s.prompt_history.map(h => esc(h.created_at) + (h.instruction ? ' 修改意见「' + esc(h.instruction.slice(0, 40)) + '」' : '')).join('；')}</div>` : '') +
+        '</details>' +
+        `${video}<div class="seg-actions"><div class="seg-act-row seg-act-main"><button class="btn btn-primary btn-sm seg-gen-btn pdGenSeg" data-seg="${s.index}"${segJobActive(s) ? ' disabled title="本段生成中，不要重复提交以免重复扣费"' : ''}>${segJobUnknown(s) ? '⚠ 状态不明' : (segJobActive(s) ? '⏳ 生成中…' : (s.versions.length ? '重新生成本段' : '生成本段'))}</button>${dl}</div><div class="seg-act-row seg-act-sub"${sub ? '' : ' style="display:none"'}><span class="seg-ver-chips">${vers}</span>${segRecoverHtml(s, 'pdRecoverSeg', 'data-seg="' + s.index + '"')}${segResolveHtml(s, 'pdResolveUnknown', 'data-seg="' + s.index + '"')}</div></div></div>`;
+        }).join('') + '</div>' + orphanHtml + (opts.footerHtml || '');
+  bindOrphan();
+  const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
+  const pdResEl = box.querySelector('#pdResolution');
+  if (pdResEl) pdResEl.onchange = async () => {
+    pdResEl.disabled = true;
+    try {
+      await pdSaveSettings({ resolution: pdResEl.value });
+      notify('分辨率已切换 ' + pdResEl.value + '，段价与总价已更新');
+      await reload();
+    } catch (e) { notify('切换分辨率失败：' + e.message); pdResEl.disabled = false; }
+  };
+  box._segments = d.segments;
+  box._orphanSegments = d.orphan_segments || [];
+  box._segEp = ep;
+  box._segNode = false;
+  box._segRefresh = () => reload();
+  box._segApiOpts = { base: apiBase, qs: apiQs };
+  bindSegToolbar(box);
+  segPollIfRunning(d, () => reload(),
+    opts.fetchFresh || (() => api(segUrl('/segments'))), box, ep);
+  const pdDlZip = box.querySelector('#pdDownloadZip');
+  if (pdDlZip) pdDlZip.onclick = () => downloadSelectedSegs(
+    d.segments, ep, { base: apiBase, qs: apiQs });
+  box.querySelectorAll('.pdGoStep4Card').forEach(b => b.onclick = () => goStep(4));
+  if (opts.onPaint) opts.onPaint(box);
+  box.querySelectorAll('.pdGenSeg').forEach(b => {
+    b.onclick = async () => {
+      const idx = Number(b.dataset.seg);
+      const seg = d.segments.find(x => x.index === idx);
+      if (seg && seg.duration_out_of_range) {
+        return showPrereqDialog({ studio: opts.studio || 'product', step: 3, stepLabel: '③段提示词',
+          msg: (seg.duration_range_reason || `段${idx} 段时长不在单段5–28s范围`) +
+            '。提交已拦截不扣费，回③点「拆分超限段/重排段号」预览确认后再生成。' });
+      }
+      if (seg && seg.ref_over_limit) {
+        return showPrereqDialog({ studio: opts.studio || 'product', step: 3, stepLabel: '③段提示词',
+          msg: `段${idx} 参考素材超限（图片≤10/视频≤5/音频≤5），提交会被拦截不扣费。回③拆段或减挂（优先主出镜人物+场景+产品，反应/小道具先取舍）后再生成。` });
+      }
+      if (seg && seg.missing.length) {
+        return showPrereqDialog({ studio: opts.studio || 'product', step: 4, stepLabel: '④设定图',
+          msg: `段${idx} 还缺设定图：${seg.missing.join('、')}。先去④设定图补齐，再回来生成本段。` });
+      }
+      if (seg && seg.tail_frame && seg.tail_frame.waiting) {
+        return showPrereqDialog({ studio: opts.studio || 'product', step: 5, stepLabel: '⑤逐段生成',
+          msg: `段${idx} 与段${seg.tail_frame.prev_index}同场连续，尾帧衔接等待上一段选定版：先生成上一段并选定（抽尾帧作本段首帧），再生成本段，未提交不扣费。` });
+      }
+      const mountWarn = seg && (seg.mount_missing || []).length
+        ? ' · 出镜漏挂：' + seg.mount_missing.map(x => x.name + (x.look || '')).join('、') +
+          '（不阻断，脸可能不一致）' : '';
+      const form = await segRegenForm(seg, { isMuse, ep,
+        modelLabel: d.model_label, resolution: d.resolution,
+        syncDurations: opts.syncDurations,
+        instruction: instruction(), extraWarn: mountWarn });
+      if (!form) return;
+      b.disabled = true;
+      try {
+        const r = await api(segUrl(`/segments/${idx}/generate`),
+          { method: 'POST', body: JSON.stringify({ confirm: !isMuse, resolution: d.resolution,
+            instruction: form.instruction, prompt_override: form.prompt }) });
+        notify(isMuse ? `段${idx} 已建 Muse 任务，巡检生成回写后确认选版` : `段${idx} 已提交生成（job ${r.id}），段卡会显示生成中并自动更新，不要重复点`);
+        if (seg) seg.job = { ...(seg.job || {}), model: d.model_label, resolution: d.resolution };
+        segMarkRunning(box, seg);
+      } catch (e) { notify('生成失败：' + e.message); b.disabled = false; }
+    };
+  });
+  // 选版/恢复下载/解除拦截由 bindSegToolbar 委托增量处理，不整页刷新
+  const pdCancelBtn = box.querySelector('#pdCancelBatch');
+  if (pdCancelBtn) pdCancelBtn.onclick = async () => {
+    if (!(await appConfirm({ icon: '⏹', title: '取消一键生成批次', okText: '取消批次',
+      message: '排队未提交的段立刻取消、不再提交、不扣费；正在生成的当前段已扣费不强杀，轮询到终态下载登记或标状态不明后批次停止。取消后可一键续跑剩余段。' }))) return;
+    pdCancelBtn.disabled = true;
+    try {
+      const r = await api(segUrl('/segments/generate-all/cancel'),
+        { method: 'POST', body: '{}' });
+      notify('批次取消中：排队段 ' + (r.cancelled_segments || []).join('、') + ' 已取消未计费，当前段完成后停止');
+      await reload();
+    } catch (e) { notify('取消失败：' + e.message); pdCancelBtn.disabled = false; }
+  };
+  const repair5Btn = box.querySelector('#pdRepairFormat5');
+  if (repair5Btn) repair5Btn.onclick = async () => {
+    repair5Btn.disabled = true;
+    try {
+      const r = await pdRepairSegmentFormat(ep);
+      if (!r) { repair5Btn.disabled = false; return; }
+      notify('已修复段格式：' + r.before_count + '→' + r.after_count +
+        ' 段，总时长 ' + r.before_seconds + 's→' + r.after_seconds +
+        's（备份 ' + (r.backup || '历史/') + '），正在刷新⑤');
+      delete box.dataset.pdBound;
+      if (opts.onRepairDone) opts.onRepairDone();
+      await reload();
+    } catch (e) { notify('修复段格式失败：' + e.message); repair5Btn.disabled = false; }
+  };
+  box.querySelector('#pdGenAll').onclick = async (ev) => {
+    const runnable = d.segments.filter(s => !s.missing.length && !s.ref_over_limit && !s.duplicate_body && !s.duplicate_dialogue && !s.duration_out_of_range && !(s.duration_mismatch && s.duration_mismatch.blocking) && !(s.tail_frame && s.tail_frame.waiting) && !(d.unknown_segments || []).includes(s.index));
+    const oorSegs = d.segments.filter(s => s.duration_out_of_range);
+    const overSegs = d.segments.filter(s => s.ref_over_limit);
+    const mmSegs = d.segments.filter(s => s.duration_mismatch && s.duration_mismatch.blocking);
+    const mountSegs = d.segments.filter(s => (s.mount_missing || []).length);
+    const tailSegs = d.segments.filter(s => s.tail_frame && s.tail_frame.waiting);
+    const unknownSegs = (d.unknown_segments || []);
+    if (!runnable.length) {
+      if (oorSegs.length && !d.segments.some(s => s.missing.length))
+        return showPrereqDialog({ studio: opts.studio || 'product', step: 3, stepLabel: '③段提示词',
+          msg: oorSegs.map(s => s.duration_range_reason ||
+            ('段' + s.index + ' 段时长不在单段5–28s范围')).join('；') +
+            '。先回③点「拆分超限段/重排段号」，再回来一键生成。' });
+      if (mmSegs.length && !d.segments.some(s => s.missing.length))
+        return showPrereqDialog({ studio: opts.studio || 'product', step: 3, stepLabel: '③段提示词',
+          msg: mmSegs.map(s => s.duration_mismatch.message).join('；') +
+            '。先回③一键同步段头，再回来一键生成。' });
+      if (tailSegs.length && !d.segments.some(s => s.missing.length))
+        return showPrereqDialog({ studio: opts.studio || 'product', step: 5, stepLabel: '⑤逐段生成',
+          msg: '段' + tailSegs.map(s => s.index).join('、') +
+            ' 尾帧衔接等待上一段选定版：先生成上一段并选定，再一键生成这些段。' });
+      if (unknownSegs.length && !d.segments.some(s => s.missing.length))
+        return showPrereqDialog({ studio: opts.studio || 'product', step: 5, stepLabel: '⑤逐段生成',
+          msg: '段' + unknownSegs.join('、') +
+            ' 状态不明（可能已扣费）：先去平台核对并在段卡解除拦截，不要直接重新生成。' });
+      const missNames = [...new Set(d.segments.flatMap(s => s.missing))];
+      return showPrereqDialog({ studio: opts.studio || 'product', step: 4, stepLabel: '④设定图',
+        msg: '所有段都缺设定图（' + listSummaryText(missNames, '张') + '）：先去④设定图补齐，再回来一键生成。' });
+    }
+    const skippedN = d.segments.length - (d.missing_count ?? runnable.length);
+    const comp5 = d.completeness || {};
+    const dupSegs = d.segments.filter(s => s.duplicate_body || s.duplicate_dialogue);
+    const speechSegs = d.segments.filter(s =>
+      (s.speech_issues || []).some(x => x.kind === 'compressed'));
+    const batchWarn = (dupSegs.length
+        ? '\n⛔ 正文/台词完全重复段 ' + dupSegs.map(s => s.index).join('、') +
+          ' 将被拦截不扣费（疑似复制凑时长），回③删段或重写指定段' : '') +
+      ((comp5.dialogue_coverage || {}).missing_count
+        ? '\n⛔ 台词未全覆盖：缺' +
+          comp5.dialogue_coverage.missing_count +
+          '句，生成前建议回③续写补台词/重写指定段' : '') +
+      (speechSegs.length
+        ? '\n⚠ 语速过快段 ' + speechSegs.map(s => s.index).join('、') +
+          '（台词疑似压缩），可放行生成或先回③拉长段时长' : '') +
+      (overSegs.length
+        ? '\n⛔ 超限段 ' + overSegs.map(s => s.index).join('、') +
+          ' 参考素材超图片≤10/视频≤5/音频≤5，将拦截跳过不扣费，回③拆段或减挂' : '') +
+      (oorSegs.length
+        ? '\n⛔ 单段时长超限段 ' + oorSegs.map(s =>
+            (s.label || ('段' + s.index)) + ' ' + s.duration + 's').join('、') +
+          ' 不在5–28s，将拦截跳过不提交不扣费，回③点「拆分超限段/重排段号」后再生成这些段' : '') +
+      (mmSegs.length
+        ? '\n⛔ 段头/分镜时长不一致段 ' + mmSegs.map(s =>
+            (s.label || ('段' + s.index)) + ' 段头' +
+            s.duration_mismatch.header_seconds + 's/分镜' +
+            s.duration_mismatch.shot_seconds + 's').join('、') +
+          ' 将拦截跳过不提交不扣费，回③一键同步段头后再生成这些段' : '') +
+      (mountSegs.length
+        ? '\n⚠ ' + mountSegs.length + ' 段出镜漏挂（不阻断生成，脸可能不一致；可先回③一键补挂）' : '') +
+      (tailSegs.length
+        ? '\n⏳ 段' + tailSegs.map(s => s.index).join('、') +
+          ' 尾帧衔接等待上一段选定版，本批排除不提交；上一段选定后一键生成会包含' : '') +
+      (unknownSegs.length
+        ? '\n⚠ 段' + unknownSegs.join('、') +
+          ' 状态不明（可能已扣费），本批排除不提交；先去平台核对并在段卡解除拦截' : '');
+    if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
+      rows: [{ label: '范围', value: 'API 套生成缺失 ' + (d.missing_count ?? 0) + ' 段' +
+          (skippedN ? '（其余 ' + skippedN + ' 段已生成/缺图/超限/段时长超限/时长不一致/尾帧等待/状态不明，不跑不扣费）' : '') },
+        { label: '模型', value: d.model_label + ' · ' + d.resolution },
+        { label: '预览总价', value: '¥' + (d.preview_missing_cost ?? 0) + '（估算，实际扣费以平台流水为准）', tone: 'cost' }],
+      message: batchWarn.trim() }))) return;
+    if (isMuse && batchWarn && !(await appConfirm({ icon: '⚠', title: '漏挂/超限提示',
+      okText: '照常建任务', cancelText: '先处理',
+      message: batchWarn.trim() }))) return;
+    ev.target.disabled = true;
+    try {
+      const r = await api(segUrl('/segments/generate-all'),
+        { method: 'POST', body: JSON.stringify({ confirm: !isMuse, resolution: d.resolution, instruction: instruction() }) });
+      notify(isMuse ? `已建 ${r.created.length} 个 Muse 段任务（巡检≤6段/批）` : `批量已提交（job ${r.id}，共 ${r.total} 段），段卡显示排队/生成中并自动更新`);
+      await reload();
+    } catch (e) { notify('一键生成失败：' + e.message); ev.target.disabled = false; }
+  };
+  box.querySelector('#pdSplice').onclick = async (ev) => {
+    if ((d.orphan_segments || []).length &&
+        !(await appConfirm({ icon: '⚠', title: '拼接不包含对不上段', okText: '照常拼接',
+          message: '段' + d.orphan_segments.map(s => s.index).join('、') +
+            ' 已生成视频与现行③对不上，拼接只拼现行③段，不包含它们。先核对③再拼接，或确认照常拼接。' }))) return;
+    const noSel = d.segments.filter(s => !s.versions.some(v => v.version === s.selected));
+    if (noSel.length) {
+      return showPrereqDialog({ studio: opts.studio || 'product', step: 5, stepLabel: '⑤视频生成',
+        msg: '还不能拼接：' + segRefText(noSel.map(s => s.index)).replace('引用', '') +
+          '还没有选定版视频。先在本步生成这些段并选定版本，再拼接成片。' });
+    }
+    ev.target.disabled = true;
+    try {
+      const r = await api(segUrl('/splice'),
+        { method: 'POST', body: '{}' });
+      notify(`成片已拼接：${r.path}（${r.segments} 段）`);
+      await reload();
+    } catch (e) { notify('拼接失败：' + e.message); ev.target.disabled = false; }
+  };
+}
+
 async function bindProductDrama(root) {
   if (!isDrama10Js() || !PID) return;
   const step = (state.step && state.step.product) || 1;
@@ -1409,279 +1730,12 @@ async function bindProductDrama(root) {
     if (step === 5 && pdBox5 && !pdBox5.dataset.pdBound) {
       pdBox5.dataset.pdBound = '1';
       const d = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments?ep=${ep}`);
-      const box = root.querySelector('#pdSegmentsBox');
-      // ③变更后对不上段：已生成视频保留显示+手动处理提醒，不消失。
-      // 网格样式原本只随 segToolbarHtml 注入，③为0段时工具条不渲染，
-      // 保留卡片会无样式通栏大图；渲染保留段前必须先注入样式。
-      ensureSegGridStyle();
-      const orphanHtml = (d.orphan_segments || []).length
-        ? '<div class="hint" style="color:#ffb86b;border:1px solid #ffb86b;border-radius:8px;padding:10px 12px;margin:8px 0">⚠ ' +
-          esc(d.orphan_warning || '③已变更，部分已生成视频与现行③对不上，已保留显示') +
-          ' <button class="btn btn-ghost btn-sm" id="pdOrphanGo3">去③检查</button></div>' +
-          '<div class="seg-grid">' + d.orphan_segments.map(s => {
-            const sel = s.versions.find(v => v.version === s.selected) || s.versions[s.versions.length - 1];
-            const video = sel ? `<video controls preload="metadata" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
-            const dl = sel ? `<a class="btn btn-ghost btn-sm seg-dl-btn" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}&download=1&dl_name=${encodeURIComponent(sel.download_name || '')}" download>下载</a>` : '';
-            return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" data-seg-orphan="1" style="outline:1px dashed #ffb86b">` +
-              `<div class="seg-title"><b>段${s.index}｜${esc(s.title || '已生成视频')}</b><span class="seg-meta">${s.duration ? s.duration + 's' : ''}</span></div>` +
-              `<div style="color:#ffb86b;font-size:12px">⚠ 与现行③对不上，已保留显示；核对③后手动处理</div>` +
-              video +
-              `<div class="seg-actions"><div class="seg-act-row seg-act-main"><button class="btn btn-ghost btn-sm" disabled title="与现行③对不上，禁用重新生成，避免按错误提示词扣费">重新生成已禁用</button>${dl}</div>` +
-              `<div class="seg-act-row seg-act-sub"><span class="seg-ver-chips">${segChipsHtml(s, false, ep)}</span></div></div></div>`;
-          }).join('') + '</div>'
-        : '';
-      const bindOrphan = () => {
-        const b = box.querySelector('#pdOrphanGo3');
-        if (b) b.onclick = () => jump('product', 3);
-      };
-      if (!d.segments.length && orphanHtml) {
-        box.innerHTML = orphanHtml;
-        box._segments = [];
-        box._orphanSegments = d.orphan_segments || [];
-        box._segEp = ep;
-        box._segNode = false;
-        bindOrphan();
-        bindSegToolbar(box);
-        return;
-      }
-      if (!d.segments.length) {
-        box.innerHTML = '<div class="hint">还没有段：段卡片来自③段提示词，生成视频还需要④设定图。' +
-          '先去③生成段提示词，再去④补齐设定图，回来逐段生成。</div>' +
-          '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③生成段提示词</button>' +
-          '<button class="btn btn-ghost btn-sm" id="pdGoStep4">去④设定图</button></div>';
-        const go3 = box.querySelector('#pdGoStep3');
-        if (go3) go3.onclick = () => jump('product', 3);
-        const go4 = box.querySelector('#pdGoStep4');
-        if (go4) go4.onclick = () => jump('product', 4);
-        return;
-      }
-      const isMuse = META.generation_suite === 'muse';
-      box.innerHTML =
-        `<div class="hint">${isMuse ? 'Muse 半自动 ¥0（目标模型 ' + esc(d.model_label) + ' 仅作段提示词规格）' : '模型 ' + esc(d.model_label)} · ${d.resolution} · 共 ${d.segments.length} 段 / ${d.total_seconds}s · ` +
-        (isMuse ? '建任务巡检生成，不计费' : `生成缺失 ${d.missing_count ?? 0} 段预览 ¥${d.preview_missing_cost ?? 0}${d.price_estimated ? '（估算）' : ''} · 全部可生成段对照 ¥${d.preview_total_cost}`) +
-        '<span data-seg-batch>' + esc(segBatchText(d)) + '</span>' +
-        (d.errors && d.errors.length ? `<br><span style="color:#ff8a8e">格式问题（来源③视频提示词.md，共 ${d.segments.length} 段/${d.total_seconds}s，与③横幅同源）：${esc(d.errors.slice(0, 5).join('；'))}</span> <button class="btn btn-ghost btn-sm" id="pdRepairFormat5">一键修复格式（去重/摘未引用/重排）</button>` : '') + '</div>' +
-        segToolbarHtml(d.segments,
-          '<span style="flex-basis:100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
-          '<label style="font-size:13px">分辨率 <select class="select" id="pdResolution" ' +
-          (isMuse ? 'disabled title="Muse ¥0 固定档位，不可选分辨率；切付费模型后可选"' : 'title="切换分辨率，段价与总价实时联动"') +
-          '>' + pdResolutionOptions(d) + '</select></label>' +
-          (isMuse ? '<span class="hint">Muse ¥0 固定档位</span>' : '') +
-          '<button class="btn btn-primary btn-sm" id="pdGenAll"' +
-          (((d.running_segments || []).length || (d.unknown_segments || []).length)
-            ? ' disabled title="已有段在生成中，不要重复提交"'
-            : (d.segments.length && d.segments.every(s => (s.versions || []).length)
-              ? ' disabled title="全部段都已有版本，无需生成；单段可点重新生成"' : '')) +
-          '>' + ((d.running_segments || []).length ? '⏳ 生成中…'
-            : (d.segments.length && d.segments.every(s => (s.versions || []).length)
-              ? '全部已生成'
-              : `生成缺失${d.missing_count ?? 0}段` +
-                (isMuse ? '（建 Muse 任务）' : `（预览 ¥${d.preview_missing_cost ?? 0}）`))) + '</button>' +
-          ((d.batch_job && ['queued', 'running'].includes(d.batch_job.status))
-            ? '<button class="btn btn-ghost btn-sm" id="pdCancelBatch"' +
-              (d.batch_job.cancel_requested ? ' disabled title="取消中：当前段轮询到终态后批次停止"' : '') +
-              '>' + (d.batch_job.cancel_requested ? '取消中…当前段完成后停' : '取消批次') + '</button>' : '') +
-          '<button class="btn btn-ghost btn-sm" id="pdSplice">拼接成片</button>' +
-          '<button class="btn btn-ghost btn-sm" id="pdDownloadZip" ' +
-          'title="打包下载全部已选定版段视频，文件名按段序补零命名，方便剪辑">⬇ 批量下载选定版</button>' +
-          (d.splice ? `<a class="btn btn-ghost btn-sm" href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(d.splice.path)}&download=1&dl_name=${encodeURIComponent(d.splice.download_name)}" download>⬇ 下载成片</a>` : '') +
-          '<input class="input" id="pdSegInstruction" placeholder="统一修改意见（可选，应用于生成）" style="flex:1;min-width:180px"></span>') +
-        '<div class="seg-grid">' + d.segments.map(s => {
-          const thumbs = s.uploads.map(u => u.exists
-            ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" target="_blank" title="图${u.n} ${esc(u.name)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(u.path)}" style="width:54px;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:6px;display:block"></a>`
-            : missingThumbBox(u)).join('');
-          const vers = segChipsHtml(s, false, ep);
-          const sel = s.versions.find(v => v.version === s.selected);
-          const video = sel
-            ? `<video controls preload="metadata" src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(sel.path)}"></video>` : '';
-          const dl = sel
-            ? `<a class="btn btn-ghost btn-sm seg-dl-btn" href="${segDlHref(sel, s, ep)}" download title="下载选定版 v${sel.version}">下载</a>` : '';
-          const sub = vers + segRecoverHtml(s, 'pdRecoverSeg', 'data-seg="' + s.index + '"') +
-            segResolveHtml(s, 'pdResolveUnknown', 'data-seg="' + s.index + '"');
-          return `<div class="seg-card" data-seg-card data-seg-index="${s.index}" data-seg-tags="${segTags(s)}">` +
-            `<div class="seg-title"><b title="${esc(s.label || ('段' + s.index))}｜${esc(s.title)}">${esc(s.label || ('段' + s.index))}｜${esc(s.title)}</b>` +
-            `<span class="seg-meta">${segDurationText(s)}</span></div>` +
-            `<div style="display:flex;gap:5px;flex-wrap:wrap">${thumbs}</div>` +
-            `<div data-seg-status="${s.index}" style="color:var(--txt2);font-size:12px">${esc(segStatusText(s))}</div>` +
-            segMissingHtml(s, '<button class="btn btn-ghost btn-sm pdGoStep4Card">去④补齐</button>') +
-            `<details><summary class="hint" style="cursor:pointer">提示词${(s.prompt_history || []).length ? ' · 历史 ' + s.prompt_history.length + ' 版' : ''}</summary><pre style="white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto">${esc(s.prompt)}</pre>` +
-            ((s.prompt_history || []).length
-              ? `<div class="hint">提示词历史：${s.prompt_history.map(h => esc(h.created_at) + (h.instruction ? ' 修改意见「' + esc(h.instruction.slice(0, 40)) + '」' : '')).join('；')}</div>` : '') +
-            '</details>' +
-            `${video}<div class="seg-actions"><div class="seg-act-row seg-act-main"><button class="btn btn-primary btn-sm seg-gen-btn pdGenSeg" data-seg="${s.index}"${segJobActive(s) ? ' disabled title="本段生成中，不要重复提交以免重复扣费"' : ''}>${segJobUnknown(s) ? '⚠ 状态不明' : (segJobActive(s) ? '⏳ 生成中…' : (s.versions.length ? '重新生成本段' : '生成本段'))}</button>${dl}</div><div class="seg-act-row seg-act-sub"${sub ? '' : ' style="display:none"'}><span class="seg-ver-chips">${vers}</span>${segRecoverHtml(s, 'pdRecoverSeg', 'data-seg="' + s.index + '"')}${segResolveHtml(s, 'pdResolveUnknown', 'data-seg="' + s.index + '"')}</div></div></div>`;
-        }).join('') + '</div>' + orphanHtml;
-      bindOrphan();
-      const instruction = () => (box.querySelector('#pdSegInstruction') || {}).value || '';
-      const pdResEl = box.querySelector('#pdResolution');
-      if (pdResEl) pdResEl.onchange = async () => {
-        pdResEl.disabled = true;
-        try {
-          await pdSaveSettings({ resolution: pdResEl.value });
-          notify('分辨率已切换 ' + pdResEl.value + '，段价与总价已更新');
-          await reload();
-        } catch (e) { notify('切换分辨率失败：' + e.message); pdResEl.disabled = false; }
-      };
-      box._segments = d.segments;
-      box._orphanSegments = d.orphan_segments || [];
-      box._segEp = ep;
-      box._segNode = false;
-      box._segRefresh = () => reload();
-      bindSegToolbar(box);
-      segPollIfRunning(d, () => reload(),
-        () => api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments?ep=${ep}`),
-        box, ep);
-      const pdDlZip = box.querySelector('#pdDownloadZip');
-      if (pdDlZip) pdDlZip.onclick = () => downloadSelectedSegs(d.segments, ep);
-      box.querySelectorAll('.pdGoStep4Card').forEach(b => b.onclick = () => jump('product', 4));
-      box.querySelectorAll('.pdGenSeg').forEach(b => {
-        b.onclick = async () => {
-          const idx = Number(b.dataset.seg);
-          const seg = d.segments.find(x => x.index === idx);
-          if (seg && seg.duration_out_of_range) {
-            return showPrereqDialog({ studio: 'product', step: 3, stepLabel: '③段提示词',
-              msg: (seg.duration_range_reason || `段${idx} 段时长不在单段5–28s范围`) +
-                '。提交已拦截不扣费，回③点「拆分超限段/重排段号」预览确认后再生成。' });
-          }
-          if (seg && seg.ref_over_limit) {
-            return showPrereqDialog({ studio: 'product', step: 3, stepLabel: '③段提示词',
-              msg: `段${idx} 参考素材超限（图片≤10/视频≤5/音频≤5），提交会被拦截不扣费。回③拆段或减挂（优先主出镜人物+场景+产品，反应/小道具先取舍）后再生成。` });
-          }
-          if (seg && seg.missing.length) {
-            return showPrereqDialog({ studio: 'product', step: 4, stepLabel: '④设定图',
-              msg: `段${idx} 还缺设定图：${seg.missing.join('、')}。先去④设定图补齐，再回来生成本段。` });
-          }
-          const mountWarn = seg && (seg.mount_missing || []).length
-            ? ' · 出镜漏挂：' + seg.mount_missing.map(x => x.name + (x.look || '')).join('、') +
-              '（不阻断，脸可能不一致）' : '';
-          const form = await segRegenForm(seg, { isMuse, ep,
-            modelLabel: d.model_label, resolution: d.resolution,
-            instruction: instruction(), extraWarn: mountWarn });
-          if (!form) return;
-          b.disabled = true;
-          try {
-            const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/${idx}/generate?ep=${ep}`,
-              { method: 'POST', body: JSON.stringify({ confirm: !isMuse, resolution: d.resolution,
-                instruction: form.instruction, prompt_override: form.prompt }) });
-            notify(isMuse ? `段${idx} 已建 Muse 任务，巡检生成回写后确认选版` : `段${idx} 已提交生成（job ${r.id}），段卡会显示生成中并自动更新，不要重复点`);
-            if (seg) seg.job = { ...(seg.job || {}), model: d.model_label, resolution: d.resolution };
-            segMarkRunning(box, seg);
-          } catch (e) { notify('生成失败：' + e.message); b.disabled = false; }
-        };
-      });
-      // 选版/恢复下载/解除拦截由 bindSegToolbar 委托增量处理，不整页刷新
-      const pdCancelBtn = box.querySelector('#pdCancelBatch');
-      if (pdCancelBtn) pdCancelBtn.onclick = async () => {
-        if (!(await appConfirm({ icon: '⏹', title: '取消一键生成批次', okText: '取消批次',
-          message: '排队未提交的段立刻取消、不再提交、不扣费；正在生成的当前段已扣费不强杀，轮询到终态下载登记或标状态不明后批次停止。取消后可一键续跑剩余段。' }))) return;
-        pdCancelBtn.disabled = true;
-        try {
-          const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/generate-all/cancel?ep=${ep}`,
-            { method: 'POST', body: '{}' });
-          notify('批次取消中：排队段 ' + (r.cancelled_segments || []).join('、') + ' 已取消未计费，当前段完成后停止');
-          await reload();
-        } catch (e) { notify('取消失败：' + e.message); pdCancelBtn.disabled = false; }
-      };
-      const repair5Btn = box.querySelector('#pdRepairFormat5');
-      if (repair5Btn) repair5Btn.onclick = async () => {
-        repair5Btn.disabled = true;
-        try {
-          const r = await pdRepairSegmentFormat(ep);
-          if (!r) { repair5Btn.disabled = false; return; }
-          notify('已修复段格式：' + r.before_count + '→' + r.after_count +
-            ' 段，总时长 ' + r.before_seconds + 's→' + r.after_seconds +
-            's（备份 ' + (r.backup || '历史/') + '），正在刷新⑤');
-          delete pdBox5.dataset.pdBound;
-          const ab = root.querySelector('#pdAssetsBox');
-          if (ab) delete ab.dataset.pdBound;
-          await reload();
-        } catch (e) { notify('修复段格式失败：' + e.message); repair5Btn.disabled = false; }
-      };
-      box.querySelector('#pdGenAll').onclick = async (ev) => {
-        const runnable = d.segments.filter(s => !s.missing.length && !s.ref_over_limit && !s.duplicate_body && !s.duplicate_dialogue && !s.duration_out_of_range && !(s.duration_mismatch && s.duration_mismatch.blocking));
-        const oorSegs = d.segments.filter(s => s.duration_out_of_range);
-        const overSegs = d.segments.filter(s => s.ref_over_limit);
-        const mmSegs = d.segments.filter(s => s.duration_mismatch && s.duration_mismatch.blocking);
-        const mountSegs = d.segments.filter(s => (s.mount_missing || []).length);
-        if (!runnable.length) {
-          if (oorSegs.length && !d.segments.some(s => s.missing.length))
-            return showPrereqDialog({ studio: 'product', step: 3, stepLabel: '③段提示词',
-              msg: oorSegs.map(s => s.duration_range_reason ||
-                ('段' + s.index + ' 段时长不在单段5–28s范围')).join('；') +
-                '。先回③点「拆分超限段/重排段号」，再回来一键生成。' });
-          if (mmSegs.length && !d.segments.some(s => s.missing.length))
-            return showPrereqDialog({ studio: 'product', step: 3, stepLabel: '③段提示词',
-              msg: mmSegs.map(s => s.duration_mismatch.message).join('；') +
-                '。先回③一键同步段头，再回来一键生成。' });
-          const missNames = [...new Set(d.segments.flatMap(s => s.missing))];
-          return showPrereqDialog({ studio: 'product', step: 4, stepLabel: '④设定图',
-            msg: '所有段都缺设定图（' + listSummaryText(missNames, '张') + '）：先去④设定图补齐，再回来一键生成。' });
-        }
-        const skippedN = d.segments.length - (d.missing_count ?? runnable.length);
-        const comp5 = d.completeness || {};
-        const dupSegs = d.segments.filter(s => s.duplicate_body || s.duplicate_dialogue);
-        const speechSegs = d.segments.filter(s =>
-          (s.speech_issues || []).some(x => x.kind === 'compressed'));
-        const batchWarn = (dupSegs.length
-            ? '\n⛔ 正文/台词完全重复段 ' + dupSegs.map(s => s.index).join('、') +
-              ' 将被拦截不扣费（疑似复制凑时长），回③删段或重写指定段' : '') +
-          ((comp5.dialogue_coverage || {}).missing_count
-            ? '\n⛔ 台词未全覆盖：缺' +
-              comp5.dialogue_coverage.missing_count +
-              '句，生成前建议回③续写补台词/重写指定段' : '') +
-          (speechSegs.length
-            ? '\n⚠ 语速过快段 ' + speechSegs.map(s => s.index).join('、') +
-              '（台词疑似压缩），可放行生成或先回③拉长段时长' : '') +
-          (overSegs.length
-            ? '\n⛔ 超限段 ' + overSegs.map(s => s.index).join('、') +
-              ' 参考素材超图片≤10/视频≤5/音频≤5，将拦截跳过不扣费，回③拆段或减挂' : '') +
-          (oorSegs.length
-            ? '\n⛔ 单段时长超限段 ' + oorSegs.map(s =>
-                (s.label || ('段' + s.index)) + ' ' + s.duration + 's').join('、') +
-              ' 不在5–28s，将拦截跳过不提交不扣费，回③点「拆分超限段/重排段号」后再生成这些段' : '') +
-          (mmSegs.length
-            ? '\n⛔ 段头/分镜时长不一致段 ' + mmSegs.map(s =>
-                (s.label || ('段' + s.index)) + ' 段头' +
-                s.duration_mismatch.header_seconds + 's/分镜' +
-                s.duration_mismatch.shot_seconds + 's').join('、') +
-              ' 将拦截跳过不提交不扣费，回③一键同步段头后再生成这些段' : '') +
-          (mountSegs.length
-            ? '\n⚠ ' + mountSegs.length + ' 段出镜漏挂（不阻断生成，脸可能不一致；可先回③一键补挂）' : '');
-        if (!isMuse && !(await appConfirm({ icon: '💰', title: '确认计费生成', okText: '确认计费',
-          rows: [{ label: '范围', value: 'API 套生成缺失 ' + (d.missing_count ?? 0) + ' 段' +
-              (skippedN ? '（其余 ' + skippedN + ' 段已生成/缺图/超限/段时长超限/时长不一致，不跑不扣费）' : '') },
-            { label: '模型', value: d.model_label + ' · ' + d.resolution },
-            { label: '预览总价', value: '¥' + (d.preview_missing_cost ?? 0) + '（估算，实际扣费以平台流水为准）', tone: 'cost' }],
-          message: batchWarn.trim() }))) return;
-        if (isMuse && batchWarn && !(await appConfirm({ icon: '⚠', title: '漏挂/超限提示',
-          okText: '照常建任务', cancelText: '先处理',
-          message: batchWarn.trim() }))) return;
-        ev.target.disabled = true;
-        try {
-          const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments/generate-all?ep=${ep}`,
-            { method: 'POST', body: JSON.stringify({ confirm: !isMuse, resolution: d.resolution, instruction: instruction() }) });
-          notify(isMuse ? `已建 ${r.created.length} 个 Muse 段任务（巡检≤6段/批）` : `批量已提交（job ${r.id}，共 ${r.total} 段），段卡显示排队/生成中并自动更新`);
-          await reload();
-        } catch (e) { notify('一键生成失败：' + e.message); ev.target.disabled = false; }
-      };
-      box.querySelector('#pdSplice').onclick = async (ev) => {
-        if ((d.orphan_segments || []).length &&
-            !(await appConfirm({ icon: '⚠', title: '拼接不包含对不上段', okText: '照常拼接',
-              message: '段' + d.orphan_segments.map(s => s.index).join('、') +
-                ' 已生成视频与现行③对不上，拼接只拼现行③段，不包含它们。先核对③再拼接，或确认照常拼接。' }))) return;
-        const noSel = d.segments.filter(s => !s.versions.some(v => v.version === s.selected));
-        if (noSel.length) {
-          return showPrereqDialog({ studio: 'product', step: 5, stepLabel: '⑤视频生成',
-            msg: '还不能拼接：' + segRefText(noSel.map(s => s.index)).replace('引用', '') +
-              '还没有选定版视频。先在本步生成这些段并选定版本，再拼接成片。' });
-        }
-        ev.target.disabled = true;
-        try {
-          const r = await api(`/api/projects/${encodeURIComponent(PID)}/product-drama/splice?ep=${ep}`,
-            { method: 'POST', body: '{}' });
-          notify(`成片已拼接：${r.path}（${r.segments} 段）`);
-          await reload();
-        } catch (e) { notify('拼接失败：' + e.message); ev.target.disabled = false; }
-      };
+      paintPdSegmentsBox(pdBox5, d, { ep, studio: 'product',
+        reload,
+        fetchFresh: () => api(`/api/projects/${encodeURIComponent(PID)}/product-drama/segments?ep=${ep}`),
+        onGoStep: n => jump('product', n),
+        onRepairDone: () => { const ab = root.querySelector('#pdAssetsBox');
+          if (ab) delete ab.dataset.pdBound; } });
     }
   } catch (e) {
     console.error('[product-drama]', e);

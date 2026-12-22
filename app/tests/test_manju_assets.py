@@ -450,7 +450,7 @@ def test_frontend_guards():
     src = adapter_source()
     for token in ("paintPdAssetsBox", "s4ManjuNew", "共享目录：设定图/",
                   "其他选中集引用", "跨集共享", "漫剧④只保留 Seedream / Muse",
-                  "④设定图 →", "⑤逐段生成（未开放）",
+                  "④设定图 →", "⑤逐段生成 →",
                   "data-manju-asset-ep", "已排除", "产品类引用"):
         assert token in src, token
     # 通道只在确认框：漫剧页无常驻通道下拉

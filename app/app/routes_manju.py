@@ -1,4 +1,4 @@
-"""漫剧新流程 router（①原著来源/分集规划、②改编剧本、③段提示词、④设定图）。
+"""漫剧新流程 router（①原著来源/分集规划、②改编剧本、③段提示词、④设定图、⑤逐段生成）。
 
 新流程标识 manju_drama.flow="manju10"（仿商品短剧 product_drama），
 旧漫剧项目无此标记、原样走旧七步，本步不删旧项目/旧流程。
@@ -814,3 +814,129 @@ def manju_asset_from_library(pid: str, body: _rpd.ProductAssetLibraryIn,
     return _assets_400(lambda: _pd_assets.pick_asset_from_library(
         p, ep, kind=body.kind, name=body.name, file_id=body.file_id,
         source_path=body.path, scope=scope))
+
+
+# ------------------------------------------------------------ ⑤逐段生成
+from . import manju_video as _mvideo  # noqa: E402
+
+
+def _video_ctx(pid: str, episode: int | None):
+    """⑤上下文：未勾选/未勾选集写操作明确 400，不 500。"""
+    p = _manju_project(pid)
+    try:
+        ep_no = _massets.resolve_episode(p, episode)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return p, ep_no, _massets.ep_id(ep_no), _mvideo.build_scope(p, ep_no)
+
+
+@router.get("/api/projects/{pid}/manju/video/segments")
+def manju_segments_get(pid: str, episode: int | None = None,
+                       request: _Request = None):
+    """⑤段卡状态：逐集独立、挂载共享设定图、尾帧衔接、过期标注。
+
+    未勾选返回空状态引导回①；无③引导回③。job 状态/生成缺失预览
+    口径与商品⑤同源（状态不明段排除明示）。账号隔离中间件按 pid
+    校验 + _manju_project 流程校验。
+    """
+    p = _manju_project(pid)
+    try:
+        out = _mvideo.segments_status(p, episode)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    ep = _massets.ep_id(out["current_episode"]) \
+        if out.get("current_episode") else "EP001"
+    out = _rpd._segments_status_impl(
+        pid, ep, scope=None, flow="manju10", status_override=out)
+    out["paid_allowed"] = _paid_allowed_assets(
+        _auth_user_assets(request)) if request is not None else True
+    return out
+
+
+@router.get("/api/projects/{pid}/manju/video/segments/download-zip")
+def manju_segments_download_zip(pid: str, episode: int | None = None):
+    """批量下载当前集已选定版段视频 zip（顺序命名+清单）。不计费。"""
+    _p, _no, ep, scope = _video_ctx(pid, episode)
+    return _rpd._segments_download_zip_impl(pid, ep, scope=scope,
+                                            flow="manju10")
+
+
+@router.post("/api/projects/{pid}/manju/video/segments/{index}/generate",
+             status_code=202)
+def manju_segment_generate(pid: str, index: int,
+                           body: _rpd.SegmentGenerateIn,
+                           request: _Request,
+                           episode: int | None = None):
+    """单段生成：Muse ¥0 建任务；Seedance 2.5 480P confirm 后后台
+    生成（付费闸门/缺图/尾帧等待/状态不明拦截同商品⑤）。"""
+    _p, _no, ep, scope = _video_ctx(pid, episode)
+    return _rpd._segment_generate_impl(pid, index, body, request, ep,
+                                       scope=scope, flow="manju10")
+
+
+@router.post("/api/projects/{pid}/manju/video/segments/generate-all",
+             status_code=202)
+def manju_segments_generate_all(pid: str, body: _rpd.SegmentGenerateIn,
+                                request: _Request,
+                                episode: int | None = None):
+    """生成缺失N段：预览与提交同 todo 口径只算缺失，缺图/重复/
+    超限/尾帧等待/状态不明段排除并明示；并发10、提交12/分钟。"""
+    _p, _no, ep, scope = _video_ctx(pid, episode)
+    return _rpd._segments_generate_all_impl(pid, body, request, ep,
+                                            scope=scope, flow="manju10")
+
+
+@router.post("/api/projects/{pid}/manju/video/segments/generate-all/cancel")
+def manju_segments_generate_all_cancel(pid: str,
+                                       episode: int | None = None):
+    """取消批次：排队未提交取消未计费，在途已扣费不强杀不回滚。"""
+    _p, _no, ep, scope = _video_ctx(pid, episode)
+    return _rpd._segments_generate_all_cancel_impl(
+        pid, ep, scope=scope, flow="manju10")
+
+
+@router.post("/api/projects/{pid}/manju/video/segments/{index}/resolve-unknown")
+def manju_segment_resolve_unknown(pid: str, index: int,
+                                  body: _rpd.SegmentResolveUnknownIn,
+                                  episode: int | None = None):
+    """状态不明段人工核对平台后解除拦截（不自动生成）。"""
+    _p, _no, ep, scope = _video_ctx(pid, episode)
+    return _rpd._segment_resolve_unknown_impl(
+        pid, index, body, ep, scope=scope, flow="manju10")
+
+
+@router.post("/api/projects/{pid}/manju/video/segments/{index}/recover-provider",
+             status_code=202)
+def manju_segment_recover_provider(pid: str, index: int,
+                                   episode: int | None = None):
+    """按平台任务号恢复下载：只查已有任务，不提交不重复扣费。"""
+    _p, _no, ep, scope = _video_ctx(pid, episode)
+    return _rpd._segment_recover_provider_impl(
+        pid, index, ep, scope=scope, flow="manju10")
+
+
+@router.put("/api/projects/{pid}/manju/video/segments/{index}/mount-optional")
+def manju_segment_mount_optional(pid: str, index: int,
+                                 body: _rpd.SegmentMountOptionalIn,
+                                 episode: int | None = None):
+    """段卡移除/恢复挂载：道具缺图降级文字确认口径，免费。"""
+    _p, _no, ep, scope = _video_ctx(pid, episode)
+    return _rpd._segment_mount_optional_impl(
+        pid, index, body, ep, scope=scope, flow="manju10")
+
+
+@router.post("/api/projects/{pid}/manju/video/segments/{index}/select")
+def manju_segment_select(pid: str, index: int,
+                         body: _rpd.SegmentSelectIn,
+                         episode: int | None = None):
+    """选定版（逐集独立，保留段也可手动选版）。免费。"""
+    _p, _no, ep, scope = _video_ctx(pid, episode)
+    return _rpd._segment_select_impl(pid, index, body, ep,
+                                     scope=scope, flow="manju10")
+
+
+@router.post("/api/projects/{pid}/manju/video/splice")
+def manju_splice(pid: str, episode: int | None = None):
+    """拼接当前集选定版成片（scale+pad 归一不裁剪，缺段不拼残片）。"""
+    _p, _no, ep, scope = _video_ctx(pid, episode)
+    return _rpd._splice_impl(pid, ep, scope=scope, flow="manju10")

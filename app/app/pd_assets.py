@@ -157,7 +157,7 @@ def cleanup_unreferenced_assets(p, ep: str = "EP001", *,
     """清理未引用旧图：整组（正图+_vN 版本）移到 设定图/历史/
     未引用清理_<时间>/，不直接抹除，可找回。只动当前③未引用组；
     传入被引用文件名明确报错，绝不误删在用图。删除免费。"""
-    status = assets_status(p, ep, scope=scope)
+    status = assets_status(p, ep, **({"scope": scope} if scope else {}))
     orphans = status.get("unreferenced") or []
     if cleanup_all:
         targets = orphans
@@ -462,21 +462,21 @@ def save_manual_asset_prompt(p, ep: str, file: str,
         raise ValueError("差异框不能为空：请填写本图的具体内容，"
                          "或点「恢复系统汇总」回到系统提示词")
     asset = next((a for a in _status_all_assets(
-        assets_status(p, ep, scope=scope)) if a["file"] == file), None)
+        assets_status(p, ep, **({"scope": scope} if scope else {}))) if a["file"] == file), None)
     if asset is None:
         raise ValueError(f"设定图清单里没有 {file}，无法保存提示词")
     if asset["kind"] == "product":
         raise ValueError("产品图用上传原图，不 AI 重画，没有提示词可改")
     _set_manual_prompt(p, ep, file, var, scope)
     return next(a for a in _status_all_assets(
-        assets_status(p, ep, scope=scope)) if a["file"] == file)
+        assets_status(p, ep, **({"scope": scope} if scope else {}))) if a["file"] == file)
 
 
 def clear_manual_asset_prompt(p, ep: str, file: str, scope=None) -> dict:
     """恢复系统汇总：清除手动锁定，差异框回到当前系统汇总。"""
     cleared = _clear_manual_prompt(p, ep, file, scope)
     asset = next((a for a in _status_all_assets(
-        assets_status(p, ep, scope=scope)) if a["file"] == file), None)
+        assets_status(p, ep, **({"scope": scope} if scope else {}))) if a["file"] == file), None)
     return {"ok": True, "file": file, "cleared": cleared,
             "manual_locked": False, "asset": asset}
 
@@ -1219,7 +1219,8 @@ def set_segment_mount_optional(p, ep: str, index: int, file: str,
                      if optional else "已恢复挂载：本段重新引用这张设定图")}
 
 
-def auto_repair_deterministic(p, ep: str = "EP001") -> dict:
+def auto_repair_deterministic(p, ep: str = "EP001",
+                              characters: dict | None = None) -> dict:
     """确定性格式问题识别即自动修复落盘备份，不等用户点按钮。
 
     只自动修：重复挂载去重、参考行重复、占位时间码、未引用
@@ -1236,7 +1237,8 @@ def auto_repair_deterministic(p, ep: str = "EP001") -> dict:
         return {"changed": False, "items": []}
     new_text, plan = repair_segment_format_text(
         text, renumber=False,
-        characters=load_character_table(p.root, ep)["characters"])
+        characters=characters if characters is not None
+        else load_character_table(p.root, ep)["characters"])
     if not plan["changed"] or plan["splits"] or plan["order_sorted"] \
             or plan["renumbered"] or plan["blocked"]:
         return {"changed": False, "items": [],
@@ -2194,7 +2196,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
     设定图/历史/；产品图仍复制上传原图，无上传但已有产品图时保留现有图。
     """
     from . import media, nodes
-    status = assets_status(p, ep, scope=scope)
+    status = assets_status(p, ep, **({"scope": scope} if scope else {}))
     cfg = _scope_cfg(p, scope)
     home = _scope_home(p, ep, scope)
     pool = status["assets"] if force else status["missing"]
@@ -2237,7 +2239,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
         cp_auto = ensure_character_prompts(
             p, ep, suite=suite, confirm=confirm, scope=scope)
         if cp_auto.get("status") == "generated":
-            status = assets_status(p, ep, scope=scope)
+            status = assets_status(p, ep, **({"scope": scope} if scope else {}))
             pool = status["assets"] if force else status["missing"]
             todo = _dedupe_assets_by_file(
                 [a for a in pool if not a.get("skip_generate")
@@ -2507,7 +2509,7 @@ def generate_assets(p, ep: str = "EP001", *, suite: str | None = None,
            "provider": provider if suite != "muse" else "muse",
            "model": model if suite != "muse" else "", "results": results,
            "remaining_missing": [a["file"] for a in
-                                 assets_status(p, ep, scope=scope)["missing"]]}
+                                 assets_status(p, ep, **({"scope": scope} if scope else {}))["missing"]]}
     if stopped:
         out["stopped"] = stopped
     return out
@@ -2623,7 +2625,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
     _cur_asset = None
     try:
         _cur_asset = next((x for x in _status_all_assets(
-            assets_status(p, ep, scope=scope)) if x["file"] == fname), None)
+            assets_status(p, ep, **({"scope": scope} if scope else {}))) if x["file"] == fname), None)
     except Exception:  # noqa: BLE001 状态读不出走总结兜底
         _cur_asset = None
     if prompt_variable is not None or (
@@ -2715,7 +2717,7 @@ def custom_asset(p, ep: str = "EP001", *, kind: str, name: str, file_id: str = "
             _first_in_list = any(
                 x.get("file") == gen_ref["file"]
                 for x in _status_all_assets(
-                    assets_status(p, ep, scope=scope)))
+                    assets_status(p, ep, **({"scope": scope} if scope else {}))))
             if _first_in_list and not preview:
                 raise ValueError(
                     f"保脸参考图 {gen_ref['file']} 还没生成：后套造型"
@@ -2878,7 +2880,7 @@ def redownload_asset(p, ep: str = "EP001", *, kind: str, name: str,
         source="api")
     try:
         cur = next((x for x in _status_all_assets(
-            assets_status(p, ep, scope=scope)) if x["file"] == fname), None)
+            assets_status(p, ep, **({"scope": scope} if scope else {}))) if x["file"] == fname), None)
         if cur:
             _record_asset_prompt(p, ep, fname, cur.get("prompt_raw") or "",
                                  image_mtime=dst.stat().st_mtime, scope=scope)
@@ -2926,7 +2928,7 @@ def upload_custom_asset(p, ep: str, data: bytes, filename: str, *, kind: str,
     # 用户上传图视为按当前造型确认，记录当前提示词指纹消过期标记
     try:
         cur = next((x for x in _status_all_assets(
-            assets_status(p, ep, scope=scope)) if x["file"] == fname), None)
+            assets_status(p, ep, **({"scope": scope} if scope else {}))) if x["file"] == fname), None)
         if cur:
             _record_asset_prompt(p, ep, fname, cur.get("prompt_raw") or "",
                                  image_mtime=dst.stat().st_mtime, scope=scope)

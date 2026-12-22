@@ -471,13 +471,22 @@ def _is_drama10(p) -> bool:
     return (p.product_drama() or {}).get("flow") == "drama10"
 
 
+def _is_manju10(p) -> bool:
+    return (p.manju_drama() or {}).get("flow") == "manju10"
+
+
+def _five_step_label(p) -> str:
+    return "漫剧" if _is_manju10(p) else "商品短剧"
+
+
 def _studio_model(cfg: dict) -> str:
     """顶部选择器当前值：Muse 套=muse；drama10 付费=target_model；其余按 provider。"""
     if (cfg.get("generation_suite") or "") == "muse":
         return "muse"
     pd_cfg = cfg.get("product_drama") if isinstance(cfg.get("product_drama"), dict) else {}
-    if pd_cfg.get("flow") == "drama10":
-        # 旧选择（wan3/happywan/seedance/h3）自动回退 Seedance 2.5
+    mj_cfg = cfg.get("manju_drama") if isinstance(cfg.get("manju_drama"), dict) else {}
+    if pd_cfg.get("flow") == "drama10" or mj_cfg.get("flow") == "manju10":
+        # 五步（商品/漫剧）旧选择自动回退 Seedance 2.5 480P
         return PD_MODEL
     return "wan3" if cfg.get("video_provider") == "wan3" else "h3"
 
@@ -492,33 +501,55 @@ def _apply_studio_model(p, model: str) -> dict:
         raise HTTPException(400, f"未知模型: {model}（可用: {', '.join(STUDIO_MODELS)}）")
     pd_cfg = p.product_drama() or {}
     drama10 = pd_cfg.get("flow") == "drama10"
-    if drama10 and model not in ("muse", PD_MODEL):
-        raise HTTPException(400, PD_MODEL_MSG + f"（收到 {model}，未切换）")
-    if model in ("happywan", "seedance", "seedance-2.5") and not drama10:
-        raise HTTPException(400, f"{model} 仅商品短剧五步流程可选（段提示词/段生产通道）")
+    manju10 = _is_manju10(p)
+    five = drama10 or manju10
+    label = _five_step_label(p)
+    if five and model not in ("muse", PD_MODEL):
+        raise HTTPException(
+            400, f"{label}只支持 Muse ¥0 与 Seedance 2.5 480P "
+                 f"¥{PD_PRICE_PER_SECOND:.2f}/s，已移除 "
+                 "Wan3/HappyWan/Seedance 2.0/H3 与 720P"
+                 f"（收到 {model}，未切换）")
+    if model in ("happywan", "seedance", "seedance-2.5") and not five:
+        raise HTTPException(
+            400, f"{model} 仅五步流程（商品短剧/漫剧）可选"
+                 "（段提示词/段生产通道）")
+
+    def _set_target(updates):
+        if manju10:
+            p.set_manju_drama(updates)
+        elif drama10:
+            p.set_product_drama(updates)
+
     if model == "muse":
         node_layer.set_project_suite(p, "muse")
-        if drama10:
+        if five:
             # ③规格同步 Seedance 2.5 480P，旧 target/720P 一并回退
-            p.set_product_drama({"target_model": PD_MODEL,
-                                 "resolution": PD_RESOLUTION})
+            _set_target({"target_model": PD_MODEL,
+                         "resolution": PD_RESOLUTION})
     elif model == "wan3":
         node_layer.set_project_suite(p, "api", "wan3")
-        if drama10:
-            p.set_product_drama({"target_model": "wan3"})
+        if five:
+            _set_target({"target_model": "wan3"})
     elif model == "h3":
         node_layer.set_project_suite(p, "api", "minimax-h3")
-        if drama10:
-            p.set_product_drama({"target_model": "h3"})
+        if five:
+            _set_target({"target_model": "h3"})
     else:
         node_layer.set_project_suite(p, "api")
-        p.set_product_drama({"target_model": model,
-                             **({"resolution": PD_RESOLUTION}
-                                if drama10 else {})})
+        if manju10:
+            p.set_manju_drama({"target_model": model,
+                               "resolution": PD_RESOLUTION})
+        else:
+            p.set_product_drama({"target_model": model,
+                                 **({"resolution": PD_RESOLUTION}
+                                    if drama10 else {})})
     cfg = json.loads(p.config_path.read_text(encoding="utf-8"))
+    target = ((p.manju_drama() or {}) if manju10
+              else (p.product_drama() or {})).get("target_model") or ""
     return {"model": model, "suite": cfg.get("generation_suite") or "",
             "provider": node_layer.project_provider(p),
-            "target_model": (p.product_drama() or {}).get("target_model") or "",
+            "target_model": target,
             "llm_model": settings.text_model_label()}
 
 

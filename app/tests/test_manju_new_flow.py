@@ -184,9 +184,9 @@ def test_frontend_manju_mode_and_steps():
     assert "items = items.filter(t => t.flow === 'manju10')" in ADAPTER
     assert "FORM_OPTIONS.filter(o => o.form === '漫剧新流程')" in ADAPTER
     assert "还没有漫剧项目" in ADAPTER
-    # 五步步名 + ②③④已开放/⑤诚实未开放（无假生成按钮）
+    # 五步步名 + ②③④⑤已开放
     assert "const MANJU_STEPS = ['原著来源', '改编剧本', '段提示词', '设定图', '逐段生成']" in ADAPTER
-    assert "本步未开放" in ADAPTER and "不做假生成、不扣费" in ADAPTER
+    assert "function s5ManjuNew(p)" in ADAPTER and "⑤逐段生成（未开放）" not in ADAPTER
     assert "function s2ManjuNew(p)" in ADAPTER
     assert "else if (step === 2) h += s2ManjuNew(p);" in ADAPTER
     assert "保存原文并分集规划（零费用）" in ADAPTER
@@ -272,4 +272,4 @@ def test_frontend_manju_segments_step3():
     assert "回①勾选集" in ADAPTER
     assert "jump(\\'manju\\',2)" in ADAPTER and "jump(\\'manju\\',4)" in ADAPTER
     assert "_syncManjuSegStepBar" in ADAPTER
-    assert 'src="adapter-manju.js?v=20261222-manju4"' in INDEX
+    assert 'src="adapter-manju.js?v=20261222-manju5"' in INDEX
