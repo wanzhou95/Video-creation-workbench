@@ -639,7 +639,7 @@ async function _loadManjuAdapt() {
   try {
     const data = await api('/api/projects/' + encodeURIComponent(pid) + '/manju/adapt');
     if (PID !== pid) return;
-    if (_manjuAdapt.pid !== pid) _manjuAdapt = { pid, data, ep: null, edits: {} };
+    if (_manjuAdapt.pid !== pid) _manjuAdapt = { pid, data, ep: null, edits: {}, rw: null };
     _manjuAdapt.data = data;
     if (!_manjuAdapt.ep || !(data.selected_episodes || []).includes(_manjuAdapt.ep))
       _manjuAdapt.ep = (data.selected_episodes || [])[0] || null;
@@ -706,6 +706,7 @@ function _paintManjuAdapt() {
     (isMuse ? '当前：Muse ¥0，建任务后巡检回写、回本页确认'
       : '当前：' + esc(d.llm_model || '') + '（失败自动切兜底并在日志明示）') +
     '</span></div>';
+  h += _manjuIdeaGlobalHtml(d);
   // 逐集 tab
   h += '<div class="btn-row" style="gap:8px;margin-top:14px">' + eps.map(e =>
     '<button class="btn btn-sm ' + (e.episode === _manjuAdapt.ep
@@ -748,6 +749,7 @@ function _paintManjuAdapt() {
           Number(est.cost_max_yuan || 0).toFixed(2) +
           '（估算，平台流水为准；超¥5/单输入超20万token熔断暂停）') +
       '；生成中可取消，已落盘不回滚</span></div>';
+    h += _manjuRwHtml(ep, d);
     // 手动查看/编辑/粘贴/上传
     const editKey = _manjuAdapt.pid + ':' + ep.episode;
     const editText = _manjuAdapt.edits[editKey] !== undefined
@@ -766,6 +768,7 @@ function _paintManjuAdapt() {
       '<span class="hint" id="manjuDocStatus" style="margin:0"></span></div>' +
       '<div class="hint" id="manjuPreviewBox" style="margin-top:6px;line-height:1.7"></div>';
   }
+  if (ep) h += _manjuVersionsHtml(ep);
   // 共享人物表
   h += '<div class="field-label" style="margin-top:16px">人物表（全剧共享，跨集复用 · ' +
     (ct.rows ? ct.rows.length : 0) + ' 人）</div>';
@@ -866,12 +869,425 @@ async function _manjuGenerate(btn, continueMode) {
   _loadManjuAdapt();
 }
 
+/* ------------------------------------------------ ②剧本灵活改写
+   想法两级（全局全剧 / 局部指定集·场，持久化可见可清空，最高
+   优先级硬约束）+ 四种改动（整集重写/指定场重写/续写下一集/
+   按建议局部修改，只改指定范围其余逐字保留）+ 草稿 diff 预览
+   确认写回留版本（手动/AI 统一版本历史）。 */
+function _manjuRw() {
+  if (!_manjuAdapt.rw) _manjuAdapt.rw = { mode: 'episode', scene: null,
+    ideaScope: 'episode', preview: null, appendText: '', modelLabel: '',
+    viewing: null, targetChars: 6000 };
+  return _manjuAdapt.rw;
+}
+function _manjuRwStatus(msg, isErr) {
+  const el = document.getElementById('manjuRwStatus');
+  if (el) { el.textContent = msg || ''; el.style.color = isErr ? '#ff9d94' : ''; }
+  if (msg) notify(msg);
+}
+function _stashManjuRw() {
+  const ep = _manjuAdaptEp();
+  const g = document.getElementById('manjuIdeaGlobal');
+  if (g) _manjuAdapt.edits[_manjuAdapt.pid + ':idea:global'] = g.value;
+  const l = document.getElementById('manjuIdeaLocal');
+  if (l && ep) _manjuAdapt.edits[_manjuAdapt.pid + ':idea:local:' +
+    ep.episode + ':' + _manjuRw().ideaScope + ':' +
+    (_manjuRw().scene || '')] = l.value;
+  const ta = document.getElementById('manjuAdaptText');
+  if (ta && ep) _manjuAdapt.edits[_manjuAdapt.pid + ':' + ep.episode] = ta.value;
+}
+function _manjuIdeaGlobalHtml(d) {
+  const key = _manjuAdapt.pid + ':idea:global';
+  const val = _manjuAdapt.edits[key] !== undefined
+    ? _manjuAdapt.edits[key] : ((d.ideas || {}).global || '');
+  return '<div class="field-label" style="margin-top:14px">全局想法' +
+    '（全剧走向 / 人物关系 / 结局 · 最高优先级硬约束，按项目保存）</div>' +
+    '<textarea class="input" id="manjuIdeaGlobal" spellcheck="false" ' +
+    'placeholder="如：结局改为林小满离开县城；陈大山中段倒向主角。保存后整集/指定场/局部/续写都注入" ' +
+    'style="width:100%;box-sizing:border-box;min-height:52px;padding:10px 12px;' +
+    'font-size:13px;line-height:1.6">' + esc(val) + '</textarea>' +
+    '<div class="btn-row" style="align-items:center;gap:8px;margin-top:6px">' +
+    '<button class="btn btn-ghost btn-sm" id="manjuIdeaGlobalSave">保存全局想法</button>' +
+    '<button class="btn btn-ghost btn-sm" id="manjuIdeaGlobalClear">清空全局想法</button>' +
+    '<span class="hint" style="margin:0">' +
+    (((d.ideas || {}).global) ? '已保存，后续改写注入' : '尚未保存全局想法（不注入）') +
+    '</span></div>';
+}
+function _manjuRwHtml(ep, d) {
+  const rw = _manjuRw();
+  const scenes = ep.scenes || [];
+  if (rw.scene === null || !scenes.some(s => s.scene === rw.scene))
+    rw.scene = scenes.length ? scenes[0].scene : null;
+  const localMap = (d.ideas || {}).local || {};
+  const localKey = rw.ideaScope === 'scene' && rw.scene
+    ? ep.ep_id + ':' + rw.scene : ep.ep_id;
+  const stashKey = _manjuAdapt.pid + ':idea:local:' + ep.episode + ':' +
+    rw.ideaScope + ':' + (rw.scene || '');
+  const localVal = _manjuAdapt.edits[stashKey] !== undefined
+    ? _manjuAdapt.edits[stashKey] : (localMap[localKey] || '');
+  const scopeHint = { episode: '范围：' + ep.ep_id + ' 整集（其它集/原文不动）',
+    scene: '范围：' + ep.ep_id + ' 第' + (rw.scene || '?') + '场整场重写（其它场逐字保留，系统拼接校验）',
+    local: '范围：' + ep.ep_id + ' 第' + (rw.scene || '?') + '场最小改动（只改建议涉及句，其余逐字保留）',
+    continue: '范围：原文尾部追加下一集（走长剧情增量，已有集/产物不动）' }[rw.mode];
+  const draft = rw.mode === 'continue' ? (d.continue_draft || {})
+    : (ep.rewrite_draft || {});
+  let h = '<div class="field-label" style="margin-top:16px">剧本灵活改写' +
+    '（想法驱动 · 只改指定范围 · 草稿 diff 预览确认写回留版本）</div>';
+  h += '<div class="btn-row" style="align-items:center;gap:8px">' +
+    '<span class="hint" style="margin:0">局部想法范围</span>' +
+    '<select class="input" id="manjuIdeaScope" style="max-width:190px">' +
+    '<option value="episode"' + (rw.ideaScope === 'episode' ? ' selected' : '') +
+    '>本集（' + esc(ep.ep_id) + '）</option>' +
+    '<option value="scene"' + (rw.ideaScope === 'scene' ? ' selected' : '') +
+    '>指定场</option></select>' +
+    '<span class="hint" style="margin:0">改动方式</span>' +
+    '<select class="input" id="manjuRwMode" style="max-width:220px">' +
+    [['episode', '整集重写'], ['scene', '指定场重写'],
+     ['continue', '续写下一集'], ['local', '按建议局部修改']].map(m =>
+      '<option value="' + m[0] + '"' + (rw.mode === m[0] ? ' selected' : '') +
+      '>' + m[1] + '</option>').join('') + '</select>';
+  if (rw.mode === 'scene' || rw.mode === 'local' || rw.ideaScope === 'scene') {
+    h += '<span class="hint" style="margin:0">指定场</span>' +
+      (scenes.length
+        ? '<select class="input" id="manjuRwScene" style="max-width:300px">' +
+          scenes.map(s => '<option value="' + s.scene + '"' +
+            (rw.scene === s.scene ? ' selected' : '') + '>' +
+            esc(s.title) + '</option>').join('') + '</select>'
+        : '<span class="hint" style="margin:0;color:#ffd08a">本集改编稿暂无场次，先生成/保存②</span>');
+  }
+  if (rw.mode === 'continue')
+    h += '<span class="hint" style="margin:0">目标字数</span>' +
+      '<input class="input" id="manjuRwChars" type="number" min="500" max="30000" ' +
+      'value="' + (rw.targetChars || 6000) + '" style="max-width:110px">';
+  h += '</div>';
+  h += '<textarea class="input" id="manjuIdeaLocal" spellcheck="false" ' +
+    'placeholder="局部想法（最高优先级硬约束）：' +
+    (rw.ideaScope === 'scene' ? '只针对指定场，如：第' + (rw.scene || '?') +
+      '场让林小满当场揭穿账本' : '只针对本集，如：本集结尾留悬念') + '" ' +
+    'style="width:100%;box-sizing:border-box;min-height:52px;padding:10px 12px;' +
+    'font-size:13px;line-height:1.6;margin-top:8px">' + esc(localVal) + '</textarea>' +
+    '<div class="btn-row" style="align-items:center;gap:8px;margin-top:6px">' +
+    '<button class="btn btn-ghost btn-sm" id="manjuIdeaLocalSave">保存局部想法</button>' +
+    '<button class="btn btn-ghost btn-sm" id="manjuIdeaLocalClear">清空局部想法</button>' +
+    '<span class="hint" style="margin:0">' +
+    (localMap[localKey] ? '已保存（' + esc(localKey) + '），改写注入'
+      : '该范围尚未保存局部想法（不注入）') + '</span></div>';
+  const isMuse = d.suite === 'muse';
+  h += '<div class="hint" style="margin-top:8px">' + esc(scopeHint) +
+    '；模型：' + (isMuse ? 'Muse ¥0 半自动队列（回写草稿，不自确认）'
+      : esc(d.llm_model || '文本 API')) +
+    '；产出只回草稿，预览 diff 后确认才写回，取消不落盘。</div>' +
+    '<div class="btn-row" style="align-items:center;gap:8px;margin-top:6px">' +
+    '<button class="btn btn-primary btn-sm" id="manjuRwGenBtn">生成改写草稿</button>' +
+    (draft.exists || draft.task_id
+      ? '<button class="btn btn-ghost btn-sm" id="manjuRwDraftPreviewBtn">预览草稿 diff</button>' +
+        '<button class="btn btn-ghost btn-sm" id="manjuRwDraftDiscardBtn">放弃草稿</button>' +
+        '<span class="hint" style="margin:0">草稿：' +
+        esc(draft.mode_label || (rw.mode === 'continue' ? '续写下一集' : '')) +
+        (draft.exists ? ' 已回写 ' + (draft.chars || 0) + ' 字'
+          : ' 等待回写（任务 ' + esc(draft.task_status || 'pending') + '）') +
+        (draft.based_on_stale ? ' ⚠ 依据版本已变化' : '') + '</span>'
+      : '<span class="hint" style="margin:0">暂无改写草稿</span>') +
+    '<span class="hint" id="manjuRwStatus" style="margin:0"></span></div>' +
+    '<div id="manjuRwPreviewBox" style="margin-top:8px"></div>';
+  return h;
+}
+function _manjuVersionsHtml(ep) {
+  const hist = ep.adapt_versions || {};
+  const versions = hist.versions || [];
+  let h = '<div class="field-label" style="margin-top:14px">' + esc(ep.ep_id) +
+    ' 改编稿版本（手动编辑与 AI 改动统一历史 · 当前 v' +
+    (hist.current_version || 0) + '）</div>';
+  if (!versions.length)
+    return h + '<div class="hint">暂无版本：保存/生成②后自动留首版。</div>';
+  h += '<div class="hint" style="line-height:1.9">' + versions.slice().reverse().map(v =>
+    'v' + v.version + (v.is_current ? '（当前）' : '') + ' · ' + esc(v.at || '') +
+    ' · ' + esc(v.source || '') + (v.model ? ' · ' + esc(v.model) : '') +
+    ' · ' + (v.chars || 0) + ' 字 · 台词 ' + (v.dialogue_lines || 0) + ' 句 ' +
+    '<button class="btn btn-ghost btn-sm" data-manju-ver-view="' + v.version +
+    '">查看</button>' +
+    (v.is_current ? '' : ' <button class="btn btn-ghost btn-sm" ' +
+      'data-manju-ver-rollback="' + v.version + '">回滚到此版</button>')
+  ).join('<br>') + '</div><div id="manjuVerViewBox"></div>';
+  return h;
+}
+function _manjuRwPreviewHtml(r) {
+  const pv = (r.preview && r.preview.diff) ? r.preview : r;
+  const diff = pv.diff || {};
+  const impact = pv.impact || {};
+  const val = pv.validation || {};
+  let h = '<div class="hint" style="line-height:1.8;border:1px solid ' +
+    'rgba(128,128,128,.35);border-radius:8px;padding:10px 12px">' +
+    '<b>diff 预览（未写回）</b>：' + esc(diff.kind_label || '') +
+    ' · 新增 ' + (diff.scenes_added || 0) + ' 场 · 修改 ' +
+    (diff.scenes_modified || 0) + ' 场 · 删除 ' + (diff.scenes_deleted || 0) +
+    ' 场 · 台词 ' + (diff.dialogue_old || 0) + '→' + (diff.dialogue_new || 0) +
+    ' 句（' + ((diff.dialogue_delta || 0) >= 0 ? '+' : '') +
+    (diff.dialogue_delta || 0) + '）';
+  if (pv.dialogue_added !== undefined)
+    h += ' · 台词新增 ' + pv.dialogue_added + ' 句 / 删除 ' + pv.dialogue_removed + ' 句';
+  if (pv.scope) h += '<br>范围：' + esc(pv.scope.scope || pv.scope) +
+    (pv.scope.outside_note ? '；' + esc(pv.scope.outside_note) : '');
+  if (impact && impact.note)
+    h += '<br>影响：③段提示词 ' + (impact.segment_count || 0) + ' 段 · ④设定图 ' +
+      (impact.asset_ready_count || 0) + '/' + (impact.asset_ref_count || 0) +
+      ' 张 · ⑤已选定 ' + (impact.video_selected_segments || 0) + ' 段将标过期；' +
+      esc(impact.note);
+  if (pv.new_episodes && pv.new_episodes.length)
+    h += '<br>新增集：' + pv.new_episodes.map(e => esc(e.ep_id) + ' ' +
+      esc(e.title || '')).join('、') + '（增量新集，已有集不动）';
+  if (val.blockers && val.blockers.length)
+    h += '<br><span style="color:#ff9d94">一致性校验未过（拦截确认写回）：' +
+      val.blockers.map(esc).join('；') + '</span>';
+  if (val.warnings && val.warnings.length)
+    h += '<br><span style="color:#ffd08a">' + val.warnings.map(esc).join('<br>') + '</span>';
+  if (diff.scenes && diff.scenes.length)
+    h += '<br>' + diff.scenes.slice(0, 20).map(s =>
+      esc(s.change_label) + '「' + esc(s.title) + '」台词 ' + s.dialogue_old +
+      '→' + s.dialogue_new + ' 句').join('<br>');
+  const draftText = r.draft_text || pv.draft_text || '';
+  if (draftText)
+    h += '<textarea class="input" readonly spellcheck="false" ' +
+      'style="width:100%;box-sizing:border-box;min-height:180px;max-height:40vh;' +
+      'overflow-y:auto;padding:10px 12px;font-size:13px;line-height:1.6;margin-top:8px">' +
+      esc(draftText) + '</textarea>';
+  h += '<div class="btn-row" style="gap:8px;margin-top:8px">' +
+    '<button class="btn btn-primary btn-sm" id="manjuRwApplyBtn"' +
+    ((val.blockers && val.blockers.length) ? ' disabled' : '') +
+    '>确认写回并留版本</button>' +
+    '<button class="btn btn-ghost btn-sm" id="manjuRwCancelBtn">先不写回（保留草稿）</button>' +
+    '</div></div>';
+  return h;
+}
+async function _manjuSaveIdea(scope, text) {
+  const ep = _manjuAdaptEp();
+  const rw = _manjuRw();
+  const r = await api('/api/projects/' + encodeURIComponent(PID) + '/manju/ideas',
+    { method: 'PUT', body: JSON.stringify({ scope,
+        episode: scope === 'global' ? null : (ep && ep.episode),
+        scene: scope === 'scene' ? rw.scene : null, text }) });
+  _manjuAdapt.data.ideas = r.ideas;
+  return r;
+}
+async function _manjuRwGenerate(btn) {
+  const ep = _manjuAdaptEp();
+  const d = _manjuAdapt.data || {};
+  const rw = _manjuRw();
+  if (!ep || !btn) return;
+  _stashManjuRw();
+  btn.disabled = true;
+  try {
+    // 先保存两级想法（页面可见即注入），再估算确认
+    const g = document.getElementById('manjuIdeaGlobal');
+    if (g && g.value.trim() !== ((d.ideas || {}).global || ''))
+      await _manjuSaveIdea('global', g.value);
+    const l = document.getElementById('manjuIdeaLocal');
+    const localMap = ((_manjuAdapt.data.ideas || {}).local || {});
+    const localKey = rw.ideaScope === 'scene' && rw.scene
+      ? ep.ep_id + ':' + rw.scene : ep.ep_id;
+    if (l && l.value.trim() !== (localMap[localKey] || ''))
+      await _manjuSaveIdea(rw.ideaScope, l.value);
+    const charsEl = document.getElementById('manjuRwChars');
+    if (charsEl) rw.targetChars = Number(charsEl.value) || 6000;
+    const provider = d.suite === 'muse' ? 'muse' : (d.text_provider || 'ark');
+    const body = { mode: rw.mode, scene: rw.scene, text_provider: provider,
+      target_chars: rw.mode === 'continue' ? rw.targetChars : null };
+    const pre = await api('/api/projects/' + encodeURIComponent(PID) +
+      '/manju/adapt/' + ep.episode + '/rewrite/estimate',
+      { method: 'POST', body: JSON.stringify(body) });
+    const est = pre.estimate || {};
+    const isMuse = provider === 'muse';
+    const lines = ['方式：' + pre.mode_label, '范围：' + pre.scope,
+      '模型：' + pre.model,
+      '输入：' + ((est.inputs || []).join('、')) + '（约 ' +
+        (est.input_chars || 0) + ' 字）',
+      isMuse ? '费用：¥0，建 Muse 任务回写草稿，回本页预览确认后才写回'
+        : '预计费用 ¥' + Number(est.cost_min_yuan || 0).toFixed(2) + '–' +
+          Number(est.cost_max_yuan || 0).toFixed(2) +
+          '（估算，实际扣费平台流水为准）',
+      '产出只回草稿：预览 diff 后确认才写回并留版本，取消不落盘'];
+    const ideas = pre.ideas || {};
+    if (ideas.global) lines.push('全局想法（最高优先级）：' + ideas.global);
+    if (ideas.local_episode) lines.push('局部想法（本集）：' + ideas.local_episode);
+    if (ideas.local_scene) lines.push('局部想法（指定场）：' + ideas.local_scene);
+    if (est.fuse_warning) lines.push('⚠ 费用熔断：估算超 ¥5 或单次输入超 20 万 token，确认即同意继续');
+    if (!isMuse && pre.paid_allowed === false)
+      lines.push('⚠ 当前账号付费功能已禁用，确认后将被拦截（403）不产生费用，可改选 Muse ¥0');
+    const ok = await appConfirm({ icon: isMuse ? '🟣' : '✨',
+      title: pre.mode_label + ' · ' + ep.ep_id,
+      sub: isMuse ? 'Muse 任务 · ¥0' : '文本 API 生成 · 按 token 计费',
+      message: lines.join('\n'),
+      okText: isMuse ? '建 Muse 任务' : '确认生成草稿', cancelText: '先不改写' });
+    if (!ok) { btn.disabled = false; _manjuRwStatus('已取消，未触发生成'); return; }
+    _manjuRwStatus(isMuse ? '建 Muse 改写任务中…' : '改写生成中…');
+    const out = await api('/api/projects/' + encodeURIComponent(PID) +
+      '/manju/adapt/' + ep.episode + '/rewrite/generate',
+      { method: 'POST', body: JSON.stringify({ ...body, confirm: true,
+          confirm_fuse: !!est.fuse_warning }) });
+    if (isMuse) {
+      _manjuRwStatus('Muse 改写任务已建（' + out.task_id +
+        '），巡检回写草稿后回本页预览确认；不会自动确认');
+      await _loadManjuAdapt();
+    } else {
+      rw.preview = out;
+      rw.appendText = rw.mode === 'continue' ? (out.draft_text || '') : '';
+      rw.modelLabel = out.model || '';
+      btn.disabled = false;
+      const box = document.getElementById('manjuRwPreviewBox');
+      if (box) box.innerHTML = _manjuRwPreviewHtml(out);
+      _bindManjuRwPreview(ep);
+      _manjuRwStatus('改写草稿已生成（' + (out.model || '') +
+        '），请核对 diff 预览后确认写回；取消不落盘');
+    }
+  } catch (e) {
+    btn.disabled = false;
+    _manjuRwStatus('改写失败：' + e.message, true);
+  }
+}
+function _bindManjuRwPreview(ep) {
+  const rw = _manjuRw();
+  const applyBtn = document.getElementById('manjuRwApplyBtn');
+  if (applyBtn) applyBtn.onclick = async () => {
+    applyBtn.disabled = true;
+    try {
+      const r = await api('/api/projects/' + encodeURIComponent(PID) +
+        '/manju/adapt/' + ep.episode + '/rewrite/draft/apply',
+        { method: 'POST', body: JSON.stringify({ mode: rw.mode,
+            confirm: true, append_text: rw.appendText || '',
+            model_label: rw.modelLabel || '' }) });
+      rw.preview = null; rw.appendText = '';
+      delete _manjuAdapt.edits[_manjuAdapt.pid + ':' + ep.episode];
+      notify(r.message || '已确认写回并留版本');
+      await _loadManjuAdapt();
+      if (typeof reload === 'function') reload();
+    } catch (e) {
+      applyBtn.disabled = false;
+      _manjuRwStatus('写回失败：' + e.message, true);
+    }
+  };
+  const cancelBtn = document.getElementById('manjuRwCancelBtn');
+  if (cancelBtn) cancelBtn.onclick = () => {
+    rw.preview = null;
+    const box = document.getElementById('manjuRwPreviewBox');
+    if (box) box.innerHTML = '';
+    _manjuRwStatus('已取消写回，②/原文与版本历史未改动（草稿保留，可放弃）');
+  };
+}
+function _bindManjuRewrite(ep, d) {
+  const rw = _manjuRw();
+  const repaint = () => { _stashManjuRw(); _paintManjuAdapt(); };
+  const gSave = document.getElementById('manjuIdeaGlobalSave');
+  if (gSave) gSave.onclick = async () => {
+    try {
+      const r = await _manjuSaveIdea('global',
+        document.getElementById('manjuIdeaGlobal').value);
+      delete _manjuAdapt.edits[_manjuAdapt.pid + ':idea:global'];
+      notify(r.message); _paintManjuAdapt();
+    } catch (e) { notify('全局想法保存失败：' + e.message); }
+  };
+  const gClear = document.getElementById('manjuIdeaGlobalClear');
+  if (gClear) gClear.onclick = async () => {
+    try {
+      const r = await _manjuSaveIdea('global', '');
+      delete _manjuAdapt.edits[_manjuAdapt.pid + ':idea:global'];
+      notify(r.message); _paintManjuAdapt();
+    } catch (e) { notify('全局想法清空失败：' + e.message); }
+  };
+  if (!ep) return;
+  const scopeSel = document.getElementById('manjuIdeaScope');
+  if (scopeSel) scopeSel.onchange = () => { rw.ideaScope = scopeSel.value; repaint(); };
+  const modeSel = document.getElementById('manjuRwMode');
+  if (modeSel) modeSel.onchange = () => { rw.mode = modeSel.value; rw.preview = null; repaint(); };
+  const sceneSel = document.getElementById('manjuRwScene');
+  if (sceneSel) sceneSel.onchange = () => { rw.scene = Number(sceneSel.value); repaint(); };
+  const lSave = document.getElementById('manjuIdeaLocalSave');
+  if (lSave) lSave.onclick = async () => {
+    try {
+      const r = await _manjuSaveIdea(rw.ideaScope,
+        document.getElementById('manjuIdeaLocal').value);
+      notify(r.message); _paintManjuAdapt();
+    } catch (e) { _manjuRwStatus('局部想法保存失败：' + e.message, true); }
+  };
+  const lClear = document.getElementById('manjuIdeaLocalClear');
+  if (lClear) lClear.onclick = async () => {
+    try {
+      const r = await _manjuSaveIdea(rw.ideaScope, '');
+      notify(r.message); _paintManjuAdapt();
+    } catch (e) { _manjuRwStatus('局部想法清空失败：' + e.message, true); }
+  };
+  const genBtn = document.getElementById('manjuRwGenBtn');
+  if (genBtn) genBtn.onclick = () => _manjuRwGenerate(genBtn);
+  const draftPreviewBtn = document.getElementById('manjuRwDraftPreviewBtn');
+  if (draftPreviewBtn) draftPreviewBtn.onclick = async () => {
+    draftPreviewBtn.disabled = true;
+    try {
+      const out = await api('/api/projects/' + encodeURIComponent(PID) +
+        '/manju/adapt/' + ep.episode + '/rewrite/draft/preview',
+        { method: 'POST', body: JSON.stringify({ mode: rw.mode }) });
+      rw.preview = out; rw.appendText = '';
+      const box = document.getElementById('manjuRwPreviewBox');
+      if (box) box.innerHTML = _manjuRwPreviewHtml(out);
+      _bindManjuRwPreview(ep);
+      _manjuRwStatus('草稿 diff 预览已生成，确认后才写回');
+    } catch (e) { _manjuRwStatus('草稿预览失败：' + e.message, true); }
+    draftPreviewBtn.disabled = false;
+  };
+  const discardBtn = document.getElementById('manjuRwDraftDiscardBtn');
+  if (discardBtn) discardBtn.onclick = async () => {
+    const ok = await appConfirm({ icon: '⚠️', title: '放弃改写草稿',
+      message: '放弃后草稿删除、Muse 任务取消，②/原文与版本历史不改动。确认放弃？',
+      okText: '确认放弃', danger: true });
+    if (!ok) return;
+    try {
+      const r = await api('/api/projects/' + encodeURIComponent(PID) +
+        '/manju/adapt/' + ep.episode + '/rewrite/draft/discard',
+        { method: 'POST', body: JSON.stringify({ mode: rw.mode }) });
+      rw.preview = null; rw.appendText = '';
+      notify(r.message);
+      await _loadManjuAdapt();
+    } catch (e) { _manjuRwStatus('放弃草稿失败：' + e.message, true); }
+  };
+  document.querySelectorAll('[data-manju-ver-view]').forEach(b => b.onclick = async () => {
+    const version = Number(b.dataset.manjuVerView);
+    try {
+      const out = await api('/api/projects/' + encodeURIComponent(PID) +
+        '/manju/adapt/' + ep.episode + '/versions/' + version);
+      const box = document.getElementById('manjuVerViewBox');
+      if (box) box.innerHTML = '<div class="hint" style="margin-top:6px">' +
+        esc(ep.ep_id) + ' 改编稿 v' + version + ' 全文（只读）</div>' +
+        '<textarea class="input" readonly spellcheck="false" ' +
+        'style="width:100%;box-sizing:border-box;min-height:180px;max-height:40vh;' +
+        'overflow-y:auto;padding:10px 12px;font-size:13px;line-height:1.6">' +
+        esc(out.text) + '</textarea>';
+    } catch (e) { _manjuRwStatus('查看版本失败：' + e.message, true); }
+  });
+  document.querySelectorAll('[data-manju-ver-rollback]').forEach(b => b.onclick = async () => {
+    const version = Number(b.dataset.manjuVerRollback);
+    const impact = ep.impact || {};
+    const ok = await appConfirm({ icon: '⚠️',
+      title: '回滚 ' + ep.ep_id + ' 改编稿到 v' + version,
+      message: '回滚内容写回为新版本（历史不丢）。影响：③段提示词 ' +
+        (impact.segment_count || 0) + ' 段、④设定图 ' +
+        (impact.asset_ready_count || 0) + ' 张、⑤已选定 ' +
+        (impact.video_selected_segments || 0) + ' 段将标过期，产物保留。',
+      okText: '确认回滚', danger: true });
+    if (!ok) return;
+    try {
+      const r = await api('/api/projects/' + encodeURIComponent(PID) +
+        '/manju/adapt/' + ep.episode + '/versions/' + version + '/rollback',
+        { method: 'POST', body: JSON.stringify({ confirm: true }) });
+      delete _manjuAdapt.edits[_manjuAdapt.pid + ':' + ep.episode];
+      notify(r.message);
+      await _loadManjuAdapt();
+      if (typeof reload === 'function') reload();
+    } catch (e) { _manjuRwStatus('回滚失败：' + e.message, true); }
+  });
+}
+
 function _bindManjuAdapt() {
   const d = _manjuAdapt.data || {};
   document.querySelectorAll('[data-manju-ep]').forEach(b => b.onclick = () => {
-    const ta = document.getElementById('manjuAdaptText');
-    const cur = _manjuAdaptEp();
-    if (ta && cur) _manjuAdapt.edits[_manjuAdapt.pid + ':' + cur.episode] = ta.value;
+    _stashManjuRw();
     _manjuAdapt.ep = Number(b.dataset.manjuEp);
     _paintManjuAdapt();
   });
@@ -976,6 +1392,7 @@ function _bindManjuAdapt() {
       notify('共享人物表保存失败：' + e.message);
     }
   };
+  _bindManjuRewrite(_manjuAdaptEp(), d);
 }
 window._loadManjuAdapt = _loadManjuAdapt;  // ②加载失败重试按钮 onclick 全局可达
 
