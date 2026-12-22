@@ -314,3 +314,127 @@ def test_admin_api_masked_and_normal_user_403(api_env):
     # 普通账号仍看不到任何 key 信息
     _login(c, "alice", "alice-pass")
     assert c.get("/api/admin/key-pool").status_code == 403
+
+
+# ---------------- 批2：探活（mock，零费用） ----------------
+
+def test_probe_secret_and_key_mocked_no_plaintext(pool, monkeypatch):
+    seen = []
+
+    def fake_http(url, secret):
+        seen.append((url, secret))
+        return 200 if secret.endswith("good") else 401
+
+    monkeypatch.setattr(key_pool, "_probe_http", fake_http)
+    ok = key_pool.probe_secret("ark", "sk-probe-good", actor="boss")
+    assert ok["ok"] is True and ok["status"] == 200 and ok["tail"] == "good"
+    assert seen[0][0].endswith("/models")          # 零费用模型列表，不生成
+    bad = key_pool.probe_secret("ciyuan", "sk-probe-bad1", actor="boss")
+    assert bad["ok"] is False and bad["status"] == 401
+    assert "sk-probe" not in json.dumps([ok, bad])
+    rec = key_pool.add_key("Ark-P", "ark", "sk-pool-good", actor="boss")
+    out = key_pool.probe_key(rec["id"], actor="boss")
+    assert out["ok"] is True and out["label"] == "Ark-P"
+    assert "sk-pool" not in json.dumps(out)
+    state = key_pool.public_state()
+    assert "sk-probe" not in json.dumps(state)     # 审计只尾号/结果
+    assert "sk-pool" not in json.dumps(state)
+    actions = [a["action"] for a in state["audit"]]
+    assert actions.count("probe_secret") == 2 and "probe_key" in actions
+    # 网络失败明示未判定，不抛错不含明文
+    def boom(url, secret):
+        raise OSError("down")
+    monkeypatch.setattr(key_pool, "_probe_http", boom)
+    out = key_pool.probe_secret("ark", "sk-probe-good", actor="boss")
+    assert out["ok"] is False and out["status"] is None
+    assert "未判定" in out["message"]
+
+
+def test_probe_api_admin_only(api_env, monkeypatch):
+    monkeypatch.setattr(key_pool, "_probe_http", lambda url, secret: 200)
+    c = api_env
+    _login(c, "alice", "alice-pass")
+    assert c.post("/api/admin/key-pool/probe", json={
+        "channel": "ark", "secret": "sk-x-good"}).status_code == 403
+    _login(c, "boss", "boss-pass-1")
+    r = c.post("/api/admin/key-pool/probe", json={
+        "channel": "ark", "secret": "sk-x-good"})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert "sk-x-good" not in r.text
+    r = c.post("/api/admin/key-pool/keys", json={
+        "label": "Ark-1", "channel": "ark", "secret": "sk-ark-good"})
+    key_id = r.json()["id"]
+    r = c.post(f"/api/admin/key-pool/keys/{key_id}/probe")
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert "sk-ark" not in r.text
+
+
+# ---------------- 批2：就绪提示账号化 ----------------
+
+def test_readiness_account_aware_global_empty_assigned(pool, monkeypatch):
+    from app import create_video
+    monkeypatch.setattr(settings, "ark_api_key", "")
+    monkeypatch.setattr(settings, "ciyuanart_api_key", "")
+    monkeypatch.setattr(settings, "volcengine_image_configured", False)
+    _add_assign("Ark-A", "ark", "ark-key-A-1111", "alice")
+    _add_assign("次元-A", "ciyuan", "ci-key-A-1111", "alice")
+    # 全局空但已指派：创作页模型/预览、④通道、文本下拉都不误灰
+    assert create_video.models_payload("alice")["models"]["seedance-2.5"]["ready"]
+    assert create_video.image_models_payload("alice")["models"]["volcengine"]["ready"]
+    prev = create_video.preview(account="alice", prompt="x",
+                                model="seedance-2.5", mode="text_to_video",
+                                duration=5, aspect="16:9", resolution="480P",
+                                image_count=0)
+    assert prev["ready"] is True
+    chans = {c["provider"]: c for c in media.image_channels("alice")}
+    assert chans["volcengine"]["configured"] is True
+    opts = {o["id"]: o for o in settings.text_channel_options("alice")}
+    assert opts["ark"]["configured"] is True
+    # 未指派 + 回落关：不误报可用
+    key_pool.set_fallback(False, actor="boss")
+    assert not create_video.models_payload("carol")["models"]["seedance-2.5"]["ready"]
+    assert not create_video.image_models_payload("carol")["models"]["volcengine"]["ready"]
+    chans = {c["provider"]: c for c in media.image_channels("carol")}
+    assert chans["volcengine"]["configured"] is False
+    opts = {o["id"]: o for o in settings.text_channel_options("carol")}
+    assert opts["ark"]["configured"] is False
+    # account=None 全局口径不变（全局空 = 未配置）
+    assert not create_video.models_payload()["models"]["seedance-2.5"]["ready"]
+    chans = {c["provider"]: c for c in media.image_channels()}
+    assert chans["volcengine"]["configured"] is False
+
+
+def test_health_account_aware(api_env, monkeypatch):
+    monkeypatch.setattr(settings, "ark_api_key", "")
+    monkeypatch.setattr(settings, "ciyuanart_api_key", "")
+    monkeypatch.setattr(settings, "volcengine_image_configured", False)
+    monkeypatch.setattr(settings, "ciyuanart_configured", False)
+    _add_assign("Ark-A", "ark", "ark-key-A-1111", "alice")
+    _add_assign("次元-A", "ciyuan", "ci-key-A-1111", "alice")
+    c = api_env
+    _login(c, "alice", "alice-pass")
+    h = c.get("/api/health").json()
+    assert h["video"]["seedance-2.5"]["key_configured"] is True
+    assert h["image"]["volcengine"]["enabled"] is True
+    # 未指派管理员 + 回落关：health 不误报已配置
+    key_pool.set_fallback(False, actor="boss")
+    _login(c, "boss", "boss-pass-1")
+    h = c.get("/api/health").json()
+    assert h["video"]["seedance-2.5"]["key_configured"] is False
+    assert h["image"]["volcengine"]["enabled"] is False
+
+
+def test_admin_ui_entry_and_endpoints_wired():
+    web = Path(__file__).resolve().parent.parent / "web"
+    js = (web / "adapter-account.js").read_text(encoding="utf-8")
+    assert "acctKeyPoolBtn" in js and "keyPoolAdminDialog" in js
+    # 入口只在管理员分支渲染
+    assert "sess.role === 'admin'" in js.split("acctKeyPoolBtn")[0][-200:]
+    for ep in ("/api/admin/key-pool", "/api/admin/key-pool/keys",
+               "/api/admin/key-pool/assignments",
+               "/api/admin/key-pool/fallback", "/api/admin/key-pool/probe",
+               "/probe"):
+        assert ep in js, ep
+    assert "探活" in js and "审计" in js and "未指派" in js
+    html = (web / "index.html").read_text(encoding="utf-8")
+    assert "adapter-account.js?v=20261222-keypool2" in html

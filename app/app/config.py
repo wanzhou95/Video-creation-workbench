@@ -101,10 +101,12 @@ class Settings:
             chans.sort(key=lambda c: 0 if c.get("provider") == prefer else 1)
         return chans
 
-    def text_channel_options(self) -> list[dict]:
-        """①②③文本模型下拉选项：只显示方舟/智谱（硅基流动不显示，仅作后端兜底），未配 key 置灰。"""
+    def text_channel_options(self, account: str | None = None) -> list[dict]:
+        """①②③文本模型下拉选项：只显示方舟/智谱（硅基流动不显示，仅作后端兜底），未配 key 置灰。
+        account 给定时方舟 configured 按该账号 key 池指派判断（全局空已指派不置灰，
+        回落关未指派置灰）；account=None 保持全局口径。"""
         seen, out = set(), []
-        for c in self.text_channels():
+        for c in self.text_channels(account=account):
             pid = c.get("provider") or ""
             if pid == "siliconflow" or pid in seen:  # 硅基流动不进下拉
                 continue

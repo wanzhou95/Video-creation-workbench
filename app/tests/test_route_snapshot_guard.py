@@ -29,6 +29,8 @@ EXPECTED = [
     (('DELETE',), '/api/admin/key-pool/keys/{key_id}'),
     (('PUT',), '/api/admin/key-pool/assignments'),
     (('PUT',), '/api/admin/key-pool/fallback'),
+    (('POST',), '/api/admin/key-pool/probe'),
+    (('POST',), '/api/admin/key-pool/keys/{key_id}/probe'),
     (('GET',), '/api/projects'),
     (('GET',), '/api/projects/suggest-id'),
     (('POST',), '/api/projects'),

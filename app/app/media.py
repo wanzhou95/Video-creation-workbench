@@ -86,10 +86,16 @@ def image_model_for(provider: str | None = None) -> str:
             else settings.minimax_image_model)
 
 
-def image_channels() -> list[dict]:
+def image_channels(account: str | None = None) -> list[dict]:
     """④设定图生图通道清单（确认框下拉数据源）：Muse ¥0 + 已注册
     付费通道，带单价/是否已配置 key/是否支持参考图。前端据此灰化
-    未配置通道、切换时联动费用；后端生成前再校验，不信任前端。"""
+    未配置通道、切换时联动费用；后端生成前再校验，不信任前端。
+    account 给定时 Seedream configured 按该账号（项目主人）key 池指派
+    判断：全局空但已指派不灰化，回落关且未指派灰化。"""
+    from . import key_pool as _kp
+    _ark_ready = (_kp.configured(account, "ark", settings.ark_api_key)
+                  if account is not None
+                  else settings.volcengine_image_configured)
     def ch(value, provider, model, label, configured, reference, note):
         return {"value": value, "provider": provider, "model": model,
                 "label": label, "price": IMAGE_PRICE.get(model, 0),
@@ -98,7 +104,7 @@ def image_channels() -> list[dict]:
     return [
         ch(f"volcengine|{settings.seedream_image_model}", "volcengine",
            settings.seedream_image_model, "火山 Seedream-5.0-flash",
-           settings.volcengine_image_configured, True,
+           _ark_ready, True,
            "同步生成，支持参考图保脸/保包装"),
         ch("muse", "muse", "", "Muse 队列", True, True,
            "¥0 建队列任务，巡检生成回写后确认登记"),
@@ -134,12 +140,12 @@ def validate_image_channel(provider: str | None,
     return prov, mdl
 
 
-def capabilities() -> dict:
+def capabilities(account: str | None = None) -> dict:
     """供应商/模型能力与默认选择（前端下拉与灰化的数据源）。"""
     return {"video": VIDEO_CAPABILITIES, "video_provider": active_provider(),
             "image": IMAGE_PROVIDERS, "image_provider": default_image_provider(),
             "image_model": image_model_for(),
-            "image_channels": image_channels(),
+            "image_channels": image_channels(account),
             "speech": SPEECH_PROVIDERS, "speech_provider": settings.speech_provider,
             "speech_model": (settings.siliconflow_speech_model if settings.speech_provider == "siliconflow"
                              else settings.minimax_speech_model),

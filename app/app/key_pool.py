@@ -405,6 +405,76 @@ def resolve_ref(ref: dict | None, channel: str, global_key: str = "") -> Resolve
         return resolved
 
 
+def _probe_http(url: str, secret: str) -> int:
+    """零费用探活：GET 模型列表（不生成、不扣费）。返回 HTTP 状态码；
+    网络错误抛 OSError。测试 monkeypatch 本函数，绝不真发。"""
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(
+        url, headers={"Authorization": f"Bearer {secret}"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 固定平台域名
+            return int(resp.status)
+    except urllib.error.HTTPError as e:
+        return int(e.code)
+
+
+def _probe(channel: str, secret: str) -> dict:
+    ch = _check_channel(channel)
+    base = (settings.ark_base_url if ch == "ark"
+            else settings.ciyuanart_base_url).rstrip("/")
+    try:
+        status = _probe_http(base + "/models", secret)
+    except Exception as e:  # noqa: BLE001 网络层失败明示，不含明文
+        return {"ok": False, "channel": ch, "status": None,
+                "message": f"探活请求失败（{type(e).__name__}），"
+                           "网络或平台不可达，未判定 key 有效性"}
+    if status == 200:
+        return {"ok": True, "channel": ch, "status": status,
+                "message": "探活通过：平台接受该 key（GET /models，未生成、未扣费）"}
+    if status in (401, 403):
+        return {"ok": False, "channel": ch, "status": status,
+                "message": f"探活未通过：平台拒绝该 key（HTTP {status}），"
+                           "请核对 key 是否填错/已失效"}
+    return {"ok": False, "channel": ch, "status": status,
+            "message": f"探活未判定：平台返回 HTTP {status}，"
+                       "不能确认 key 有效性（未生成、未扣费）"}
+
+
+def probe_secret(channel: str, secret: str, *, actor: str = "") -> dict:
+    """保存前可选探活（管理员填的明文只用于本次请求，不落盘、不回显）。"""
+    secret = (secret or "").strip()
+    if not secret:
+        raise KeyPoolError("探活 key 明文不能为空")
+    out = _probe(channel, secret)
+    out["tail"] = _tail(secret)
+    with _LOCK:
+        data = _load()
+        _audit(data, actor, "probe_secret", channel=out["channel"],
+               tail=out["tail"], ok=out["ok"], status=out["status"])
+        _save(data)
+    return out
+
+
+def probe_key(key_id: str, *, actor: str = "") -> dict:
+    """对池内已有 key 探活（解密只在服务端内存，响应只尾号）。"""
+    with _LOCK:
+        data = _load()
+        rec = next((r for r in data["keys"] if r["id"] == key_id), None)
+        if rec is None:
+            raise KeyPoolError("要探活的 key 不存在（可能已删除）")
+        secret = _decrypt(rec["cipher"])
+        label, channel, tail = rec["label"], rec["channel"], rec.get("tail") or ""
+    out = _probe(channel, secret)
+    out.update({"label": label, "tail": tail})
+    with _LOCK:
+        data = _load()
+        _audit(data, actor, "probe_key", label=label, channel=channel,
+               tail=tail, ok=out["ok"], status=out["status"])
+        _save(data)
+    return out
+
+
 def configured(account: str | None, channel: str, global_key: str = "") -> bool:
     """该账号该通道现在能否取到非空 key（预览就绪判断用，不抛错）。"""
     try:

@@ -25,7 +25,7 @@ from . import provider_errors
 from . import pd_auto
 from . import pd_common, pd_doc_edit
 from . import video_concurrency
-from . import pd_assets
+from . import key_pool, pd_assets
 from . import pd_duration
 from . import pd_script
 from . import pd_segments
@@ -123,7 +123,8 @@ def product_drama_settings(pid: str):
                     p, "EP001")},
             "suite": full.get("generation_suite") or "",
             "studio_model": _studio_model(full),
-            "text_models": settings.text_channel_options(),
+            "text_models": settings.text_channel_options(
+                key_pool.account_for_pid(pid)),
             "text_provider_notice": _sf_notice,
             "llm_model": settings.text_model_label(
                 prefer=cfg.get("text_provider") or None)}
@@ -144,7 +145,8 @@ def product_drama_settings_put(pid: str, body: ProductDramaIn,
             node_layer.set_project_suite(p, "muse")
         else:
             _require_paid(request)
-            opt = next((o for o in settings.text_channel_options()
+            opt = next((o for o in settings.text_channel_options(
+                key_pool.account_for_pid(pid))
                         if o["id"] == tp), None)
             if not opt or not opt["configured"]:
                 raise HTTPException(400, f"文本通道 {tp} 未配置 key，不能选")

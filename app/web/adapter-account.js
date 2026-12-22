@@ -102,10 +102,13 @@ async function accountMenu() {
       <b>${esc(sess.username)}</b> <span style="color:#9aa3b2">${sess.role === 'admin' ? '管理员' : '普通账号'}</span>
       <div style="margin-top:4px;color:${sess.paid_enabled === false ? '#ff8a8e' : '#9aa3b2'}">付费功能：${sess.role === 'admin' ? '允许（管理员永远允许）' : (sess.paid_enabled === false ? '未开通（Muse ¥0 可用）' : '已开通')}</div></div>
     ${sess.role === 'admin' ? '<button class="btn btn-ghost btn-sm" id="acctAdminBtn" style="display:block;width:100%;text-align:left;margin-top:6px">👥 账号管理</button>' : ''}
+    ${sess.role === 'admin' ? '<button class="btn btn-ghost btn-sm" id="acctKeyPoolBtn" style="display:block;width:100%;text-align:left;margin-top:6px">🔐 Key 池管理</button>' : ''}
     <button class="btn btn-ghost btn-sm" id="acctLogoutBtn" style="display:block;width:100%;text-align:left;margin-top:6px">退出登录</button>`;
   document.body.appendChild(m);
   const ab = m.querySelector('#acctAdminBtn');
   if (ab) ab.onclick = () => { m.remove(); accountAdminDialog(); };
+  const kb = m.querySelector('#acctKeyPoolBtn');
+  if (kb) kb.onclick = () => { m.remove(); keyPoolAdminDialog(); };
   m.querySelector('#acctLogoutBtn').onclick = () => { m.remove(); logout().then(ok => { if (!ok) return; const b2 = document.getElementById('adminBar'); if (b2) b2.remove(); showLoginGate(); }); };
   setTimeout(() => document.addEventListener('click', function h(ev) {
     if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('click', h); }
@@ -350,4 +353,257 @@ async function newProjectDialog() {
     notify(`项目 ${created.id} 已创建 ✓`);
     location.search = '?p=' + created.id;
   } catch (e) { notify('创建失败：' + e.message); }
+}
+
+
+/** Key 池管理面板（仅管理员，2026-12-21 定版批2）：增/删/换 key（只显尾号）、
+ *  按账号+通道指派、全局回落开关、审计查看、零费用探活（GET /models）。
+ *  普通账号菜单无入口、接口 403；key 明文只在新增/换 key 表单里出现一次，
+ *  提交后不回显、不存前端状态。 */
+async function keyPoolAdminDialog() {
+  let state = null, users = [];
+  try {
+    state = await api('/api/admin/key-pool');
+    users = await api('/api/admin/users');
+  } catch (e) { notify(e.message); return; }
+  const old = document.getElementById('keyPoolAdmin');
+  if (old) old.remove();
+  const el = document.createElement('div');
+  el.className = 'modal on';
+  el.id = 'keyPoolAdmin';
+  el.innerHTML = '<div class="box" style="width:min(860px,100%);max-height:88vh;overflow:auto">' +
+    '<h3>🔐 Key 池管理</h3>' +
+    '<div class="sub">管理员统一配 key：给每个账号按通道指派用哪把 key，普通账号只选通道、看不到 key。' +
+    '生成按项目主人账号的指派取 key，账本记 key 标签。探活是零费用 GET /models，不生成不扣费。</div>' +
+    '<div id="kpBody"></div>' +
+    '<div class="cf-actions">' +
+    '<button class="btn btn-ghost" data-kp="add" style="margin-right:auto">➕ 新增 key</button>' +
+    '<button class="btn btn-primary" data-kp="close">关闭</button></div></div>';
+  document.body.appendChild(el);
+  const bodyEl = el.querySelector('#kpBody');
+  const chanLabel = id => {
+    const c = (state.channels || []).find(x => x.id === id);
+    return c ? c.label : id;
+  };
+  const fmtTs = ts => ts ? new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false }) : '';
+  const paint = () => {
+    const fb = state.fallback_enabled;
+    let h = '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 2px;' +
+      'border-bottom:1px solid rgba(255,255,255,.07)">' +
+      '<b>全局回落</b><span style="color:#9aa3b2;font-size:12px">' +
+      (fb ? '开：未指派账号用 .env 全局 key（账本标 global）'
+          : '关：未指派账号付费生成被拦截，不用全局/他人 key') + '</span>' +
+      '<span style="margin-left:auto"><button class="btn ' + (fb ? 'btn-ghost' : 'btn-primary') +
+      ' btn-sm" data-kp-fallback="' + (fb ? '0' : '1') + '">' +
+      (fb ? '关闭回落' : '开启回落') + '</button></span></div>';
+    h += '<h4 style="margin:14px 0 4px">池内 key（只显尾号）</h4>';
+    if (!state.keys.length) {
+      h += '<div class="hint">池内暂无 key，点左下「新增 key」录入后给账号指派。</div>';
+    } else {
+      h += state.keys.map(k =>
+        '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 2px;' +
+        'border-bottom:1px solid rgba(255,255,255,.07)">' +
+        '<b>' + esc(k.label) + '</b>' +
+        '<span style="color:#9aa3b2;font-size:12px">' + esc(chanLabel(k.channel)) + '</span>' +
+        '<span style="font-family:monospace;font-size:12px">…' + esc(k.tail || '') + '</span>' +
+        '<span style="color:#9aa3b2;font-size:12px">已指派：' +
+        esc((k.assigned_accounts || []).join('、') || '无') + '</span>' +
+        '<span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button class="btn btn-ghost btn-sm" data-kp-action="probe" data-id="' + esc(k.id) + '">探活</button>' +
+        '<button class="btn btn-ghost btn-sm" data-kp-action="edit" data-id="' + esc(k.id) + '">换 key/改标签</button>' +
+        '<button class="btn btn-ghost btn-sm" data-kp-action="delete" data-id="' + esc(k.id) + '">删除</button>' +
+        '</span></div>').join('');
+    }
+    h += '<h4 style="margin:16px 0 4px">按账号指派</h4>' +
+      '<div class="hint" style="margin-bottom:4px">每账号每通道选一把 key；选「未指派」按上方回落规则处理。改动立即生效。</div>';
+    h += users.map(u => {
+      const row = (state.assignments || {})[u.username] || {};
+      const sel = ch => {
+        const opts = ['<option value="">未指派</option>'].concat(
+          state.keys.filter(k => k.channel === ch).map(k =>
+            '<option value="' + esc(k.id) + '"' +
+            (row[ch] === k.id ? ' selected' : '') + '>' +
+            esc(k.label) + ' …' + esc(k.tail || '') + '</option>'));
+        const dangling = row[ch] && !state.keys.some(k => k.id === row[ch]);
+        return '<label style="font-size:12px;color:#9aa3b2">' + esc(chanLabel(ch)) +
+          (dangling ? ' <span style="color:#ff9d94">（指派的 key 已删，生成会被拦截，请重新指派）</span>' : '') +
+          '<select class="input" data-kp-assign="' + esc(u.username) + '" data-chan="' + ch +
+          '" style="display:block;margin-top:4px;min-width:200px">' + opts.join('') + '</select></label>';
+      };
+      return '<div style="display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap;padding:9px 2px;' +
+        'border-bottom:1px solid rgba(255,255,255,.07)">' +
+        '<b style="min-width:110px">' + esc(u.username) +
+        '<span style="color:#9aa3b2;font-size:12px;font-weight:normal"> ' +
+        (u.role === 'admin' ? '管理员' : '普通账号') + '</span></b>' +
+        sel('ark') + sel('ciyuan') + '</div>';
+    }).join('');
+    h += '<h4 style="margin:16px 0 4px">审计（最近 50 条）</h4>';
+    if (!state.audit || !state.audit.length) {
+      h += '<div class="hint">暂无审计记录</div>';
+    } else {
+      h += '<div style="font-size:12px;color:#9aa3b2;line-height:1.9">' + state.audit.map(a => {
+        const bits = [a.label, a.account, a.channel, a.tail ? '…' + a.tail : '',
+          a.ok === undefined ? '' : (a.ok ? '探活通过' : '探活未通过'),
+          a.enabled === undefined ? '' : ('回落=' + (a.enabled ? '开' : '关'))]
+          .filter(Boolean).join(' · ');
+        return '<div>' + esc(fmtTs(a.ts)) + ' · ' + esc(a.actor || '') + ' · ' +
+          esc(a.action || '') + (bits ? ' · ' + esc(bits) : '') + '</div>';
+      }).join('') + '</div>';
+    }
+    bodyEl.innerHTML = h;
+    const fbBtn = bodyEl.querySelector('[data-kp-fallback]');
+    if (fbBtn) fbBtn.onclick = async () => {
+      const next = fbBtn.dataset.kpFallback === '1';
+      const ok = await appConfirm({
+        icon: '🔐', title: next ? '开启全局回落？' : '关闭全局回落？',
+        message: next
+          ? '开启后：未指派 key 的账号付费生成改用 .env 全局 key（账本标 global）。已指派账号不受影响。'
+          : '关闭后：未指派 key 的账号付费生成会被拦截（Muse ¥0 仍可用），不会用全局或他人 key。' +
+            '请先确认要用的账号都已指派。已指派账号不受影响。',
+        okText: next ? '开启回落' : '关闭回落', danger: !next
+      });
+      if (!ok) return;
+      try {
+        await api('/api/admin/key-pool/fallback',
+          { method: 'PUT', body: JSON.stringify({ enabled: next }) });
+        state = await api('/api/admin/key-pool');
+        paint();
+        notify('全局回落已' + (next ? '开启' : '关闭') + ' ✓');
+      } catch (e) { notify('切换回落失败：' + e.message); }
+    };
+    bodyEl.querySelectorAll('[data-kp-assign]').forEach(selEl => {
+      selEl.onchange = async () => {
+        const account = selEl.dataset.kpAssign;
+        const channel = selEl.dataset.chan;
+        selEl.disabled = true;
+        try {
+          await api('/api/admin/key-pool/assignments', { method: 'PUT',
+            body: JSON.stringify({ account, channel,
+              key_id: selEl.value || null }) });
+          state = await api('/api/admin/key-pool');
+          paint();
+          notify('已更新 ' + account + ' 的 ' + chanLabel(channel) + ' 指派 ✓');
+        } catch (e) {
+          state = await api('/api/admin/key-pool').catch(() => state);
+          paint();
+          notify('指派失败：' + e.message);
+        }
+      };
+    });
+    bodyEl.querySelectorAll('[data-kp-action]').forEach(b => {
+      b.onclick = async () => {
+        const k = state.keys.find(x => x.id === b.dataset.id);
+        if (!k) return;
+        if (b.dataset.kpAction === 'probe') {
+          b.disabled = true; b.textContent = '探活中…';
+          try {
+            const r = await api('/api/admin/key-pool/keys/' +
+              encodeURIComponent(k.id) + '/probe', { method: 'POST' });
+            notify('「' + k.label + '」' + r.message);
+          } catch (e) { notify('探活失败：' + e.message); }
+          state = await api('/api/admin/key-pool').catch(() => state);
+          paint();
+          return;
+        }
+        close();
+        if (b.dataset.kpAction === 'edit') await keyPoolEditForm(k);
+        else await keyPoolDeleteForm(k);
+        keyPoolAdminDialog();  // 操作完回面板，状态一眼可见（取消也回）
+      };
+    });
+  };
+  paint();
+  const close = () => { document.removeEventListener('keydown', onKey, true); el.remove(); };
+  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+  document.addEventListener('keydown', onKey, true);
+  el.onclick = (e) => { if (e.target === el) close(); };
+  el.querySelector('[data-kp="close"]').onclick = close;
+  el.querySelector('[data-kp="add"]').onclick = async () => {
+    close();
+    await keyPoolAddForm(state.channels || []);
+    keyPoolAdminDialog();
+  };
+}
+
+/** 新增 key：标签+通道+明文（密码框），可选保存前零费用探活，探活不过不保存。 */
+async function keyPoolAddForm(channels) {
+  const v = await appForm({
+    icon: '🔐', title: '新增 key',
+    sub: 'key 加密存服务端，保存后只显示尾号、不能回读。标签要唯一（如 Ark-1、次元-主号）。',
+    fields: [
+      { key: 'label', label: '标签', placeholder: '如 Ark-1 / 次元-主号' },
+      { key: 'channel', label: '通道', type: 'select', value: 'ark',
+        options: channels.map(c => ({ value: c.id, label: c.label })) },
+      { key: 'secret', label: 'key 明文', type: 'password', placeholder: '粘贴 API key' },
+      { key: 'probe', label: '保存前探活（零费用 GET /models）', type: 'select', value: '1',
+        options: [{ value: '1', label: '探活通过才保存（推荐）' },
+                  { value: '0', label: '不探活直接保存' }] }
+    ],
+    okText: '保存 key',
+    validate: x => (!x.label.trim() ? '请输入标签' : (!x.secret.trim() ? '请输入 key 明文' : ''))
+  });
+  if (!v) return;
+  try {
+    if (v.probe === '1') {
+      const r = await api('/api/admin/key-pool/probe', { method: 'POST',
+        body: JSON.stringify({ channel: v.channel, secret: v.secret.trim() }) });
+      if (!r.ok) { notify('探活未通过，未保存：' + r.message); return; }
+      notify(r.message);
+    }
+    await api('/api/admin/key-pool/keys', { method: 'POST', body: JSON.stringify({
+      label: v.label.trim(), channel: v.channel, secret: v.secret.trim() }) });
+    notify('key「' + v.label.trim() + '」已保存 ✓（到面板给账号指派）');
+  } catch (e) { notify('新增 key 失败：' + e.message); }
+}
+
+/** 换 key 明文 / 改标签：新明文留空=只改标签；换明文后旧异步任务会明示报错。 */
+async function keyPoolEditForm(k) {
+  const v = await appForm({
+    icon: '🔐', title: '换 key/改标签：' + k.label,
+    sub: '当前尾号 …' + (k.tail || '') + '。新明文留空只改标签；换明文后，' +
+      '用旧 key 提交的在途视频任务查不到结果会明示报错（不会自动重生扣费）。',
+    fields: [
+      { key: 'label', label: '标签', value: k.label },
+      { key: 'secret', label: '新 key 明文（留空不换）', type: 'password',
+        placeholder: '粘贴新 API key' },
+      { key: 'probe', label: '保存前探活（填了新明文时）', type: 'select', value: '1',
+        options: [{ value: '1', label: '探活通过才保存（推荐）' },
+                  { value: '0', label: '不探活直接保存' }] }
+    ],
+    okText: '保存',
+    validate: x => (!x.label.trim() ? '标签不能为空' : '')
+  });
+  if (!v) return;
+  try {
+    if (v.secret.trim() && v.probe === '1') {
+      const r = await api('/api/admin/key-pool/probe', { method: 'POST',
+        body: JSON.stringify({ channel: k.channel, secret: v.secret.trim() }) });
+      if (!r.ok) { notify('探活未通过，未保存：' + r.message); return; }
+      notify(r.message);
+    }
+    await api('/api/admin/key-pool/keys/' + encodeURIComponent(k.id),
+      { method: 'PUT', body: JSON.stringify({
+        label: v.label.trim(), secret: v.secret.trim() || null }) });
+    notify('key「' + v.label.trim() + '」已更新 ✓');
+  } catch (e) { notify('更新 key 失败：' + e.message); }
+}
+
+/** 删除 key：二次确认；指派保留悬空并拦截生成，等重新指派，不静默回落。 */
+async function keyPoolDeleteForm(k) {
+  const assigned = (k.assigned_accounts || []).join('、');
+  const ok = await appConfirm({
+    icon: '🗑️', title: '删除 key：' + k.label, danger: true,
+    message: '删除后尾号 …' + (k.tail || '') + ' 的 key 不能恢复。' +
+      (assigned
+        ? '当前已指派给：' + assigned + '。删除后这些账号该通道生成会被拦截（不用全局/他人 key），须重新指派。'
+        : '当前未指派给任何账号。') +
+      '用它提交的在途视频任务将无法查询（明示报错，不自动重生）。',
+    okText: '删除 key'
+  });
+  if (!ok) return;
+  try {
+    await api('/api/admin/key-pool/keys/' + encodeURIComponent(k.id),
+      { method: 'DELETE' });
+    notify('key「' + k.label + '」已删除 ✓');
+  } catch (e) { notify('删除 key 失败：' + e.message); }
 }

@@ -20,10 +20,12 @@ router = APIRouter()
 
 @router.get("/api/capabilities")
 
-def get_capabilities():
-    """供应商能力矩阵（前端下拉/灰化）：视频模式、图片/配音供应商与模型、单价。"""
+def get_capabilities(request: Request):
+    """供应商能力矩阵（前端下拉/灰化）：视频模式、图片/配音供应商与模型、单价。
+    Seedream configured 按登录账号 key 池指派判断。"""
     from .media import capabilities
-    return capabilities()
+    _u = _auth_user(request) or {}
+    return capabilities(_u.get("username"))
 
 
 # ---- 创作页独立视频生成（Muse ¥0 / 付费模型，预览→确认计费）----
@@ -38,14 +40,17 @@ class CreatePreviewIn(BaseModel):
 
 
 @router.get("/api/create-video/models")
-def create_video_models():
-    return create_video.models_payload()
+def create_video_models(request: Request):
+    _u = _auth_user(request) or {}
+    return create_video.models_payload(_u.get("username"))
 
 
 @router.post("/api/create-video/preview")
 def create_video_preview(body: CreatePreviewIn, request: Request):
     try:
-        out = create_video.preview(prompt=body.prompt, model=body.model, mode=body.mode,
+        out = create_video.preview(
+            account=(_auth_user(request) or {}).get("username"),
+            prompt=body.prompt, model=body.model, mode=body.mode,
                                    duration=body.duration, aspect=body.aspect,
                                    resolution=body.resolution,
                                    image_count=body.image_count)
@@ -169,14 +174,17 @@ class CreateImagePreviewIn(BaseModel):
 
 
 @router.get("/api/create-image/models")
-def create_image_models():
-    return create_video.image_models_payload()
+def create_image_models(request: Request):
+    _u = _auth_user(request) or {}
+    return create_video.image_models_payload(_u.get("username"))
 
 
 @router.post("/api/create-image/preview")
 def create_image_preview(body: CreateImagePreviewIn, request: Request):
     try:
-        out = create_video.preview_image(prompt=body.prompt, model=body.model,
+        out = create_video.preview_image(
+            account=(_auth_user(request) or {}).get("username"),
+            prompt=body.prompt, model=body.model,
                                          mode=body.mode, aspect=body.aspect,
                                          image_count=body.image_count)
     except ValueError as e:

@@ -1289,6 +1289,16 @@ def delete_asset_image(p, ep: str, fname: str, scope=None) -> dict:
                       f"{_who}需补图后才能生成）"}
 
 
+def _owner_for_assets(p) -> str:
+    """③通道就绪按项目主人账号判断（key 池指派）；无 owner 存量项目
+    返回空串，configured 按回落规则判定（回落开走全局、关则灰化明示）。"""
+    from . import key_pool as _kp
+    try:
+        return _kp.account_for_pid(p.root.name)
+    except Exception:  # noqa: BLE001 就绪提示不因读配置失败整页报错
+        return ""
+
+
 def assets_status(p, ep: str = "EP001", scope=None) -> dict:
     """设定图状态：提取清单 + 是否已落盘 + 缺图影响的段。
 
@@ -1668,7 +1678,8 @@ def assets_status(p, ep: str = "EP001", scope=None) -> dict:
                               else len(parsed["segments"])),
             "image_provider": prov, "image_model": model,
             "image_price": _media.IMAGE_PRICE.get(model, 0),
-            "image_channels": _media.image_channels()}
+            "image_channels": _media.image_channels(
+                _owner_for_assets(p))}
 
 
 def _asset_image_provider(provider: str | None = None) -> str:

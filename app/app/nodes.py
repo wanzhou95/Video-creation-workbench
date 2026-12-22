@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import media
+from . import key_pool, media
 from .config import settings
 from . import styles
 from .project import Project, parse_scene_registry, scene_registry_brief
@@ -333,7 +333,8 @@ def aggregate(p: Project, ep: str = "EP001") -> dict:
             "characters": list_characters(p),
             "style": styles.style_payload(p, ep),
             "manju_checklist": MANJU_CHECKLIST,
-            "capabilities": media.capabilities(),
+            "capabilities": media.capabilities(
+                key_pool.account_for_pid(p.root.name)),
             "fragments": NODE_TEMPLATE_FRAGMENTS}
 
 

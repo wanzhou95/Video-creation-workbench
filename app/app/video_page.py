@@ -402,7 +402,8 @@ def preview(user: dict, pid: str, *, prompt: str, model: str,
     price = pd_video.segment_price(model, dur, res)
     unit, cost, estimated = (price["unit_price_per_second"],
                              price["cost"], price["estimated"])
-    ready, hint = create_video._ready(model)
+    ready, hint = create_video._ready(
+        model, meta.get("owner") or (user or {}).get("username") or "")
     return {"model": model, "label": spec["label"], "duration": dur,
             "resolution": res, "aspect": aspect, "refs": refs,
             "missing": matched["missing"], "warnings": warnings,
