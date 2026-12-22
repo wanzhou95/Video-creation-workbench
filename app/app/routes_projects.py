@@ -31,6 +31,7 @@ from .project import Project, list_projects, parse_scene_registry, unregistered_
 from . import nodes as node_layer
 from . import styles
 from . import pd_common, pd_segments  # 拆分7a/7b直引
+from . import manju_season
 from .web_common import (ALLOWED_FORMS, ALLOWED_IMAGE_EXT, CANCEL_FORCE_SEC,
     LEGACY_MANJU_FORMS,
     DocIn, MAX_UPLOAD_BYTES, PD_MODEL, PD_RESOLUTION, ProduceIn, ProjectIn,
@@ -87,10 +88,34 @@ def create_project(body: ProjectIn, request: Request):
         raise HTTPException(400, "项目 ID 只能用英文/数字/下划线/短横线，且不能以符号开头")
     if (settings.projects_root / pid).exists():
         raise HTTPException(409, f"项目 ID「{pid}」已存在，换一个")
+    # 漫剧第二季关联：建目录前先校验来源（不存在/非 manju10/
+    # 他人项目明确报错，不建半成品）；不选 = 普通新建零变化
+    inherit_id = (body.inherit_from_project_id or "").strip()
+    inherit_src = None
+    creator = _auth_user(request) or {}
+    if inherit_id:
+        if not any(k in (body.form or "") for k in _MANJU_NEW_KEYS):
+            raise HTTPException(
+                400, "关联原项目（第二季）只适用于漫剧新流程项目，"
+                     "请先把工作室类型选为「漫剧新流程」")
+        if inherit_id == pid:
+            raise HTTPException(400, "不能关联自己作为原项目，未新建项目")
+        src_root = settings.projects_root / inherit_id
+        inherit_src = (Project(src_root)
+                       if _PROJECT_ID_RE.match(inherit_id)
+                       and (src_root / "short-drama.json").exists()
+                       else None)
+        try:
+            manju_season.validate_source(
+                inherit_src, username=creator.get("username") or "",
+                role=creator.get("role") or "", source_id=inherit_id)
+        except manju_season.SeasonError as e:
+            raise HTTPException(400, str(e))
     root = settings.projects_root / pid
+    created = False
     try:
         p = Project.init(root, title=body.title, aspect=body.aspect, target_seconds=body.target_seconds)
-        creator = _auth_user(request) or {}
+        created = True
         if creator.get("username"):
             p.set_owner(creator["username"])
         p.scaffold_episode("EP001", title=body.title)
@@ -110,13 +135,25 @@ def create_project(body: ProjectIn, request: Request):
         if any(k in (body.form or "") for k in _MANJU_NEW_KEYS):
             # 漫剧新项目进新五步；
             # 手动时长默认空，留空按选中集实际（分集清单估算），不设默认秒数
-            p.set_manju_drama({"flow": "manju10",
-                               "target_seconds": body.target_seconds or None,
-                               "target_seconds_manual": bool(body.target_seconds),
-                               "selected_episodes": []})
+            manju_cfg = {"flow": "manju10",
+                         "target_seconds": body.target_seconds or None,
+                         "target_seconds_manual": bool(body.target_seconds),
+                         "selected_episodes": []}
+            if inherit_src is not None:
+                # 继承复制人物表/设定图/画风/世界观文档并记来源；
+                # 原文版本窗口空起步（默认不带剧本），失败整体回滚
+                manju_cfg.update(manju_season.inherit(inherit_src, p))
+            p.set_manju_drama(manju_cfg)
     except FileExistsError:
         raise HTTPException(409, "项目已存在")
+    except manju_season.SeasonError as e:
+        if created and root.exists():
+            shutil.rmtree(root, ignore_errors=True)
+        raise HTTPException(400, str(e))
     except Exception as e:  # noqa: BLE001 —— init 失败原因（多为目录权限/名称非法）原样透出
+        if inherit_src is not None and created and root.exists():
+            # 关联新建任一步失败回滚新建目录，不留残项目
+            shutil.rmtree(root, ignore_errors=True)
         raise HTTPException(500, str(e))
     return _meta(p)
 
@@ -237,7 +274,12 @@ def delete_project(pid: str, body: ProjectDeleteIn, request: Request):
             json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except Exception:
         pass  # 元信息写失败仍可按目录名恢复，不回滚删除
-    return {"ok": True, "id": pid, "trash_id": dest.name, "recoverable": True}
+    children = manju_season.linked_children(
+        list_projects(), pid, username=user.get("username") or "",
+        role=user.get("role") or "")
+    return {"ok": True, "id": pid, "trash_id": dest.name,
+            "recoverable": True, "linked_seasons": children,
+            "delete_impact": manju_season.delete_impact_text(children)}
 
 
 @router.get("/api/project-trash")

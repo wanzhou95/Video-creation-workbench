@@ -27,6 +27,7 @@ from . import styles
 from . import users as user_store
 from . import pd_assets, pd_duration, pd_segments, pd_video  # 拆分7a直引
 from . import pd_auto
+from . import manju_season
 
 APP_DIR = Path(__file__).resolve().parent.parent          # .../app
 WEB = APP_DIR / "web"                                      # 前端静态目录（唯一前端源，不再有生成产物）
@@ -282,6 +283,9 @@ class ProjectIn(BaseModel):
     target_seconds: int | None = None
     form: str = ""
     note: str = ""
+    # 漫剧第二季关联：原项目 ID（仅同账号自己的 manju10 项目）；
+    # 空 = 普通新建零变化。继承复制人物表/设定图/画风/世界观文档。
+    inherit_from_project_id: str = ""
 
 
 class ProjectPatch(BaseModel):
@@ -430,6 +434,8 @@ def _meta(p: Project, light: bool = False) -> dict:
         "form": p.form(),
         "product_drama": p.product_drama(),
         "manju_drama": p.manju_drama(),
+        # 第二季标签（列表/卡片轻量字段）：第N季·关联自 名称（ID）
+        "season_label": manju_season.season_label(p.manju_drama()),
         "style": {} if light else styles.style_payload(p, ep),
         "stage_stale": {} if light else node_layer.stage_stale_map(p, ep),
         # 商品短剧④⑤过期（④按设定图内容指纹、⑤按成片时间）：步骤条黄点同源，

@@ -138,6 +138,8 @@ EXPECTED = [
     (('GET',), '/api/projects/{pid}/product-drama/auto'),
     (('POST',), '/api/projects/{pid}/product-drama/auto/start'),
     (('POST',), '/api/projects/{pid}/product-drama/auto/cancel'),
+    (('GET',), '/api/manju/season-sources'),
+    (('GET',), '/api/projects/{pid}/manju/season-links'),
     (('GET',), '/api/projects/{pid}/manju/source'),
     (('PUT',), '/api/projects/{pid}/manju/source'),
     (('POST',), '/api/projects/{pid}/manju/source/preview'),

@@ -115,6 +115,19 @@ function _paintManjuSource() {
   const selected = data.selected_episodes || [];
   const versions = data.source_versions || [];
   let h = '';
+  // 第二季关联横幅：继承清单计数（单位标注）+ 原文空起步明示
+  if (data.season_label) {
+    const ss = data.season_source || {};
+    h += '<div class="panel-box" style="margin-bottom:10px;border:1px solid rgba(255,208,138,.45)">' +
+      '<div style="font-weight:600">🎬 ' + esc(data.season_label) + '</div>' +
+      '<div class="hint" style="margin-top:4px;line-height:1.8">已继承复制：人物表 ' +
+      (ss.character_count || 0) + ' 人 · 共享设定图 ' + (ss.image_count || 0) + ' 张' +
+      (ss.doc_count ? ' · 世界观/设定文档 ' + ss.doc_count + ' 份' : '') +
+      (ss.style_name ? ' · 画风「' + esc(ss.style_name) + '」' : '') +
+      (ss.inherited_at ? '（继承于 ' + esc(ss.inherited_at) + '）' : '') +
+      '。副本独立演进，改人物表/新增造型不回写原项目，同脸参考挂继承设定图；' +
+      '本季原文版本窗口空起步，默认不带剧本（下方放入本季原文），分集/②–⑤/费用账本独立。</div></div>';
+  }
   if (!data.source_exists) {
     h += '<div class="hint" style="line-height:1.8;margin-bottom:8px">还没有原文：把首版完整剧本/小说粘贴到下方，' +
       '或上传 txt/md 文件，预览确认后保存为 v1 并系统分集；之后延长剧情都在这个窗口增量编辑。</div>';

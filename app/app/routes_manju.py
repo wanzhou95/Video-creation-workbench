@@ -17,7 +17,9 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from . import manju_season as _mseason
 from . import manju_source as _msrc
+from .project import list_projects as _list_projects
 from .config import settings as _cfg_settings
 from .web_common import _auth_user, _paid_allowed, _project, _require_paid
 
@@ -82,6 +84,10 @@ def _payload(p, request=None) -> dict:
             prefer=cfg.get("text_provider") or None),
         "paid_allowed": _paid_allowed(_auth_user(request))
         if request is not None else True,
+        # 第二季关联：季数/来源/继承清单（①明示原文空起步不带剧本）
+        "season": _mseason.season_of(cfg),
+        "season_label": _mseason.season_label(cfg),
+        "season_source": _mseason.season_source(cfg),
     }
 
 
@@ -99,6 +105,35 @@ def _check_expected(p, expected_version, expected_mtime) -> None:
         raise HTTPException(
             409, "原文已被其它窗口/生成更新，请刷新①后重新预览"
                  "（未覆盖）")
+
+
+@router.get("/api/manju/season-sources")
+def manju_season_sources(request: Request):
+    """新建漫剧可选的关联原项目：仅同账号自己的 manju10 项目
+    （名称（ID）+季数）；admin 不跨账号列他人项目作来源。"""
+    user = _auth_user(request) or {}
+    return {"items": [_mseason.source_option(p)
+                      for p in _list_projects()
+                      if _mseason.own_manju10(
+                          p, user.get("username") or "",
+                          user.get("role") or "")]}
+
+
+@router.get("/api/projects/{pid}/manju/season-links")
+def manju_season_links(pid: str, request: Request):
+    """本项目季数/来源 + 关联自本项目的后续季清单与删除影响
+    （删除原项目确认前明示；继承副本独立，删原不影响已继承资产）。"""
+    p = _project(pid)
+    user = _auth_user(request) or {}
+    cfg = p.manju_drama() or {}
+    children = _mseason.linked_children(
+        _list_projects(), pid, username=user.get("username") or "",
+        role=user.get("role") or "")
+    return {"id": pid, "season": _mseason.season_of(cfg),
+            "season_label": _mseason.season_label(cfg),
+            "season_source": _mseason.season_source(cfg),
+            "linked_seasons": children,
+            "delete_impact": _mseason.delete_impact_text(children)}
 
 
 @router.get("/api/projects/{pid}/manju/source")
