@@ -108,9 +108,10 @@ def test_root_stage_docs_readable_and_in_node_texts(env):
     assert c.get("/api/projects/manju_m/docs/分集地图.md").json()["exists"]
     nodes = c.get("/api/projects/manju_m/nodes").json()
     texts = {t["name"]: t for t in nodes["texts"]}
-    # 漫剧新流程节点文档集对齐五步（第1b步）：①原著/②改编+共享人物表；
+    # 漫剧新流程节点文档集对齐五步（③已开放）：①原著/②改编+共享人物表/③段提示词；
     # 旧阶段文档真实存在时进「其他文档」，不冒充五步步骤
-    assert list(texts) == ["原著.md", "改编剧本.md", "人物表.md"]
+    assert list(texts) == ["原著.md", "改编剧本.md", "人物表.md",
+                           "视频提示词.md"]
     assert texts["改编剧本.md"]["stage"] == "manju-adapt"
     other = {t["name"]: t for t in nodes["other_texts"]}
     assert other["分集大纲.md"]["exists"] and "11 集" in other["分集大纲.md"]["content"]

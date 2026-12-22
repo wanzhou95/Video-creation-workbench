@@ -503,7 +503,7 @@ def _run_job(jid: str, pid: str, ep: str, stage: str, user_instruction: str = ""
         brief = brief_file.read_text(encoding="utf-8") if brief_file.exists() else ""
         from .llm import LLMClient as _LLM
         _prefer = ((p.manju_drama() or {}).get("text_provider")
-                   if stage == "manju-adapt"
+                   if stage in ("manju-adapt", "manju-segments")
                    else (p.product_drama() or {}).get("text_provider")) or None
         r = run_stage(p, ep, stage, brief, marketing=True,
                       client=_LLM.from_settings(settings, prefer=_prefer),
@@ -692,6 +692,12 @@ def _stage_prereq_error(p: Project, ep: str, stage: str) -> str | None:
         except ValueError as e:
             return str(e)
         return None
+    if stage == "manju-segments":
+        import re as _re
+        from . import manju_segments as _ms
+        # ②未完成/未勾选/非新流程明确报错引导，不建任务不计费
+        return _ms.adapt_gate_error(
+            p, int(_re.sub(r"\D", "", ep) or 0))
     if stage == "script-source":
         cfg = p.product_drama() or {}
         ref = p.input_dir() / "参考视频" / "解析.json"
@@ -784,8 +790,8 @@ def run_stage_api(pid: str, stage: str, request: Request, ep: str = "EP001",
                  "stage_label": node_layer.STAGE_LABELS.get(stage, stage),
                  "model": settings.text_model_label(
                      prefer=((p.manju_drama() or {}).get("text_provider")
-                             if stage == "manju-adapt" else
-                             (p.product_drama() or {}).get(
+                             if stage in ("manju-adapt", "manju-segments")
+                             else (p.product_drama() or {}).get(
                                  "text_provider")) or None),
                  "suite": "api",
                  "started": time.time(), "pid": pid}

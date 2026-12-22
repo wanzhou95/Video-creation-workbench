@@ -2,7 +2,7 @@
 
 覆盖：章节界、超15分钟再拆、过短合并、无标题回落、引号对白计数、
 场次打包、/manju 入口、manju10 标识、旧漫剧下线守卫、账号隔离/空账号、
-勾选1-2集持久化与覆盖确认、前端五步壳（②第1b步开放、③-⑤诚实未开放）。零费用。
+勾选1-2集持久化与覆盖确认、前端五步壳（②第1b步/③段提示词开放、④⑤诚实未开放）。零费用。
 """
 import json
 import sys
@@ -184,7 +184,7 @@ def test_frontend_manju_mode_and_steps():
     assert "items = items.filter(t => t.flow === 'manju10')" in ADAPTER
     assert "FORM_OPTIONS.filter(o => o.form === '漫剧新流程')" in ADAPTER
     assert "还没有漫剧项目" in ADAPTER
-    # 五步步名 + ②已开放/③-⑤诚实未开放（无假生成按钮）
+    # 五步步名 + ②③已开放/④⑤诚实未开放（无假生成按钮）
     assert "const MANJU_STEPS = ['原著来源', '改编剧本', '段提示词', '设定图', '逐段生成']" in ADAPTER
     assert "本步未开放" in ADAPTER and "不做假生成、不扣费" in ADAPTER
     assert "function s2ManjuNew(p)" in ADAPTER
@@ -208,3 +208,66 @@ def test_frontend_manju_mode_and_steps():
     assert "{ label: '🏠 民宿 / 实拍宣传片', form: '实拍' }" in ADAPTER
     assert "{ label: '🛒 商品短剧', form: '商品短剧' }" in ADAPTER
     assert 'src="adapter-manju.js?v=' in INDEX
+
+
+def test_frontend_manju_segments_step3():
+    """③段提示词前端守卫：逐集tab/状态/②未完成禁用/生成续写/警告恢复/
+    手动预览保存/契约字段引用；③未开放文案移除，④仍诚实未开放。"""
+    assert "function s3ManjuNew(p)" in ADAPTER
+    assert "if (step === 3) return s3ManjuNew(p);" in ADAPTER
+    assert "③段提示词（未开放）" not in ADAPTER
+    assert "③段提示词 →" in ADAPTER
+    assert "④设定图（未开放）→" in ADAPTER
+    # 契约端点与字段
+    assert "/manju/segments" in ADAPTER
+    assert "/manju/segments/' + ep.episode + '/preview'" in ADAPTER
+    assert "/manju/segments/' + ep.episode + '/doc'" in ADAPTER
+    assert "/manju/segments/' + ep.episode + '/instruction'" in ADAPTER
+    for field in ("selected_episodes", "adapt_status", "stale_reason",
+                  "segment_count", "total_seconds", "dialogue",
+                  "warnings", "instruction", "doc", "mtime", "plan",
+                  "dialogue_count", "can_save", "diagnosis", "errors",
+                  "expected_mtime"):
+        assert field in ADAPTER, field
+    # 状态文案 + 单位 + 台词覆盖
+    for label in ("未生成", "未完成", "已完成", "已过期"):
+        assert label in ADAPTER
+    assert "段·共" in ADAPTER and "秒 · 台词" in ADAPTER
+    assert "台词覆盖" in ADAPTER
+    # ②未完成：引导回② + 生成禁用说明（非死按钮）
+    assert "②改编剧本尚未完成" in ADAPTER
+    assert "回②完成改编" in ADAPTER
+    assert "②未完成，生成禁用：先回②完成改编" in ADAPTER
+    assert "genDisabled" in ADAPTER
+    # 生成/重新生成/续写补齐走通用 runStage，stage 与 ep 正确
+    assert "runStage('manju-segments'" in ADAPTER
+    assert "{ ep: epId, instruction: runInstruction, skipConfirm: true }" in ADAPTER
+    assert "续写补齐（只补缺失）" in ADAPTER
+    assert "ep.status === 'incomplete' && missing.length > 0" in ADAPTER
+    assert "已取消，未触发生成" in ADAPTER
+    # 模型选择器复用② settings 并标注实际模型
+    assert 'id="manjuSegTextModel"' in ADAPTER
+    assert "/manju/settings" in ADAPTER
+    assert "文本模型（③分段实际使用，与②同一设置）" in ADAPTER
+    # 确认框：集/模型/台词句数/预估段数总秒/费用区间口径/覆盖警告
+    assert "预计费用区间" in ADAPTER and "平台流水为准" in ADAPTER
+    assert "费用熔断" in ADAPTER
+    assert "重新生成将覆盖" in ADAPTER
+    # 警告/缺句逐条 + 恢复入口（续写/回②/手动编辑）
+    assert "data-manju-seg-action" in ADAPTER
+    for act in ("'continue'", "'back2'", "'edit'"):
+        assert act in ADAPTER
+    assert "缺失台词" in ADAPTER
+    # 手动路径：预览在保存前、不可保存拒绝、无强制保存、编辑绑定项目+集
+    assert "保存前必先解析预览" in ADAPTER
+    assert "无强制保存" in ADAPTER
+    assert "仍要保存" not in ADAPTER.split("function s3ManjuNew")[1]
+    assert "_stashManjuSegEdits" in ADAPTER
+    assert "_manjuSeg.pid + ':' + ep.episode" in ADAPTER
+    assert "expected_mtime: ep.mtime || null" in ADAPTER
+    assert 'id="manjuSegFile"' in ADAPTER and ".txt,.md" in ADAPTER
+    # 空状态回①、回②/进④、步条③完成态同步、脚本版本号
+    assert "回①勾选集" in ADAPTER
+    assert "jump(\\'manju\\',2)" in ADAPTER and "jump(\\'manju\\',4)" in ADAPTER
+    assert "_syncManjuSegStepBar" in ADAPTER
+    assert 'src="adapter-manju.js?v=20261222-manju1c"' in INDEX

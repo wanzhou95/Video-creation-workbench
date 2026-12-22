@@ -3,8 +3,9 @@
    已下线（2026-12-22 用户确认旧项目删除、旧页面不保留），无此标记的
    旧 form 项目只给下线提示，不进旧页面。
    ①全程系统确定性计算、零费用、无模型调用；②改编剧本第1b步开放
-   （复用商品文本通道/队列/校验）；③-⑤未开放时
-   诚实标注状态与原因，不做点了没反应的死按钮、不假生成。 */
+   （复用商品文本通道/队列/校验）；③段提示词开放（逐集、复用
+   商品③段规则/校验）；④⑤未开放时诚实标注状态与原因，
+   不做点了没反应的死按钮、不假生成。 */
 const MANJU_STEPS = ['原著来源', '改编剧本', '段提示词', '设定图', '逐段生成'];
 function isManju10() {
   const m = window.__REAL__ && window.__REAL__.meta;
@@ -191,13 +192,14 @@ function _bindManjuSource() {
 }
 
 function sManjuPending(p, step) {
-  const names = { 3: '③ 段提示词', 4: '④ 设定图', 5: '⑤ 逐段生成' };
+  if (step === 3) return s3ManjuNew(p);   // ③已开放（adapter-init 路由未改，经此分发）
+  const names = { 4: '④ 设定图', 5: '⑤ 逐段生成' };
   const meta = window.__REAL__ && window.__REAL__.meta;
   const selected = (meta && meta.manju_drama && meta.manju_drama.selected_episodes) || [];
   return '<div class="ws"><div class="ws-main"><div class="panel-box">' +
     '<h3>' + (names[step] || '') + ' <span class="r">漫剧新流程 · 本步未开放</span></h3>' +
-    '<div class="hint" style="line-height:1.8">第1a步只落地地基与①原著来源/分集规划，' +
-    '本步将在后续步骤开放（②改编剧本为第1b步，③④⑤复用商品短剧共用模块）。' +
+    '<div class="hint" style="line-height:1.8">②改编剧本、③段提示词已开放，' +
+    '本步将在后续步骤开放（④⑤复用商品短剧共用模块）。' +
     '这里不做假生成、不扣费。' +
     (selected.length
       ? '当前已勾选第 ' + selected.join('、') + ' 集（逐集独立制作、人物共享）。'
@@ -285,7 +287,7 @@ function _paintManjuAdapt() {
       ? '，命中「' + esc(rec.matched.join('、')) + '」' : '') + '；' + esc(rec.reason || '') + '）' +
     (cur.style_id ? '；当前定版：<b>' + esc(cur.name || cur.style_id) + '</b>'
       : '；尚未定版，请确认推荐或改选') +
-    '。③④⑤尚未开放、无下游产物可标过期，切换后后续生成按新画风，已有②不回滚。</div>' +
+    '。④⑤尚未开放；切换画风后已有③段提示词标过期需重生，已有②不回滚。</div>' +
     '<div class="btn-row" style="align-items:center;gap:8px">' +
     '<select class="input" id="manjuStyleSel" style="max-width:280px">' +
     (style.presets || []).map(s =>
@@ -390,7 +392,7 @@ function _paintManjuAdapt() {
     '<span class="hint" id="manjuCharStatus" style="margin:0"></span></div>';
   h += '<div class="btn-row" style="gap:8px;margin-top:16px">' +
     '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',1)">← 回①原著来源</button>' +
-    '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',3)">③段提示词（未开放）→</button></div>';
+    '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',3)">③段提示词 →</button></div>';
   box.innerHTML = h;
   _bindManjuAdapt();
 }
@@ -580,3 +582,482 @@ function _bindManjuAdapt() {
   };
 }
 window._loadManjuAdapt = _loadManjuAdapt;  // ②加载失败重试按钮 onclick 全局可达
+
+/* ------------------------------------------------ ③段提示词
+   选中集逐集独立：②改编稿→段提示词（5–28秒/段、台词逐句完整保留、
+   时长随台词量与情绪语速浮动、总时长是结果不是配额）；
+   生成复用通用 runStage（stage=manju-segments，确认/取消/SSE/
+   Muse队列/付费闸门同②）；手动保存先解析预览、解析不到拒绝保存。 */
+let _manjuSeg = { pid: null, data: null, ep: null, edits: {}, instrEdits: {}, model: null };
+
+function s3ManjuNew(p) {
+  setTimeout(() => _loadManjuSeg(), 0);
+  return '<div class="ws"><div class="ws-main">' +
+    '<div class="panel-box"><h3>③ 段提示词 <span class="r">选中集逐集分段 · 5–28秒/段 · 台词逐句完整保留</span></h3>' +
+    '<div class="hint" style="margin-bottom:8px">每集按②改编稿独立分段：台词逐句完整保留原文原句' +
+    '（只在自然停顿处拆段），段时长随台词量与情绪语速在 5–28 秒浮动，不为凑总时长放慢或压缩台词；' +
+    '缺句/超段长不标完成，给缺失清单续写只补缺失。②未完成的集不能生成，先回②完成改编。</div>' +
+    '<div id="manjuSegBox"><div class="hint">加载③状态…</div></div>' +
+    '</div></div></div>';
+}
+
+async function _loadManjuSeg() {
+  const box = document.getElementById('manjuSegBox');
+  if (!box || !PID) return;
+  const pid = PID;
+  const base = '/api/projects/' + encodeURIComponent(pid) + '/manju/';
+  // segments 契约不含模型字段：模型选择器复用②的 adapt 数据与 settings
+  const [segRes, adaptRes] = await Promise.allSettled([
+    api(base + 'segments'), api(base + 'adapt')]);
+  if (PID !== pid) return;   // 已切项目，旧数据不渲染到新项目
+  if (segRes.status !== 'fulfilled') {
+    box.innerHTML = '<div class="hint" style="color:#ff9d94">加载失败：' +
+      esc(segRes.reason && segRes.reason.message || segRes.reason) +
+      ' <button class="btn btn-ghost btn-sm" onclick="_loadManjuSeg()">重试</button></div>';
+    return;
+  }
+  const data = segRes.value;
+  const adapt = adaptRes.status === 'fulfilled' ? adaptRes.value : null;
+  if (_manjuSeg.pid !== pid)
+    _manjuSeg = { pid, data, ep: null, edits: {}, instrEdits: {}, model: null };
+  _manjuSeg.data = data;
+  _manjuSeg.model = (data.text_models || data.suite)
+    ? { suite: data.suite, text_provider: data.text_provider,
+        llm_model: data.llm_model, text_models: data.text_models || [] }
+    : adapt ? { suite: adapt.suite, text_provider: adapt.text_provider,
+        llm_model: adapt.llm_model, text_models: adapt.text_models || [] }
+    : null;
+  // adapt_status 缺失时用②状态兜底（done=complete），不猜完成
+  (data.episodes || []).forEach(e => {
+    if (!e.adapt_status && adapt) {
+      const a = (adapt.episodes || []).find(x => x.episode === e.episode);
+      if (a) e.adapt_status = a.status === 'done' ? 'complete' : 'incomplete';
+    }
+  });
+  if (!_manjuSeg.ep || !(data.selected_episodes || []).includes(_manjuSeg.ep))
+    _manjuSeg.ep = (data.selected_episodes || [])[0] || null;
+  _paintManjuSeg();
+}
+
+function _manjuSegEp() {
+  const d = _manjuSeg.data || {};
+  return (d.episodes || []).find(e => e.episode === _manjuSeg.ep) || null;
+}
+function _manjuSegEpId(e) {
+  return e.ep || ('EP' + String(e.episode).padStart(3, '0'));
+}
+function _manjuSegStatusLabel(e) {
+  return { not_started: '未生成', incomplete: '未完成',
+           complete: '已完成', stale: '已过期' }[e.status] || e.status || '未生成';
+}
+function _manjuSegItemText(m) {
+  if (m == null) return '';
+  if (typeof m === 'string') return m;
+  if (m.speaker || m.text) return (m.speaker ? m.speaker + '：' : '') + (m.text || '');
+  return m.message || m.detail || m.reason || JSON.stringify(m);
+}
+function _manjuSegCostRange(ep, continueMode) {
+  const est = ep.estimate || {};
+  if (est.cost_min_yuan != null && est.cost_max_yuan != null)
+    return '¥' + Number(est.cost_min_yuan).toFixed(2) + '–' +
+      Number(est.cost_max_yuan).toFixed(2) + '（后端估算）';
+  const plan = ep.plan || {};
+  let segs = Number(plan.segment_count || ep.segment_count || 0);
+  const dlg = ep.dialogue || {};
+  if (continueMode && dlg.total && (dlg.missing || []).length)
+    segs = Math.max(1, Math.round(segs * dlg.missing.length / dlg.total));
+  const lo = Math.max(0.05, segs * 0.01), hi = Math.max(0.15, segs * 0.05);
+  return '¥' + lo.toFixed(2) + '–' + hi.toFixed(2) +
+    '（前端粗估：按预估段数×每段文本量折算，非平台报价）';
+}
+/* 步条③完成态与③实际状态一致：全部选中集 complete 才打勾，任一 stale 标过期 */
+function _syncManjuSegStepBar(eps) {
+  const sts = document.querySelectorAll('.steps .st');
+  const el = sts && sts[2];
+  if (!el || !eps.length) return;
+  const allDone = eps.every(e => e.status === 'complete');
+  const anyStale = eps.some(e => e.status === 'stale');
+  const n = el.querySelector('.n');
+  if (n) n.textContent = allDone ? '✓' : '3';
+  el.classList.toggle('done', allDone && !el.classList.contains('on'));
+  let tag = el.querySelector('[data-manju-seg-stale]');
+  if (anyStale && !tag) {
+    tag = document.createElement('span');
+    tag.setAttribute('data-manju-seg-stale', '1');
+    tag.style.cssText = 'color:#f5b301;font-weight:700';
+    tag.textContent = '●过期';
+    el.appendChild(tag);
+  } else if (!anyStale && tag) tag.remove();
+  if (anyStale) {
+    const reasons = eps.filter(e => e.status === 'stale')
+      .map(e => _manjuSegEpId(e) + '：' + (e.stale_reason || '上游已变更'));
+    el.title = '已过期需重生：' + reasons.join('；');
+  }
+}
+
+function _paintManjuSeg() {
+  const box = document.getElementById('manjuSegBox');
+  const d = _manjuSeg.data;
+  if (!box || !d) return;
+  const eps = d.episodes || [];
+  if (!eps.length) {
+    box.innerHTML = '<div class="hint" style="line-height:1.8">尚未勾选集：先回①保存原文、' +
+      '完成分集规划并勾选 1–2 集，再经②改编后到③分段（未选集不进入后续步骤）。</div>' +
+      '<div class="btn-row" style="margin-top:10px">' +
+      '<button class="btn btn-primary btn-sm" onclick="jump(\'manju\',1)">← 回①勾选集</button></div>';
+    return;
+  }
+  _syncManjuSegStepBar(eps);
+  const ep = _manjuSegEp();
+  const model = _manjuSeg.model;
+  const isMuse = model && model.suite === 'muse';
+  let h = '';
+  // 文本模型：与②同一选择器/settings，标注实际模型
+  h += '<div class="field-label">文本模型（③分段实际使用，与②同一设置）</div>' +
+    '<div class="btn-row" style="align-items:center;gap:8px">' +
+    (model
+      ? '<select class="input" id="manjuSegTextModel" style="max-width:340px">' +
+        (model.text_models || []).map(m =>
+          '<option value="' + esc(m.id) + '"' +
+          (!isMuse && model.text_provider === m.id ? ' selected' : '') + '>' +
+          esc(m.label) + '</option>').join('') +
+        '<option value="muse"' + (isMuse ? ' selected' : '') +
+        '>Muse · ¥0（半自动队列）</option></select>' +
+        '<span class="hint" style="margin:0" id="manjuSegModelStatus">' +
+        (isMuse ? '当前：Muse ¥0，建任务后巡检回写、回本页确认'
+          : '当前：' + esc(model.llm_model || '') + '（失败自动切兜底并在日志明示）') +
+        '</span>'
+      : '<span class="hint" style="margin:0;color:#ff9d94">模型信息加载失败，生成已禁用，' +
+        '<button class="btn btn-ghost btn-sm" onclick="_loadManjuSeg()">重试加载</button></span>') +
+    '</div>';
+  // 逐集 tab（只显示勾选集）：状态 + 段数/总秒（带单位）+ 台词覆盖句数
+  h += '<div class="btn-row" style="gap:8px;margin-top:14px">' + eps.map(e => {
+    const dlg = e.dialogue || {};
+    return '<button class="btn btn-sm ' + (e.episode === _manjuSeg.ep
+      ? 'btn-primary' : 'btn-ghost') + '" data-manju-seg-ep="' + e.episode + '">' +
+      esc(_manjuSegEpId(e)) + (e.title ? ' · ' + esc(e.title) : '') + ' · ' +
+      esc(_manjuSegStatusLabel(e)) + ' · ' + (e.segment_count || 0) + '段·共' +
+      Math.round(e.total_seconds || 0) + '秒 · 台词 ' + (dlg.covered || 0) + '/' +
+      (dlg.total || 0) + '句</button>';
+  }).join('') + '</div>';
+  if (ep) {
+    const epId = _manjuSegEpId(ep);
+    const dlg = ep.dialogue || {};
+    const missing = dlg.missing || [];
+    const plan = ep.plan || null;
+    const adaptDone = ep.adapt_status === 'complete';
+    const canContinue = adaptDone && ep.status === 'incomplete' && missing.length > 0;
+    const recoverBtns = () =>
+      (canContinue
+        ? '<button class="btn btn-ghost btn-sm" data-manju-seg-action="continue">续写补齐</button>' : '') +
+      '<button class="btn btn-ghost btn-sm" data-manju-seg-action="back2">回②改编剧本</button>' +
+      '<button class="btn btn-ghost btn-sm" data-manju-seg-action="edit">手动编辑</button>';
+    h += '<div class="hint" style="margin-top:8px">' + esc(epId) + ' 状态：<b>' +
+      esc(_manjuSegStatusLabel(ep)) + '</b> · ' + (ep.segment_count || 0) + '段·共' +
+      Math.round(ep.total_seconds || 0) + '秒 · 台词覆盖 ' + (dlg.covered || 0) + '/' +
+      (dlg.total || 0) + '句' +
+      (plan ? ' · 系统预估 ' + (plan.segment_count || 0) + '段·共' +
+        Math.round(plan.total_seconds || 0) + '秒·台词 ' + (plan.dialogue_count || 0) + '句'
+        : ' · 暂无系统预估（②完成后按台词量规划）') + '</div>';
+    if (ep.status === 'stale')
+      h += '<div class="hint" style="margin-top:6px;color:#ffd08a">⚠ 已过期：' +
+        esc(ep.stale_reason || '上游（②改编/画风）已变更，段提示词仍是旧版本') +
+        '。重新生成按最新②分段，旧段保留到新结果落盘。</div>';
+    if (!adaptDone)
+      h += '<div class="hint" style="margin-top:6px;line-height:1.8;color:#ffd08a">' +
+        '⚠ ' + esc(epId) + ' 的②改编剧本尚未完成（adapt_status=' +
+        esc(ep.adapt_status || '未知') + '），③不能生成：先回②完成改编' +
+        '（台词覆盖校验通过）再来分段。</div>' +
+        '<div class="btn-row" style="margin-top:6px">' +
+        '<button class="btn btn-primary btn-sm" onclick="jump(\'manju\',2)">← 回②完成改编</button></div>';
+    // 警告横幅：逐条 + 每条恢复入口
+    (ep.warnings || []).forEach(w => {
+      h += '<div class="hint" style="margin-top:6px;line-height:1.7">⚠ ' +
+        esc(_manjuSegItemText(w)) +
+        ' <span class="btn-row" style="display:inline-flex;gap:6px;vertical-align:middle">' +
+        recoverBtns() + '</span></div>';
+    });
+    if (missing.length) {
+      h += '<div class="field-label" style="margin-top:12px">缺失台词 ' + missing.length +
+        ' 句（未覆盖，不标完成）</div>' +
+        '<div style="display:flex;flex-direction:column;gap:4px">' + missing.map(m =>
+          '<div class="hint" style="margin:0;line-height:1.6">· ' + esc(_manjuSegItemText(m)) +
+          ' <span class="btn-row" style="display:inline-flex;gap:6px;vertical-align:middle">' +
+          recoverBtns() + '</span></div>').join('') + '</div>';
+    }
+    const key = _manjuSeg.pid + ':' + ep.episode;
+    const instrText = _manjuSeg.instrEdits[key] !== undefined
+      ? _manjuSeg.instrEdits[key] : (ep.instruction || '');
+    h += '<div class="field-label" style="margin-top:12px">修改意见（最高优先级硬约束，按集保存）</div>' +
+      '<textarea class="input" id="manjuSegInstruction" spellcheck="false" ' +
+      'placeholder="如：打斗场拆细一点；与台词逐句保留/5–28秒冲突时以本意见为准并在稿中注明" ' +
+      'style="width:100%;box-sizing:border-box;min-height:56px;padding:10px 12px;font-size:13px;line-height:1.6">' +
+      esc(instrText) + '</textarea>' +
+      '<div class="btn-row" style="align-items:center;gap:8px;margin-top:6px">' +
+      '<button class="btn btn-ghost btn-sm" id="manjuSegSaveInstructionBtn">保存修改意见（按集）</button>' +
+      '<span class="hint" id="manjuSegInstrStatus" style="margin:0">' +
+      (ep.instruction ? '已保存（本集）：' + esc(ep.instruction) : '本集尚未保存修改意见') +
+      '</span></div>';
+    const genDisabled = !adaptDone || !model;
+    const genReason = !adaptDone ? '②未完成，生成禁用：先回②完成改编'
+      : !model ? '模型信息未加载，生成禁用：重试加载' : '';
+    h += '<div class="btn-row" style="align-items:center;gap:8px;margin-top:8px">' +
+      '<button class="btn btn-primary btn-sm" id="manjuSegGenBtn"' +
+      (genDisabled ? ' disabled title="' + esc(genReason) + '"' : '') + '>' +
+      ((ep.segment_count || ep.doc) ? '重新生成' : '生成') + esc(epId) + '段提示词</button>' +
+      (canContinue
+        ? '<button class="btn btn-ghost btn-sm" id="manjuSegContinueBtn">续写补齐（只补缺失）</button>' : '') +
+      '<span class="hint" style="margin:0">' +
+      (genReason ? esc(genReason) + '；'
+        : isMuse ? 'Muse ¥0：建任务巡检回写，确认时校验台词覆盖；'
+        : '预计费用 ' + _manjuSegCostRange(ep, false) +
+          '，实际扣费平台流水为准，超¥5/单输入超20万token熔断暂停；') +
+      '生成中可取消，已落盘不回滚</span></div>';
+    // 手动查看/编辑/粘贴/上传：保存前解析预览，解析不到拒绝（无强制保存）
+    const editText = _manjuSeg.edits[key] !== undefined
+      ? _manjuSeg.edits[key] : (ep.doc || '');
+    h += '<div class="field-label" style="margin-top:14px">' + esc(epId) +
+      ' 段提示词（可编辑/粘贴/上传 txt/md，保存前先解析预览）</div>' +
+      '<textarea class="input" id="manjuSegText" spellcheck="false" ' +
+      'placeholder="生成后显示全文；也可手动粘贴/上传段提示词。段标题格式如「## 段1｜开场（0:00-0:12，12秒）」，每段含台词原句" ' +
+      'style="width:100%;box-sizing:border-box;min-height:320px;max-height:60vh;overflow-y:auto;' +
+      'padding:12px 14px;font-size:13px;line-height:1.7;white-space:pre-wrap">' +
+      esc(editText) + '</textarea>' +
+      '<div class="btn-row" style="align-items:center;gap:8px;margin-top:8px">' +
+      '<input type="file" id="manjuSegFile" accept=".txt,.md,text/plain,text/markdown">' +
+      '<button class="btn btn-ghost btn-sm" id="manjuSegPreviewBtn">解析预览</button>' +
+      '<button class="btn btn-primary btn-sm" id="manjuSegSaveBtn">保存段提示词（免费）</button>' +
+      '<span class="hint" id="manjuSegDocStatus" style="margin:0"></span></div>' +
+      '<div class="hint" id="manjuSegPreviewBox" style="margin-top:6px;line-height:1.7"></div>';
+  }
+  h += '<div class="btn-row" style="gap:8px;margin-top:16px">' +
+    '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',2)">← 回②改编剧本</button>' +
+    '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',4)">④设定图（未开放）→</button></div>';
+  box.innerHTML = h;
+  _bindManjuSeg();
+}
+
+function _manjuSegDocStatus(msg, isErr) {
+  const el = document.getElementById('manjuSegDocStatus');
+  if (el) { el.textContent = msg || ''; el.style.color = isErr ? '#ff9d94' : ''; }
+  if (msg) notify(msg);
+}
+function _stashManjuSegEdits() {
+  const ep = _manjuSegEp();
+  if (!ep || _manjuSeg.pid !== PID) return;
+  const key = _manjuSeg.pid + ':' + ep.episode;
+  const ta = document.getElementById('manjuSegText');
+  if (ta) _manjuSeg.edits[key] = ta.value;
+  const ins = document.getElementById('manjuSegInstruction');
+  if (ins) _manjuSeg.instrEdits[key] = ins.value;
+}
+
+async function _manjuSegSaveInstruction() {
+  const ep = _manjuSegEp();
+  const ta = document.getElementById('manjuSegInstruction');
+  if (!ep || !ta || _manjuSeg.pid !== PID) return '';
+  const instruction = ta.value.trim();
+  if (instruction !== (ep.instruction || '')) {
+    await api('/api/projects/' + encodeURIComponent(PID) +
+      '/manju/segments/' + ep.episode + '/instruction',
+      { method: 'PUT', body: JSON.stringify({ instruction }) });
+    ep.instruction = instruction;
+  }
+  delete _manjuSeg.instrEdits[_manjuSeg.pid + ':' + ep.episode];
+  const el = document.getElementById('manjuSegInstrStatus');
+  if (el) el.textContent = instruction
+    ? '已保存（本集）：' + instruction : '本集尚未保存修改意见';
+  return instruction;
+}
+
+async function _manjuSegGenerate(btn, continueMode) {
+  const ep = _manjuSegEp();
+  const model = _manjuSeg.model;
+  if (!ep || !btn || _manjuSeg.pid !== PID) return;
+  if (ep.adapt_status !== 'complete') {
+    _manjuSegDocStatus('②改编未完成，不能生成③：先回②完成改编', true); return;
+  }
+  if (!model) { _manjuSegDocStatus('模型信息未加载，不能生成：重试加载', true); return; }
+  let instruction = '';
+  try { instruction = await _manjuSegSaveInstruction(); }
+  catch (e) { _manjuSegDocStatus('修改意见保存失败：' + e.message, true); return; }
+  const epId = _manjuSegEpId(ep);
+  const dlg = ep.dialogue || {};
+  const missing = dlg.missing || [];
+  const plan = ep.plan || {};
+  const isMuse = model.suite === 'muse';
+  const lines = [
+    '集：' + epId + (ep.title ? ' · ' + ep.title : '') + '（逐集独立，不影响其它集）',
+    '模型：' + (isMuse ? 'Muse ¥0 半自动队列（建任务巡检回写，确认时校验）'
+      : (model.llm_model || '文本 API') + '（失败自动切兜底并明示）'),
+    '台词：' + (plan.dialogue_count != null ? plan.dialogue_count : (dlg.total || 0)) +
+      ' 句，逐句完整保留原文原句，只在自然停顿处拆段',
+    '预估：' + (plan.segment_count || 0) + '段·共' +
+      Math.round(plan.total_seconds || 0) + '秒（5–28秒/段，时长随台词量与情绪语速浮动，' +
+      '总时长是结果不是配额；实际以生成校验为准）',
+    '校验：缺句/超段长不标完成，给缺失清单续写只补缺失',
+  ];
+  if (instruction) lines.push('修改意见（最高优先级）：' + instruction);
+  if (continueMode) {
+    lines.push('续写模式：只补缺失台词 ' + missing.length +
+      ' 句对应的段，已落盘原样保留、禁止整篇覆盖');
+    lines.push(isMuse ? '预计追加费用：¥0（Muse 半自动）'
+      : '预计追加费用：' + _manjuSegCostRange(ep, true) +
+        '，按缺失量计 token；单阶段估算超¥5或单次输入超20万token费用熔断暂停明示');
+  } else {
+    lines.push(isMuse ? '预计费用：¥0（Muse 半自动）'
+      : '预计费用区间：' + _manjuSegCostRange(ep, false) +
+        '；多轮往返另计，实际扣费平台流水为准；' +
+        '单阶段估算超¥5或单次输入超20万token费用熔断暂停确认');
+    if (ep.segment_count || ep.doc)
+      lines.push('⚠ 已有段提示词（' + (ep.segment_count || 0) + '段·共' +
+        Math.round(ep.total_seconds || 0) + '秒）：重新生成将覆盖' +
+        (ep.status === 'stale' ? '（当前已过期：' + (ep.stale_reason || '上游已变更') + '）' : '') +
+        '，取消不回滚已落盘');
+  }
+  const ok = await appConfirm({
+    icon: isMuse ? '🟣' : '✨',
+    title: (continueMode ? '续写补齐' : (ep.segment_count || ep.doc)
+      ? '重新生成' : '生成') + epId + '段提示词',
+    sub: isMuse ? 'Muse 任务 · ¥0' : '文本 API 生成 · 按 token 计费',
+    message: lines.join('\n'),
+    okText: isMuse ? '建 Muse 任务' : '确认生成',
+    cancelText: '先不生成', danger: !!(ep.segment_count || ep.doc) && !continueMode });
+  if (!ok) { notify('已取消，未触发生成'); return; }
+  const runInstruction = continueMode
+    ? '续写补齐：只补缺失台词对应的段，禁止重写已有段。缺失台词：' +
+      missing.map(_manjuSegItemText).join(' / ') +
+      (instruction ? '\n修改意见：' + instruction : '')
+    : instruction;
+  await runStage('manju-segments', '③段提示词 ' + epId, btn,
+    { ep: epId, instruction: runInstruction, skipConfirm: true });
+  delete _manjuSeg.edits[_manjuSeg.pid + ':' + ep.episode];
+  _loadManjuSeg();
+}
+
+function _paintManjuSegPreview(r) {
+  const box = document.getElementById('manjuSegPreviewBox');
+  if (!box) return;
+  const dlg = r.dialogue || {};
+  const missing = dlg.missing || [];
+  let h = '解析预览：' + (r.segment_count || 0) + '段·共' +
+    Math.round(r.total_seconds || 0) + '秒 · 台词覆盖 ' + (dlg.covered || 0) + '/' +
+    (dlg.total || 0) + '句' +
+    (missing.length ? ' · 缺 ' + missing.length + ' 句' : '');
+  if (r.can_save) h += '<br>✅ 可保存' +
+    (missing.length ? '（台词未全覆盖，存为未完成，可续写补齐）' : '，台词全覆盖');
+  else h += '<br><span style="color:#ff9d94">⛔ 解析不到段落/不可保存，已拒绝保存' +
+    '（无强制保存）：段标题格式如「## 段1｜开场（0:00-0:12，12秒）」，每段 5–28 秒并含台词原句，' +
+    '改好格式后重新解析预览。</span>';
+  if (r.diagnosis) h += '<br>诊断：' + esc(_manjuSegItemText(r.diagnosis));
+  (r.errors || []).forEach(e => { h += '<br><span style="color:#ff9d94">' +
+    esc(_manjuSegItemText(e)) + '</span>'; });
+  (r.warnings || []).forEach(w => { h += '<br>⚠ ' + esc(_manjuSegItemText(w)); });
+  if (missing.length) h += '<br>缺失台词：' +
+    missing.map(m => esc(_manjuSegItemText(m))).join(' / ');
+  box.innerHTML = h;
+}
+
+async function _manjuSegPreview() {
+  const ep = _manjuSegEp();
+  const ta = document.getElementById('manjuSegText');
+  if (!ep || _manjuSeg.pid !== PID) return null;
+  const r = await api('/api/projects/' + encodeURIComponent(PID) +
+    '/manju/segments/' + ep.episode + '/preview',
+    { method: 'POST', body: JSON.stringify({ text: ta ? ta.value : '' }) });
+  _paintManjuSegPreview(r);
+  return r;
+}
+
+function _bindManjuSeg() {
+  document.querySelectorAll('[data-manju-seg-ep]').forEach(b => b.onclick = () => {
+    _stashManjuSegEdits();   // 编辑绑定项目+集，切换不串
+    _manjuSeg.ep = Number(b.dataset.manjuSegEp);
+    _paintManjuSeg();
+  });
+  document.querySelectorAll('[data-manju-seg-action]').forEach(b => b.onclick = () => {
+    const act = b.dataset.manjuSegAction;
+    if (act === 'back2') jump('manju', 2);
+    else if (act === 'edit') {
+      const ta = document.getElementById('manjuSegText');
+      if (ta) { ta.scrollIntoView({ block: 'center' }); ta.focus(); }
+    } else if (act === 'continue') _manjuSegGenerate(b, true);
+  });
+  const modelSel = document.getElementById('manjuSegTextModel');
+  if (modelSel) modelSel.onchange = async () => {
+    _stashManjuSegEdits();
+    try {
+      const r = await api('/api/projects/' + encodeURIComponent(PID) + '/manju/settings',
+        { method: 'PUT', body: JSON.stringify({ text_provider: modelSel.value }) });
+      _manjuSeg.model = { suite: r.suite, text_provider: r.text_provider,
+        llm_model: r.llm_model, text_models: (_manjuSeg.model || {}).text_models || [] };
+      notify(r.message);
+      if (typeof reload === 'function') reload();
+      _paintManjuSeg();
+    } catch (e) {
+      notify('文本模型切换失败：' + e.message);
+      _paintManjuSeg();
+    }
+  };
+  const instrBtn = document.getElementById('manjuSegSaveInstructionBtn');
+  if (instrBtn) instrBtn.onclick = async () => {
+    instrBtn.disabled = true;
+    try {
+      await _manjuSegSaveInstruction();
+      notify('修改意见已按集保存');
+    } catch (e) { _manjuSegDocStatus('修改意见保存失败：' + e.message, true); }
+    instrBtn.disabled = false;
+  };
+  const genBtn = document.getElementById('manjuSegGenBtn');
+  if (genBtn && !genBtn.disabled) genBtn.onclick = () => _manjuSegGenerate(genBtn, false);
+  const contBtn = document.getElementById('manjuSegContinueBtn');
+  if (contBtn) contBtn.onclick = () => _manjuSegGenerate(contBtn, true);
+  const ep = _manjuSegEp();
+  const file = document.getElementById('manjuSegFile');
+  if (file) file.onchange = () => {
+    const f = file.files && file.files[0];
+    if (!f) return;
+    if (!/\.(txt|md)$/i.test(f.name)) {
+      _manjuSegDocStatus('只支持 txt/md 文件，未读取「' + f.name + '」', true);
+      file.value = ''; return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const ta = document.getElementById('manjuSegText');
+      if (ta) ta.value = String(reader.result || '');
+      _manjuSegDocStatus('已读入「' + f.name + '」，先点解析预览再保存');
+    };
+    reader.onerror = () => _manjuSegDocStatus('读取文件失败，请重试或直接粘贴', true);
+    reader.readAsText(f, 'utf-8');
+  };
+  const previewBtn = document.getElementById('manjuSegPreviewBtn');
+  if (previewBtn && ep) previewBtn.onclick = async () => {
+    previewBtn.disabled = true;
+    try { await _manjuSegPreview(); }
+    catch (e) { _manjuSegDocStatus('解析预览失败：' + e.message, true); }
+    previewBtn.disabled = false;
+  };
+  const saveBtn = document.getElementById('manjuSegSaveBtn');
+  if (saveBtn && ep) saveBtn.onclick = async () => {
+    const ta = document.getElementById('manjuSegText');
+    saveBtn.disabled = true;
+    try {
+      await _manjuSegSaveInstruction();
+      const r = await _manjuSegPreview();   // 保存前必先解析预览
+      if (!r || !r.can_save) {
+        saveBtn.disabled = false;
+        _manjuSegDocStatus('不可保存，已拒绝保存（无强制保存），见上方诊断/错误改后重试', true);
+        return;
+      }
+      const saved = await api('/api/projects/' + encodeURIComponent(PID) +
+        '/manju/segments/' + ep.episode + '/doc',
+        { method: 'PUT', body: JSON.stringify({
+            text: ta ? ta.value : '', expected_mtime: ep.mtime || null }) });
+      delete _manjuSeg.edits[_manjuSeg.pid + ':' + ep.episode];
+      notify(saved.message || '段提示词已保存');
+      await _loadManjuSeg();
+      if (typeof reload === 'function') reload();
+    } catch (e) { saveBtn.disabled = false; _manjuSegDocStatus('保存失败：' + e.message, true); }
+  };
+}
+window._loadManjuSeg = _loadManjuSeg;  // ③加载失败重试按钮 onclick 全局可达
