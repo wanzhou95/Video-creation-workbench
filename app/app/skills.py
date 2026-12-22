@@ -122,6 +122,8 @@ PRODUCT_ANALYZE = Skill("product-analyze")
 PRODUCT_SCRIPT_SOURCE = Skill("product-script-source")
 PRODUCT_IMPLANT = Skill("product-implant")
 PRODUCT_SEGMENT_PROMPTS = Skill("product-segment-prompts")
+# 漫剧新流程（manju10）②改编剧本：自建技能，复用 engine 工具循环/校验/队列
+MANJU_ADAPT = Skill("manju-adapt")
 
 # ========== M1 补漏 / M2 共用 ==========
 IMAGE_PROMPTS = Skill("short-drama-image-prompts", ("manju-rules", "stage-contract.md", "format-spec.md", "collection:02_影视分镜技能（film_storyboard）/01_Agents角色/art-designer.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/director-aesthetic-bible.md", "collection:02_影视分镜技能（film_storyboard）/03_规则与契约文档/prompt-genre-enhancement.md"))
@@ -150,6 +152,11 @@ STAGES: dict[str, Stage] = {
         "segment-prompts", PRODUCT_SEGMENT_PROMPTS, "视频提示词.md",
         inputs=("short-drama.json", "剧集/*/剧本.md", "剧集/*/原剧本.md", "输入/商品图/*",
                 "素材库/*"),
+    ),
+    # --- 漫剧新流程阶段（manju10；③④⑤后续步接入）---
+    "manju-adapt": Stage(
+        "manju-adapt", MANJU_ADAPT, "改编剧本.md",
+        inputs=("short-drama.json", "人物表.md", "输入/分集规划.json"),
     ),
     # --- 漫剧前置阶段（民宿跳过 / 商品短剧可跳过或复用 develop）---
     "novel-analyze": Stage(

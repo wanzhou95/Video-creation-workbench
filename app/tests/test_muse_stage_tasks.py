@@ -98,7 +98,7 @@ def test_cancel_retry_and_rerun_baseline(env):
 
 
 def test_root_stage_docs_readable_and_in_node_texts(env):
-    """②页/节点文本读 creative-brief/triage 的路径与阶段产物一致（曾因白名单缺失恒空）。"""
+    """节点文本读 creative-brief 路径一致；漫剧新流程文档集对齐五步。"""
     c, proj = env
     brief = proj / "项目开发/creative-brief.md"
     brief.parent.mkdir(parents=True, exist_ok=True)
@@ -108,10 +108,13 @@ def test_root_stage_docs_readable_and_in_node_texts(env):
     assert c.get("/api/projects/manju_m/docs/分集地图.md").json()["exists"]
     nodes = c.get("/api/projects/manju_m/nodes").json()
     texts = {t["name"]: t for t in nodes["texts"]}
-    assert texts["分集大纲.md"]["exists"] and "11 集" in texts["分集大纲.md"]["content"]
-    assert texts["分集大纲.md"]["stage"] == "develop"
-    assert texts["原著分析.md"]["stage"] == "novel-analyze"
-    assert texts["剧本.md"]["stage"] == "write" and not texts["剧本.md"]["exists"]
+    # 漫剧新流程节点文档集对齐五步（第1b步）：①原著/②改编+共享人物表；
+    # 旧阶段文档真实存在时进「其他文档」，不冒充五步步骤
+    assert list(texts) == ["原著.md", "改编剧本.md", "人物表.md"]
+    assert texts["改编剧本.md"]["stage"] == "manju-adapt"
+    other = {t["name"]: t for t in nodes["other_texts"]}
+    assert other["分集大纲.md"]["exists"] and "11 集" in other["分集大纲.md"]["content"]
+    assert other["分集大纲.md"]["stage"] == "develop"
 
 
 def test_api_suite_stage_unchanged(env, monkeypatch):

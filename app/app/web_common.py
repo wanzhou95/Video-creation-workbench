@@ -410,13 +410,20 @@ def _meta(p: Project, light: bool = False) -> dict:
         # llm_model=原配置套文本阶段实际模型（非密钥，可下发前端展示）
         "studio_model": _studio_model(cfg),
         # 硅基流动已从文本模型下拉移除：旧选择回落火山方舟并明示（后端兜底保留）
-        "text_provider": ("ark" if (cfg.get("product_drama") or {}).get("text_provider") == "siliconflow"
-                          else (cfg.get("product_drama") or {}).get("text_provider") or ""),
+        "text_provider": ("ark" if ((cfg.get("manju_drama") or {}).get("text_provider")
+                                     if (cfg.get("manju_drama") or {}).get("flow") == "manju10"
+                                     else (cfg.get("product_drama") or {}).get("text_provider")) == "siliconflow"
+                          else ((cfg.get("manju_drama") or {}).get("text_provider")
+                                if (cfg.get("manju_drama") or {}).get("flow") == "manju10"
+                                else (cfg.get("product_drama") or {}).get("text_provider")) or ""),
         "text_provider_notice": ("原选硅基流动已下线，已回落火山方舟 DeepSeek"
                                  if (cfg.get("product_drama") or {}).get("text_provider") == "siliconflow" else ""),
         "text_models": settings.text_channel_options(),
         "llm_model": settings.text_model_label(
-            prefer=(cfg.get("product_drama") or {}).get("text_provider") or None),
+            prefer=(((cfg.get("manju_drama") or {}).get("text_provider")
+                     if (cfg.get("manju_drama") or {}).get("flow") == "manju10"
+                     else (cfg.get("product_drama") or {}).get("text_provider"))
+                    or None)),
         "llm_fallback_model": settings.text_fallback_label(),
         "note": cfg.get("note", "") or "",
         "owner": cfg.get("owner", "") or "",  # 空 = 存量项目，归管理员

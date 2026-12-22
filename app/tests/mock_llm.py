@@ -21,6 +21,7 @@ _DOC_EXTRA = {
     "script-source": "原剧本.md",
     "product-implant": "剧本.md",
     "segment-prompts": "视频提示词.md",
+    "manju-adapt": "改编剧本.md",
 }
 # 新四阶段的硬编码占位文本（让引擎以为完成）
 _HARDCODE = {
@@ -31,6 +32,7 @@ _HARDCODE = {
     "video-prompts": "## MOTION-SHOT-EP001-01 · 开场\n- 参考：IMG-CHAR-01\n### 可复制提示词\n主角缓缓抬头，看到xxx，镜头推近，4s\n",
     "script-source": "# EP001 原剧本\n\n## 场1 外景·街道 日\n人物：主角\n主角：我回来了。\n",
     "product-implant": "# EP001 剧本（植入版）\n\n## 植入说明\n产品：测试品\n## 场1 外景·街道 日\n主角：这东西真好用。\n",
+    "manju-adapt": "# EP001 改编剧本\n\n## 人物表\n\n| 人物 | 年龄 | 身份 | 造型 | 性格/功能 |\n|---|---|---|---|---|\n| 主角 | 28岁 | 归乡青年，与妹妹相依为命 | 深灰夹克配牛仔裤，运动鞋，短发 | 沉稳；推动剧情 |\n\n#### 第1场｜街道 0:00–0:30\n**场景**｜街道，白天\n**人物**｜主角\n\n【段落1｜30s｜中景】主角走进街道。\n**主角**：（平静）我回来了。\n",
     "segment-prompts": "通用负向词：字幕，水印\n\n## 段1｜开场（0:00-0:12，12秒）\n上传素材：\n图1=CHAR-主角.jpg\n```text\n整体描述：开场。\n引用：图1 主角。\n分镜1（0-2秒）：主角抬头。\n分镜2（2-4秒）：走近。\n分镜3（4-6秒）：停步。\n分镜4（6-8秒）：开口。\n分镜5（8-10秒）：反应。\n分镜6（10-12秒）：收尾。\n音效：环境声。\n风格：写实。\n```\n",
 }
 
@@ -61,7 +63,7 @@ class MockLLM:
             self.stage, self.step = stage, 0
 
         # storyboard 也没有 run_check 工具（引擎侧 _NO_CHECK_STAGES）
-        _NO_CHECK = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze", "script-source", "product-implant", "segment-prompts"}
+        _NO_CHECK = {"storyboard", "image-prompts", "video-prompts", "novel-analyze", "develop", "product-analyze", "script-source", "product-implant", "segment-prompts", "manju-adapt"}
 
         # 真实样例阶段（write/assets 有 run_check）
         if stage in _DOC and stage not in _NO_CHECK:
@@ -91,7 +93,8 @@ class MockLLM:
             # 新四阶段（novel-analyze/develop/image-prompts/video-prompts）+ storyboard（已排除）
             hard_text = _HARDCODE[stage]
             target_doc = _DOC_ROOT.get(stage, _DOC_EXTRA.get(stage))
-            cut = max(1, len(hard_text) // 2)
+            cut = hard_text.find("\n", len(hard_text) // 2)
+            cut = cut + 1 if cut >= 0 else max(1, len(hard_text) // 2)
             first, second = hard_text[:cut], hard_text[cut:]
             calls = {
                 0: [("read_file", {"path": "short-drama.json"})],
