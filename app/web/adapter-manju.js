@@ -4,7 +4,8 @@
    旧 form 项目只给下线提示，不进旧页面。
    ①全程系统确定性计算、零费用、无模型调用；②改编剧本第1b步开放
    （复用商品文本通道/队列/校验）；③段提示词开放（逐集、复用
-   商品③段规则/校验）；④⑤未开放时诚实标注状态与原因，
+   商品③段规则/校验）；④设定图开放（项目级共享资产、复用商品④
+   组件）；⑤未开放时诚实标注状态与原因，
    不做点了没反应的死按钮、不假生成。 */
 const MANJU_STEPS = ['原著来源', '改编剧本', '段提示词', '设定图', '逐段生成'];
 function isManju10() {
@@ -193,19 +194,21 @@ function _bindManjuSource() {
 
 function sManjuPending(p, step) {
   if (step === 3) return s3ManjuNew(p);   // ③已开放（adapter-init 路由未改，经此分发）
-  const names = { 4: '④ 设定图', 5: '⑤ 逐段生成' };
+  if (step === 4) return s4ManjuNew(p);   // ④已开放（共享设定图）
+  const names = { 5: '⑤ 逐段生成' };
   const meta = window.__REAL__ && window.__REAL__.meta;
   const selected = (meta && meta.manju_drama && meta.manju_drama.selected_episodes) || [];
   return '<div class="ws"><div class="ws-main"><div class="panel-box">' +
     '<h3>' + (names[step] || '') + ' <span class="r">漫剧新流程 · 本步未开放</span></h3>' +
-    '<div class="hint" style="line-height:1.8">②改编剧本、③段提示词已开放，' +
-    '本步将在后续步骤开放（④⑤复用商品短剧共用模块）。' +
+    '<div class="hint" style="line-height:1.8">②改编剧本、③段提示词、④设定图已开放，' +
+    '⑤将在后续步骤开放（复用商品短剧共用模块，挂载④共享设定图）。' +
     '这里不做假生成、不扣费。' +
     (selected.length
       ? '当前已勾选第 ' + selected.join('、') + ' 集（逐集独立制作、人物共享）。'
       : '当前尚未勾选集，请先回①保存原文、完成分集并勾选 1–2 集。') +
     '</div><div class="btn-row" style="margin-top:10px">' +
-    '<button class="btn btn-primary btn-sm" onclick="jump(\'manju\',1)">← 回①原著来源</button>' +
+    '<button class="btn btn-primary btn-sm" onclick="jump(\'manju\',4)">← 回④设定图</button>' +
+    '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',1)">回①原著来源</button>' +
     '</div></div></div></div>';
 }
 /* 旧漫剧（无 manju10 标记）下线提示页：不渲染旧七步，只说明并给去向。 */
@@ -287,7 +290,8 @@ function _paintManjuAdapt() {
       ? '，命中「' + esc(rec.matched.join('、')) + '」' : '') + '；' + esc(rec.reason || '') + '）' +
     (cur.style_id ? '；当前定版：<b>' + esc(cur.name || cur.style_id) + '</b>'
       : '；尚未定版，请确认推荐或改选') +
-    '。④⑤尚未开放；切换画风后已有③段提示词标过期需重生，已有②不回滚。</div>' +
+    '。④设定图已开放、⑤尚未开放；切换画风后已有③段提示词与④设定图' +
+    '标过期需重生，已有②不回滚。</div>' +
     '<div class="btn-row" style="align-items:center;gap:8px">' +
     '<select class="input" id="manjuStyleSel" style="max-width:280px">' +
     (style.presets || []).map(s =>
@@ -832,7 +836,7 @@ function _paintManjuSeg() {
   }
   h += '<div class="btn-row" style="gap:8px;margin-top:16px">' +
     '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',2)">← 回②改编剧本</button>' +
-    '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',4)">④设定图（未开放）→</button></div>';
+    '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',4)">④设定图 →</button></div>';
   box.innerHTML = h;
   _bindManjuSeg();
 }
@@ -1061,3 +1065,142 @@ function _bindManjuSeg() {
   };
 }
 window._loadManjuSeg = _loadManjuSeg;  // ③加载失败重试按钮 onclick 全局可达
+
+/* ------------------------------------------------ ④设定图（第3步）
+   项目级共享资产：选中集③合并解析汇总，落项目级 设定图/（文件名=
+   资产ID供⑤挂载），同文件跨集一张卡；主列表只显当前集③引用，
+   其他选中集引用折叠单列不计当前集缺图；人物表用项目级共享
+   人物表.md 驱动；无产品图/产品使用图（③引用则警告排除）。
+   卡片/双框确认框/批量/上传/素材库/进度与商品④共用
+   paintPdAssetsBox（adapter-pd-assets.js），漫剧差异走参数。 */
+let _manjuAssets = { pid: null, ep: null, data: null };
+
+function s4ManjuNew(p) {
+  setTimeout(() => _loadManjuAssets(), 0);
+  return '<div class="ws"><div class="ws-main">' +
+    '<div class="panel-box"><h3>④ 设定图 <span class="r">选中集共享资产 · 人物每造型一卡 · 无产品图</span></h3>' +
+    '<div class="hint" style="margin-bottom:8px">资产落项目级共享目录「设定图/」，' +
+    '选中集③合并汇总：同文件跨集只一张卡，卡上标注引用集与引用段数；' +
+    '主列表只显当前集③引用，其他选中集引用折叠在下方、不计当前集缺图。' +
+    '人物表用全剧共享人物表（在②查看/编辑）；漫剧无产品图/产品使用图，' +
+    '③若引用此类资产会被警告排除。通道只在生成确认框内选：' +
+    'Seedream ¥0.12/张 或 Muse ¥0。</div>' +
+    '<div id="manjuAssetsBox"><div class="hint">加载④设定图清单…</div></div>' +
+    '</div></div></div>';
+}
+
+async function _loadManjuAssets(ep) {
+  const box = document.getElementById('manjuAssetsBox');
+  if (!box || !PID) return;
+  const pid = PID;
+  if (ep) _manjuAssets.ep = ep;
+  const want = _manjuAssets.pid === pid ? _manjuAssets.ep : null;
+  try {
+    const d = await api('/api/projects/' + encodeURIComponent(pid) +
+      '/manju/assets' + (want ? '?episode=' + want : ''));
+    if (PID !== pid) return;   // 已切项目，旧数据不渲染到新项目
+    _manjuAssets = { pid, ep: d.current_episode || want, data: d };
+    _paintManjuAssets(box, d);
+  } catch (e) {
+    if (PID !== pid) return;
+    box.innerHTML = '<div class="hint" style="color:#f0a0a0">④加载失败：' +
+      esc(e.message) + '</div><div class="btn-row">' +
+      '<button class="btn btn-primary btn-sm" onclick="_loadManjuAssets()">重试加载④</button></div>';
+  }
+}
+window._loadManjuAssets = _loadManjuAssets;
+
+function _manjuAssetsHeader(d) {
+  const sel = d.selected_episodes || [];
+  const cur = d.current_episode;
+  const epBtns = sel.map(n => {
+    const st = (d.episode_states || {})[String(n)] || {};
+    const segN = (d.episode_segment_counts || {})[String(n)];
+    const label = 'EP' + String(n).padStart(3, '0') +
+      (segN != null ? '（③' + segN + '段）' : '') +
+      (st.status && st.status !== 'complete' ? '·③未完成' : '');
+    return '<button class="btn btn-sm ' + (n === cur ? 'btn-primary' : 'btn-ghost') +
+      '" data-manju-asset-ep="' + n + '">' + esc(label) + '</button>';
+  }).join(' ');
+  const warns = (d.warnings || []).map(w =>
+    '<div class="hint" style="color:#e8c476;margin:6px 0;line-height:1.6">⚠ ' +
+    esc(w) + '</div>').join('');
+  const excl = (d.excluded_assets || []).length
+    ? '<div class="hint" style="color:#f0a0a0;margin:6px 0;line-height:1.6">⛔ 已排除 ' +
+      d.excluded_assets.length + ' 项产品类引用（漫剧无产品图/产品使用图）：' +
+      esc(d.excluded_assets.map(a => a.file + '（' + a.name + '）').join('、')) +
+      '。请回③把这类挂载改成人物/场景/道具或删掉。</div>' : '';
+  return (sel.length
+    ? '<div class="btn-row" style="margin:4px 0 8px;align-items:center">' +
+      '<span class="hint">当前集（主列表口径）：</span>' + epBtns +
+      '<span class="hint">共享目录：设定图/ · 已选 ' + sel.length +
+      ' 集合并汇总 ' + (d.all_assets || []).length + ' 张卡</span></div>'
+    : '') + warns + excl;
+}
+
+function _manjuOtherAssetsHtml(d) {
+  const others = d.other_episode_assets || [];
+  if (!others.length) return '';
+  const missing = others.filter(a => !a.exists && !a.skipped).length;
+  const cards = others.map(a =>
+    '<div style="display:inline-block;vertical-align:top;width:150px;margin:4px;' +
+    'border:1px solid #333;border-radius:8px;padding:6px">' +
+    (a.exists && a.url
+      ? '<img src="' + esc(a.url) + '" style="width:100%;height:84px;object-fit:cover;border-radius:6px">'
+      : '<div class="hint" style="height:84px;display:flex;align-items:center;justify-content:center">缺图</div>') +
+    '<div style="font-size:12px;margin-top:4px">' + esc(a.name || a.file) + '</div>' +
+    '<div class="hint" style="font-size:11px">' + esc(a.file) + '</div>' +
+    '<div class="hint" style="font-size:11px;color:#8ab4ff">引用：' +
+    esc((a.reference_episodes || []).map(r =>
+      r.ep_id + ' ' + r.segment_count + '段').join(' · ')) + '</div></div>').join('');
+  return '<details style="margin-top:12px"><summary class="hint" style="cursor:pointer">' +
+    '其他选中集引用（' + others.length + ' 张，缺图 ' + missing +
+    ' 张；不计当前集缺图、不进当前集批量，共享文件生成一次跨集复用）</summary>' +
+    '<div class="hint" style="margin:6px 0">切到对应集（上方集按钮）即可在主列表生成/上传这些图。</div>' +
+    '<div>' + cards + '</div></details>';
+}
+
+function _paintManjuAssets(box, d) {
+  const cur = d.current_episode;
+  const header = _manjuAssetsHeader(d);
+  const footer = _manjuOtherAssetsHtml(d) +
+    '<div class="btn-row" style="margin-top:12px">' +
+    '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',3)">← 回③段提示词</button>' +
+    '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',5)">⑤逐段生成（未开放）→</button>' +
+    '<span class="hint">⑤尚未开放；改④不会清空⑤（⑤暂无产物）。</span></div>';
+  const apiOpts = { base: '/manju/assets', qs: 'episode=' + cur };
+  let emptyHtml = null;
+  if (!(d.selected_episodes || []).length) {
+    emptyHtml = '<div class="hint" style="line-height:1.8">' +
+      esc(d.empty_reason || '尚未勾选集。') + '</div>' +
+      '<div class="btn-row"><button class="btn btn-primary btn-sm" ' +
+      'onclick="jump(\'manju\',1)">← 回①勾选集</button></div>';
+  } else if (!d.assets.length) {
+    emptyHtml = '<div class="hint" style="line-height:1.8">' +
+      esc(d.empty_reason ||
+        '当前集③还没有素材清单：先回③生成段提示词，再回本步生成设定图。') +
+      '</div><div class="btn-row">' +
+      '<button class="btn btn-primary btn-sm" id="pdGoStep3">去③生成/检查段提示词</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="jump(\'manju\',5)">⑤逐段生成（未开放）→</button></div>';
+  }
+  paintPdAssetsBox(box, d, {
+    ep: 'EP' + String(cur || 1).padStart(3, '0'),
+    studio: 'manju', scene: 'manju', apiOpts,
+    reload: () => _loadManjuAssets(),
+    fetchFresh: () => api('/api/projects/' + encodeURIComponent(PID) +
+      '/manju/assets?episode=' + cur),
+    headerHtml: header, footerHtml: footer, emptyHtml,
+    downloadZip: false,
+    charTableOpts: { manju: true },
+    charPromptsOpts: { charPromptsBase: '/manju/assets/character-prompts',
+                       qs: 'episode=' + cur },
+    batchScopeNote: '只生成当前集缺图，共享资产跨集复用',
+    onGoStep3: () => jump('manju', 3),
+    onPaint: (b) => {
+      b.querySelectorAll('[data-manju-asset-ep]').forEach(btn =>
+        btn.onclick = () => _loadManjuAssets(Number(btn.dataset.manjuAssetEp)));
+      b.querySelectorAll('[data-manju-char-table]').forEach(btn =>
+        btn.onclick = () => jump('manju', 2));
+    },
+  });
+}

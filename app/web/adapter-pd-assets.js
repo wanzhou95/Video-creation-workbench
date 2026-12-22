@@ -1,16 +1,23 @@
 /* pd-assets：④设定图卡片/双框/差异化/素材库前端（架构拆分3e自adapter.js逐字搬出，去一层缩进）。
    classic script顺序加载，裸名引用不变；pickFiles/reload仍在adapter-init.js残余IIFE，由残余导出window供本段裸名调用。*/
+/* ④接口参数化（商品/漫剧共用组件）：opts={base:'/manju/assets',
+   qs:'episode=1'} 时走漫剧共享④接口；不传默认商品短剧接口，
+   商品行为零变化。 */
+const pdAssetEndpoint = (opts, suffix, ep) =>
+  '/api/projects/' + encodeURIComponent(PID) +
+  ((opts && opts.base) || '/product-drama/assets') + suffix + '?' +
+  ((opts && opts.qs) || ('ep=' + encodeURIComponent(ep)));
 const confirmUploadName = async (picked, expected, exists) => !exists ||
   await appConfirm({ icon: '⬆️', title: '覆盖已有设定图', okText: '覆盖上传',
     cancelText: '取消',
     message: '「' + expected + '」已有图片，上传「' + picked +
       '」会按资产名覆盖它（旧图自动备份到历史/，可找回）。继续？' });
 /* 上传一张设定图到既有接口（旧图备份历史、登记同源）；失败抛后端原文 */
-const pdAssetUpload = async (picked, kind, name, fileId, ep) => {
+const pdAssetUpload = async (picked, kind, name, fileId, ep, opts) => {
   const qs = new URLSearchParams({ kind, name, file_id: fileId, ep });
   const fd = new FormData(); fd.append('file', picked);
-  const res = await fetch('/api/projects/' + encodeURIComponent(PID) +
-    '/product-drama/assets/upload?' + qs, { method: 'POST', body: fd });
+  const res = await fetch(pdAssetEndpoint(opts, '/upload', ep) +
+    '&' + qs, { method: 'POST', body: fd });
   if (!res.ok) {
     let detail = '';
     try { detail = (await res.json()).detail || ''; } catch (e) { /* 非 JSON 错误体 */ }
@@ -21,7 +28,7 @@ const pdAssetUpload = async (picked, kind, name, fileId, ep) => {
 /* 批量上传自动对应：先按同名/同 stem 精确匹配，其余任意文件名
    按缺图卡顺序对应（映射先弹确认，覆盖已有图明示），系统按
    ③资产名落盘；多出的文件列出来不静默丢弃。 */
-const pdAssetUploadBatch = async (files, assets, ep) => {
+const pdAssetUploadBatch = async (files, assets, ep, opts) => {
   const done = [], unmatched = [], failed = [];
   const stem = n => String(n || '').split(/[\\/]/).pop()
     .replace(/\.[^.]+$/, '').toLowerCase();
@@ -52,7 +59,7 @@ const pdAssetUploadBatch = async (files, assets, ep) => {
       cancelled: true };
   }
   for (const [f, a] of pairs) {
-    try { await pdAssetUpload(f, a.kind, a.name, a.file, ep); done.push(a.file); }
+    try { await pdAssetUpload(f, a.kind, a.name, a.file, ep, opts); done.push(a.file); }
     catch (e) { failed.push(f.name + '：' + e.message); }
   }
   return { done, unmatched, failed };
@@ -137,7 +144,7 @@ const pdLibraryBtn = a =>
   '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px" ' +
   'data-pd-library="' + esc(a.file) + '|' + esc(a.kind) + '|' + esc(a.name) + '|' +
   (a.exists ? '1' : '') + '" title="从素材库选择：从本项目素材库选一张图用作这张设定图（等同上传替换，旧图备份历史）">🗂 素材库</button>';
-const bindPdLibraryPick = (scope, ep, reload) => {
+const bindPdLibraryPick = (scope, ep, reload, opts) => {
   if (!scope) return;
   scope.querySelectorAll('[data-pd-library]').forEach(btn => {
     if (btn.dataset.bound) return;
@@ -228,8 +235,7 @@ const bindPdLibraryPick = (scope, ep, reload) => {
               '？旧图会备份到设定图/历史/，源素材保留不动。',
             okText: '确认用作设定图' }))) return;
         try {
-          const r = await api('/api/projects/' + encodeURIComponent(PID) +
-            '/product-drama/assets/from-library?ep=' + encodeURIComponent(ep),
+          const r = await api(pdAssetEndpoint(opts, '/from-library', ep),
             { method: 'POST', body: JSON.stringify(
                 { kind, name, file_id: file, path: selected }) });
           close();
@@ -443,7 +449,7 @@ const pdAssetMoreHtml = (a, uploadHtml) =>
       esc(a.file) + '" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px;color:#f87171" ' +
       'title="删除/取消选定：移入备份可恢复，回到缺图待选，⑤引用段同步变缺图">删除</button>' : '')) +
   pdAssetRow(pdAssetPromptRestoreBtn(a));
-const bindPdAssetSkip = (scope, ep, refresh) => {
+const bindPdAssetSkip = (scope, ep, refresh, opts) => {
   if (!scope) return;
   scope.querySelectorAll('[data-pd-asset-skip]').forEach(btn => {
     if (btn.dataset.bound) return;
@@ -452,8 +458,7 @@ const bindPdAssetSkip = (scope, ep, refresh) => {
       const [file, skip] = btn.dataset.pdAssetSkip.split('|');
       btn.disabled = true;
       try {
-        const r = await api('/api/projects/' + encodeURIComponent(PID) +
-          '/product-drama/assets/skip?ep=' + encodeURIComponent(ep),
+        const r = await api(pdAssetEndpoint(opts, '/skip', ep),
           { method: 'PUT', body: JSON.stringify({ file, skip: skip === '1' }) });
         notify(r.note || file);
         if (refresh) await refresh();
@@ -461,7 +466,7 @@ const bindPdAssetSkip = (scope, ep, refresh) => {
     };
   });
 };
-const bindPdAssetDelete = (scope, ep, refresh) => {
+const bindPdAssetDelete = (scope, ep, refresh, opts) => {
   if (!scope) return;
   scope.querySelectorAll('[data-pd-asset-delete]').forEach(btn => {
     if (btn.dataset.bound) return;
@@ -475,8 +480,7 @@ const bindPdAssetDelete = (scope, ep, refresh) => {
           '人物/场景/产品需补图后才能生成。③挂载清单不变。' }))) return;
       btn.disabled = true;
       try {
-        const r = await api('/api/projects/' + encodeURIComponent(PID) +
-          '/product-drama/assets/delete?ep=' + encodeURIComponent(ep),
+        const r = await api(pdAssetEndpoint(opts, '/delete', ep),
           { method: 'POST', body: JSON.stringify({ file }) });
         notify(r.note || '已删除图片（移入备份）');
         if (refresh) await refresh();
@@ -484,7 +488,7 @@ const bindPdAssetDelete = (scope, ep, refresh) => {
     };
   });
 };
-const bindPdRedownload = (scope, ep, refresh) => {
+const bindPdRedownload = (scope, ep, refresh, opts) => {
   if (!scope) return;
   scope.querySelectorAll('[data-pd-asset-redownload]').forEach(btn => {
     if (btn.dataset.bound) return;
@@ -493,8 +497,7 @@ const bindPdRedownload = (scope, ep, refresh) => {
       const [file, kind, name] = btn.dataset.pdAssetRedownload.split('|');
       btn.disabled = true; btn.textContent = '重新下载中…';
       try {
-        const r = await api('/api/projects/' + encodeURIComponent(PID) +
-          '/product-drama/assets/redownload?ep=' + encodeURIComponent(ep),
+        const r = await api(pdAssetEndpoint(opts, '/redownload', ep),
           { method: 'POST', body: JSON.stringify({ kind, name, file_id: file }) });
         notify(r.note || ('已重新下载 ' + file + '，未重复扣费'));
         if (refresh) await refresh();
@@ -603,7 +606,7 @@ const assetProgressHtml = d => {
     '<div data-asset-progress-bar style="height:100%;width:' + pct +
     '%;background:linear-gradient(90deg,#6d7cff,#9b5cff);border-radius:99px;transition:width .4s"></div></div></div>';
 };
-const bindAssetCancel = (scope, ep, refresh, fetchFresh) => {
+const bindAssetCancel = (scope, ep, refresh, fetchFresh, opts) => {
   if (!scope) return;
   scope.querySelectorAll('[data-asset-cancel]').forEach(btn => {
     if (btn.dataset.bound) return;
@@ -614,11 +617,10 @@ const bindAssetCancel = (scope, ep, refresh, fetchFresh) => {
         message: '未开始的设定图不再生成、未计费；正在生成的那张已提交无法撤回，结果会保留。继续取消吗？' }))) return;
       btn.disabled = true; btn.textContent = '取消中…';
       try {
-        const r = await api('/api/projects/' + encodeURIComponent(PID) +
-          '/product-drama/assets/generate/cancel?ep=' + encodeURIComponent(ep),
+        const r = await api(pdAssetEndpoint(opts, '/generate/cancel', ep),
           { method: 'POST', body: JSON.stringify({ job_id: btn.dataset.assetCancel }) });
         notify(r.note || '已取消批量生成');
-        if (fetchFresh) await refreshAssetCards(ep, fetchFresh, refresh);
+        if (fetchFresh) await refreshAssetCards(ep, fetchFresh, refresh, opts);
         else if (refresh) await refresh();
       } catch (e) { notify('取消失败：' + e.message); btn.disabled = false; }
     };
@@ -643,7 +645,7 @@ const assetStateSig = d => (d.assets || []).map(a => {
 const assetImgUrl = a => '/api/projects/' + encodeURIComponent(PID) +
   '/nodes/asset/file?path=' + encodeURIComponent(a.path) +
   '&v=' + (a.mtime || 0) + '-' + (a.size || 0);
-const updateAssetCards = (fresh, ep, fetchFresh) => {
+const updateAssetCards = (fresh, ep, fetchFresh, opts) => {
   if (!fresh) return;
   (fresh.assets || []).forEach(a => {
     document.querySelectorAll('[data-asset-card="' + CSS.escape(a.file) + '"]')
@@ -725,8 +727,8 @@ const updateAssetCards = (fresh, ep, fetchFresh) => {
           if (dl0) dl0.remove();
           if (tmp2.firstChild) host0.appendChild(tmp2.firstChild);
           bindPdRedownload(card, ep, async () => {
-            if (fetchFresh) await refreshAssetCards(ep, fetchFresh, null);
-          });
+            if (fetchFresh) await refreshAssetCards(ep, fetchFresh, null, opts);
+          }, opts);
         } else if (!assetDownloadFailed(a) && rdBtn) {
           rdBtn.remove();
         }
@@ -785,23 +787,23 @@ const updateAssetCards = (fresh, ep, fetchFresh) => {
       const grid = document.querySelector('[data-asset-grid]');
       if (grid) grid.before(next);
     }
-    if (ep) bindAssetCancel(document, ep, null, fetchFresh);
+    if (ep) bindAssetCancel(document, ep, null, fetchFresh, opts);
   } else if (panel) {
     panel.remove();
   }
 };
-const refreshAssetCards = async (ep, fetchFresh, fallback) => {
+const refreshAssetCards = async (ep, fetchFresh, fallback, opts) => {
   try {
     const fresh = await fetchFresh();
-    updateAssetCards(fresh, ep, fetchFresh);
-    assetPollIfRunning(fresh, fallback, fetchFresh, ep);
+    updateAssetCards(fresh, ep, fetchFresh, opts);
+    assetPollIfRunning(fresh, fallback, fetchFresh, ep, opts);
     return fresh;
   } catch (e) {
     if (fallback) await fallback();
     return null;
   }
 };
-const assetPollIfRunning = (data, refresh, fetchFresh, ep) => {
+const assetPollIfRunning = (data, refresh, fetchFresh, ep, opts) => {
   if (_assetPollTimer) { clearTimeout(_assetPollTimer); _assetPollTimer = null; }
   const active = (data.assets || []).some(assetJobActive) ||
     (data.batch_job && ['queued', 'running'].includes(data.batch_job.status));
@@ -809,9 +811,9 @@ const assetPollIfRunning = (data, refresh, fetchFresh, ep) => {
   _assetPollTimer = setTimeout(async () => {
     let fresh;
     try { fresh = await fetchFresh(); }
-    catch (e) { assetPollIfRunning(data, refresh, fetchFresh, ep); return; }
-    updateAssetCards(fresh, ep, fetchFresh);
-    assetPollIfRunning(fresh, refresh, fetchFresh, ep);
+    catch (e) { assetPollIfRunning(data, refresh, fetchFresh, ep, opts); return; }
+    updateAssetCards(fresh, ep, fetchFresh, opts);
+    assetPollIfRunning(fresh, refresh, fetchFresh, ep, opts);
   }, 3000);
 };
 /* ④设定图生图模型选择（工作室单张/批量、节点单张/批量共用）：
@@ -875,10 +877,11 @@ const pdChannelOf = (channels, value) =>
 const pdChannelBody = c => c.provider === 'muse'
   ? { suite: 'muse' }
   : { suite: 'api', provider: c.provider, model: c.model };
-const pdChannelCostText = (c, count) => c.provider === 'muse'
+const pdChannelCostText = (c, count, opts) => c.provider === 'muse'
   ? 'Muse 队列 · ¥0（建 ' + count + ' 个任务，巡检生成回写后确认登记）'
   : c.label + ' · 同步生成 · 预计 ¥' + ((c.price || 0) * count).toFixed(2) +
-    '（¥' + (c.price ?? 0) + '/张 × ' + count + ' 张，产品图复制原图不计费）';
+    '（¥' + (c.price ?? 0) + '/张 × ' + count + ' 张' +
+    ((opts && opts.noProduct) ? '）' : '，产品图复制原图不计费）');
 /* 确认框内通道下拉联动：切换实时更新副标题费用与确认按钮文案 */
 const pdBindChannelForm = (helpers, channels, count, subOf) => {
   const sel = helpers.el.querySelector('#cf_channel');
@@ -930,12 +933,11 @@ const pdUnreferencedHtml = d => {
       'data-pd-orphan-del="' + esc(a.file) + '">删除这张旧图</button></div>'
     ).join('') + '</div></details>';
 };
-const bindPdUnreferenced = (box, d, ep, reloadFn) => {
+const bindPdUnreferenced = (box, d, ep, reloadFn, opts) => {
   if (!box) return;
   const list = (d && d.unreferenced) || [];
   const cleanup = async (body, label) => {
-    const r = await api('/api/projects/' + encodeURIComponent(PID) +
-      '/product-drama/assets/cleanup-unreferenced?ep=' + encodeURIComponent(ep),
+    const r = await api(pdAssetEndpoint(opts, '/cleanup-unreferenced', ep),
       { method: 'POST', body: JSON.stringify(body) });
     notify(label + '：已清理 ' + r.cleaned_groups + ' 张（共 ' +
       r.cleaned_files + ' 个文件含版本），移入 ' + r.backup_dir + ' 可找回');
@@ -976,7 +978,8 @@ const bindPdUnreferenced = (box, d, ep, reloadFn) => {
 /* 人物表入口（工作室①②④/节点④同源）：有表显示人数+来源，缺表
    显示缺表状态+补生成；查看五列表格，编辑结构化行（增删行）或
    Markdown 原文，保存写回来源文档，④提示词立即按新表组装。 */
-const charTableBanner = d => {
+const charTableBanner = (d, opts) => {
+  const manju = !!(opts && opts.manju);
   const ct = (d && d.character_table) || {};
   const miss = ct.missing_characters || [];
   const incomplete = ct.incomplete_characters || [];
@@ -990,10 +993,13 @@ const charTableBanner = d => {
         esc(ct.source_label || (ct.sources || []).join('、')) +
         (ct.parse_ok === false ? ' · ⚠ 原文解析不出人物行，可打开看原文修复' : '') + '</span>'
       : '<span class="hint" style="margin:0;color:#e8c476">还没有人物表，人物图年龄/发型/服装可能随机</span>') +
-    '<button class="btn btn-ghost btn-sm" data-char-table-open="1">' +
-    (ct.found ? '查看 / 编辑人物表' : '新建人物表') + '</button>' +
-    (needGen
-      ? '<button class="btn btn-primary btn-sm" data-char-table-gen="1">补生成人物表</button>' : '') +
+    (manju
+      ? '<button class="btn btn-ghost btn-sm" data-manju-char-table="1">' +
+        '查看 / 编辑共享人物表（在②）</button>'
+      : '<button class="btn btn-ghost btn-sm" data-char-table-open="1">' +
+        (ct.found ? '查看 / 编辑人物表' : '新建人物表') + '</button>' +
+        (needGen
+          ? '<button class="btn btn-primary btn-sm" data-char-table-gen="1">补生成人物表</button>' : '')) +
     '</div>';
   const warnParts = [];
   if (miss.length) warnParts.push('缺人物表：' + miss.join('、') +
@@ -1005,9 +1011,12 @@ const charTableBanner = d => {
   const warn = warnParts.length
     ? '<div class="hint" style="color:#e8c476;margin:8px 0;line-height:1.6">⚠ ' +
       esc(warnParts.join('；')) +
-      '。点上方「补生成人物表」只补年龄+造型（保留已有身份/性格，' +
-      '生成独立人物表.md 不覆盖剧本），或「查看 / 编辑人物表」手动补；' +
-      '补齐后已生成的人物图可能标过期需重新生成（费用另计，不自动重生）</div>'
+      (manju
+        ? '。共享人物表在②查看/编辑（跨集复用），补齐后已生成的人物图' +
+          '可能标过期需重新生成（费用另计，不自动重生）</div>'
+        : '。点上方「补生成人物表」只补年龄+造型（保留已有身份/性格，' +
+          '生成独立人物表.md 不覆盖剧本），或「查看 / 编辑人物表」手动补；' +
+          '补齐后已生成的人物图可能标过期需重新生成（费用另计，不自动重生）</div>')
     : '';
   const cp = (d && d.character_prompts) || {};
   const cpRow = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0">' +
@@ -1217,7 +1226,12 @@ const bindCharTableGen = (root, ep, onDone) => {
     };
   });
 };
-const bindCharPrompts = (root, ep, onDone, d) => {
+const bindCharPrompts = (root, ep, onDone, d, opts) => {
+  const cpBase = () => (opts && opts.charPromptsBase)
+    ? '/api/projects/' + encodeURIComponent(PID) + opts.charPromptsBase +
+      '?' + (opts.qs || '')
+    : '/api/projects/' + encodeURIComponent(PID) +
+      '/product-drama/character-prompts?ep=' + encodeURIComponent(ep);
   /* 默认自动差异化：进④缓存缺失/过期自动触发，无需点按钮。
      Muse 直接建 ¥0 任务；付费弹一次确认（含文本费），取消后
      本会话不再弹（回落固定模板已标注，可点重试生成）。
@@ -1238,8 +1252,7 @@ const bindCharPrompts = (root, ep, onDone, d) => {
       window.__cpAutoTried[key] = 1;
       setTimeout(async () => {
         try {
-          const base = '/api/projects/' + encodeURIComponent(PID) +
-            '/product-drama/character-prompts/generate?ep=' + encodeURIComponent(ep);
+          const base = cpBase().replace('?', '/generate?');
           const pv = await api(base, { method: 'POST',
             body: JSON.stringify({ preview: true }) });
           if (pv.suite !== 'muse' && !pv.auto_approved) {
@@ -1276,8 +1289,7 @@ const bindCharPrompts = (root, ep, onDone, d) => {
       const label0 = btn.textContent;
       btn.disabled = true; btn.textContent = '预览中…';
       try {
-        const base = '/api/projects/' + encodeURIComponent(PID) +
-          '/product-drama/character-prompts/generate?ep=' + encodeURIComponent(ep);
+        const base = cpBase().replace('?', '/generate?');
         const pv = await api(base, { method: 'POST',
           body: JSON.stringify({ preview: true }) });
         if (pv.suite !== 'muse' && pv.paid_allowed === false) {
@@ -1310,8 +1322,7 @@ const bindCharPrompts = (root, ep, onDone, d) => {
     btn.dataset.cpEditBound = '1';
     btn.onclick = async () => {
       try {
-        const cur = await api('/api/projects/' + encodeURIComponent(PID) +
-          '/product-drama/character-prompts?ep=' + encodeURIComponent(ep));
+        const cur = await api(cpBase());
         const v = await appForm({ title: '查看 / 编辑差异化提示词', icon: '🎭',
           sub: '保存即生效；style_dna 为全剧风格，prompts 每人 difference/state/negative',
           okText: '保存',
@@ -1322,8 +1333,7 @@ const bindCharPrompts = (root, ep, onDone, d) => {
               value: JSON.stringify(cur.prompts || {}, null, 2) },
           ] });
         if (!v) return;
-        await api('/api/projects/' + encodeURIComponent(PID) +
-          '/product-drama/character-prompts?ep=' + encodeURIComponent(ep),
+        await api(cpBase(),
           { method: 'PUT', body: JSON.stringify({
             style_dna: JSON.parse(v.style_dna), prompts: JSON.parse(v.prompts) }) });
         notify('差异化提示词已保存，④人物图提示词已按新版组装');
@@ -1384,12 +1394,12 @@ const pdAssetPromptRestoreBtn = a =>
       'padding-left:4px;padding-right:4px" data-pd-asset-prompt-restore="' +
       esc(a.file) + '" title="差异框已手动修改并锁定；清除锁定，' +
       '恢复系统汇总">恢复汇总（差异框已手动修改）</button>' : '';
-const bindAssetPromptCards = (root, ep, onDone) => {
+const bindAssetPromptCards = (root, ep, onDone, opts) => {
   if (!root) return;
   const pidAtBind = PID;  // 双框绑定打开时项目：切换后绝不把差异框保存到新项目
   const base = '/api/projects/' + encodeURIComponent(pidAtBind) +
-    '/product-drama/assets/prompt-manual';
-  const qs = '?ep=' + encodeURIComponent(ep);
+    ((opts && opts.base) || '/product-drama/assets') + '/prompt-manual';
+  const qs = '?' + ((opts && opts.qs) || ('ep=' + encodeURIComponent(ep)));
   root.querySelectorAll('[data-pd-asset-prompt-restore]').forEach(btn => {
     if (btn.dataset.pdPromptBound) return;
     btn.dataset.pdPromptBound = '1';
@@ -1418,7 +1428,7 @@ const bindAssetPromptCards = (root, ep, onDone) => {
       btn.disabled = true;
       try {
         const d = await api('/api/projects/' + encodeURIComponent(pidAtBind) +
-          '/product-drama/assets?ep=' + encodeURIComponent(ep));
+          ((opts && opts.base) || '/product-drama/assets') + qs);
         const a = (d.assets || []).find(x => x.file === file);
         if (!a) return notify('清单里没有 ' + file + '，刷新后再试');
         const parts = pdPromptParts(a);
@@ -1471,6 +1481,11 @@ const assetCardMeta = (a, kindText) => {
   const segShort = (a.segments && a.segments.length)
     ? '③段' + a.segments.slice(0, 3).join('、') +
       (a.segments.length > 3 ? '…' : '') : '';
+  const refEps = (a.reference_episodes || []).map(r =>
+    (r.ep_id || ('EP' + r.episode)) + ' ' + r.segment_count + '段');
+  const refLine = refEps.length
+    ? '引用：' + refEps.join(' · ') +
+      (a.shared_across_episodes ? '（跨集共享）' : '') : '';
   const detail = [a.file, kindText,
     (a.segments && a.segments.length)
       ? '来源：③段' + a.segments.join('、') + '引用' +
@@ -1496,6 +1511,9 @@ const assetCardMeta = (a, kindText) => {
       : a.character_table_stale
         ? ['⚠人物表过期', '⚠ 人物表已更新·人物图过期，重新生成走新表'] : null,
     a.skip_generate ? ['🚫不生成', '已标记不生成：批量跳过不扣费，⑤降级文字描述，可恢复生成'] : null,
+    (a.stale_reasons && a.stale_reasons.length && !a.style_stale &&
+     !a.character_table_stale && !a.reference_stale)
+      ? ['⚠已过期', '⚠ ' + a.stale_reasons.join('；')] : null,
     a.prompt_note ? [(a.prompt_incomplete ? '⛔' : '⚠') + '提示词',
       (a.prompt_incomplete ? '⛔ ' : '⚠ ') + a.prompt_note] : null,
     (!a.exists && a.library_match === 'ambiguous')
@@ -1508,6 +1526,7 @@ const assetCardMeta = (a, kindText) => {
     'text-overflow:ellipsis;white-space:nowrap;user-select:text;font-weight:600;' +
     'color:var(--txt)">' + esc(a.file) + '</div>' +
     truncLine([kindText, segShort].filter(Boolean).join(' · ')) +
+    (refLine ? truncLine(refLine, ';color:#8ab4ff') : '') +
     (a.library_auto_linked
       ? '<div title="' + esc('来源：素材库自动关联' +
           (a.library_source ? '（' + a.library_source + '）' : '')) +
@@ -1521,4 +1540,253 @@ const assetCardMeta = (a, kindText) => {
         (a.prompt_incomplete ? '#ff8a8e;font-weight:600' : '#e8c476') + '">' +
         esc(warns.map(w => w[0]).join(' · ')) + '</div>'
       : '');
+};
+/* ④设定图页共享渲染（商品工作室/漫剧共享④同源）：卡片网格/双框
+   确认框（通道只在确认框选 Seedream/Muse、张数总价明示）/批量/
+   上传/素材库/进度轮询全共用；漫剧差异走 opts（apiOpts 接口、
+   scene、header/footer/empty、共享标注），不复制整页逻辑。 */
+const paintPdAssetsBox = (box, d, opts) => {
+  opts = opts || {};
+  const ep = opts.ep || 'EP001';
+  const reload = opts.reload;
+  const fetchFresh = opts.fetchFresh;
+  const apiOpts = opts.apiOpts;
+  const manju = opts.studio === 'manju';
+  const scene = opts.scene || 'studio';
+  const costOpts = manju ? { noProduct: true } : null;
+  const channelHint = manju
+    ? '漫剧④只保留 Seedream / Muse；火山欠费时可换 Muse ¥0，选择会记住'
+    : '工作室只保留 Seedream / Muse；火山欠费时可换 Muse ¥0，选择会记住';
+  const kindLabel = { character: '人物', scene: '场景首帧', prop: '道具', product: '产品图（原图）', product_use: '产品使用图' };
+  if (!d.assets.length) {
+    if (opts.emptyHtml != null) {
+      box.innerHTML = (opts.headerHtml || '') + opts.emptyHtml +
+        pdUnreferencedHtml(d) + (opts.footerHtml || '');
+      const go3e = box.querySelector('#pdGoStep3');
+      if (go3e) go3e.onclick = () => (opts.onGoStep3 || (() => jump('product', 3)))();
+      bindPdMaterialsBrowser(box, reload);
+      bindPdUnreferenced(box, d, ep, reload, apiOpts);
+      if (opts.onPaint) opts.onPaint(box, d);
+      return;
+    }
+    // 分情形：③已有段但清单为零是清单行格式未识别，不让用户
+    // 回③重新生成（会覆盖已有③还花钱）；还没有③才引导生成
+    const hasSegs = (d.segment_count || 0) > 0;
+    box.innerHTML = (hasSegs
+      ? '<div class="hint">③已有 ' + d.segment_count + ' 段，但素材清单未识别：' +
+        '④设定图清单来自③每段的上传素材清单行。请回③检查每段是否有' +
+        '「上传素材：图 N = 文件名（名字）」清单行（点③「编辑」修正，' +
+        '或重新上传带清单行的提示词），不用重新生成③；' +
+        '或先打开素材库批量上传自己生成的图片，之后选图替换/引用登记。</div>' +
+        '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③检查素材清单</button>'
+      : '<div class="hint">还没有素材清单：设定图清单来自③段提示词的上传素材清单。' +
+        '先去③生成段提示词，再回本步生成设定图（也可以先去节点工作台独立生成设定图）；' +
+        '或先打开素材库批量上传自己生成的图片，之后选图替换/引用登记。</div>' +
+        '<div class="btn-row"><button class="btn btn-primary btn-sm" id="pdGoStep3">去③生成段提示词</button>') +
+      pdMaterialsBrowserBtn() + '</div>' +
+      pdUnreferencedHtml(d);
+    const go3 = box.querySelector('#pdGoStep3');
+    if (go3) go3.onclick = () => (opts.onGoStep3 || (() => jump('product', 3)))();
+    bindPdMaterialsBrowser(box, reload);
+    bindPdUnreferenced(box, d, ep, reload, apiOpts);
+    return;
+  }
+  box.innerHTML = (opts.headerHtml || '') +
+    (!d.segment_count
+      ? '<div class="hint">还没有③段提示词，下方是节点工作台独立生成的设定图；段提示词生成后这里会按素材清单补齐缺图。</div>'
+      : '') +
+    charTableBanner(d, opts.charTableOpts) +
+    `<div class="hint"><span data-asset-count>${esc(assetCountText(d))}</span>` +
+    ' <button class="btn btn-primary btn-sm pdGenAssetsBtn"' +
+    (((d.batch_job && ['queued', 'running'].includes(d.batch_job.status)) || !assetBatchCount(d))
+      ? ' disabled title="' + (!assetBatchCount(d)
+          ? '没有可生成的缺图：已就绪或已标记不生成/提示词不完整跳过'
+          : '批量生成进行中，看下方进度面板，不要重复提交') + '"' : '') +
+    '>' + (assetBatchCount(d)
+      ? '批量生成缺图（' + assetBatchCount(d) + ' 张）'
+      : '批量生成缺图（无缺图）') + '</button>' +
+    ' <label class="btn btn-ghost btn-sm" title="多选任意文件名图片，系统按③资产名自动对应命名；映射先确认">批量上传（自动对应）' +
+    '<input type="file" multiple accept=".jpg,.jpeg,.png,.webp" style="display:none" id="pdBatchUpload"></label> ' +
+    (opts.downloadZip === false ? '' : pdAssetsDownloadZipBtn(d, ep) + ' ') +
+    pdMaterialsBrowserBtn() + '</div>' +
+    assetProgressHtml(d) +
+    '<div data-asset-grid style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
+    d.assets.map(a => {
+      const img = a.exists
+        ? `<a href="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" target="_blank" title="${esc(a.file)}"><img src="/api/projects/${encodeURIComponent(PID)}/nodes/asset/file?path=${encodeURIComponent(a.path)}&v=${a.mtime || 0}-${a.size || 0}" style="width:150px;max-width:100%;aspect-ratio:4/3;object-fit:contain;background:#111;border-radius:8px;display:block"></a>`
+        : missingAssetBox(a);
+      return `<div data-asset-card="${esc(a.file)}" data-asset-kind-text="${esc((kindLabel[a.kind] || a.kind) + ' · ' + (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : ''))}" style="width:150px;display:flex;flex-direction:column;gap:4px${a.skip_generate ? ';opacity:.55;filter:grayscale(.6)' : ''}"><div data-asset-thumb>${img}</div>` +
+        '<div data-asset-meta class="hint" style="line-height:1.4">' +
+        assetCardMeta(a, (kindLabel[a.kind] || a.kind) + ' · ' +
+          (a.group || a.name) + (a.role_label ? ' · ' + a.role_label : '')) +
+        '</div>' +
+        `<div data-asset-status="${esc(a.file)}" style="font-size:12px;line-height:1.5;color:${a.job && a.job.status === 'error' ? '#ff8a8e' : 'var(--txt2)'}">${esc(assetStatusText(a))}</div>` +
+        '<div data-asset-actions style="display:flex;flex-wrap:wrap;gap:4px;margin-top:auto">' +
+        (a.kind === 'product'
+          ? '<button class="btn btn-ghost btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px" disabled title="产品图用上传原图，不 AI 重画">产品图用原图</button>'
+          : `<button class="btn btn-primary btn-sm" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px" data-pd-studio-gen="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}" data-asset-gen-ready="重新生成" data-asset-gen-missing="生成图片"${assetJobActive(a) ? ' disabled title="本图生成中，不要重复提交以免重复扣费"' : ''}>${assetJobActive(a) ? (a.job.status === 'queued' ? '⏳ 排队中…' : '⏳ 生成中…') : (a.job && a.job.status === 'error' && !assetDownloadFailed(a) ? '重试生成' : (a.exists ? '重新生成' : '生成图片'))}</button>`) +
+        pdAssetMoreHtml(a, `<label class="btn btn-ghost btn-sm" title="${esc('上传任意图片，自动按资产名对应：' + a.file)}" style="flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px;padding-right:4px;text-align:center">` +
+        `${a.exists ? '上传替换' : '上传图片'}` +
+        `<input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none" data-pd-studio-upload="${esc(a.file)}|${esc(a.kind)}|${esc(a.name)}|${a.exists ? '1' : ''}"></label>`) + '</div></div>';
+    }).join('') + '</div>' +
+    '<div class="btn-row"><button class="btn btn-primary btn-sm pdGenAssetsBtn"' +
+    (assetBatchCount(d) ? '' : ' disabled title="没有可生成的缺图"') + '>' +
+    (assetBatchCount(d) ? '批量生成缺图（' + assetBatchCount(d) + ' 张）'
+      : '批量生成缺图（无缺图）') + '</button>' +
+    '<span class="hint" style="margin:0">' + (assetBatchCount(d)
+      ? '确认模型/总价后后台逐张生成，进度面板看 x/N 与当前张，可取消未开始的；产品图直接复制上传原图'
+      : '设定图已处理完（已就绪+不生成），去⑤生成视频。') + '</span></div>' +
+    pdUnreferencedHtml(d) + (opts.footerHtml || '');
+  bindPdRedownload(box, ep, reload, apiOpts); bindPdAssetSkip(box, ep, reload, apiOpts); bindPdAssetDelete(box, ep, reload, apiOpts);
+  bindPdLibraryPick(box, ep, reload, apiOpts);
+  bindPdMaterialsBrowser(box, reload);
+  if (!manju) bindCharTableGen(box, ep, reload);
+  bindCharPrompts(box, ep, async () => { await refreshAssetCards(ep, fetchFresh, null, apiOpts); }, d, opts.charPromptsOpts);
+  bindAssetPromptCards(box, ep, reload, apiOpts);
+  bindPdUnreferenced(box, d, ep, reload, apiOpts);
+  if (opts.onPaint) opts.onPaint(box, d);
+  box.querySelectorAll('[data-pd-studio-gen]').forEach(btn => btn.onclick = async () => {
+    const [file, kind, name] = btn.dataset.pdStudioGen.split('|');
+    const a = d.assets.find(x => x.file === file) || {};
+    const label0 = btn.textContent;
+    const restore = () => { btn.disabled = false; btn.textContent = label0; };
+    btn.disabled = true;
+    try {
+      const channels = pdStudioChannels(d);
+      const needsRef = kind === 'product_use' ||
+        String(a.prompt_note || '').includes('生成参考');
+      const def = pdDefaultChannel(channels, d.paid_allowed, needsRef);
+      const subOf = c => `${name}（${file}）· ${pdChannelCostText(c, 1, costOpts)}` +
+        (c.note ? ' · ' + c.note : '') +
+        (a.exists ? ' · 覆盖旧图，旧图备份到设定图/历史/' : '') +
+        (kind === 'product_use' ? ' · 以商品原图为参考，包装不改' : '') +
+        (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '') +
+        pdStudioSavedNote(channels) +
+        (a.prompt_manual_locked ? ' · ✎ 差异框已手动修改锁定' : '') +
+        (a.prompt_note ? (a.prompt_incomplete ? ' · ⛔ 提示词不完整：' : ' · ⚠ ') + a.prompt_note : ' · 提示词已按人物表+③段提示词总结，双框：固定框只读，差异框可改');
+      const v = await appForm({
+        title: (a.exists ? '重新生成设定图' : '生成设定图'), icon: '🖼',
+        sub: subOf(def),
+        okText: def.provider === 'muse' ? '建 Muse 任务' : '确认计费生成',
+        fields: [
+          { key: 'channel', label: '生图模型', type: 'select', value: def.value,
+            options: pdChannelOptions(channels, d.paid_allowed, needsRef),
+            hint: channelHint },
+          ...pdDualFields('prompt', a, { instructionKey: 'instruction' }),
+        ],
+        onOpen: helpers => pdBindChannelForm(helpers, channels, 1, subOf),
+      });
+      if (!v) { restore(); return; }
+      const chan = pdChannelOf(channels, v.channel);
+      pdRememberChannel(chan.value);
+      const variable = (v.prompt_variable || '').trim();
+      let allowIncomplete = false;
+      if ((a.prompt_incomplete && variable.length < 4) ||
+          /道具图[:：]场景首帧/.test(variable)) {
+        if (!(await appConfirm({ icon: '⛔', title: '提示词不完整',
+            msg: '这张图的提示词只剩模板空句、没有主体描述，生成会自由发挥（曾因此连出三张错图）。建议先在提示词里补充地点/陈设/材质再生成。仍要按当前提示词生成吗？',
+            okText: '仍要生成' }))) { restore(); return; }
+        allowIncomplete = true;
+      }
+      btn.textContent = chan.provider === 'muse' ? '建任务中…' : '生成中…';
+      const r = await api(pdAssetEndpoint(apiOpts, '/custom', ep),
+        { method: 'POST', body: JSON.stringify({ kind, name, file_id: file,
+            prompt_variable: variable,
+            instruction: (v.instruction || '').trim(),
+            confirm: chan.provider !== 'muse', scene: scene,
+            allow_incomplete: allowIncomplete, ...pdChannelBody(chan) }) });
+      notify(r.suite === 'muse'
+        ? '已提交 Muse 设定图生成，卡片显示排队/等待回写，巡检回写后回④确认登记'
+        : '已提交生成 ' + r.file + '（' + (r.model_label || '') + '），卡片显示生成中与已用时，不要重复点');
+      await refreshAssetCards(ep, fetchFresh, reload, apiOpts);
+    } catch (e) {
+      notify('生成失败：' + e.message + pdRetrySuffix(e.message) +
+        '；可在确认框换 Muse ¥0 或其他生图模型重试');
+      restore();
+    }
+  });
+  box.querySelectorAll('[data-pd-studio-upload]').forEach(inp => inp.onchange = async () => {
+    const [file, kind, name, exists] = inp.dataset.pdStudioUpload.split('|');
+    if (!inp.files[0]) return;
+    if (!(await confirmUploadName(inp.files[0].name, file, exists))) {
+      inp.value = ''; notify('已取消上传'); return;
+    }
+    try {
+      await pdAssetUpload(inp.files[0], kind, name, file, ep, apiOpts);
+      notify('已上传 ' + file + '（旧图备份历史，节点工作台④同源可见）');
+      await reload();
+    } catch (e) { notify('上传失败：' + e.message); inp.value = ''; }
+  });
+  const batchInp = box.querySelector('#pdBatchUpload');
+  if (batchInp) batchInp.onchange = async () => {
+    if (!batchInp.files.length) return;
+    notify('批量上传中（自动对应）…');
+    const r = await pdAssetUploadBatch([...batchInp.files], d.assets, ep, apiOpts);
+    notify(pdBatchResultText(r));
+    await reload();
+  };
+  box.querySelectorAll('.pdGenAssetsBtn').forEach(genBtn => genBtn.onclick = async () => {
+    // 生成时校验前置：缺商品图先去①上传（产品图用原图不 AI 重画），
+    // 不先建一批其他设定图任务再报错
+    const needProduct = !manju && d.missing.some(a => a.kind === 'product');
+    const hasUpload = ((window.__REAL__ && window.__REAL__.assets) || [])
+      .some(a => a.category === '商品图');
+    if (needProduct && !hasUpload) {
+      return showPrereqDialog({ studio: 'product', step: 1, stepLabel: '①剧本来源',
+        msg: '还缺商品图：产品图必须用上传原图不 AI 重画。先去①剧本来源上传商品图，再回④生成设定图。' });
+    }
+    const incomplete = d.missing.filter(a => a.prompt_incomplete);
+    const billable = d.missing.filter(a => a.kind !== 'product' && !a.prompt_incomplete);
+    const channels = pdStudioChannels(d);
+    const needsRef = billable.some(a => a.kind === 'product_use' ||
+      String(a.prompt_note || '').includes('生成参考'));
+    const def = pdDefaultChannel(channels, d.paid_allowed, needsRef);
+    const subOf = c => `生成全部缺图 ${d.missing.length} 张（其中计费 ${billable.length} 张）· ` +
+      pdChannelCostText(c, billable.length, costOpts) + (c.note ? ' · ' + c.note : '') +
+      (opts.batchScopeNote ? ' · ' + opts.batchScopeNote : '') +
+      (incomplete.length ? ` · ⛔ 提示词不完整 ${incomplete.length} 张将跳过不计费（${incomplete.map(a => a.file).join('、')}），补充描述后单张生成` : '') +
+      pdStudioSavedNote(channels) +
+      ((d.character_prompts || {}).status !== 'fresh' && billable.some(a => a.kind === 'character' && !a.prompt_manual_locked)
+        ? ' · 含自动生成差异化提示词' + (c.provider === 'muse' ? '（Muse ¥0）' : '文本费约几分钱，缓存后不再收') : '') +
+      ' · 每张提示词双框：固定框折叠只读，差异框可改（改后锁定）' +
+      (d.paid_allowed === false ? ' · 该账号未开通付费功能，只能选 Muse ¥0' : '');
+    const v = await appForm({
+      title: '生成全部缺图', icon: '🖼', sub: subOf(def),
+      okText: def.provider === 'muse' ? '建 Muse 任务' : '确认计费生成',
+      fields: [{ key: 'channel', label: '生图模型（整批统一）', type: 'select',
+        value: def.value,
+        options: pdChannelOptions(channels, d.paid_allowed, needsRef),
+        hint: channelHint },
+        ...billable.flatMap((a, i) => pdDualFields(
+          'prompt_' + i, a, { collapseFixed: true, fileLabel: true }))],
+      onOpen: helpers => pdBindChannelForm(helpers, channels, billable.length, subOf),
+    });
+    if (!v) return;
+    const chan = pdChannelOf(channels, v.channel);
+    pdRememberChannel(chan.value);
+    genBtn.disabled = true;
+    try {
+      const promptVariableOverrides = {};
+      billable.forEach((a, i) => {
+        const t = String(v['prompt_' + i + '_variable'] || '').trim();
+        if (t !== String(a.prompt_variable || '').trim()) {
+          promptVariableOverrides[a.file] = t;
+        }
+      });
+      const r = await api(pdAssetEndpoint(apiOpts, '/generate', ep),
+        { method: 'POST', body: JSON.stringify({ confirm: chan.provider !== 'muse',
+            scene: scene,
+            prompt_variable_overrides: promptVariableOverrides,
+            ...pdChannelBody(chan) }) });
+      notify('批量生成已提交（共 ' + r.total + ' 张 · ' +
+        (r.model_label || '') + '），看④顶部进度面板 x/N 与当前张，可取消未开始的');
+      await refreshAssetCards(ep, fetchFresh, reload, apiOpts);
+    } catch (e) {
+      notify('生成失败：' + e.message + pdRetrySuffix(e.message) +
+        '；可在确认框换 Muse ¥0 或其他生图模型重试');
+      genBtn.disabled = false;
+    }
+  });
+  bindAssetCancel(box, ep, reload, fetchFresh, apiOpts);
+  assetPollIfRunning(d, reload, fetchFresh, ep, apiOpts);
 };

@@ -1,4 +1,4 @@
-"""漫剧新流程 router（①原著来源/分集规划、②改编剧本、③段提示词）。
+"""漫剧新流程 router（①原著来源/分集规划、②改编剧本、③段提示词、④设定图）。
 
 新流程标识 manju_drama.flow="manju10"（仿商品短剧 product_drama），
 旧漫剧项目无此标记、原样走旧七步，本步不删旧项目/旧流程。
@@ -358,7 +358,7 @@ class ManjuStyleIn(BaseModel):
 def manju_style_put(pid: str, body: ManjuStyleIn):
     """②画风确认/改选：复用 styles 预设与持久化，贯穿③④⑤。
 
-    切换后已有③按 style_changed_at 标过期（④⑤未开放不标假过期），
+    切换后已有③④按 style_changed_at 标过期（⑤未开放不标假过期），
     已有②不回滚。
     """
     p = _manju_project(pid)
@@ -369,8 +369,8 @@ def manju_style_put(pid: str, body: ManjuStyleIn):
     return {"style": _styles.style_payload(p),
             "message": f"画风已定版「{style.get('name') or body.style_id}」，"
                        "贯穿③段提示词/④设定图/⑤逐段生成；"
-                       "已有③将标过期提示按新画风重新生成，"
-                       "④⑤尚未开放、无产物可标过期，"
+                       "已有③④将标过期提示按新画风重新生成，"
+                       "⑤尚未开放、无产物可标过期，"
                        "已有②改编稿不回滚"}
 
 
@@ -508,3 +508,309 @@ def manju_segments_instruction_put(pid: str, episode: int,
     p.set_manju_drama({"segment_instructions": instructions})
     return {"episode": episode,
             "instruction": instructions[_ms.ep_id(episode)]}
+
+
+# ------------------------------------------------------------ ④设定图
+# 跨集共享：资产落项目级 设定图/，选中集③合并汇总、主列表只显
+# 当前集引用；生成/job/确认/取消复用 routes_pd 机制 + pd_assets
+# scope，通道只 Seedream ¥0.12 + Muse ¥0，无产品图/产品使用图。
+from fastapi import File as _File, UploadFile as _UploadFile  # noqa: E402
+
+from . import manju_assets as _massets  # noqa: E402
+from . import nodes as _nodes_assets  # noqa: E402
+from . import pd_assets as _pd_assets  # noqa: E402
+from . import routes_pd as _rpd  # noqa: E402
+from .web_common import _auth_user as _auth_user_assets  # noqa: E402
+from .web_common import _paid_allowed as _paid_allowed_assets  # noqa: E402
+
+
+def _assets_ctx(pid: str, episode: int | None):
+    p = _manju_project(pid)
+    try:
+        ep_no = _massets.resolve_episode(p, episode)
+    except ValueError as e:   # 未勾选/未勾选集操作明确 400，不 500
+        raise HTTPException(400, str(e))
+    return p, ep_no, _massets.ep_id(ep_no), _massets.build_scope(p, ep_no)
+
+
+def _assets_400(fn):
+    try:
+        return fn()
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/api/projects/{pid}/manju/assets")
+def manju_assets_get(pid: str, episode: int | None = None,
+                     request: _Request = None):
+    """④状态：当前集主列表 + 其他选中集折叠 + 未引用 + 排除警告。
+
+    未勾选集返回空状态引导回①；当前集无③引导回③。账号隔离由
+    中间件按 pid 校验 + _manju_project 流程校验。
+    """
+    p = _manju_project(pid)
+    try:
+        out = _massets.assets_status(p, episode)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    out = _rpd._attach_asset_jobs(out, pid, _massets.JOB_EP)
+    by_file, _batch = _rpd._asset_jobs(pid, _massets.JOB_EP)
+    for a in out.get("other_episode_assets") or []:
+        a["job"] = by_file.get(a.get("file"))
+    out["paid_allowed"] = _paid_allowed_assets(
+        _auth_user_assets(request)) if request is not None else True
+    return out
+
+
+@router.put("/api/projects/{pid}/manju/assets/prompt-manual")
+def manju_asset_prompt_manual(pid: str,
+                              body: _rpd.ProductAssetPromptManualIn,
+                              episode: int | None = None):
+    """卡片差异框编辑保存（共享资产，免费）。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    return _assets_400(lambda: _pd_assets.save_manual_asset_prompt(
+        p, ep, body.file, body.variable, scope=scope))
+
+
+@router.post("/api/projects/{pid}/manju/assets/prompt-manual/clear")
+def manju_asset_prompt_manual_clear(pid: str,
+                                    body: _rpd.ProductAssetPromptManualIn,
+                                    episode: int | None = None):
+    """恢复系统汇总：清除手动锁定。免费。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    return _assets_400(lambda: _pd_assets.clear_manual_asset_prompt(
+        p, ep, body.file, scope=scope))
+
+
+@router.put("/api/projects/{pid}/manju/assets/skip")
+def manju_asset_skip(pid: str, body: _rpd.ProductAssetSkipIn,
+                     episode: int | None = None):
+    """④卡片「不生成/恢复生成」开关（共享清单，批量跳过不扣费）。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    return _assets_400(lambda: _pd_assets.set_asset_skip(
+        p, ep, body.file, body.skip, scope=scope))
+
+
+@router.post("/api/projects/{pid}/manju/assets/delete")
+def manju_asset_delete(pid: str, body: _rpd.ProductAssetSkipIn,
+                       episode: int | None = None):
+    """④删除/取消选定图片：移入共享设定图/历史备份可恢复。免费。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    return _assets_400(lambda: _pd_assets.delete_asset_image(
+        p, ep, body.file, scope=scope))
+
+
+@router.post("/api/projects/{pid}/manju/assets/cleanup-unreferenced")
+def manju_assets_cleanup(pid: str, body: _rpd.ProductAssetsCleanupIn,
+                         episode: int | None = None):
+    """清理未引用旧图：按全部选中集③判定，整组移入备份不抹除；
+    其他选中集在用的共享图拒绝清理。免费。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    return _assets_400(lambda: _pd_assets.cleanup_unreferenced_assets(
+        p, ep, files=body.files, cleanup_all=body.all, scope=scope))
+
+
+@router.get("/api/projects/{pid}/manju/assets/character-prompts")
+def manju_character_prompts(pid: str, episode: int | None = None):
+    """差异化提示词缓存状态+内容（共享缓存）。免费。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    return _pd_assets.character_prompt_cache(p, ep, scope=scope)
+
+
+@router.put("/api/projects/{pid}/manju/assets/character-prompts")
+def manju_character_prompts_save(pid: str,
+                                 body: _rpd.CharacterPromptsSaveIn,
+                                 episode: int | None = None):
+    """编辑保存差异化提示词，保存即按当前剧本生效。免费。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    return _assets_400(lambda: _pd_assets.save_character_prompts(
+        p, ep, style_dna=body.style_dna, prompts=body.prompts, scope=scope))
+
+
+@router.post("/api/projects/{pid}/manju/assets/character-prompts/generate")
+def manju_character_prompts_generate(pid: str, body: _rpd.CharacterPromptsIn,
+                                     request: _Request,
+                                     episode: int | None = None):
+    """生成差异化提示词：Muse¥0队列；付费文本 preview/confirm，
+    付费禁用拦截（同商品闸门）。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    if not body.preview and \
+            _nodes_assets.effective_suite(p, ep, body.suite) != "muse":
+        _require_paid(request)
+    try:
+        out = _pd_assets.generate_character_prompts(
+            p, ep, suite=body.suite, confirm=body.confirm,
+            preview=body.preview, scope=scope)
+        if isinstance(out, dict):
+            out.setdefault("paid_allowed",
+                           _paid_allowed_assets(_auth_user_assets(request)))
+        return out
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/manju/assets/generate", status_code=202)
+def manju_assets_generate(pid: str, body: _rpd.ProductAssetsIn,
+                          request: _Request,
+                          episode: int | None = None):
+    """批量生成当前集缺图（共享资产）：确认后后台逐张生成落 job
+    进度（切集同进度、可取消未开始）；Muse 逐张建队列任务。"""
+    p, ep_no, ep, scope = _assets_ctx(pid, episode)
+    suite = _nodes_assets.effective_suite(p, ep, body.suite)
+    _rpd._require_studio_image_channel(
+        body.scene or "manju", suite, body.provider, body.model,
+        label="漫剧工作室")
+    try:
+        status = _massets.assets_status(p, ep_no)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, str(e))
+    todo = [a for a in status["missing"]
+            if not body.files or a["file"] in body.files]
+    if not status["segment_count"] and not body.files:
+        raise HTTPException(
+            400, f"还缺{ep}③段提示词：先去③生成段提示词，再生成设定图")
+    if not todo:
+        raise HTTPException(
+            400, "没有缺图需要生成（本集设定图已齐或所选文件已就绪；"
+                 "其他选中集缺图切到该集生成）")
+    billable = [a for a in todo if not a.get("prompt_incomplete")]
+    skipped = [a["file"] for a in todo if a.get("prompt_incomplete")]
+    if suite != "muse" and billable:
+        _require_paid(request)
+        if not body.confirm:
+            raise HTTPException(
+                400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+        from . import media as _media
+        try:
+            provider, model = _media.validate_image_channel(
+                body.provider, body.model)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    else:
+        provider, model = body.provider, body.model
+    active = _rpd._active_asset_job(pid, _massets.JOB_EP)
+    if active:
+        raise HTTPException(
+            409, f"已有设定图在生成中（job {active['id']}，"
+                 f"{active.get('model_label') or ''}），不要重复提交以免"
+                 "重复扣费，等④进度面板更新")
+    job = _rpd._start_asset_batch(
+        pid, _massets.JOB_EP, todo, suite=suite, provider=provider,
+        model=model, confirm=body.confirm, status=status,
+        prompt_overrides=body.prompt_overrides,
+        prompt_variable_overrides=body.prompt_variable_overrides,
+        generate_fn=lambda proj, file, cp_auto: _pd_assets.generate_assets(
+            proj, ep, suite=suite, confirm=body.confirm, files=[file],
+            provider=provider, model=model,
+            prompt_overrides=body.prompt_overrides,
+            prompt_variable_overrides=body.prompt_variable_overrides,
+            character_prompts_auto=cp_auto,
+            scope=_massets.build_scope(proj, ep_no)))
+    return {**job, "suite": suite, "total": len(todo),
+            "billable": len(billable), "skipped_incomplete": skipped,
+            "episode": ep_no}
+
+
+@router.post("/api/projects/{pid}/manju/assets/generate/cancel")
+def manju_assets_generate_cancel(pid: str, body: _rpd.ProductAssetsCancelIn):
+    """取消批量设定图生成：未开始的不再生成未计费；正在生成的那张
+    已提交无法撤回，结果保留。"""
+    _manju_project(pid)
+    return _rpd._cancel_asset_batch(pid, _massets.JOB_EP, body.job_id)
+
+
+@router.post("/api/projects/{pid}/manju/assets/custom")
+def manju_asset_custom(pid: str, body: _rpd.ProductCustomAssetIn,
+                       request: _Request, episode: int | None = None):
+    """单张设定图生成：预览同步返回；其余确认后后台生成落 job，
+    卡片显示排队/生成中/失败，刷新可恢复。无产品图/产品使用图。"""
+    p, ep_no, ep, scope = _assets_ctx(pid, episode)
+    if body.kind in _massets.EXCLUDE_KINDS:
+        raise HTTPException(
+            400, f"漫剧④无产品图/产品使用图：{body.kind} 类资产已被"
+                 "排除，请回③改成人物/场景/道具或删掉该挂载")
+    suite = _nodes_assets.effective_suite(p, ep, body.suite)
+    _rpd._require_studio_image_channel(
+        body.scene or "manju", suite, body.provider, body.model,
+        label="漫剧工作室")
+    if not body.preview and suite != "muse":
+        _require_paid(request)
+        if not body.confirm:
+            raise HTTPException(
+                400, "花钱闸门：必须显式 confirm=true 才会发起计费调用")
+
+    def _custom(proj, preview):
+        return _pd_assets.custom_asset(
+            proj, ep, kind=body.kind, name=body.name,
+            file_id=body.file_id, prompt=body.prompt,
+            prompt_variable=body.prompt_variable,
+            instruction=body.instruction, suite=body.suite,
+            confirm=body.confirm, provider=body.provider, model=body.model,
+            aspect=body.aspect, reference_path=body.reference_path,
+            preview=preview, allow_incomplete=body.allow_incomplete,
+            scope=_massets.build_scope(proj, ep_no))
+
+    if body.preview:
+        try:
+            out = _custom(p, True)
+            if isinstance(out, dict):
+                out.setdefault(
+                    "paid_allowed",
+                    _paid_allowed_assets(_auth_user_assets(request)))
+            return out
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(400, str(e))
+    fname = _pd_assets._safe_asset_file(body.file_id, body.name)
+    try:
+        status = _massets.assets_status(p, ep_no)
+    except Exception:  # noqa: BLE001 通道元信息读不出不阻断生成
+        status = {}
+    out = _rpd._start_asset_custom_job(
+        pid, _massets.JOB_EP, fname=fname, name=body.name, kind=body.kind,
+        suite=suite, status=status, provider=body.provider,
+        model=body.model, custom_fn=lambda proj: _custom(proj, False))
+    return {**out, "paid_allowed": _paid_allowed_assets(
+        _auth_user_assets(request))}
+
+
+@router.post("/api/projects/{pid}/manju/assets/redownload")
+def manju_asset_redownload(pid: str, body: _rpd.ProductAssetRedownloadIn,
+                           episode: int | None = None):
+    """重新下载已生成待下载的设定图：零生成调用、不重复扣费。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    try:
+        return _pd_assets.redownload_asset(
+            p, ep, kind=body.kind, name=body.name, file_id=body.file_id,
+            scope=scope)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/projects/{pid}/manju/assets/upload", status_code=201)
+async def manju_asset_upload(pid: str, file: _UploadFile = _File(...),
+                             kind: str = "prop", name: str = "",
+                             file_id: str = "",
+                             episode: int | None = None):
+    """④上传/替换共享设定图（任意文件名按资产名落盘，旧图备份）。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    data = await file.read()
+    return _assets_400(lambda: _pd_assets.upload_custom_asset(
+        p, ep, data, file.filename or "asset.png", kind=kind, name=name,
+        file_id=file_id, scope=scope))
+
+
+@router.post("/api/projects/{pid}/manju/assets/from-library",
+             status_code=201)
+def manju_asset_from_library(pid: str, body: _rpd.ProductAssetLibraryIn,
+                             episode: int | None = None):
+    """④从素材库选择共享设定图：复制落盘，源素材保留。免费。"""
+    p, _no, ep, scope = _assets_ctx(pid, episode)
+    return _assets_400(lambda: _pd_assets.pick_asset_from_library(
+        p, ep, kind=body.kind, name=body.name, file_id=body.file_id,
+        source_path=body.path, scope=scope))

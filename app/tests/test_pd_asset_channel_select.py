@@ -166,8 +166,12 @@ def test_studio_channels_only_seedream_and_muse():
     # 工作室单张+批量两处走过滤清单，节点入口仍走全量
     assert adapter.count("const channels = pdStudioChannels(d);") == 2
     assert "pdImageChannels(d)" in adapter
-    assert adapter.count("scene: 'studio'") == 2
+    # 共享 paintPdAssetsBox：单张+批量两处 scene 变量，商品传
+    # studio、漫剧传 manju（后端同口径只留 Seedream/Muse）
+    assert adapter.count("scene: scene,") == 2
+    assert "scene: 'studio'" in adapter and "scene: 'manju'" in adapter
     assert "工作室只保留 Seedream / Muse" in adapter
+    assert "漫剧④只保留 Seedream / Muse" in adapter
     # 旧记住的已移除模型：不在过滤清单里 -> pdDefaultChannel 回退
     # Seedream，确认框副标题明示（pdStudioSavedNote）
     assert "pdStudioSavedNote" in adapter
@@ -185,6 +189,6 @@ def test_backend_rejects_removed_model_in_studio_scene():
     seg2 = main.split('"/api/projects/{pid}/product-drama/assets/custom"')[1][:1200]
     assert "_require_studio_image_channel(" in seg2
     helper = main.split("def _require_studio_image_channel")[1][:900]
-    assert 'scene == "studio"' in helper
+    assert 'scene in ("studio", "manju")' in helper  # 漫剧④同口径
     assert 'provider != "volcengine"' in helper
     assert "只保留火山 Seedream 与 Muse" in helper

@@ -297,7 +297,7 @@ def test_frontend_progress_wiring():
     for token in ("批量生成缺图（", "assetProgressHtml", "data-asset-progress",
                   "data-asset-status", "assetPollIfRunning", "bindAssetCancel",
                   "取消批量生成", "当前：", "已用时", "重试生成",
-                  "assets/generate/cancel", "不要重复提交",
+                  "/generate/cancel", "pdAssetEndpoint", "不要重复提交",
                   "updateAssetCards", "refreshAssetCards", "data-asset-card",
                   "data-asset-thumb", "data-asset-meta", "data-asset-count"):
         assert token in adapter, token

@@ -17,6 +17,12 @@ def asset_home(project_root: Path, ep: str = "EP001") -> Path:
     return project_root / "剧集" / ep / "设定图"
 
 
+def shared_asset_home(project_root: Path) -> Path:
+    """跨集共享设定图目录（漫剧④）：项目级 设定图/，文件名=资产 ID
+    与商品④同口径，供⑤按文件名挂载；同一文件跨集只存一张。"""
+    return project_root / "设定图"
+
+
 def resolve_asset_path(home: Path, fname: str) -> Path:
     """按资产名找已落盘图：精确名优先，同名不同扩展名也算同一张。
 

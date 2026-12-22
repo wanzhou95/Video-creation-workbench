@@ -380,14 +380,15 @@ def _asset_channel_meta(status: dict, suite: str, provider, model):
     return provider or "", model or "", provider or "生图模型", 0
 
 
-def _require_studio_image_channel(scene, suite, provider, model):
-    """商品短剧工作室④生图只保留 Seedream + Muse（2026-12-17）：
-    scene=studio 且付费通道不是火山 Seedream 时明确拒绝，不静默换
-    通道计费；节点工作台等其他入口不带 scene，不受影响。"""
-    if scene == "studio" and suite != "muse" and provider \
+def _require_studio_image_channel(scene, suite, provider, model,
+                                  label: str = "商品短剧工作室"):
+    """工作室④生图只保留 Seedream + Muse（2026-12-17，漫剧④同口径）：
+    scene=studio/manju 且付费通道不是火山 Seedream 时明确拒绝，不
+    静默换通道计费；节点工作台等其他入口不带 scene，不受影响。"""
+    if scene in ("studio", "manju") and suite != "muse" and provider \
             and provider != "volcengine":
         raise HTTPException(
-            400, "商品短剧工作室生图只保留火山 Seedream 与 Muse 队列，"
+            400, f"{label}生图只保留火山 Seedream 与 Muse 队列，"
                  f"已移除的模型（{provider}/{model or ''}）不能在这里使用，"
                  "请在确认框换 Seedream 或 Muse ¥0")
 
@@ -395,9 +396,14 @@ def _require_studio_image_channel(scene, suite, provider, model):
 def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
                        provider, model, confirm: bool, status: dict,
                        prompt_overrides: dict | None = None,
-                       prompt_variable_overrides: dict | None = None) -> dict:
+                       prompt_variable_overrides: dict | None = None,
+                       generate_fn=None) -> dict:
     """批量缺图后台逐张生成：子 job 先排队落库，进度/取消/失败继续，
-    余额不足停批；Muse 逐张建队列任务（巡检回写）。"""
+    余额不足停批；Muse 逐张建队列任务（巡检回写）。
+
+    ep 是 job 归属键（商品=EP001，漫剧共享④=MANJU 切集同进度）；
+    generate_fn(proj, file, character_prompts_auto) 覆盖逐张生成
+    入口（漫剧走 pd_assets scope），缺省商品 generate_assets。"""
     # 同一文件只排一张：todo 重复条目会覆盖 child_ids 并把同一
     # 张图生成两次重复扣费；保留首现、顺序不变。
     _seen_files: set[str] = set()
@@ -472,12 +478,15 @@ def _start_asset_batch(pid: str, ep: str, todo: list, *, suite: str,
                 _cp_auto = _cp_eligible and not cp_auto_attempted
                 if _cp_eligible:
                     cp_auto_attempted = True
-                out = pd_assets.generate_assets(
-                    proj, ep, suite=suite, confirm=confirm,
-                    files=[a["file"]], provider=provider, model=model,
-                    prompt_overrides=prompt_overrides,
-                    prompt_variable_overrides=prompt_variable_overrides,
-                    character_prompts_auto=_cp_auto)
+                if generate_fn is not None:
+                    out = generate_fn(proj, a["file"], _cp_auto)
+                else:
+                    out = pd_assets.generate_assets(
+                        proj, ep, suite=suite, confirm=confirm,
+                        files=[a["file"]], provider=provider, model=model,
+                        prompt_overrides=prompt_overrides,
+                        prompt_variable_overrides=prompt_variable_overrides,
+                        character_prompts_auto=_cp_auto)
                 res = (out.get("results") or [{}])[0]
                 st = res.get("status") or ""
                 if st == "muse_task":
@@ -878,16 +887,13 @@ class ProductAssetsCancelIn(BaseModel):
     job_id: str | None = None
 
 
-@router.post("/api/projects/{pid}/product-drama/assets/generate/cancel")
-def product_drama_assets_generate_cancel(pid: str, body: ProductAssetsCancelIn,
-                                         ep: str = "EP001"):
-    """取消批量设定图生成：未开始的不再生成未计费；正在生成的那张
-    已提交无法撤回，结果保留，面板明示。"""
-    _project(pid)
+def _cancel_asset_batch(pid: str, ep: str, job_id: str | None = None) -> dict:
+    """取消批量设定图生成（商品/漫剧共用）：未开始的不再生成未计费；
+    正在生成的那张已提交无法撤回，结果保留。ep=job 归属键。"""
     _by_file, batch = _asset_jobs(pid, ep)
     target = None
-    if body.job_id:
-        raw = JOBS.get(body.job_id)
+    if job_id:
+        raw = JOBS.get(job_id)
         if raw and raw.get("pid") == pid and raw.get("episode") == ep                 and raw.get("kind") == "asset_batch":
             target = _asset_job_view(raw)
     else:
@@ -904,6 +910,15 @@ def product_drama_assets_generate_cancel(pid: str, body: ProductAssetsCancelIn,
     return {"ok": True, "job": target["id"],
             "note": "已取消：未开始的设定图不再生成未计费；"
                     "正在生成的那张已提交，结果保留"}
+
+
+@router.post("/api/projects/{pid}/product-drama/assets/generate/cancel")
+def product_drama_assets_generate_cancel(pid: str, body: ProductAssetsCancelIn,
+                                         ep: str = "EP001"):
+    """取消批量设定图生成：未开始的不再生成未计费；正在生成的那张
+    已提交无法撤回，结果保留，面板明示。"""
+    _project(pid)
+    return _cancel_asset_batch(pid, ep, body.job_id)
 
 
 class SegmentGenerateIn(BaseModel):
@@ -1609,6 +1624,56 @@ class ProductCustomAssetIn(BaseModel):
     allow_incomplete: bool = False  # 空提示词二次确认后才放行
 
 
+
+def _start_asset_custom_job(pid: str, job_ep: str, *, fname: str, name: str,
+                            kind: str, suite: str, status: dict,
+                            provider, model, custom_fn) -> dict:
+    """单张设定图后台 job（商品/漫剧共用）：落 job 供卡片进度/刷新
+    恢复，Muse 建任务转 queued 等回写，下载失败明示重新下载。
+    job_ep 是 job 归属键（商品=EP001，漫剧共享④=MANJU）；
+    custom_fn(proj) 执行实际 custom_asset（漫剧带 scope）。"""
+    active = _active_asset_job(pid, job_ep, fname)
+    if active:
+        raise HTTPException(
+            409, f"{fname} 已在生成中（job {active['id']}），不要重复提交以免重复扣费")
+    provider, model, label, price = _asset_channel_meta(
+        status, suite, provider, model)
+    jid = "AST-" + uuid.uuid4().hex[:10]
+    JOBS[jid] = {"id": jid, "kind": "asset_produce", "stage": "assets",
+                 "episode": job_ep, "status": "running",
+                 "started": time.time(),
+                 "pid": pid, "file": fname, "name": name,
+                 "asset_kind": kind, "suite": suite,
+                 "provider": provider, "model": model,
+                 "model_label": label,
+                 "cost": price, "phase": "generating", "batch_id": ""}
+
+    def _run():
+        try:
+            out = custom_fn(Project(settings.projects_root / pid))
+            if out.get("status") == "muse_task":
+                JOBS[jid].update(status="queued", phase="muse_task",
+                                 task_id=out.get("task_id") or "", error="")
+            elif out.get("status") == "download_failed":
+                JOBS[jid].update(status="error", ok=False,
+                                 phase="download_failed",
+                                 error=out.get("error") or "已生成待下载",
+                                 finished=time.time())
+            else:
+                JOBS[jid].update(status="done", ok=True,
+                                 phase=out.get("status") or "generated",
+                                 result={k: out.get(k) for k in
+                                         ("status", "file", "path")},
+                                 finished=time.time(), error="")
+        except Exception as e:  # noqa: BLE001 失败落 job 供卡片重试
+            JOBS[jid].update(status="error", ok=False,
+                             error=f"{type(e).__name__}: {e}",
+                             finished=time.time())
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {**_asset_job_view(JOBS[jid]), "suite": suite, "file": fname}
+
+
 @router.post("/api/projects/{pid}/product-drama/assets/custom")
 def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Request,
                                ep: str = "EP001"):
@@ -1643,57 +1708,23 @@ def product_drama_asset_custom(pid: str, body: ProductCustomAssetIn, request: Re
             raise HTTPException(400, str(e))
     # 文件名与 custom_asset 同口径清洗，job 按文件挂卡
     fname = pd_assets._safe_asset_file(body.file_id, body.name)
-    active = _active_asset_job(pid, ep, fname)
-    if active:
-        raise HTTPException(
-            409, f"{fname} 已在生成中（job {active['id']}），不要重复提交以免重复扣费")
     try:
         status = pd_assets.assets_status(p, ep)
     except Exception:  # noqa: BLE001 通道元信息读不出不阻断生成
         status = {}
-    provider, model, label, price = _asset_channel_meta(
-        status, suite, body.provider, body.model)
-    jid = "AST-" + uuid.uuid4().hex[:10]
-    JOBS[jid] = {"id": jid, "kind": "asset_produce", "stage": "assets",
-                 "episode": ep, "status": "running", "started": time.time(),
-                 "pid": pid, "file": fname, "name": body.name,
-                 "asset_kind": body.kind, "suite": suite,
-                 "provider": provider, "model": model, "model_label": label,
-                 "cost": price, "phase": "generating", "batch_id": ""}
-
-    def _run():
-        try:
-            out = pd_assets.custom_asset(
-                Project(settings.projects_root / pid), ep, kind=body.kind,
-                name=body.name, file_id=body.file_id, prompt=body.prompt,
-                prompt_variable=body.prompt_variable,
-                instruction=body.instruction,
-                suite=body.suite, confirm=body.confirm,
-                provider=body.provider, model=body.model,
-                aspect=body.aspect, reference_path=body.reference_path,
-                preview=False, allow_incomplete=body.allow_incomplete)
-            if out.get("status") == "muse_task":
-                JOBS[jid].update(status="queued", phase="muse_task",
-                                 task_id=out.get("task_id") or "", error="")
-            elif out.get("status") == "download_failed":
-                JOBS[jid].update(status="error", ok=False,
-                                 phase="download_failed",
-                                 error=out.get("error") or "已生成待下载",
-                                 finished=time.time())
-            else:
-                JOBS[jid].update(status="done", ok=True,
-                                 phase=out.get("status") or "generated",
-                                 result={k: out.get(k) for k in
-                                         ("status", "file", "path")},
-                                 finished=time.time(), error="")
-        except Exception as e:  # noqa: BLE001 失败落 job 供卡片重试
-            JOBS[jid].update(status="error", ok=False,
-                             error=f"{type(e).__name__}: {e}",
-                             finished=time.time())
-
-    threading.Thread(target=_run, daemon=True).start()
-    return {**_asset_job_view(JOBS[jid]), "suite": suite, "file": fname,
-            "paid_allowed": _paid_allowed(_auth_user(request))}
+    out = _start_asset_custom_job(
+        pid, ep, fname=fname, name=body.name, kind=body.kind, suite=suite,
+        status=status, provider=body.provider, model=body.model,
+        custom_fn=lambda proj: pd_assets.custom_asset(
+            proj, ep, kind=body.kind, name=body.name,
+            file_id=body.file_id, prompt=body.prompt,
+            prompt_variable=body.prompt_variable,
+            instruction=body.instruction,
+            suite=body.suite, confirm=body.confirm,
+            provider=body.provider, model=body.model,
+            aspect=body.aspect, reference_path=body.reference_path,
+            preview=False, allow_incomplete=body.allow_incomplete))
+    return {**out, "paid_allowed": _paid_allowed(_auth_user(request))}
 
 
 class ProductAssetRedownloadIn(BaseModel):
