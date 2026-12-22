@@ -359,11 +359,11 @@ def test_node_workbench_manju10_docs(tmp_path):
     assert nodes.flow_key(p) == "manju10"
     prof = nodes.FLOW_PROFILES["manju10"]
     assert [d[0] for d in prof["docs"]] == ["原著.md", "改编剧本.md",
-                                            "人物表.md"]
+                                            "人物表.md", "视频提示词.md"]
     agg = nodes.aggregate(p, "EP001")
     assert agg["flow"]["key"] == "manju10"
     assert [t["name"] for t in agg["texts"]] == ["原著.md", "改编剧本.md",
-                                                 "人物表.md"]
+                                                 "人物表.md", "视频提示词.md"]
 
 
 def test_frontend_adapt_page_controls():
@@ -376,7 +376,8 @@ def test_frontend_adapt_page_controls():
     assert "解析预览" in ADAPTER and "保存改编稿（免费）" in ADAPTER
     assert "人物表（全剧共享" in ADAPTER
     assert "尚未勾选集：先回①" in ADAPTER
-    assert "③段提示词（未开放）" in ADAPTER
+    assert "③段提示词（未开放）" not in ADAPTER
+    assert "③段提示词 →" in ADAPTER
     assert "runStage('manju-adapt'" in ADAPTER
     assert "预计费用" in ADAPTER and "平台流水为准" in ADAPTER
     assert "window._loadManjuAdapt" in ADAPTER

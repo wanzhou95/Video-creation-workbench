@@ -94,6 +94,7 @@ git reset --hard v0.4-m2.5
 | `v2026.12.21-24` | 2026-12-21 | 合并提交（内容 `d1270e6`） | 拆分第7c步 删 product_drama.py，架构拆分完成 |
 | `v2026.12.22-1` | 2026-12-22 | 合并提交（内容 `0e8c7df`+`3f27f26`） | 漫剧1a地基+①拆集删旧漫剧，费用口径修复 |
 | `v2026.12.22-2` | 2026-12-22 | 合并提交（内容 `a7a1c04`） | 漫剧1b ②改编剧本 |
+| `v2026.12.22-3` | 2026-12-22 | 合并提交（内容 `2ac81d0`+`50ce53a`+`981cbc9`） | 漫剧③段提示词，仓库整理 _local |
 
 ---
 
@@ -966,6 +967,23 @@ online 合并后增量 2 个测试文件 8 passed。
 online 合并后增量 2 个测试文件 29 passed。
 发布前备份：`app/data/backup-release-v2026.12.22-2/`。
 回滚点：合并前 main `f2b5b69`（v2026.12.22-1）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
+
+
+### `v2026.12.22-3` · 2026-12-22 · dev 合并发布
+
+标签打在 dev→main 的合并提交上。内容提交：
+
+- `2ac81d0` feat(manju)：step3 segment prompts reusing pd_segments
+- `50ce53a` chore(repo)：local-only _local, untrack minsu photos and prompt collection, archive root docs
+- `981cbc9` chore(repo)：ignore *.bak backups
+
+验证：发布前先把 dev `_local/` 拷到线上 `aivideo/_local/`（118 文件，动画全集 111 文件确认），
+再更新快照（2026-12-22 10:20 robocopy，线上无新增），8001 健康 200；冒烟 PASS 45。
+漫剧④提交在发布期间落地，未包含。
+快速发布口径——dev 全量 pytest 869 passed（③口径），
+online 合并后增量 2 个测试文件 19 passed。
+发布前备份：`app/data/backup-release-v2026.12.22-3/`。
+回滚点：合并前 main `d2a61e9`（v2026.12.22-2）；出问题 revert 本次合并或切回该标签部署，不用 reset --hard。
 
 ---
 

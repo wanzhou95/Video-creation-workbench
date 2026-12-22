@@ -700,7 +700,7 @@ STAGE_LABELS = {"product-analyze": "商品剧情分析", "novel-analyze": "原�
                 "video-prompts": "视频提示词",
                 "script-source": "剧本来源", "product-implant": "商品植入",
                 "segment-prompts": "段视频提示词",
-                "manju-adapt": "改编剧本"}
+                "manju-adapt": "改编剧本", "manju-segments": "段提示词"}
 # 各工作室阶段链：确认后 auto_next 按此建下一阶段任务
 _STAGE_CHAINS = {
     "product": ("product-analyze", "develop", "write", "assets", "storyboard",
@@ -709,8 +709,8 @@ _STAGE_CHAINS = {
     "product_drama": ("script-source", "product-implant", "segment-prompts"),
     "manju": ("novel-analyze", "develop", "write", "assets", "storyboard",
               "image-prompts", "video-prompts"),
-    # 漫剧新流程（manju10）：②已开放，③④⑤后续步接入再延长链
-    "manju10": ("manju-adapt",),
+    # 漫剧新流程（manju10）：②③已开放，④⑤后续步接入再延长链
+    "manju10": ("manju-adapt", "manju-segments"),
     "minsu": ("write", "assets", "storyboard", "image-prompts", "video-prompts"),
 }
 
@@ -780,7 +780,8 @@ def stage_stale_map(p: Project, ep: str = "EP001") -> dict:
                 if mtimes[up] > mtimes[st] + 1:
                     stale_by = up
             # 切换画风后③段提示词是旧画风产物：标记过期提示重生（①②不标）
-            if st == "segment-prompts" and style_at > mtimes[st] + 1:
+            if st in ("segment-prompts", "manju-segments") \
+                    and style_at > mtimes[st] + 1:
                 stale_by = "style"
         out[st] = {"stale": bool(stale_by), "stage_label": STAGE_LABELS.get(st, st),
                    "upstream": stale_by,
@@ -838,6 +839,9 @@ def _stage_inputs(p: Project, ep: str, stage: str) -> list[dict]:
             if not f.is_file():
                 continue
             rel = f.relative_to(p.root).as_posix()
+            if stage.startswith("manju-") and rel.startswith("剧集/") \
+                    and not rel.startswith(f"剧集/{ep}/"):
+                continue  # 漫剧逐集独立：其它集文档不进本集任务清单
             if rel in seen or ".muse-tasks" in rel:
                 continue
             seen.add(rel)
@@ -940,6 +944,9 @@ def create_stage_task(p: Project, *, ep: str = "EP001", stage: str,
     if stage == "manju-adapt":
         from . import manju_adapt as _ma
         product_brief = _ma.build_brief(p, ep)
+    if stage == "manju-segments":
+        from . import manju_segments as _ms
+        product_brief = _ms.build_brief(p, ep)
     prompt = (
         instruction_hard_block(user_instruction)
         + f"你是 aivideo 的 Muse 半自动执行者。阶段：{stage}（{label}），项目 {p.root.name}，集 {ep}。\n"
@@ -1085,6 +1092,12 @@ def _confirm_stage_task(p: Project, ep: str, t: dict) -> None:
                 require_segment_negative=_strict,
                 strict_duration_range=True, characters=_chars,
                 script_text=pd_segments.load_script_text(p.root, ep))
+        if stage == "manju-segments":
+            # Muse 回写确认与付费引擎同闸门：确定性修复落盘后校验
+            # （台词逐句覆盖/重复/语速/出镜必挂/参考上限），缺句不确认
+            from . import manju_segments as _ms
+            _strict = not (instr or "").lstrip().startswith("续写补齐")
+            errs = errs + _ms.completeness_errors(p, ep, strict=_strict)
         if errs:
             raise NodeError("checker 软门禁未通过，修正回写后再确认：" + "；".join(errs))
         return

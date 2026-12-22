@@ -199,12 +199,15 @@ def test_manju_full_muse_flow(env):
         run_stage_muse(c, root, "test_manju", stage)
     nodes = c.get("/api/projects/test_manju/nodes").json()
     texts = {t["name"]: t for t in nodes["texts"]}
-    # 漫剧新流程节点文档集对齐五步（第1b步）；旧阶段产物进其他文档
-    assert list(texts) == ["原著.md", "改编剧本.md", "人物表.md"]
+    # 漫剧新流程节点文档集对齐五步（③已开放）；旧阶段产物进其他文档
+    assert list(texts) == ["原著.md", "改编剧本.md", "人物表.md",
+                           "视频提示词.md"]
     assert texts["原著.md"]["exists"]
+    # 视频提示词.md 已是③主文档（同路径），不再进其他文档
+    assert texts["视频提示词.md"]["exists"]
     other = {t["name"]: t for t in nodes["other_texts"]}
     for name in ("原著分析.md", "分集大纲.md", "剧本.md", "视觉设定.md",
-                 "分镜.md", "图片提示词.md", "视频提示词.md"):
+                 "分镜.md", "图片提示词.md"):
         assert other[name]["exists"], name
     assert c.get("/api/projects/test_manju/produce/preview").status_code in (200, 400)
 

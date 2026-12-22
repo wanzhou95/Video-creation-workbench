@@ -82,8 +82,8 @@ FLOW_PROFILES = {
                   ("shots", "分镜创作"), ("video", "视频创作"), ("materials", "素材库"),
                   ("audio", "音频"), ("drafts", "草稿箱"), ("queue", "🤖 Muse 队列")),
     },
-    # 漫剧新流程（manju10）五步文档：①原著/②逐集改编+共享人物表；
-    # ③④⑤后续步接入再补（不放空文档占位）
+    # 漫剧新流程（manju10）五步文档：①原著/②逐集改编+共享人物表/
+    # ③逐集段提示词；④⑤后续步接入再补（不放空文档占位）
     "manju10": {
         "studio": "manju", "studio_label": "漫剧工作室",
         "flow_label": "漫剧五步",
@@ -92,8 +92,10 @@ FLOW_PROFILES = {
             ("改编剧本.md", "剧集/{ep}/改编剧本.md", "manju-adapt", 2,
              "改编剧本"),
             ("人物表.md", "人物表.md", "", 2, "改编剧本"),
+            ("视频提示词.md", "剧集/{ep}/视频提示词.md", "manju-segments",
+             3, "段提示词"),
         ),
-        "views": (("texts", "项目文本 ①②"), ("characters", "人物保存区"),
+        "views": (("texts", "项目文本 ①②③"), ("characters", "人物保存区"),
                   ("materials", "素材库"), ("audio", "音频"),
                   ("drafts", "草稿箱"), ("queue", "🤖 Muse 队列")),
     },

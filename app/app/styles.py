@@ -72,8 +72,8 @@ _PRESET_BY_ID = {s["id"]: s for s in STYLE_PRESETS}
 STYLE_STAGES = ("assets", "storyboard", "image-prompts", "video-prompts",
                 # 商品短剧五步：①②剧本视觉描写口径 + ③段提示词风格/画质描述
                 "script-source", "product-implant", "segment-prompts",
-                # 漫剧新流程②改编（画风贯穿③④⑤）
-                "manju-adapt")
+                # 漫剧新流程②改编+③段提示词（画风贯穿③④⑤）
+                "manju-adapt", "manju-segments")
 # 商品短剧（drama10）默认画风：未定版时生效显示，不改写存量项目文档
 DEFAULT_PRODUCT_DRAMA_STYLE_ID = "photoreal_drama"
 
