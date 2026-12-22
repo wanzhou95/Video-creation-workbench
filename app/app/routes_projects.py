@@ -30,7 +30,7 @@ from .media import (MediaError, active_model, active_provider, collect_shot,
 from .project import Project, list_projects, parse_scene_registry, unregistered_photos
 from . import nodes as node_layer
 from . import styles
-from . import pd_common, pd_segments  # 拆分7a/7b直引
+from . import doc_guard, pd_common, pd_segments  # 拆分7a/7b直引
 from . import manju_season
 from .web_common import (ALLOWED_FORMS, ALLOWED_IMAGE_EXT, CANCEL_FORCE_SEC,
     LEGACY_MANJU_FORMS,
@@ -380,6 +380,10 @@ def write_doc(pid: str, name: str, body: DocIn, ep: str = "EP001", expected_mtim
     2) 传了 expected_mtime 但不匹配 → 409 冲突
     """
     p = _project(pid)
+    try:
+        doc_guard.check_episode(ep)
+    except doc_guard.DocGuardError as e:
+        raise HTTPException(400, str(e))
     f = _doc_path(p, name, ep)
     f.parent.mkdir(parents=True, exist_ok=True)
 
@@ -418,23 +422,18 @@ def write_doc(pid: str, name: str, body: DocIn, ep: str = "EP001", expected_mtim
                     changed += 1
             if changed:
                 body = type(body)(content="".join(disk_lines))
-    if name == "视频提示词.md" and f.exists():
-        # ③保存闸门：整篇覆盖前解析段数，0段/骤降直接拒绝（防编辑器
-        # 内容残缺把完整③覆盖成碎片、⑤已生成段随之消失）；正常保存
-        # 也先备份旧版到历史/，任何覆盖都可恢复。
-        _old_n = len(pd_segments.parse_segment_prompts(
-            f.read_text(encoding="utf-8", errors="replace"))["segments"])
-        _new_n = len(pd_segments.parse_segment_prompts(
-            body.content)["segments"])
-        if _old_n and (_new_n == 0 or _new_n * 2 < _old_n):
-            raise HTTPException(
-                400, f"保存已拦截：③现行 {_old_n} 段，新内容只解析出 "
-                     f"{_new_n} 段，疑似内容残缺，覆盖会让⑤已生成段对不上。"
-                     "请刷新页面确认③全文后再保存；确要换整篇请走③上传导入。")
-        pd_common._backup_doc_version(p, f)
+    # 保存身份闸门（doc_guard）：项目配置/flow/串文档/骤变校验，
+    # ③段数闸门亦在其中统一实现；拦截不落盘，正常覆盖先备份历史。
+    _old_text = f.read_text(encoding="utf-8", errors="replace") if f.exists() else ""
+    try:
+        doc_guard.check_save(p, name, _old_text, body.content)
+    except doc_guard.DocGuardError as e:
+        raise HTTPException(400, str(e))
+    _backup = pd_common._backup_doc_version(p, f) if f.exists() else ""
     f.write_text(body.content, encoding="utf-8")
     return {"ok": True, "name": name, "size": f.stat().st_size,
-            "mtime": int(f.stat().st_mtime), "note": "字段级写回（白名单）"}
+            "mtime": int(f.stat().st_mtime), "backup": _backup,
+            "note": "字段级写回（白名单）"}
 
 
 @router.get("/api/projects/{pid}/assets")
